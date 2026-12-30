@@ -27,10 +27,11 @@ use crate::types::game_state::{
     LandPlayRecord, ManaAbilityResume, MayTriggerAutoChoiceKey, PassTurnShortcut, PayCostKind,
     PendingCostMoveCompletion, PendingCostMoveResume, PendingCounterPostAction,
     PendingEffectResolved, PendingManaAbility, PersistedRestoreError, PriorityPassingMode,
-    ResolveAllConsentParticipant, ResolveAllConsentRun, ResolveAllPrioritySnapshot, RetargetScope,
-    RetargetSlotAddress, SettleWitness, StackEntry, StackEntryKind, StackResolutionAutoPassOverlay,
-    StackResolutionBudget, StackResolutionEntryFence, StackResolutionPolicy,
-    StackResolutionSession, TouchReceipt, TurnBoundary, UntapStepProgress, WaitingFor,
+    ResolutionPaymentTranscriptEntry, ResolveAllConsentParticipant, ResolveAllConsentRun,
+    ResolveAllPrioritySnapshot, RetargetScope, RetargetSlotAddress, SettleWitness, StackEntry,
+    StackEntryKind, StackResolutionAutoPassOverlay, StackResolutionBudget,
+    StackResolutionEntryFence, StackResolutionPolicy, StackResolutionSession, TouchReceipt,
+    TurnBoundary, UntapStepProgress, WaitingFor,
 };
 use crate::types::identifiers::{CardId, DelayedTriggerOrigin, ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchType;
@@ -1490,6 +1491,7 @@ struct RawActionApplication {
     journal_start: usize,
     cast_undo_action: Option<super::engine_casting::CastUndoAction>,
     independent_cast_action: Option<(PlayerId, PlayerId, GameAction)>,
+    activation_mana_action: Option<Box<ResolutionPaymentTranscriptEntry>>,
     is_actor_scoped_preference: bool,
     /// A private standing-preference write whose only public effect is the pass it causes
     /// (`SetAutoPass`): its boundary publishes a new priority window only when the decision moved.
@@ -1694,6 +1696,28 @@ fn apply_action_boundary_core(
         && !matches!(&action, GameAction::Debug(_))
         && !action.is_submitter_scoped())
     .then(|| super::engine_casting::CastUndoAction::of(&action));
+    let activation_mana_action = state.activation_reversal.as_deref().and_then(|root| {
+        let starts = matches!(state.waiting_for, WaitingFor::ManaPayment { .. })
+            && matches!(
+                action,
+                GameAction::ActivateAbility { .. }
+                    | GameAction::ActivateManaSource { .. }
+                    | GameAction::TapLandForMana { .. }
+                    | GameAction::UntapLandForMana { .. }
+            );
+        (starts
+            || root
+                .mana
+                .as_ref()
+                .is_some_and(|mana| !mana.actions.is_empty()))
+        .then(|| {
+            Box::new(ResolutionPaymentTranscriptEntry {
+                authenticated_actor,
+                semantic_owner,
+                action: action.clone(),
+            })
+        })
+    });
     let is_actor_scoped_preference = action.is_actor_scoped_preference();
     let publishes_window_on_progress_only = matches!(&action, GameAction::SetAutoPass { .. });
     let carries_answer_receipts = carries_answer_receipts(&action);
@@ -1754,6 +1778,7 @@ fn apply_action_boundary_core(
             journal_start,
             cast_undo_action,
             independent_cast_action,
+            activation_mana_action,
             is_actor_scoped_preference,
             publishes_window_on_progress_only,
             carries_answer_receipts,
@@ -2003,6 +2028,7 @@ fn apply_action_boundary_core(
             journal_start,
             cast_undo_action,
             independent_cast_action,
+            activation_mana_action,
             is_actor_scoped_preference,
             publishes_window_on_progress_only,
             carries_answer_receipts,
@@ -2231,6 +2257,7 @@ fn apply_action_boundary_core(
         journal_start,
         cast_undo_action,
         independent_cast_action,
+        activation_mana_action,
         is_actor_scoped_preference,
         publishes_window_on_progress_only,
         carries_answer_receipts,
@@ -3374,16 +3401,12 @@ fn reject_or_publish_departure(
     // undo descriptor, as on the ordinary path; one that cannot be rebased is
     // retired rather than left able to restore pre-departure values.
     let retain_activation = activation_needs_inverse(state);
-    if super::engine_casting::preserve_independent_activation_action(
+    super::engine_casting::preserve_independent_activation_action(
         state,
         &snapshot,
         retain_activation,
         &action,
-    )
-    .is_err()
-    {
-        state.activation_reversal = None;
-    }
+    );
     if super::engine_casting::preserve_independent_cast_action(
         state, &snapshot, actor, owner, action,
     )
@@ -3676,6 +3699,7 @@ fn finish_action_boundary_with_lifecycle(
         journal_start,
         cast_undo_action,
         independent_cast_action,
+        activation_mana_action,
         is_actor_scoped_preference,
         publishes_window_on_progress_only,
         carries_answer_receipts,
@@ -3903,7 +3927,7 @@ fn finish_action_boundary_with_lifecycle(
                 &boundary_snapshot,
                 retain_activation,
                 &action,
-            )?;
+            );
             super::engine_casting::preserve_independent_cast_action(
                 state,
                 &boundary_snapshot,
@@ -3929,7 +3953,8 @@ fn finish_action_boundary_with_lifecycle(
                 state,
                 &boundary_snapshot,
                 retain_activation,
-            )?;
+                activation_mana_action,
+            );
         }
         super::engine_casting::note_cast_undo_start(state);
         Ok::<_, EngineError>(())

@@ -3456,7 +3456,7 @@ pub(super) fn reverse_unpayable_cast(
         if pending_cast.activation_ability_index.is_some() {
             let published = super::engine_casting::preserve_independent_activation_action(
                 state, before, true, &action,
-            )?;
+            );
             if let Some(inverse) = state.activation_reversal.take() {
                 super::engine_casting::restore_sparse_cast_fields(state, &inverse.undo, None)?;
                 if let Some(published) = published {

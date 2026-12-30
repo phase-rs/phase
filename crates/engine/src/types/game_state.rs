@@ -15456,12 +15456,38 @@ impl PartialEq for SpellPaymentInverse {
 
 impl Eq for SpellPaymentInverse {}
 
-/// CR 602.2b + CR 734.1: undo the reversible actions since proposal, the last
-/// library barrier, or a restore without a record. The base may still contain
-/// the unfinished activation.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// CR 602.2b + CR 734.1: the reversible part of an unfinished activation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ActivationReversal {
     pub undo: Vec<SpellCastUndo>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mana: Option<ActivationManaReplay>,
+}
+
+/// A finished ability and its receipts in the live journal.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct FinishedManaAbility {
+    pub journal: std::ops::Range<usize>,
+    pub actions: Vec<ResolutionPaymentTranscriptEntry>,
+}
+
+/// Finished abilities outside the inverse base, followed by the open ability.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ActivationManaReplay {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub finished: Vec<FinishedManaAbility>,
+    pub journal_start: usize,
+    pub actions: Vec<ResolutionPaymentTranscriptEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suspended: Option<SuspendedManaReplay>,
+}
+
+/// Private replay inputs. No reversal may apply these edits to the live game.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct SuspendedManaReplay {
+    pub undo: Vec<SpellCastUndo>,
+    pub rng_position: u128,
+    pub knowledge: Box<ProductKnowledgeState>,
 }
 
 /// CR 734.1: inverse edits captured at the existing action boundary. Paths

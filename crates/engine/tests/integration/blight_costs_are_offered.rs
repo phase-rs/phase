@@ -1250,6 +1250,16 @@ fn abandon_parked_blight(
     replacements: [ObjectId; 2],
     final_controller: PlayerId,
 ) {
+    concede_during_blight(r, recipient, replacements, final_controller);
+    assert!(r.state().stack.is_empty());
+}
+
+fn concede_during_blight(
+    r: &mut GameRunner,
+    recipient: ObjectId,
+    replacements: [ObjectId; 2],
+    final_controller: PlayerId,
+) {
     assert_eq!(r.state().objects[&recipient].controller, P0);
     select_offered_creature(r, recipient);
     assert_replacement_order(r, replacements);
@@ -1263,7 +1273,7 @@ fn abandon_parked_blight(
     );
     assert!(object.counters(Reader::Outside).is_empty());
     assert!(state.pending_replacement.is_none() && state.pending_cast.is_none());
-    assert!(state.stack.is_empty());
+    assert!(!state.replacement_may_cost_paused);
     assert!(matches!(
         state.waiting_for,
         WaitingFor::Priority { player: P0 }
@@ -1389,8 +1399,76 @@ fn soul_immolation_is_cancelled_when_the_chosen_creature_changes_controller() {
     assert_eq!(r.state().players[0].mana_pool, before);
 }
 
+// The engine asks for the blight before it opens the mana window or makes the
+// casualty sacrifice, so the spell goes back with nothing else paid (CR 734.1).
 #[test]
-fn auntie_ward_counters_the_spell_when_the_chosen_creature_changes_controller() {
+fn a_spell_pays_nothing_else_before_an_abandoned_blight() {
+    for (name, casualty) in [("Soul Immolation", false), ("Requiting Hex", true)] {
+        let mut s = GameScenario::new_n_player(3, 42);
+        s.at_phase(Phase::PreCombatMain);
+        let recipient = stolen_dreadmaw(&mut s);
+        let replacements = blight_replacements(&mut s);
+        let spell = s.add_real_card(P0, name, Zone::Hand, db());
+        let [altar, colossus, a, b, c] = [
+            "Ashnod's Altar",
+            "Darksteel Colossus",
+            "Swamp",
+            "Mountain",
+            "Mountain",
+        ]
+        .map(|name| s.add_real_card(P0, name, Zone::Battlefield, db()));
+        if casualty {
+            s.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db());
+        }
+        let mut r = s.build();
+        evaluate_layers(r.state_mut());
+        r.act(GameAction::CastSpell {
+            object_id: spell,
+            card_id: r.state().objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .unwrap();
+        let mut chosen_for_casualty = false;
+        loop {
+            let action = match &r.state().waiting_for {
+                WaitingFor::BlightChoice { .. } => break,
+                WaitingFor::OptionalCostChoice { player: P0, .. } => {
+                    GameAction::DecideOptionalCost { index: 0 }
+                }
+                WaitingFor::PayCost { player: P0, .. } => {
+                    assert!(!chosen_for_casualty);
+                    chosen_for_casualty = true;
+                    GameAction::SelectCards {
+                        cards: vec![colossus],
+                    }
+                }
+                WaitingFor::ChooseXValue { player: P0, .. } => GameAction::ChooseX { value: 2 },
+                other => panic!("unexpected casting prompt: {other:?}"),
+            };
+            r.act(action).unwrap();
+        }
+        assert_eq!(chosen_for_casualty, casualty);
+        assert_blight(&r, recipient, if casualty { 1 } else { 2 });
+        let activate = GameAction::ActivateAbility {
+            source_id: altar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        };
+        assert!(r.act(activate).is_err());
+        abandon_parked_blight(&mut r, recipient, replacements, PlayerId(2));
+        let state = r.state();
+        assert!(state.players[0].hand.contains(&spell));
+        assert_eq!(state.objects[&colossus].zone, Zone::Battlefield);
+        assert!([a, b, c].iter().all(|id| !state.objects[id].tapped));
+        assert_eq!(state.players[0].mana_pool.total(), 0);
+        assert_colossus_shuffles(&r, &[]);
+    }
+}
+
+// CR 702.21a + CR 118.12a + CR 118.12: the choice to pay stands.
+#[test]
+fn auntie_ward_keeps_the_payment_election_when_the_chosen_creature_changes_controller() {
     let mut s = GameScenario::new_n_player(3, 684);
     s.at_phase(Phase::PreCombatMain);
     let recipient = stolen_dreadmaw(&mut s);
@@ -1423,8 +1501,12 @@ fn auntie_ward_counters_the_spell_when_the_chosen_creature_changes_controller() 
         WaitingFor::UnlessBlightChoice { player: P0, counters: 2, creatures, .. }
             if creatures.contains(&recipient)
     ));
-    abandon_parked_blight(&mut r, recipient, replacements, PlayerId(2));
+    concede_during_blight(&mut r, recipient, replacements, PlayerId(2));
     assert!(r.state().pending_cost_move_resume.is_none());
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, bolt);
+    finish(&mut r);
+    assert_eq!(r.state().objects[&auntie].damage_marked(Reader::Outside), 3);
     assert_eq!(r.state().objects[&bolt].zone, Zone::Graveyard);
 }
 
@@ -1716,13 +1798,11 @@ fn gift_abandons_payment_when_the_saved_inverse_cannot_be_applied() {
 }
 
 // CR 605.1a: the Colossus replacement does not disqualify the Altar's mana ability.
-#[test]
-fn gift_keeps_the_sacrifice_shuffle_and_altar_mana_but_refunds_the_later_payment() {
-    let (mut board, [altar, colossus]) = gift_board(["Ashnod's Altar", "Darksteel Colossus"]);
-    board.announce(CastPaymentMode::Manual);
-    let r = &mut board.runner;
-    tap_for_gift(r, board.lands[0]);
-    assert!(holds_inverse(r));
+fn activate_altar(r: &mut GameRunner, altar: ObjectId, colossus: ObjectId) {
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
     r.act(GameAction::ActivateAbility {
         source_id: altar,
         ability_index: 0,
@@ -1732,6 +1812,83 @@ fn gift_keeps_the_sacrifice_shuffle_and_altar_mana_but_refunds_the_later_payment
     assert!(
         matches!(&r.state().waiting_for, WaitingFor::PayCost { player: P0, choices, .. } if choices.contains(&colossus))
     );
+}
+
+fn assert_private_mana_replay(r: &GameRunner, actions: usize) {
+    use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+
+    let state = r.state();
+    let saved = serde_json::to_value(state).unwrap();
+    assert_eq!(
+        saved["activation_reversal"]["mana"]["actions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        actions
+    );
+    for viewer in [Some(P0), Some(P1), Some(PlayerId(2)), None] {
+        let view = match viewer {
+            Some(player) => filter_state_for_viewer(state, player),
+            None => filter_state_for_unseated_viewer(state),
+        };
+        assert!(serde_json::to_value(view)
+            .unwrap()
+            .get("activation_reversal")
+            .is_none());
+    }
+}
+
+// CR 734.1: the live inverse cannot cross the shuffle while the Altar awaits a color.
+#[test]
+fn gift_keeps_the_shuffle_while_the_altar_waits_for_a_color_across_restore() {
+    let (mut board, [altar, colossus]) = gift_board(["Phyrexian Altar", "Darksteel Colossus"]);
+    board.announce(CastPaymentMode::Manual);
+    let r = &mut board.runner;
+    tap_for_gift(r, board.lands[0]);
+    activate_altar(r, altar, colossus);
+    assert_private_mana_replay(r, 1);
+    r.act(GameAction::SelectCards {
+        cards: vec![colossus],
+    })
+    .unwrap();
+    assert_colossus_shuffles(r, &[colossus]);
+    assert_private_mana_replay(r, 2);
+    let saved = serde_json::to_value(r.state()).unwrap();
+    assert!(saved["activation_reversal"]["undo"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    reload(r, |_| {});
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ChooseManaColor { player: P0, .. }
+    ));
+    r.act(GameAction::ChooseManaColor {
+        choice: ManaChoice::SingleColor(ManaType::Red),
+        count: 1,
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    let pool = &r.state().players[0].mana_pool;
+    assert_eq!(pool.count_color(ManaType::White), 1);
+    assert_eq!(pool.count_color(ManaType::Red), 1);
+    r.act(GameAction::PassPriority).unwrap();
+    assert_eq!(assert_blight(r, board.borrowed, 2), &[board.borrowed]);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    board.concede();
+    board.assert_retired();
+    let state = board.runner.state();
+    assert!(!state.objects[&board.lands[0]].tapped);
+    assert_eq!(state.players[0].mana_pool.total(), 1);
+    assert_eq!(state.players[0].mana_pool.count_color(ManaType::Red), 1);
+    assert_colossus_shuffles(&board.runner, &[colossus]);
+}
+
+fn sacrifice_colossus(r: &mut GameRunner, altar: ObjectId, colossus: ObjectId) {
+    activate_altar(r, altar, colossus);
     r.act(GameAction::SelectCards {
         cards: vec![colossus],
     })
@@ -1741,7 +1898,26 @@ fn gift_keeps_the_sacrifice_shuffle_and_altar_mana_but_refunds_the_later_payment
         WaitingFor::ManaPayment { player: P0, .. }
     ));
     assert!(r.state().library_of(P0).contains(&colossus));
-    assert!(!holds_inverse(r));
+}
+
+fn assert_colossus_shuffles(r: &GameRunner, cards: &[ObjectId]) {
+    let state = r.state();
+    assert!(cards.iter().all(|id| state.library_of(P0).contains(id)));
+    let shuffles = state.resolved_rules_journal.entries().iter().filter(|entry| {
+        matches!(&entry.command, Some(ResolvedRulesCommand::LibraryShuffle(command)) if command.player == P0)
+    });
+    assert_eq!(shuffles.count(), cards.len());
+}
+
+// CR 734.1: the Plains paid only for Gift, so it untaps during reversal.
+#[test]
+fn gift_reverses_the_plains_but_keeps_the_sacrifice_shuffle_and_altar_mana() {
+    let (mut board, [altar, colossus]) = gift_board(["Ashnod's Altar", "Darksteel Colossus"]);
+    board.announce(CastPaymentMode::Manual);
+    let r = &mut board.runner;
+    tap_for_gift(r, board.lands[0]);
+    assert!(holds_inverse(r));
+    sacrifice_colossus(r, altar, colossus);
     assert_eq!(published_mana_undos(r), [board.lands[0]]);
     let before_payment = r.state().players[0].mana_pool.clone();
     assert_eq!(before_payment.count_color(ManaType::White), 1);
@@ -1753,16 +1929,10 @@ fn gift_keeps_the_sacrifice_shuffle_and_altar_mana_but_refunds_the_later_payment
     board.assert_retired();
     let state = board.runner.state();
     let plains = board.lands[0];
-    assert!(state.objects[&plains].tapped);
+    assert!(!state.objects[&plains].tapped);
     assert!(!state.objects[&board.lands[1]].tapped);
-    assert_eq!(state.players[0].mana_pool, before_payment);
-    assert_eq!(published_mana_undos(&board.runner), [plains]);
     let mut expected = before_payment;
     assert_eq!(expected.remove_from_source(plains), 1);
-    board
-        .runner
-        .act(GameAction::UntapLandForMana { object_id: plains })
-        .unwrap();
     assert!(published_mana_undos(&board.runner).is_empty());
     assert!(board
         .runner
@@ -1777,11 +1947,396 @@ fn gift_keeps_the_sacrifice_shuffle_and_altar_mana_but_refunds_the_later_payment
         2
     );
     assert!(state.players[1].is_eliminated);
-    assert!(state.library_of(P0).contains(&colossus));
-    let shuffles = state.resolved_rules_journal.entries().iter().filter(|entry| {
-        matches!(&entry.command, Some(ResolvedRulesCommand::LibraryShuffle(command)) if command.player == P0)
-    });
-    assert_eq!(shuffles.count(), 1);
+    assert_colossus_shuffles(&board.runner, &[colossus]);
+}
+
+// CR 603.3b: the sacrifice's trigger waits for the departure's, and the active
+// player's goes on the stack first.
+#[test]
+fn gift_orders_a_sacrifice_trigger_with_the_departure_after_a_shuffle() {
+    let (mut board, [altar, colossus, mazirek], [tusk]) = gift_with_borrowed(
+        3,
+        [(P1, "Thragtusk")],
+        [
+            "Ashnod's Altar",
+            "Darksteel Colossus",
+            "Mazirek, Kraul Death Priest",
+        ],
+    );
+    let object = board.runner.state_mut().objects.get_mut(&mazirek).unwrap();
+    object.owner = PlayerId(2);
+    object.controller = PlayerId(2);
+    object.base_controller = Some(PlayerId(2));
+    evaluate_layers(board.runner.state_mut());
+    board.announce(CastPaymentMode::Manual);
+    let r = &mut board.runner;
+    tap_for_gift(r, board.lands[0]);
+    sacrifice_colossus(r, altar, colossus);
+    r.act(GameAction::PassPriority).unwrap();
+    assert_eq!(assert_blight(r, tusk, 2), &[tusk]);
+    assert!(r.state().stack.is_empty());
+    board.concede();
+    let r = &board.runner;
+    let sources: Vec<_> = r.state().stack.iter().map(|e| e.source_id).collect();
+    assert_eq!(sources, [tusk, mazirek]);
+    let pool = &r.state().players[0].mana_pool;
+    assert_eq!(pool.count_color(ManaType::Colorless), 2);
+    assert_colossus_shuffles(r, &[colossus]);
+}
+
+fn activate_gift_with_petal(r: &mut GameRunner, gift: ObjectId, petal: ObjectId, color: ManaType) {
+    r.act(GameAction::ActivateAbility {
+        source_id: gift,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Manual,
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { player: P0, .. }
+    ));
+    use_petal(r, petal, color);
+}
+
+fn use_petal(r: &mut GameRunner, petal: ObjectId, color: ManaType) {
+    r.act(GameAction::ActivateAbility {
+        source_id: petal,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ChooseManaColor { player: P0, .. }
+    ));
+    r.act(GameAction::ChooseManaColor {
+        choice: ManaChoice::SingleColor(color),
+        count: 1,
+    })
+    .unwrap();
+    assert_eq!(r.state().objects[&petal].zone, Zone::Graveyard);
+    assert_eq!(r.state().players[0].mana_pool.count_color(color), 1);
+}
+
+// CR 734.1: Petal paid for Gift alone. The Altar and shuffle stand.
+#[test]
+fn gift_restores_petal_across_a_shuffle_and_a_departure_or_control_change() {
+    for control_change in [false, true] {
+        let mut s = GameScenario::new_n_player(3, 42);
+        s.at_phase(Phase::PreCombatMain);
+        let (recipient, replacements) = if control_change {
+            (stolen_dreadmaw(&mut s), Some(blight_replacements(&mut s)))
+        } else {
+            let bears = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+            s.add_real_card(P0, "Control Magic", Zone::Battlefield, db());
+            (bears, None)
+        };
+        let gift = s.add_real_card(P0, "Evershrike's Gift", Zone::Graveyard, db());
+        let [petal, altar, colossus, swamp] = [
+            "Lotus Petal",
+            "Ashnod's Altar",
+            "Darksteel Colossus",
+            "Swamp",
+        ]
+        .map(|name| s.add_real_card(P0, name, Zone::Battlefield, db()));
+        s.add_real_card(P0, "Island", Zone::Library, db());
+        let mut runner = s.build();
+        evaluate_layers(runner.state_mut());
+        activate_gift_with_petal(&mut runner, gift, petal, ManaType::White);
+        if !control_change {
+            for _ in 0..16 {
+                tap_for_gift(&mut runner, swamp);
+                runner
+                    .act(GameAction::UntapLandForMana { object_id: swamp })
+                    .unwrap();
+            }
+            let saved = serde_json::to_value(runner.state()).unwrap();
+            let finished = &saved["activation_reversal"]["mana"]["finished"];
+            assert_eq!(finished.as_array().unwrap().len(), 1);
+        }
+        sacrifice_colossus(&mut runner, altar, colossus);
+        for restore in [false, true] {
+            let mut r = GameRunner::from_state(runner.state().clone());
+            if restore {
+                reload(&mut r, |_| {});
+            }
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ));
+            let pool = &r.state().players[0].mana_pool;
+            assert_eq!(pool.count_color(ManaType::White), 1);
+            assert_eq!(pool.count_color(ManaType::Colorless), 2);
+            r.act(GameAction::PassPriority).unwrap();
+            if restore {
+                reload(&mut r, |_| {});
+            }
+            assert_blight(&r, recipient, 2);
+            let pool = &r.state().players[0].mana_pool;
+            assert_eq!(pool.total(), 1);
+            assert_eq!(pool.count_color(ManaType::Colorless), 1);
+            if let Some(order) = replacements {
+                abandon_parked_blight(&mut r, recipient, order, PlayerId(2));
+            } else {
+                assert_eq!(assert_blight(&r, recipient, 2), &[recipient]);
+                r.act(GameAction::Concede { player_id: P1 }).unwrap();
+                assert_eq!(r.state().objects[&recipient].zone, Zone::Exile);
+            }
+            let state = r.state();
+            assert!(state.players[1].is_eliminated);
+            assert!(matches!(
+                state.waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            assert!(state.stack.is_empty() && state.pending_cast.is_none());
+            assert!(!holds_inverse(&r));
+            assert_eq!(state.objects[&gift].zone, Zone::Graveyard);
+            assert_eq!(state.objects[&petal].zone, Zone::Battlefield);
+            assert!(!state.objects[&petal].tapped && !state.objects[&swamp].tapped);
+            assert_eq!(state.players[0].mana_pool.total(), 2);
+            assert_eq!(
+                state.players[0].mana_pool.count_color(ManaType::Colorless),
+                2
+            );
+            assert_colossus_shuffles(&r, &[colossus]);
+        }
+    }
+}
+
+#[test]
+fn gift_restores_petal_after_an_unrelated_concession_during_the_altar() {
+    for color_prompt in [false, true] {
+        let name = if color_prompt {
+            "Phyrexian Altar"
+        } else {
+            "Ashnod's Altar"
+        };
+        let (mut board, [petal, altar, colossus], _) = gift_with_borrowed(
+            4,
+            [(P1, "Grizzly Bears")],
+            ["Lotus Petal", name, "Darksteel Colossus"],
+        );
+        let r = &mut board.runner;
+        activate_gift_with_petal(r, board.gift, petal, ManaType::White);
+        activate_altar(r, altar, colossus);
+        let sacrifice = GameAction::SelectCards {
+            cards: vec![colossus],
+        };
+        let depart = GameAction::Concede {
+            player_id: PlayerId(3),
+        };
+        let (color, count) = if color_prompt {
+            r.act(sacrifice).unwrap();
+            assert_colossus_shuffles(r, &[colossus]);
+            assert!(matches!(
+                r.state().waiting_for,
+                WaitingFor::ChooseManaColor { player: P0, .. }
+            ));
+            r.act(depart).unwrap();
+            r.act(GameAction::ChooseManaColor {
+                choice: ManaChoice::SingleColor(ManaType::Red),
+                count: 1,
+            })
+            .unwrap();
+            (ManaType::Red, 1)
+        } else {
+            r.act(depart).unwrap();
+            r.act(sacrifice).unwrap();
+            (ManaType::Colorless, 2)
+        };
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ManaPayment { player: P0, .. }
+        ));
+        r.act(GameAction::PassPriority).unwrap();
+        assert_eq!(assert_blight(r, board.borrowed, 2), &[board.borrowed]);
+        board.concede();
+        board.assert_retired();
+        let state = board.runner.state();
+        assert!(state.players[3].is_eliminated);
+        assert_eq!(state.objects[&petal].zone, Zone::Battlefield);
+        assert!(!state.objects[&petal].tapped);
+        let pool = &state.players[0].mana_pool;
+        assert_eq!(pool.total(), count);
+        assert!(pool
+            .units()
+            .all(|u| u.color == color && u.source_id == altar));
+        assert_colossus_shuffles(&board.runner, &[colossus]);
+    }
+}
+
+#[test]
+fn gift_restores_only_the_petal_when_swamp_paid_for_the_shuffle() {
+    for (restore, undo, depart) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
+        let (mut board, [petal, altar, colossus], _) = gift_with_borrowed(
+            if depart { 4 } else { 3 },
+            [(P1, "Grizzly Bears")],
+            ["Lotus Petal", "Transmogrant Altar", "Darksteel Colossus"],
+        );
+        let [plains, swamp] = board.lands;
+        let r = &mut board.runner;
+        activate_gift_with_petal(r, board.gift, petal, ManaType::White);
+        if undo {
+            tap_for_gift(r, swamp);
+            r.act(GameAction::UntapLandForMana { object_id: swamp })
+                .unwrap();
+            assert!(!r.state().objects[&swamp].tapped);
+        }
+        tap_for_gift(r, swamp);
+        if depart {
+            r.act(GameAction::Concede {
+                player_id: PlayerId(3),
+            })
+            .unwrap();
+        }
+        if restore {
+            reload(r, |_| {});
+        }
+        sacrifice_colossus(r, altar, colossus);
+        assert_eq!(r.state().players[0].mana_pool.total(), 4);
+        if restore {
+            reload(r, |_| {});
+        }
+        r.act(GameAction::PassPriority).unwrap();
+        assert_eq!(assert_blight(r, board.borrowed, 2), &[board.borrowed]);
+        let pool = &r.state().players[0].mana_pool;
+        assert_eq!(pool.total(), 2);
+        assert_eq!(pool.count_color(ManaType::Colorless), 2);
+        board.concede();
+        board.assert_retired();
+        let r = &mut board.runner;
+        assert_colossus_shuffles(r, &[colossus]);
+        let state = r.state();
+        if depart {
+            assert!(state.players[3].is_eliminated);
+        }
+        assert_eq!(state.objects[&petal].zone, Zone::Battlefield);
+        assert!(!state.objects[&petal].tapped);
+        assert!(state.objects[&swamp].tapped && state.objects[&altar].tapped);
+        let swamp_taps = state.resolved_rules_journal.entries().iter().filter(|entry| {
+            matches!(&entry.command, Some(ResolvedRulesCommand::ManaInsert(insert)) if insert.unit.source_id == swamp)
+        });
+        assert_eq!(swamp_taps.count(), 1);
+        let pool = &state.players[0].mana_pool;
+        assert_eq!(pool.total(), 3);
+        assert!(pool
+            .units()
+            .all(|u| u.source_id == altar && u.color == ManaType::Colorless));
+
+        // Exercise the restored journal and pool allocators on the next tap.
+        let tap = activatable_mana_actions_for_player(r.state(), P0)
+            .into_iter()
+            .find(|action| action.source_object() == Some(plains))
+            .unwrap();
+        r.act(tap).unwrap();
+        reload(r, |_| {});
+        let state = r.state();
+        let pips = state.players[0]
+            .mana_pool
+            .units()
+            .map(|u| u.pip_id.0)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(pips.len(), 4);
+        assert!(pips.iter().all(|id| *id < state.next_pip_id));
+    }
+}
+
+#[test]
+fn gift_reconsiders_earlier_petal_at_the_second_shuffle() {
+    for needed in [false, true] {
+        let (mut board, [first, second, altar, other, a, b]) = gift_board([
+            "Lotus Petal",
+            "Lotus Petal",
+            "Ashnod's Altar",
+            "Transmogrant Altar",
+            "Darksteel Colossus",
+            "Darksteel Colossus",
+        ]);
+        let r = &mut board.runner;
+        activate_gift_with_petal(r, board.gift, first, ManaType::Black);
+        sacrifice_colossus(r, altar, a);
+        reload(r, |_| {});
+        use_petal(r, second, ManaType::White);
+        sacrifice_colossus(r, if needed { other } else { altar }, b);
+        r.act(GameAction::PassPriority).unwrap();
+        assert_eq!(assert_blight(r, board.borrowed, 2), &[board.borrowed]);
+        board.concede();
+        board.assert_retired();
+        let state = board.runner.state();
+        assert_eq!(
+            state.objects[&first].zone,
+            if needed {
+                Zone::Graveyard
+            } else {
+                Zone::Battlefield
+            }
+        );
+        assert_eq!(state.objects[&second].zone, Zone::Battlefield);
+        assert!(!state.objects[&second].tapped);
+        assert!(needed || !state.objects[&first].tapped);
+        assert_colossus_shuffles(&board.runner, &[a, b]);
+        let pool = &state.players[0].mana_pool;
+        assert_eq!(pool.total(), if needed { 5 } else { 4 });
+        assert_eq!(pool.count_color(ManaType::Colorless), pool.total());
+    }
+}
+
+// CR 734.1: the unreversed Altar spent Petal's black mana.
+#[test]
+fn gift_cannot_restore_petal_when_it_paid_for_the_altar_that_shuffled() {
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let bears = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    s.add_real_card(P0, "Control Magic", Zone::Battlefield, db());
+    let gift = s.add_real_card(P0, "Evershrike's Gift", Zone::Graveyard, db());
+    let [petal, altar, colossus, plains] = [
+        "Lotus Petal",
+        "Transmogrant Altar",
+        "Darksteel Colossus",
+        "Plains",
+    ]
+    .map(|name| s.add_real_card(P0, name, Zone::Battlefield, db()));
+    s.add_real_card(P0, "Island", Zone::Library, db());
+    let mut r = s.build();
+    evaluate_layers(r.state_mut());
+    activate_gift_with_petal(&mut r, gift, petal, ManaType::Black);
+    sacrifice_colossus(&mut r, altar, colossus);
+    assert_eq!(
+        r.state().players[0].mana_pool.count_color(ManaType::Black),
+        0
+    );
+    assert_eq!(
+        r.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Colorless),
+        3
+    );
+    tap_for_gift(&mut r, plains);
+    r.act(GameAction::PassPriority).unwrap();
+    assert_eq!(assert_blight(&r, bears, 2), &[bears]);
+    r.act(GameAction::Concede { player_id: P1 }).unwrap();
+    let state = r.state();
+    assert!(state.players[1].is_eliminated);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert!(state.stack.is_empty() && state.pending_cast.is_none());
+    assert_eq!(state.objects[&gift].zone, Zone::Graveyard);
+    assert_eq!(state.objects[&petal].zone, Zone::Graveyard);
+    assert!(state.objects[&altar].tapped);
+    assert!(!state.objects[&plains].tapped);
+    assert_eq!(state.players[0].mana_pool.total(), 3);
+    assert_eq!(
+        state.players[0].mana_pool.count_color(ManaType::Colorless),
+        3
+    );
+    assert_colossus_shuffles(&r, &[colossus]);
 }
 
 #[test]

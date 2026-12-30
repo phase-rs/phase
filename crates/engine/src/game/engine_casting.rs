@@ -11,10 +11,11 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ActivationReversal, CastOfferKind, CastTimingRoute, CastingVariant, CollectEvidenceResume,
-    GameState, PendingCast, PendingCastOwner, PendingCastStage, PendingManaAbility,
-    PersistedRestoreError, PlayerDeckPool, SpellCastReversal, SpellCastUndo, SpellPaymentInverse,
-    WaitingFor,
+    ActivationManaReplay, ActivationReversal, CastOfferKind, CastTimingRoute, CastingVariant,
+    CollectEvidenceResume, FinishedManaAbility, GameState, PendingCast, PendingCastOwner,
+    PendingCastStage, PendingManaAbility, PersistedRestoreError, PlayerDeckPool,
+    ResolutionPaymentTranscriptEntry, SpellCastReversal, SpellCastUndo, SpellPaymentInverse,
+    SuspendedManaReplay, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
@@ -971,28 +972,349 @@ fn fold_cast_inverse(
     })
 }
 
-/// CR 602.2b + CR 734.1: retain the reversible suffix of an unfinished activation.
-/// A library action ends the record. The next action starts one at its own
-/// boundary, just as after loading a save without a record.
+/// CR 602.2b + CR 734.1: keep independent mana abilities reversible across a
+/// library action only when the latter can stand on its own.
 pub(super) fn settle_activation_reversal(
     state: &mut GameState,
     before: &GameState,
     retain: bool,
-) -> Result<(), EngineError> {
-    if !retain || cast_has_library_barrier(state, before.resolved_rules_journal.entries().len()) {
-        state.activation_reversal = None;
-        return Ok(());
+    action: Option<Box<ResolutionPaymentTranscriptEntry>>,
+) {
+    state.activation_reversal = None;
+    if !retain {
+        return;
     }
-    let folded = before
-        .activation_reversal
-        .as_deref()
-        .map_or(&[][..], |reversal| reversal.undo.as_slice());
-    let members = CastUndoMembers::changed(before, state, folded);
-    let undo = cast_undo_edits(before, state, folded, |side| {
-        cast_undo_projected_value(side, &members, CastUndoForm::Exact)
+    let prior = before.activation_reversal.as_deref();
+    let start = before.resolved_rules_journal.entries().len();
+    let barrier = cast_has_library_barrier(state, start);
+    let mut mana = prior.and_then(|root| root.mana.clone());
+    if let Some(entry) = action {
+        let replay = mana.get_or_insert_default();
+        if replay.actions.is_empty() {
+            replay.journal_start = start;
+        }
+        replay.actions.push(*entry);
+    }
+    if barrier
+        && (mana.as_ref().is_none_or(|m| m.actions.is_empty())
+            || before.pending_triggered_mana_resume.is_some()
+            || state
+                .resolved_rules_journal
+                .entries_since(start)
+                .iter()
+                .any(|entry| {
+                    matches!(
+                        entry.node,
+                        crate::types::resolved_commands::RulesExecutionNodeRef::TriggeredMana(_)
+                    )
+                }))
+    {
+        return;
+    }
+    let folded = prior.map_or(&[][..], |root| root.undo.as_slice());
+    if let Some(replay) = mana.as_mut().filter(|m| !m.actions.is_empty()) {
+        let complete = matches!(state.waiting_for, WaitingFor::ManaPayment { .. });
+        if barrier || replay.suspended.is_some() {
+            if complete {
+                state.activation_reversal =
+                    replay_library_mana(state, before, folded, replay).map(std::sync::Arc::new);
+                return;
+            }
+            // Only the private replay may use an inverse crossing the barrier.
+            let prior_edits = replay
+                .suspended
+                .as_ref()
+                .map_or(folded, |saved| &saved.undo);
+            let Ok(undo) = fold_cast_inverse(before, state, prior_edits, None) else {
+                return;
+            };
+            let undo = undo.restoration;
+            if let Some(saved) = &mut replay.suspended {
+                saved.undo = undo;
+            } else {
+                replay.suspended = Some(SuspendedManaReplay {
+                    undo,
+                    rng_position: before.rng.get_word_pos(),
+                    knowledge: before.product_knowledge_state.clone(),
+                });
+            }
+            state.activation_reversal = Some(std::sync::Arc::new(ActivationReversal {
+                undo: Vec::new(),
+                mana,
+            }));
+            return;
+        }
+        if complete {
+            let actions = std::mem::take(&mut replay.actions);
+            let canceled = match &actions[0].action {
+                GameAction::UntapLandForMana { object_id } => {
+                    replay.finished.iter().rposition(|group| {
+                        group.actions.first().is_some_and(|entry| {
+                            !matches!(entry.action, GameAction::UntapLandForMana { .. })
+                                && entry.action.source_object() == Some(*object_id)
+                        })
+                    })
+                }
+                _ => None,
+            };
+            if let Some(index) = canceled {
+                replay.finished.remove(index);
+            } else {
+                replay.finished.push(FinishedManaAbility {
+                    journal: replay.journal_start..state.resolved_rules_journal.entries().len(),
+                    actions,
+                });
+            }
+        }
+    }
+    // A record that no longer applies is dropped: it must not refuse this action.
+    if let Ok(undo) = fold_cast_inverse(before, state, folded, None) {
+        state.activation_reversal = Some(std::sync::Arc::new(ActivationReversal {
+            undo: undo.restoration,
+            mana,
+        }));
+    }
+}
+
+/// The board before the oldest recorded ability. Ordinary undo keeps entropy and
+/// knowledge; a suspended replay needs them as before the library action.
+fn mana_replay_base(
+    before: &GameState,
+    folded: &[SpellCastUndo],
+    suspended: Option<&SuspendedManaReplay>,
+) -> Option<GameState> {
+    let Some(saved) = suspended else {
+        return inverse_base(before, folded, None).ok();
+    };
+    let mut base = inverse_base(before, &saved.undo, None).ok()?;
+    base.rng.set_word_pos(saved.rng_position);
+    base.product_knowledge_state.clone_from(&saved.knowledge);
+    Some(base)
+}
+
+/// CR 734.1: which finished abilities the current one doesn't depend on, by the
+/// mana spent. One that disclosed cards or undid a tap always stands.
+fn mana_omissions(
+    state: &GameState,
+    finished: &[FinishedManaAbility],
+    current: &FinishedManaAbility,
+) -> Option<Vec<bool>> {
+    let entries = state.resolved_rules_journal.entries();
+    let mut spent = BTreeSet::new();
+    let mut omit = vec![false; finished.len()];
+    for (i, group) in finished
+        .iter()
+        .enumerate()
+        .chain([(finished.len(), current)])
+        .rev()
+    {
+        if group.journal.start > group.journal.end || group.journal.end > entries.len() {
+            return None;
+        }
+        let mut needed = i == finished.len()
+            || matches!(
+                group.actions.first()?.action,
+                GameAction::UntapLandForMana { .. }
+            );
+        let mut payments = Vec::new();
+        for index in group.journal.clone() {
+            match &entries[index].command {
+                Some(ResolvedRulesCommand::Information(_)) => needed = true,
+                Some(ResolvedRulesCommand::ManaInsert(insert)) => {
+                    needed |= spent.contains(&insert.unit.pip_id)
+                }
+                Some(ResolvedRulesCommand::ManaSpend(spend)) => {
+                    payments.extend(spend.units.iter().map(|u| u.unit.pip_id))
+                }
+                _ => {}
+            }
+        }
+        if needed {
+            spent.extend(payments);
+        } else {
+            omit[i] = true;
+        }
+    }
+    Some(omit)
+}
+
+/// CR 734.1: replay the abilities that stand on a private board and make it the
+/// new inverse. A failed replay leaves only later actions reversible.
+fn replay_library_mana(
+    state: &mut GameState,
+    before: &GameState,
+    folded: &[SpellCastUndo],
+    replay: &mut ActivationManaReplay,
+) -> Option<ActivationReversal> {
+    let player = replay.actions.first()?.semantic_owner;
+    let mut base = mana_replay_base(before, folded, replay.suspended.as_ref())?;
+    let ready = |game: &GameState| {
+        matches!(game.waiting_for, WaitingFor::Priority { player: p } if p == player)
+            && !game.withholds_priority()
+    };
+    if !ready(&base) {
+        return None;
+    }
+    // Undo preserves these live allocators. Reserve fresh identities for the
+    // retained board, including any units that coexist with the original pool.
+    base.next_pip_id = state.next_pip_id;
+    base.next_object_id = state.next_object_id;
+    let current = FinishedManaAbility {
+        journal: replay.journal_start..state.resolved_rules_journal.entries().len(),
+        actions: std::mem::take(&mut replay.actions),
+    };
+    let candidate = |omit: &[bool]| {
+        let mut game = base.clone();
+        let lifecycle = super::lifecycle::enter_action_frame();
+        for (index, group) in replay.finished.iter().chain([&current]).enumerate() {
+            if omit.get(index) == Some(&true) {
+                continue;
+            }
+            let start = game.resolved_rules_journal.entries().len();
+            for entry in &group.actions {
+                let result = super::engine::apply_admitted_recorded_action(
+                    &mut game,
+                    entry.authenticated_actor,
+                    entry.semantic_owner,
+                    entry.action.clone(),
+                    super::engine::AnswerJournal::Record,
+                )
+                .ok()?;
+                if !result.disposition.is_applied() {
+                    return None;
+                }
+            }
+            if !ready(&game)
+                || !same_library_play(
+                    state,
+                    group.journal.clone(),
+                    &game,
+                    start,
+                    index == omit.len(),
+                )
+            {
+                return None;
+            }
+        }
+        // CR 603.3b: the activation holds its triggers for the players' next
+        // priority, but a replay at priority puts them on the stack at once.
+        if game.stack.len() != base.stack.len() {
+            return None;
+        }
+        lifecycle.discard();
+        Some(game)
+    };
+    let mut omit = mana_omissions(state, &replay.finished, &current)?;
+    let mut retained = candidate(&omit).or_else(|| {
+        if !omit.contains(&true) {
+            return None;
+        }
+        omit.fill(false);
+        candidate(&omit)
     })?;
-    state.activation_reversal = Some(std::sync::Arc::new(ActivationReversal { undo }));
-    Ok(())
+    let undo = rebased_undo(&mut retained, state).ok()?;
+    state.next_pip_id = retained.next_pip_id;
+    state.next_object_id = retained.next_object_id;
+    let finished = std::mem::take(&mut replay.finished)
+        .into_iter()
+        .zip(omit)
+        .filter_map(|(group, omitted)| omitted.then_some(group))
+        .collect::<Vec<_>>();
+    let mana = (!finished.is_empty()).then_some(ActivationManaReplay {
+        finished,
+        ..Default::default()
+    });
+    Some(ActivationReversal { undo, mana })
+}
+
+fn same_library_play(
+    live: &GameState,
+    journal: std::ops::Range<usize>,
+    replay: &GameState,
+    replay_start: usize,
+    final_group: bool,
+) -> bool {
+    // Node numbers change on replay. Compare the actual payments and
+    // disclosures, including those that expired before the window returned.
+    fn receipts(
+        game: &GameState,
+        range: std::ops::Range<usize>,
+    ) -> impl Iterator<Item = &ResolvedRulesCommand> {
+        game.resolved_rules_journal
+            .entries()
+            .iter()
+            .skip(range.start)
+            .take(range.len())
+            .filter_map(|entry| entry.command.as_ref())
+            .filter(|command| {
+                matches!(
+                    command,
+                    ResolvedRulesCommand::ManaInsert(_)
+                        | ResolvedRulesCommand::ManaSpend(_)
+                        | ResolvedRulesCommand::Information(_)
+                )
+            })
+    }
+    let shape = |unit: &crate::types::mana::ManaUnit| unit.clone().into_shape_and_pip().0;
+    let mut actual = receipts(
+        replay,
+        replay_start..replay.resolved_rules_journal.entries().len(),
+    );
+    for expected in receipts(live, journal) {
+        let same = match (expected, actual.next()) {
+            // Auto-payment must not silently re-activate an omitted source.
+            (ResolvedRulesCommand::ManaInsert(a), Some(ResolvedRulesCommand::ManaInsert(b))) => {
+                a.player == b.player && shape(&a.unit) == shape(&b.unit)
+            }
+            (ResolvedRulesCommand::ManaSpend(a), Some(ResolvedRulesCommand::ManaSpend(b))) => {
+                a.payer == b.payer
+                    && a.recipient == b.recipient
+                    && a.units
+                        .iter()
+                        .map(|u| shape(&u.unit))
+                        .eq(b.units.iter().map(|u| shape(&u.unit)))
+            }
+            (ResolvedRulesCommand::Information(a), Some(ResolvedRulesCommand::Information(b))) => {
+                a.occurrences == b.occurrences
+                    && a.audience == b.audience
+                    && a.lifetime == b.lifetime
+                    && a.edit == b.edit
+            }
+            _ => false,
+        };
+        if !same {
+            return false;
+        }
+    }
+    if actual.next().is_some() || cast_has_library_barrier(replay, replay_start) != final_group {
+        return false;
+    }
+    if !final_group {
+        return true;
+    }
+    live.rng_seed == replay.rng_seed
+        && live.rng.get_word_pos() == replay.rng.get_word_pos()
+        && live.rng.high_water() == replay.rng.high_water()
+        && live
+            .players
+            .iter()
+            .map(|p| p.id)
+            .eq(replay.players.iter().map(|p| p.id))
+        && live
+            .players
+            .iter()
+            .all(|p| live.library_of(p.id) == replay.library_of(p.id))
+        && live.revealed_cards == replay.revealed_cards
+        && live.public_revealed_cards == replay.public_revealed_cards
+        && live.stack_bound_reveals == replay.stack_bound_reveals
+        && live.last_revealed_ids == replay.last_revealed_ids
+        && live.scoped_reveal_sets == replay.scoped_reveal_sets
+        && live.unindexed_library_pile_reveals == replay.unindexed_library_pile_reveals
+        && live.product_knowledge_state.facts == replay.product_knowledge_state.facts
+        && live.product_knowledge_state.departed_hidden_cards
+            == replay.product_knowledge_state.departed_hidden_cards
+        && live.product_knowledge_state.library_epochs
+            == replay.product_knowledge_state.library_epochs
 }
 
 /// CR 734.1: the inverse edits that turn `after` back into `before` once the
@@ -1127,18 +1449,30 @@ pub(super) fn preserve_independent_activation_action(
     before: &GameState,
     retain: bool,
     action: &GameAction,
-) -> Result<Option<Vec<GameEvent>>, EngineError> {
+) -> Option<Vec<GameEvent>> {
     if !retain {
         state.activation_reversal = None;
-        return Ok(None);
+        return None;
     }
-    let Some(root) = before.activation_reversal.as_deref() else {
-        return Ok(None);
-    };
+    let root = before.activation_reversal.as_deref()?;
     let GameAction::Concede { player_id } = action else {
-        return Ok(None);
+        return None;
     };
-    let mut retained = inverse_base(before, &root.undo, None)?;
+    state.activation_reversal = None;
+    if cast_has_library_barrier(state, before.resolved_rules_journal.entries().len()) {
+        return None;
+    }
+    let mut mana = root.mana.clone();
+    if matches!(state.waiting_for, WaitingFor::ManaPayment { .. }) {
+        if let Some(open) = mana.as_mut().filter(|m| !m.actions.is_empty()) {
+            if open.suspended.is_some() {
+                return None;
+            }
+            open.actions.clear();
+        }
+    }
+    let suspended = mana.as_mut().and_then(|m| m.suspended.as_mut());
+    let mut retained = mana_replay_base(before, &root.undo, suspended.as_deref())?;
     let mut events = Vec::new();
     let _ = super::elimination::concede_with_drain(
         &mut retained,
@@ -1146,11 +1480,32 @@ pub(super) fn preserve_independent_activation_action(
         super::triggers::DeferredTriggerDrainPolicy::Skip,
         &mut events,
     );
-    let undo = cast_undo_edits(&retained, state, &[], |side| {
+    let mut undo = rebased_undo(&mut retained, state).ok()?;
+    let published = if let Some(saved) = suspended {
+        saved.undo = std::mem::take(&mut undo);
+        saved.rng_position = retained.rng.get_word_pos();
+        saved.knowledge = retained.product_knowledge_state;
+        None
+    } else {
+        Some(events)
+    };
+    state.activation_reversal = Some(std::sync::Arc::new(ActivationReversal { undo, mana }));
+    published
+}
+
+/// CR 734.1: the inverse edits from `state` to a rebuilt base, journal included.
+fn rebased_undo(
+    retained: &mut GameState,
+    state: &GameState,
+) -> Result<Vec<SpellCastUndo>, EngineError> {
+    // Each state holds the action's event receipts under its own keys. The next action starts
+    // without them, so an inverse can't address them.
+    let mut settled = state.clone();
+    settled.clear_completed_hidden_search_audiences();
+    retained.clear_completed_hidden_search_audiences();
+    cast_undo_edits(retained, &settled, &[], |side| {
         cast_undo_value(side, CastUndoForm::Exact)
-    })?;
-    state.activation_reversal = Some(std::sync::Arc::new(ActivationReversal { undo }));
-    Ok(Some(events))
+    })
 }
 
 fn inverse_base(

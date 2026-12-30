@@ -4479,61 +4479,18 @@ pub(super) fn handle_unless_blight_choice(
             Ok(action_result(events, state.waiting_for.clone()))
         }
         CounterAdditionOutcome::Settled | CounterAdditionOutcome::Prevented => {
-            // A settled placement pays this cost. This path treats a
-            // prevented placement as unpaid and resumes the unless effect.
-            finish_unless_blight(
+            // CR 118.12 + CR 118.12a: the legal choice stands even if no counters land.
+            set_active_priority(state);
+            let waiting_for = finish_successful_unless_payment(
                 state,
-                matches!(outcome, CounterAdditionOutcome::Settled),
-                cost,
                 pending_effect,
-                trigger_event,
-                effect_description,
-                remaining,
-                affected_object,
-                Some(event_start),
+                &trigger_event,
                 events,
-            )
+                Some(event_start),
+            )?;
+            Ok(action_result(events, waiting_for))
         }
     }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn finish_unless_blight(
-    state: &mut GameState,
-    paid: bool,
-    cost: AbilityCost,
-    pending_effect: Box<crate::types::game_state::PendingUnlessEffect>,
-    trigger_event: Option<GameEvent>,
-    effect_description: Option<String>,
-    remaining: Vec<PlayerId>,
-    affected_object: Option<ObjectId>,
-    event_start: Option<usize>,
-    events: &mut Vec<GameEvent>,
-) -> Result<ActionResult, EngineError> {
-    set_active_priority(state);
-    if !paid {
-        return finish_unless_payment(
-            state,
-            true,
-            true,
-            cost,
-            pending_effect,
-            trigger_event,
-            effect_description,
-            remaining,
-            affected_object,
-            event_start,
-            events,
-        );
-    }
-    let waiting_for = finish_successful_unless_payment(
-        state,
-        pending_effect,
-        &trigger_event,
-        events,
-        event_start,
-    )?;
-    Ok(action_result(events, waiting_for))
 }
 
 /// CR 118.12a + CR 701.9 + CR 701.21: Single typed preparation authority for
@@ -5128,23 +5085,9 @@ pub(super) fn resume_counter_addition_unless_payment(
     else {
         unreachable!("counter-addition unless-payment resume requires its typed continuation")
     };
-    if let Some(blight) = blight {
-        // CR 800.4a + CR 118.11 + CR 701.68a: an abandoned placement
-        // performs no payment. A delivered replacement can modify the count.
-        let result = finish_unless_blight(
-            state,
-            matches!(boundary, CostMoveDrainBoundary::ReplacementDelivered { .. }),
-            cost,
-            pending_effect,
-            trigger_event,
-            effect_description,
-            remaining,
-            blight.affected_object,
-            None,
-            events,
-        )?;
-        *events = result.events;
-        return Ok(result.waiting_for);
+    if blight.is_some() {
+        // CR 702.21a + CR 118.12a: losing the creature leaves the Ward choice intact.
+        set_active_priority(state);
     }
     // CR 118.12: whichever way the replacement settled, the payer already chose
     // to pay. The boundary is no longer a verdict — it is an ELIGIBILITY
