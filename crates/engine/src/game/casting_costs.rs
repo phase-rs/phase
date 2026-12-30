@@ -26614,7 +26614,8 @@ fn option_satisfies(
         return false;
     }
     // CR 106.3 + CR 106.7: only unprojected units share the row's producer.
-    // CR 106.6 + CR 107.4b: {Z} is generic, so the row's mana must pay generic.
+    // CR 106.6: {Z} is a generic cost by Jegantha's 2020-04-17 ruling, so the
+    // row's mana must be able to pay generic.
     if projected.is_none()
         && requires_two_or_more_color_source
         && (!opt.source_could_produce_two_or_more_colors
@@ -27721,6 +27722,7 @@ fn auto_tap_mana_sources_inner(
     // CR 107.4e + CR 609.4b: pool allocations are scratch continuations;
     // the same source planner decides which complete residual it can fund.
     let alternate_pool_assignment = if let ManaCost::Cost { shards, .. } = cost {
+        let floating = state.players.iter().find(|p| p.id == player);
         shards.iter().any(|&shard| {
             use mana_payment::ShardRequirement;
             let requirement = mana_payment::shard_to_mana_type(shard);
@@ -27729,7 +27731,14 @@ fn auto_tap_mana_sources_inner(
                 ShardRequirement::Hybrid(..)
                     | ShardRequirement::HybridPhyrexian(..)
                     | ShardRequirement::ColorlessHybrid(..)
-            ) || mana_payment::filtered_single_policy(&requirement, mana_spend_permission).is_some()
+            ) || floating.is_some_and(|p| {
+                mana_payment::filtered_single_policy(
+                    &requirement,
+                    mana_spend_permission,
+                    &p.mana_pool,
+                )
+                .is_some()
+            })
         })
     } else {
         false
@@ -28324,9 +28333,10 @@ struct AutoTapUnit {
 impl AutoTapUnit {
     /// CR 106.3 + CR 106.7 + CR 107.4h: every required quality belongs to
     /// the same actual unit, rather than another producer in its grouped row.
-    /// CR 107.4b: {S} and {Z} are generic symbols, so a unit paying one must be
-    /// able to pay generic. An empty `acceptable` list alone doesn't mean a
-    /// generic need: a colored symbol under an any-color permission has one too.
+    /// CR 106.6: rulings make {S} and {Z} generic costs (see `pays_snow` and
+    /// `pays_multicolor_source`), so a unit paying one must be able to pay
+    /// generic. An empty `acceptable` list alone doesn't mean a generic need: a
+    /// colored symbol under an any-color permission has one too.
     fn satisfies(
         &self,
         acceptable: &[ManaType],
@@ -28489,7 +28499,8 @@ fn auto_tap_needs(
             ShardRequirement::TwoOrMoreColorSource => {
                 needs.push((Vec::new(), false, true, false, None));
             }
-            // CR 107.4h: snow is a provenance requirement, never generic.
+            // CR 107.4h: snow is a provenance requirement, so it is never merged into the
+            // generic count.
             ShardRequirement::Snow => {
                 needs.push((Vec::new(), false, false, false, Some(ManaSupertype::Snow)));
             }

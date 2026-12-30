@@ -24597,7 +24597,8 @@ fn mana_unit_eligible_for_cost(
             // {2/C} and {C/color}: payable with the color, or (for {2/C}) generic.
             ShardRequirement::TwoGenericHybrid(c) => pays_generic || accepts(c),
             ShardRequirement::ColorlessHybrid(c) => accepts(ManaType::Colorless) || accepts(c),
-            // CR 107.4b + CR 107.4h: {S} and {Z} are generic with a source requirement.
+            // CR 106.6 + CR 107.4h: {S} and {Z} need a qualifying source, and rulings make
+            // them generic costs.
             ShardRequirement::Snow => pays_generic && unit.is_snow(),
             ShardRequirement::TwoOrMoreColorSource => {
                 pays_generic && unit.source_could_produce_two_or_more_colors

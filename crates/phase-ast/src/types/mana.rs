@@ -824,8 +824,9 @@ pub enum ManaCostComponent {
     /// A {W}, {U}, {B}, {R}, {G}, or {C} symbol, or the matching half of a
     /// hybrid or Phyrexian symbol.
     Typed,
-    /// CR 107.4b: Everything else, including {X}, the numeric half of {2/W},
-    /// and {S}, whose rulings call it a generic mana symbol.
+    /// Everything else: numeric symbols and {X} (CR 107.4b), the numeric half
+    /// of {2/W} (CR 107.4e), and {S}, whose rulings call it a generic mana
+    /// symbol.
     Generic,
 }
 

@@ -1411,7 +1411,7 @@ pub(crate) fn reduce_cost_by_pool_with_fundability(
             && shards.iter().any(|&shard| {
                 let requirement = shard_to_mana_type(shard);
                 if let Some((color, policy)) =
-                    filtered_single_policy(&requirement, mana_spend_permission)
+                    filtered_single_policy(&requirement, mana_spend_permission, pool)
                 {
                     return pool.count_where(|unit| {
                         policy.accepts(unit.color, color) && spell_permits_unit(spell, unit)
@@ -2004,6 +2004,90 @@ impl PaymentContinuation<'_> {
         Err(failure)
     }
 
+    /// CR 106.6 + CR 118.3a + CR 609.4b: choose the mana for one symbol together
+    /// with its complete suffix. The ordinary choice is tried first, and the
+    /// pool changes only when the whole suffix is paid.
+    #[allow(clippy::too_many_arguments)]
+    fn pay_symbol_and_suffix(
+        self,
+        pool: &mut ManaPool,
+        symbol: SearchedSymbol,
+        hand_demand: Option<&ColorDemand>,
+        spell: Option<&PaymentContext<'_>>,
+        mana_spend_permission: Option<ManaSpendPolicy>,
+        phyrexian_choices: Option<&[ShardChoice]>,
+        life_colors: crate::types::mana::LifePaymentColors,
+        pins: &[ManaPipId],
+        choice_cursor: usize,
+        preferred_hybrid_colors: &[(ManaType, ManaType, ManaType)],
+        max_life_payments: Option<usize>,
+        failed_states: &mut FailedPaymentStates,
+    ) -> Result<(Vec<ManaUnit>, Vec<LifePayment>), PaymentError> {
+        let (SearchedSymbol::Typed(color) | SearchedSymbol::TypedOrTwoGeneric(color)) = symbol;
+        let key = failed_states.key(
+            self,
+            pool,
+            (color, color),
+            pins,
+            choice_cursor,
+            preferred_hybrid_colors,
+            max_life_payments,
+            spell,
+            mana_spend_permission,
+            life_colors,
+        );
+        if failed_states.failed.contains(&key) {
+            return Err(PaymentError::InsufficientMana);
+        }
+        let mut finish = |(mut branch, first, second): (ManaPool, ManaUnit, Option<ManaUnit>)| {
+            let (suffix_spent, suffix_life) = pay_cost_with_demand_and_choices_from(
+                &mut branch,
+                self,
+                hand_demand,
+                spell,
+                mana_spend_permission,
+                phyrexian_choices,
+                life_colors,
+                pins,
+                choice_cursor,
+                preferred_hybrid_colors.to_vec(),
+                max_life_payments,
+                failed_states,
+            )
+            .ok()?;
+            let mut spent = vec![first];
+            spent.extend(second);
+            spent.extend(suffix_spent);
+            Some((branch, spent, suffix_life))
+        };
+        let typed = filtered_single_payments(
+            pool,
+            color,
+            mana_spend_permission.unwrap_or_default(),
+            spell,
+            pins,
+            self.quality_demand,
+        )
+        .map(|(branch, unit)| (branch, unit, None))
+        .find_map(&mut finish);
+        let paid = typed.or_else(|| match symbol {
+            SearchedSymbol::Typed(_) => None,
+            // CR 107.4e + CR 118.3a: either half can spend the pinned units.
+            SearchedSymbol::TypedOrTwoGeneric(_) => {
+                generic_unit_payment_branches(pool, spell, pins).find_map(|(branch, first)| {
+                    generic_unit_payment_branches(&branch, spell, pins)
+                        .find_map(|(branch, second)| finish((branch, first.clone(), Some(second))))
+                })
+            }
+        });
+        let Some((branch, spent, life)) = paid else {
+            failed_states.failed.insert(key);
+            return Err(PaymentError::InsufficientMana);
+        };
+        *pool = branch;
+        Ok((spent, life))
+    }
+
     /// Use the production continuation for the simulated payment prefix too.
     /// An incomplete pool keeps its existing preferred color.
     #[allow(clippy::too_many_arguments)]
@@ -2512,7 +2596,7 @@ fn reduce_cost_by_pool_from(
         }
         let requirement = shard_to_mana_type(shard);
         if let Some(((color, policy), search)) = fundable.and_then(|search| {
-            filtered_single_policy(&requirement, mana_spend_permission)
+            filtered_single_policy(&requirement, mana_spend_permission, &scratch)
                 .map(|payment| (payment, search))
         }) {
             // CR 601.2g + CR 609.4b: a source may pay this shard while a
@@ -3138,8 +3222,56 @@ fn searches_allocations(
     permission: Option<ManaSpendPolicy>,
     failed_states: &FailedPaymentStates<'_>,
 ) -> bool {
-    !failed_states.required_pins.is_empty()
-        || (permission.is_some_and(ManaSpendPolicy::has_filtered_inputs) && holds_typed_only(pool))
+    !failed_states.required_pins.is_empty() || substitution_strands_typed_only(pool, permission)
+}
+
+/// CR 106.6 + CR 609.4b: Whether only some mana may substitute for a color while
+/// the pool holds mana that can't pay generic costs.
+fn substitution_strands_typed_only(pool: &ManaPool, permission: Option<ManaSpendPolicy>) -> bool {
+    permission.is_some_and(ManaSpendPolicy::has_filtered_inputs) && holds_typed_only(pool)
+}
+
+/// A symbol whose payer is chosen together with the rest of the cost.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SearchedSymbol {
+    /// Paid with one unit of this type, or a permitted substitute.
+    Typed(ManaType),
+    /// CR 107.4e: {2/C}, paid as `Typed` or with two generic mana.
+    TypedOrTwoGeneric(ManaType),
+}
+
+/// The search `requirement` takes part in, if any. A Phyrexian symbol does so
+/// once the player has chosen to pay it with mana (CR 107.4f).
+fn searched_symbol(
+    requirement: &ShardRequirement,
+    choice: Option<ShardChoice>,
+    pool: &ManaPool,
+    permission: Option<ManaSpendPolicy>,
+    failed_states: &FailedPaymentStates<'_>,
+) -> Option<SearchedSymbol> {
+    if !searches_allocations(pool, permission, failed_states) {
+        return None;
+    }
+    let pays_mana = choice == Some(ShardChoice::PayMana);
+    match *requirement {
+        ShardRequirement::Single(color) => permission
+            .is_some_and(|policy| !policy.substitution_types(color).is_empty())
+            .then_some(SearchedSymbol::Typed(color)),
+        ShardRequirement::Phyrexian(color) => pays_mana.then_some(SearchedSymbol::Typed(color)),
+        ShardRequirement::TwoGenericHybrid(color) => Some(SearchedSymbol::TypedOrTwoGeneric(color)),
+        // K'rrik's {2/B}. Mana without the restriction keeps the plain order,
+        // so required pins alone don't open the search.
+        ShardRequirement::TwoGenericHybridPhyrexian(color) => (pays_mana
+            && substitution_strands_typed_only(pool, permission))
+        .then_some(SearchedSymbol::TypedOrTwoGeneric(color)),
+        // Both halves of these are searched by `pay_hybrid_and_suffix`.
+        ShardRequirement::Hybrid(_, _)
+        | ShardRequirement::ColorlessHybrid(_)
+        | ShardRequirement::HybridPhyrexian(_, _)
+        | ShardRequirement::Snow
+        | ShardRequirement::TwoOrMoreColorSource
+        | ShardRequirement::X => None,
+    }
 }
 
 /// CR 107.4f + CR 118.3: The mana that may pay a Phyrexian symbol without
@@ -3228,71 +3360,47 @@ fn pay_cost_with_demand_and_choices_from(
     let mut spent = Vec::new();
     let mut life_payments = Vec::new();
     for (position, &idx) in order.iter().enumerate().skip(next_position) {
-        match effective_shard_requirement(shard_to_mana_type(shards[idx]), life_colors) {
+        let requirement = effective_shard_requirement(shard_to_mana_type(shards[idx]), life_colors);
+        let choice = is_phyrexian_requirement(&requirement)
+            .then(|| phyrexian_choices.and_then(|choices| choices.get(choice_cursor).copied()))
+            .flatten();
+        if let Some(symbol) = searched_symbol(
+            &requirement,
+            choice,
+            pool,
+            mana_spend_permission,
+            failed_states,
+        ) {
+            let (suffix_spent, suffix_life) = PaymentContinuation {
+                next_position: position + 1,
+                quality_demand,
+                ..continuation
+            }
+            .pay_symbol_and_suffix(
+                pool,
+                symbol,
+                hand_demand,
+                spell,
+                mana_spend_permission,
+                phyrexian_choices,
+                life_colors,
+                pins,
+                choice_cursor + usize::from(choice.is_some()),
+                &preferred_hybrid_colors,
+                max_life_payments.map(|limit| limit.saturating_sub(life_payments.len())),
+                failed_states,
+            )?;
+            spent.extend(suffix_spent);
+            life_payments.extend(suffix_life);
+            // CR 107.4f + CR 118.3: the suffix budget cannot forgive
+            // life already committed by the prefix. Check the whole payment.
+            if max_life_payments.is_some_and(|limit| life_payments.len() > limit) {
+                return Err(PaymentError::InsufficientMana);
+            }
+            return Ok((spent, life_payments));
+        }
+        match requirement {
             ShardRequirement::Single(mt) => {
-                if let Some((color, policy)) = filtered_single_policy(
-                    &ShardRequirement::Single(mt),
-                    mana_spend_permission.filter(|_| {
-                        searches_allocations(pool, mana_spend_permission, failed_states)
-                    }),
-                ) {
-                    let suffix = PaymentContinuation {
-                        next_position: position + 1,
-                        quality_demand,
-                        ..continuation
-                    };
-                    let remaining_life =
-                        max_life_payments.map(|limit| limit.saturating_sub(life_payments.len()));
-                    let key = failed_states.key(
-                        suffix,
-                        pool,
-                        (color, color),
-                        pins,
-                        choice_cursor,
-                        &preferred_hybrid_colors,
-                        remaining_life,
-                        spell,
-                        mana_spend_permission,
-                        life_colors,
-                    );
-                    if failed_states.failed.contains(&key) {
-                        return Err(PaymentError::InsufficientMana);
-                    }
-                    let paid =
-                        filtered_single_payments(pool, color, policy, spell, pins, quality_demand)
-                            .find_map(|(mut branch, unit)| {
-                                let (suffix_spent, suffix_life) =
-                                    pay_cost_with_demand_and_choices_from(
-                                        &mut branch,
-                                        suffix,
-                                        hand_demand,
-                                        spell,
-                                        mana_spend_permission,
-                                        phyrexian_choices,
-                                        life_colors,
-                                        pins,
-                                        choice_cursor,
-                                        preferred_hybrid_colors.clone(),
-                                        remaining_life,
-                                        failed_states,
-                                    )
-                                    .ok()?;
-                                Some((branch, unit, suffix_spent, suffix_life))
-                            });
-                    let Some((branch, unit, suffix_spent, suffix_life)) = paid else {
-                        failed_states.failed.insert(key);
-                        return Err(PaymentError::InsufficientMana);
-                    };
-                    spent.push(unit);
-                    spent.extend(suffix_spent);
-                    life_payments.extend(suffix_life);
-                    if max_life_payments.is_some_and(|limit| life_payments.len() > limit) {
-                        return Err(PaymentError::InsufficientMana);
-                    }
-                    *pool = branch;
-                    return Ok((spent, life_payments));
-                }
-
                 let unit = spend_for_required_type(
                     pool,
                     mt,
@@ -3414,81 +3522,6 @@ fn pay_cost_with_demand_and_choices_from(
                         }
                     }
                 }
-            }
-            // CR 107.4e + CR 118.3a: either half can spend the pinned units.
-            ShardRequirement::TwoGenericHybrid(color)
-                if searches_allocations(pool, mana_spend_permission, failed_states) =>
-            {
-                let suffix = PaymentContinuation {
-                    next_position: position + 1,
-                    quality_demand,
-                    ..continuation
-                };
-                let remaining_life =
-                    max_life_payments.map(|limit| limit.saturating_sub(life_payments.len()));
-                let key = failed_states.key(
-                    suffix,
-                    pool,
-                    (color, color),
-                    pins,
-                    choice_cursor,
-                    &preferred_hybrid_colors,
-                    remaining_life,
-                    spell,
-                    mana_spend_permission,
-                    life_colors,
-                );
-                if failed_states.failed.contains(&key) {
-                    return Err(PaymentError::InsufficientMana);
-                }
-                let mut finish = |(mut branch, first, second)| {
-                    let (suffix_spent, suffix_life) = pay_cost_with_demand_and_choices_from(
-                        &mut branch,
-                        suffix,
-                        hand_demand,
-                        spell,
-                        mana_spend_permission,
-                        phyrexian_choices,
-                        life_colors,
-                        pins,
-                        choice_cursor,
-                        preferred_hybrid_colors.clone(),
-                        remaining_life,
-                        failed_states,
-                    )
-                    .ok()?;
-                    Some((branch, first, second, suffix_spent, suffix_life))
-                };
-                let paid = filtered_single_payments(
-                    pool,
-                    color,
-                    mana_spend_permission.unwrap_or_default(),
-                    spell,
-                    pins,
-                    quality_demand,
-                )
-                .map(|(branch, unit)| (branch, unit, None))
-                .find_map(&mut finish)
-                .or_else(|| {
-                    generic_unit_payment_branches(pool, spell, pins).find_map(|(branch, first)| {
-                        generic_unit_payment_branches(&branch, spell, pins).find_map(
-                            |(branch, second)| finish((branch, first.clone(), Some(second))),
-                        )
-                    })
-                });
-                let Some((branch, first, second, suffix_spent, suffix_life)) = paid else {
-                    failed_states.failed.insert(key);
-                    return Err(PaymentError::InsufficientMana);
-                };
-                spent.push(first);
-                spent.extend(second);
-                spent.extend(suffix_spent);
-                life_payments.extend(suffix_life);
-                if max_life_payments.is_some_and(|limit| life_payments.len() > limit) {
-                    return Err(PaymentError::InsufficientMana);
-                }
-                *pool = branch;
-                return Ok((spent, life_payments));
             }
             // CR 107.4e: Monocolored hybrid {2/C} — pay 1 colored or 2 generic.
             ShardRequirement::TwoGenericHybrid(color) => {
@@ -4681,14 +4714,16 @@ fn holds_typed_only(pool: &ManaPool) -> bool {
     pool.shapes().any(|(unit, _)| is_typed_only(unit))
 }
 
-/// CR 107.4b + CR 107.4h: {S} is a generic symbol with a source requirement, so
-/// paying it takes snow mana that may pay generic costs.
+/// CR 107.4h: {S} is paid with one mana from a snow source. Its rulings
+/// (Ascendant Spirit, 2021-02-05) call it a generic mana symbol, so under
+/// CR 106.6 that mana must also be allowed to pay generic costs.
 fn pays_snow(unit: &ManaShape) -> bool {
     unit.is_snow() && unit.can_pay_component(ManaCostComponent::Generic)
 }
 
-/// CR 107.4b: Experiment Five's {Z} is a generic symbol with a source
-/// requirement, as {S} is.
+/// Experiment Five's {Z} is not {C} or a colored symbol, so by Jegantha's
+/// 2020-04-17 ruling it is a generic cost with a source requirement. CR 106.6:
+/// mana barred from generic costs can't pay it.
 fn pays_multicolor_source(unit: &ManaShape) -> bool {
     unit.source_could_produce_two_or_more_colors
         && unit.can_pay_component(ManaCostComponent::Generic)
@@ -5234,12 +5269,29 @@ fn spend_for_required_type(
     }
 }
 
+/// CR 609.4b: The type and permission of a one-unit symbol whose residual is
+/// searched because only some mana may substitute for that type.
 pub(super) fn filtered_single_policy(
     requirement: &ShardRequirement,
     permission: Option<ManaSpendPolicy>,
+    pool: &ManaPool,
 ) -> Option<(ManaType, ManaSpendPolicy)> {
-    let ShardRequirement::Single(color) = requirement else {
-        return None;
+    let color = match requirement {
+        ShardRequirement::Single(color) => color,
+        // CR 106.6 + CR 107.4f: paid with mana, this symbol competes with the
+        // generic portion for the mana that can pay both.
+        ShardRequirement::Phyrexian(color) if substitution_strands_typed_only(pool, permission) => {
+            color
+        }
+        ShardRequirement::Phyrexian(_)
+        | ShardRequirement::Hybrid(_, _)
+        | ShardRequirement::TwoGenericHybrid(_)
+        | ShardRequirement::Snow
+        | ShardRequirement::TwoOrMoreColorSource
+        | ShardRequirement::X
+        | ShardRequirement::ColorlessHybrid(_)
+        | ShardRequirement::HybridPhyrexian(_, _)
+        | ShardRequirement::TwoGenericHybridPhyrexian(_) => return None,
     };
     let policy = permission.filter(|policy| policy.has_filtered_inputs())?;
     (!policy.substitution_types(*color).is_empty()).then_some((*color, policy))

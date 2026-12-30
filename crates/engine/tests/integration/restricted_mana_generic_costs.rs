@@ -5,7 +5,8 @@
 //! a kind of mana symbol rather than a payment, so it applies to every cost the
 //! mana meets: spells, abilities, special actions and resolution payments alike.
 //! CR 107.4b: a numeric symbol, and {X}, are generic mana. CR 107.4e gives a
-//! {2/W} symbol a generic half and CR 107.4h makes {S} a kind of generic mana.
+//! {2/W} symbol a generic half, and rulings call {S} (CR 107.4h) a generic mana
+//! symbol.
 //!
 //! Every row plays printed cards from the shared card database and produces the
 //! restricted mana by activating the printed ability.
@@ -440,8 +441,8 @@ fn activation_costs_follow_the_same_split() {
     assert_eq!(t.pool(), (vec![White, Blue, Black, Green], vec![]));
 }
 
-/// CR 107.4h: {S} is generic mana from a snow source, so a snow Jegantha
-/// doesn't pay it either.
+/// CR 107.4h + CR 106.6: {S} takes mana from a snow source, and its rulings
+/// call it a generic mana symbol, so a snow Jegantha doesn't pay it either.
 #[test]
 fn snow_symbols_are_generic_mana() {
     for (land, pays) in [("Mountain", false), ("Snow-Covered Mountain", true)] {
@@ -663,8 +664,8 @@ fn mana_ability_sub_costs_follow_the_same_split() {
     assert_eq!(t.pool().0.len(), 5);
 }
 
-/// Jegantha ruling (Horizon Stone): mana whose color changes keeps its
-/// restriction (CR 106.6).
+/// Horizon Stone ruling (2020-11-10): restrictions stay with unspent mana when
+/// it becomes colorless (CR 106.6).
 #[test]
 fn recolored_mana_keeps_the_restriction() {
     let mut t = table_for(
@@ -751,30 +752,38 @@ fn x_maximum_under_an_any_color_permission() {
     assert_eq!(t.r.state().players[1].life, 15);
 }
 
+/// Quicksilver Elemental beside Jegantha, having gained `donor`'s abilities for
+/// `islands` blue mana. Returns the index of the gained `cost` ability.
+fn quicksilver_with(
+    donor: &'static str,
+    cost: &str,
+    islands: usize,
+    others: &[(PlayerId, &'static str, Zone)],
+) -> (Table, usize) {
+    let mut cards = vec![
+        (P0, JEGANTHA, B),
+        (P0, "Quicksilver Elemental", B),
+        (P0, donor, B),
+    ];
+    cards.extend_from_slice(others);
+    let mut t = table_for(Phase::BeginCombat, &cards);
+    t.float("Island", islands);
+    let copy = t.ability("Quicksilver Elemental", "{U}");
+    let donor = t.id(donor);
+    t.try_activate("Quicksilver Elemental", copy, &[donor])
+        .unwrap();
+    t.resolve_stack();
+    assert_eq!(t.r.state().phase, Phase::BeginCombat);
+    assert_eq!(t.pool(), (vec![], vec![]));
+    let index = t.ability("Quicksilver Elemental", cost);
+    (t, index)
+}
+
 /// CR 609.4b: Quicksilver Elemental lets blue mana alone pay any color, so
 /// which unit pays which symbol decides whether the cost can be paid.
 #[test]
 fn a_blue_only_permission_is_searched_for_a_complete_payment() {
-    let acquire = |donor: &'static str, cost: &str| {
-        let mut t = table_for(
-            Phase::BeginCombat,
-            &[
-                (P0, JEGANTHA, B),
-                (P0, "Quicksilver Elemental", B),
-                (P0, donor, B),
-            ],
-        );
-        t.float("Island", 1);
-        let copy = t.ability("Quicksilver Elemental", "{U}");
-        let donor = t.id(donor);
-        t.try_activate("Quicksilver Elemental", copy, &[donor])
-            .unwrap();
-        t.resolve_stack();
-        assert_eq!(t.r.state().phase, Phase::BeginCombat);
-        assert_eq!(t.pool(), (vec![], vec![]));
-        let index = t.ability("Quicksilver Elemental", cost);
-        (t, index)
-    };
+    let acquire = |donor, cost| quicksilver_with(donor, cost, 1, &[]);
 
     let (mut t, index) = acquire("Heron of Hope", "{1}{W}");
     t.tap(JEGANTHA);
@@ -796,6 +805,107 @@ fn a_blue_only_permission_is_searched_for_a_complete_payment() {
     assert!(t.can_activate("Quicksilver Elemental", index));
     t.try_activate("Quicksilver Elemental", index, &[]).unwrap();
     assert_eq!(t.pool(), (vec![], vec![]));
+}
+
+/// Activate Quicksilver Elemental's gained ability, answering its Phyrexian
+/// prompt with `choices` and its discard with `discard`, up to the stack.
+fn pay_gained_ability(
+    t: &mut Table,
+    index: usize,
+    choices: &[ShardChoice],
+    discard: &[&str],
+) -> Result<(), String> {
+    t.try_activate("Quicksilver Elemental", index, &[])?;
+    let mut prompted = false;
+    for _ in 0..4 {
+        let action = match &t.r.state().waiting_for {
+            WaitingFor::Priority { .. } => {
+                assert!(prompted, "the Phyrexian prompt must be reached");
+                assert_eq!(t.r.state().stack.len(), 1);
+                return Ok(());
+            }
+            WaitingFor::PhyrexianPayment { shards, .. } => {
+                assert_eq!(shards.len(), choices.len());
+                prompted = true;
+                GameAction::SubmitPhyrexianChoices {
+                    choices: choices.to_vec(),
+                }
+            }
+            _ => GameAction::SelectCards {
+                cards: discard.iter().map(|name| t.id(name)).collect(),
+            },
+        };
+        t.try_act(action)?;
+    }
+    panic!("payment did not finish: {:?}", t.r.state().waiting_for)
+}
+
+/// CR 107.4f + CR 609.4b + CR 106.6: a Phyrexian symbol paid with mana shares
+/// the search, so Jegantha's {U} pays one {R/P} of Solphim's {1}{R/P}{R/P} and
+/// a Mountain's {R} is left for {1}.
+#[test]
+fn phyrexian_symbols_paid_with_mana_share_the_search() {
+    use ShardChoice::{PayLife, PayMana};
+    const HAND: [(PlayerId, &str, Zone); 2] = [(P0, "Wastes", H), (P0, "Forest", H)];
+    for (choices, life, left) in [
+        ([PayMana, PayMana], 20, vec![]),
+        ([PayMana, PayLife], 18, vec![Blue]),
+    ] {
+        let (mut t, index) = quicksilver_with("Solphim, Mayhem Dominus", "{1}{R/P}{R/P}", 1, &HAND);
+        t.tap(JEGANTHA);
+        t.keep_typed(&[Blue]);
+        t.float("Mountain", 2);
+        assert!(t.can_activate("Quicksilver Elemental", index));
+        pay_gained_ability(&mut t, index, &choices, &["Wastes", "Forest"])
+            .unwrap_or_else(|e| panic!("{choices:?}: {e}"));
+        assert_eq!(t.r.state().players[0].life, life, "{choices:?}");
+        assert_eq!(t.pool(), (left, vec![]), "{choices:?}");
+    }
+}
+
+/// CR 601.2g: the same floating mana covers Solphim's cost, so automatic payment
+/// has no reason to tap a land for {1}.
+#[test]
+fn automatic_payment_sees_that_phyrexian_symbols_are_covered() {
+    use ShardChoice::PayMana;
+    let (mut t, index) = quicksilver_with(
+        "Solphim, Mayhem Dominus",
+        "{1}{R/P}{R/P}",
+        1,
+        &[(P0, "Wastes", H), (P0, "Forest", H), (P0, "Swamp", B)],
+    );
+    t.tap(JEGANTHA);
+    t.keep_typed(&[Blue]);
+    t.float("Mountain", 2);
+    pay_gained_ability(&mut t, index, &[PayMana, PayMana], &["Wastes", "Forest"]).unwrap();
+    assert_eq!(t.r.state().players[0].life, 20);
+    assert_eq!(t.pool(), (vec![], vec![]));
+    assert!(!t.tapped("Swamp"));
+}
+
+/// CR 107.4e + CR 107.4f: K'rrik, Son of Yawgmoth makes the {2/B} of Tazri,
+/// Beacon of Unity payable with life. Paid with mana, it takes Jegantha's {U}
+/// and leaves the Swamp's {B} for Suppression Field's {2}.
+#[test]
+fn a_life_payable_two_generic_hybrid_paid_with_mana_shares_the_search() {
+    let (mut t, index) = quicksilver_with(
+        "Tazri, Beacon of Unity",
+        "{2/U}{2/B}{2/R}{2/G}",
+        3,
+        &[
+            (P0, INTELLIGENCE, B),
+            (P0, "K'rrik, Son of Yawgmoth", B),
+            (P0, "Suppression Field", B),
+        ],
+    );
+    t.tap(JEGANTHA);
+    t.tap(INTELLIGENCE);
+    t.keep_typed(&[Blue, Red, Green]);
+    t.float("Swamp", 1);
+    t.float("Plains", 1);
+    pay_gained_ability(&mut t, index, &[ShardChoice::PayMana], &[]).unwrap();
+    assert_eq!(t.r.state().players[0].life, 20);
+    assert_eq!(t.pool(), (vec![Red, Green], vec![]));
 }
 
 /// CR 702.132a: a helper pays only generic mana.
