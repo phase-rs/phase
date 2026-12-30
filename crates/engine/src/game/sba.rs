@@ -1002,7 +1002,7 @@ fn collect_life_losers(state: &GameState) -> Vec<PlayerId> {
 /// "Don't lose the game for drawing from an empty library" (Mine, Mine, Mine!)
 /// does not extend to a teammate: the condition is about one player's draw, not
 /// a shared total.
-fn collect_draw_from_empty_losers(state: &GameState) -> Vec<PlayerId> {
+pub(crate) fn collect_draw_from_empty_losers(state: &GameState) -> Vec<PlayerId> {
     state
         .players
         .iter()

@@ -22,6 +22,8 @@ const MARALEN: &str = "Players can't draw cards.\nAt the beginning of each playe
 const SPIRIT: &str = "Each player can't draw more than one card each turn.";
 const INSIGHT: &str = "If you would draw a card except the first one you draw in each of your draw steps, draw two cards instead.";
 const REFLECTION: &str = "If you would draw a card, draw two cards instead.";
+const THIEF: &str = "Flash\nIf an opponent would draw a card except the first one they draw in each of their draw steps, instead that player skips that draw and you draw a card.";
+const ANGEL: &str = "Flying\nYou can't lose the game and your opponents can't win the game.";
 const REVITALIZE: &str = "You gain 3 life.\nDraw a card.";
 
 fn table(n: u8) -> GameScenario {
@@ -394,7 +396,7 @@ fn departures_prune_only_outstanding_challengers_and_can_finish() {
 fn departed_high_bid_stands_until_topped_without_feeding_notion_thief() {
     for raise in [None, Some(6)] {
         let mut s = table(3);
-        s.add_creature_from_oracle(P0, "Notion Thief", 3, 1, "Flash\nIf an opponent would draw a card except the first one they draw in each of their draw steps, instead that player skips that draw and you draw a card.");
+        s.add_creature_from_oracle(P0, "Notion Thief", 3, 1, THIEF);
         let spell = s
             .add_spell_to_hand_from_oracle(P0, "Pain's Reward", false, REWARD)
             .id();
@@ -841,6 +843,50 @@ fn ai_bids_only_for_draws_it_can_make() {
             }
         ));
         assert_eq!(ai_bids(&r), bids, "{permanents:?} {cards}");
+    }
+}
+
+#[test]
+fn ai_declines_when_the_standing_bid_already_gives_it_the_better_result() {
+    for (permanent, cards, bids) in [
+        (None, 8, vec![None, Some(8)]),
+        // P0 would draw P1 the cards.
+        (Some((P1, "Notion Thief", THIEF)), 8, vec![None]),
+        // P0 would draw from an empty library and lose, unless it can't lose.
+        (None, 3, vec![None]),
+        (Some((P0, "Platinum Angel", ANGEL)), 3, vec![None, Some(8)]),
+    ] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        s.with_library_top(P0, &["Forest"; 8][..cards]);
+        s.with_library_top(P1, &["Forest"; 8]);
+        if let Some((seat, name, text)) = permanent {
+            s.add_creature_from_oracle(seat, name, 4, 4, text);
+        }
+        let spell = s
+            .add_spell_to_hand_from_oracle(P0, "Pain's Reward", false, REWARD)
+            .id();
+        let mut r = s.build();
+        r.cast(spell).commit();
+        r.resolve_top();
+        bid(&mut r, P0, Some(1));
+        assert_eq!(ai_bids(&r), bids, "{permanent:?} {cards}");
+        if bids == [None] {
+            bid(&mut r, P1, None);
+            let thief = permanent.is_some();
+            assert_eq!(r.life(P1), 20);
+            assert_eq!(r.state().players[1].hand.len(), if thief { 4 } else { 0 });
+            assert_eq!(
+                matches!(
+                    r.state().waiting_for,
+                    WaitingFor::GameOver {
+                        winner: Some(P1),
+                        ..
+                    }
+                ),
+                !thief
+            );
+        }
     }
 }
 

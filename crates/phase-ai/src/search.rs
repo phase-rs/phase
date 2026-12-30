@@ -18113,7 +18113,7 @@ mod tests {
         let mut scenario = GameScenario::new_n_player(4, 4131);
         scenario.at_phase(Phase::PreCombatMain);
         for (id, life, cards) in [
-            (P0, 20, 3),
+            (P0, 3, 5),
             (P1, 4, 5),
             (PlayerId(2), 20, 3),
             (PlayerId(3), 20, 4),
@@ -18132,7 +18132,7 @@ mod tests {
         let config = create_config(AiDifficulty::Hard, Platform::Native);
         let mut rng = SmallRng::seed_from_u64(4131);
         for (player, amount) in [
-            (P0, Some(0)),
+            (P0, Some(2)),
             (P1, Some(3)),
             (PlayerId(2), None),
             (PlayerId(3), Some(8)),

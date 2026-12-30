@@ -4903,6 +4903,16 @@ fn candidate(
     }
 }
 
+/// CR 704.5b: what winning an auction for card draws gives a side, from worst to best:
+/// a player of its own would draw from an empty library and lose, it draws cards, or
+/// only an opponent would lose.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum DrawPrize {
+    Loss,
+    Cards(u32),
+    Win,
+}
+
 // The most life `player` should bid: what winning is worth beyond declining, which
 // leaves the prize to the standing bidder. The amount of the standing bid doesn't
 // count, so while valuations and life totals stay stable each seat raises at most once.
@@ -4914,6 +4924,7 @@ fn auction_cap(
 ) -> u32 {
     use crate::game::effects::{counter, draw, first_object_target, gain_control};
     use crate::game::players::{is_alive, is_opponent};
+    use crate::game::sba;
     use crate::types::ability::{Effect, QuantityExpr};
     // CR 800.4i: a substitute opens for the controller who left, so a high opening
     // wins it nothing and only raises the price of its own later bid.
@@ -4930,31 +4941,38 @@ fn auction_cap(
             count: QuantityExpr::Fixed { value },
             ..
         }) => {
-            // CR 704.5b: how many cards `seat` would draw, or `None` when it would draw
-            // from an empty library and lose.
-            let drawn = |seat: PlayerId| {
+            let ours = |seat: PlayerId| !is_opponent(state, player, seat);
+            // What `player`'s side gets when `seat` wins the draws, which a replacement
+            // can hand to somebody else (CR 614.6).
+            let prize = |seat: PlayerId| {
                 let mut won = state.clone();
                 won.waiting_for = WaitingFor::Priority { player: seat };
                 let requested = (*value).max(0) as u32;
                 let (after, preview) = draw::preview_draw(won, seat, requested);
+                let losers = sba::collect_draw_from_empty_losers(&after);
                 match preview {
-                    _ if after.players[seat.0 as usize].drew_from_empty_library => None,
-                    draw::DrawDeliveryPreview::Exact { delivered } => Some(delivered),
+                    _ if losers.iter().copied().any(ours) => DrawPrize::Loss,
+                    _ if !losers.is_empty() => DrawPrize::Win,
+                    draw::DrawDeliveryPreview::Exact { .. } => DrawPrize::Cards(
+                        std::iter::zip(&state.players, &after.players)
+                            .filter(|(p, _)| ours(p.id))
+                            .map(|(p, q)| q.cards_drawn_this_turn - p.cards_drawn_this_turn)
+                            .sum(),
+                    ),
                     // A choice such as dredge or the order of two doublers decides the
                     // number, so don't pay for it.
-                    draw::DrawDeliveryPreview::Unknown => Some(0),
+                    draw::DrawDeliveryPreview::Unknown => DrawPrize::Cards(0),
                 }
             };
-            let teammate = rival.filter(|p| !is_opponent(state, player, *p));
-            match (drawn(player), teammate.map(drawn)) {
-                (None, _) => 0,
-                // The teammate would lose the game with that bid: any raise rescues it.
-                (Some(cards), Some(None)) => cards
-                    .saturating_mul(2)
-                    .max(high.map_or(0, |h| h.amount.saturating_add(1))),
-                // The teammate's win is as good as this seat's own.
-                (Some(cards), Some(Some(theirs))) if theirs >= cards => 0,
-                (Some(cards), _) => cards.saturating_mul(2),
+            let next_bid = high.map_or(1, |h| h.amount.saturating_add(1));
+            match (prize(player), rival.map_or(DrawPrize::Cards(0), prize)) {
+                (winning, declining) if winning <= declining => 0,
+                (DrawPrize::Cards(cards), DrawPrize::Cards(without)) => {
+                    (cards - without).saturating_mul(2)
+                }
+                // Somebody loses the game over this bid: any raise is worth it.
+                (DrawPrize::Cards(cards), _) => cards.saturating_mul(2).max(next_bid),
+                (DrawPrize::Loss | DrawPrize::Win, _) => next_bid,
             }
         }
         Some(Effect::GiveControl { target, .. }) => {
