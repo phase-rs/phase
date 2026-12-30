@@ -5,13 +5,15 @@
 //!
 //! Verbatim Oracle text (Scryfall).
 
-use engine::game::effects::{deal_damage, preview_announced_damage_division};
+use engine::game::effects::preview_announced_damage_division;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef};
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, GameState, PersistedGameState, PersistedRestoreFinalization, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -25,6 +27,8 @@ const DEATH_TO_OUR_ENEMIES: &str = "Whenever you cast a noncreature spell, creat
 const ARC_LIGHTNING: &str =
     "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.";
 const REMEDY: &str = "Prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
+const BLESSINGS_OF_NATURE: &str = "Distribute four +1/+1 counters among any number of target creatures.\nMiracle {G} (You may cast this card for its miracle cost when you draw it if it's the first card you drew this turn.)";
+const LIGHTNING_BOLT: &str = "Lightning Bolt deals 3 damage to any target.";
 const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
 const REDIRECT: &str = "You may choose new targets for target spell.";
 const TWINCAST: &str =
@@ -348,29 +352,74 @@ fn death_to_our_enemies_divides_seven_as_its_trigger_goes_on_the_stack() {
 
 /// CR 400.7 + CR 608.2b: a creature that left and came back is a new object. Chosen
 /// again for another share, it gets that share and not the one lost with the old object,
-/// and changing that target again moves only that share (CR 115.7f).
+/// and changing that target again moves only that share (CR 115.7f). A save v0.153.0 made
+/// before the creature left gives the same results.
 #[test]
 fn a_returned_creature_gets_only_the_share_it_is_chosen_for_again() {
-    let dealt_by_arc_lightning =
-        |retargets| retargeted_shares("Arc Lightning", ARC_LIGHTNING, 3, [1, 2], retargets);
-    assert_eq!(dealt_by_arc_lightning(1), [2, 0, 0]);
-    assert_eq!(dealt_by_arc_lightning(2), [0, 0, 2]);
-
-    // Each creature is dealt 3, less its Remedy shield.
-    assert_eq!(retargeted_shares("Remedy", REMEDY, 5, [3, 2], 1), [1, 3, 3]);
-    assert_eq!(retargeted_shares("Remedy", REMEDY, 5, [3, 2], 2), [3, 3, 1]);
+    for saved_by_v0_153_0 in [false, true] {
+        let dealt = |retargets| {
+            let (runner, creatures) = blink_and_retarget(
+                ("Arc Lightning", ARC_LIGHTNING, 3),
+                [1, 2],
+                retargets,
+                saved_by_v0_153_0,
+            );
+            marked(&runner, &creatures)
+        };
+        assert_eq!(dealt(1), [2, 0, 0]);
+        assert_eq!(dealt(2), [0, 0, 2]);
+    }
 }
 
-/// The damage marked on [blinked, other, third] after the spell is divided between the first
-/// two, the first is blinked, and Redirect moves the second share to the blinked creature
-/// and then, with a second Redirect, on to the third.
-fn retargeted_shares(
-    name: &str,
-    text: &str,
-    offered: usize,
+#[test]
+fn a_returned_creature_gets_only_the_counters_it_is_chosen_for_again() {
+    for (retargets, expected) in [(1, [3, 0, 0]), (2, [0, 0, 3])] {
+        let (runner, creatures) = blink_and_retarget(
+            ("Blessings of Nature", BLESSINGS_OF_NATURE, 3),
+            [1, 3],
+            retargets,
+            false,
+        );
+        let counters: Vec<_> = creatures
+            .iter()
+            .map(|id| {
+                let counters = &runner.state().objects[id].counters;
+                counters.get(&CounterType::Plus1Plus1).copied().unwrap_or(0)
+            })
+            .collect();
+        assert_eq!(counters, expected);
+    }
+}
+
+/// Each creature is dealt 3 by a Lightning Bolt, less its Remedy shield (CR 615.7).
+#[test]
+fn a_returned_creature_is_shielded_only_by_the_remedy_share_it_is_chosen_for_again() {
+    for (retargets, expected) in [(1, [1, 3, 3]), (2, [3, 3, 1])] {
+        let (mut runner, creatures) =
+            blink_and_retarget(("Remedy", REMEDY, 5), [3, 2], retargets, false);
+        let bolts: Vec<_> = runner.state().players[0]
+            .hand
+            .iter()
+            .copied()
+            .filter(|id| runner.state().objects[id].name == "Lightning Bolt")
+            .collect();
+        assert_eq!(bolts.len(), creatures.len());
+        for (bolt, &creature) in bolts.into_iter().zip(&creatures) {
+            runner.cast(bolt).target_object(creature).resolve();
+        }
+        assert_eq!(marked(&runner, &creatures), expected);
+    }
+}
+
+/// Divides the spell among the first two of three creatures, blinks the first, and has
+/// Redirect move the second share to the blinked creature and then, with a second
+/// Redirect, on to the third. Leaves the spell resolved.
+fn blink_and_retarget(
+    (name, text, offered): (&str, &str, usize),
     amounts: [u32; 2],
     retargets: usize,
-) -> Vec<u32> {
+    saved_by_v0_153_0: bool,
+) -> (GameRunner, Vec<ObjectId>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let creatures: Vec<_> = (0..3)
@@ -385,6 +434,9 @@ fn retargeted_shares(
     let spell = free(name, text);
     let cloudshift = free("Cloudshift", CLOUDSHIFT);
     let redirects = [free("Redirect", REDIRECT), free("Redirect", REDIRECT)];
+    for _ in &creatures {
+        free("Lightning Bolt", LIGHTNING_BOLT);
+    }
     let mut runner = scenario.build();
 
     announce(&mut runner, spell);
@@ -395,9 +447,13 @@ fn retargeted_shares(
     division.reverse();
     runner
         .act(GameAction::DistributeAmong {
-            distribution: division,
+            distribution: division.clone(),
         })
         .expect("the division is legal");
+    if saved_by_v0_153_0 {
+        let save = v0_153_0_save(runner.state(), &division);
+        runner = GameRunner::from_state(restore(save).expect("the save restores"));
+    }
     runner.cast(cloudshift).target_object(creatures[0]).commit();
     runner.resolve_top();
     assert_eq!(
@@ -418,24 +474,48 @@ fn retargeted_shares(
             .expect("the new target is legal");
     }
     runner.advance_until_stack_empty();
-    if text == REMEDY {
-        for &id in &creatures {
-            let bolt = ResolvedAbility::new(
-                Effect::DealDamage {
-                    amount: QuantityExpr::Fixed { value: 3 },
-                    target: TargetFilter::Any,
-                    damage_source: None,
-                    excess: None,
-                },
-                vec![TargetRef::Object(id)],
-                spell,
-                P0,
-            );
-            deal_damage::resolve(runner.state_mut(), &bolt, &mut Vec::new())
-                .expect("the damage is dealt");
-        }
-    }
-    marked(&runner, &creatures)
+    (runner, creatures)
+}
+
+/// The save v0.153.0 wrote with the divided spell alone on the stack: the shares as the
+/// player listed them, and no record of their order.
+fn v0_153_0_save(state: &GameState, submitted: &[(TargetRef, u32)]) -> serde_json::Value {
+    let mut save = serde_json::to_value(PersistedGameState::capture(state.clone()))
+        .expect("the game serializes");
+    let ability = &mut save["state"]["stack"][0]["kind"]["data"]["ability"];
+    let ability = ability.as_object_mut().expect("the spell is on the stack");
+    ability
+        .remove("distribution_order")
+        .expect("this version records the order");
+    let shares = serde_json::to_value(submitted).expect("the shares serialize");
+    ability.insert("distribution".to_string(), shares);
+    save
+}
+
+fn restore(save: serde_json::Value) -> Result<GameState, String> {
+    serde_json::from_value::<PersistedGameState>(save)
+        .map_err(|error| error.to_string())?
+        .prepare_for_restore(PersistedRestoreFinalization::Immediate)
+        .map_err(|error| error.to_string())?
+        .finalize_immediately()
+        .map_err(|error| error.to_string())
+}
+
+/// CR 400.7: v0.153.0 kept only the object with each share, so a save it made after one
+/// object came to hold two different shares can't say which is which, and is refused.
+#[test]
+fn a_v0_153_0_save_with_two_shares_for_one_creature_is_refused() {
+    let mut board = board("Arc Lightning", ARC_LIGHTNING, ManaCost::generic(0), 0);
+    announce(&mut board.runner, board.spell);
+    divide(&mut board.runner, 3, &shares(&board.walls, &[1, 2]));
+    let wall = TargetRef::Object(board.walls[2]);
+    let merged = [(wall.clone(), 1), (wall, 2)];
+    let error = restore(v0_153_0_save(board.runner.state(), &merged))
+        .expect_err("nothing says which share is live");
+    assert!(
+        error.contains("RESTORE_INCOMPATIBLE_DIVIDED_SHARES"),
+        "{error}"
+    );
 }
 
 /// The AI compares divisions on a preview of the resolution, which must read the

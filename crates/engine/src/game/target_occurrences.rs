@@ -6,7 +6,8 @@
 //! positions, and CR 400.7 makes an object that left and returned a new object
 //! that can share its predecessor's id, so a pin belongs to a POSITION, never
 //! to an object id. Every operation here moves targets and pins together, so
-//! the two vectors cannot drift apart.
+//! the two vectors cannot drift apart. A share of an announced division (CR 601.2d)
+//! belongs to a position for the same reason.
 //!
 //! Two index domains exist and are never converted implicitly:
 //! - a declared address (`RetargetSlotAddress { path, slot }`, or a node-local
@@ -18,7 +19,7 @@
 //! [`declared_to_stored`] is the only bridge between them.
 
 use crate::game::game_object::ObjectIncarnationRefExt;
-use crate::types::ability::{ResolvedAbility, TargetRef};
+use crate::types::ability::{DivisionOrder, ResolvedAbility, TargetRef};
 use crate::types::game_state::GameState;
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 
@@ -168,6 +169,37 @@ pub(crate) fn pins_align_with(
     Ok(())
 }
 
+/// CR 400.7 + CR 601.2d: a saved division has two shares for one object, and nothing
+/// records which target each belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AmbiguousDivision;
+
+impl std::fmt::Display for AmbiguousDivision {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "RESTORE_INCOMPATIBLE_DIVIDED_SHARES: a division saved by an earlier version \
+             does not say which share belongs to which target",
+        )
+    }
+}
+
+/// CR 601.2d: `division` in the order of `targets`, or `None` when it is not one share
+/// per target.
+fn shares_in_target_order(
+    targets: &[TargetRef],
+    division: &[(TargetRef, u32)],
+) -> Option<Vec<(TargetRef, u32)>> {
+    let mut left = division.to_vec();
+    let ordered = targets
+        .iter()
+        .map(|target| {
+            let share = left.iter().position(|(recipient, _)| recipient == target)?;
+            Some(left.remove(share))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    left.is_empty().then_some(ordered)
+}
+
 /// CR 400.7: validate every node of a chain (sub and else branches included).
 pub fn validate_target_pin_alignment(
     ability: &ResolvedAbility,
@@ -215,6 +247,53 @@ impl ResolvedAbility {
             self.target_pins = legacy_keyed_pins_to_positional(&self.targets, &legacy);
         }
         node_pin_alignment(self)
+    }
+
+    /// CR 601.2d: store an announced division, each share with its own target.
+    pub(crate) fn announce_division(&mut self, division: Vec<(TargetRef, u32)>) {
+        let ordered = shares_in_target_order(&self.targets, &division);
+        self.distribution_order = match ordered {
+            Some(_) => DivisionOrder::ByTarget,
+            None => DivisionOrder::ByRecipient,
+        };
+        self.distribution = Some(ordered.unwrap_or(division));
+    }
+
+    /// CR 400.7 + CR 601.2d: the decode boundary for one node's division. Earlier
+    /// versions stored the shares in the order the player listed them, so each is put
+    /// with the target it names. Two shares that name one object can be only when they
+    /// are equal and that object is targeted twice.
+    pub(crate) fn normalize_decoded_division(&mut self) -> Result<(), AmbiguousDivision> {
+        if self.distribution_order == DivisionOrder::ByTarget {
+            return Ok(());
+        }
+        let Some(division) = self.distribution.as_deref() else {
+            return Ok(());
+        };
+        let ordered = shares_in_target_order(&self.targets, division);
+        let ambiguous = division.iter().enumerate().any(|(i, (target, share))| {
+            division[..i]
+                .iter()
+                .any(|(other, amount)| other == target && (ordered.is_none() || amount != share))
+        });
+        if ambiguous {
+            return Err(AmbiguousDivision);
+        }
+        if ordered.is_some() {
+            self.distribution = ordered;
+            self.distribution_order = DivisionOrder::ByTarget;
+        }
+        Ok(())
+    }
+
+    /// CR 601.2d: whether each share is stored at its target's position. A node whose
+    /// targets were replaced as a whole no longer matches its division.
+    pub(crate) fn shares_follow_targets(&self) -> bool {
+        self.distribution_order == DivisionOrder::ByTarget
+            && self
+                .distribution
+                .as_ref()
+                .is_some_and(|division| division.iter().map(|(target, _)| target).eq(&self.targets))
     }
 
     /// CR 400.7: the pin of every occurrence, aligned with `targets`.
@@ -398,7 +477,8 @@ impl ResolvedAbility {
 
     /// CR 115.7: write one occurrence — `target` with exactly `pin`. The
     /// caller decides the pin: the live incarnation for a changed occurrence,
-    /// the announced one (`target_pin_at`) for an unchanged one.
+    /// the announced one (`target_pin_at`) for an unchanged one. CR 115.7f: the
+    /// occurrence's share of a division stays with it.
     pub fn set_target_at(
         &mut self,
         index: usize,
@@ -414,6 +494,11 @@ impl ResolvedAbility {
             TargetRef::Object(id) => pin.filter(|pin| pin.object_id == *id),
             TargetRef::Player(_) => None,
         };
+        if self.shares_follow_targets() {
+            if let Some(division) = self.distribution.as_mut() {
+                division[index].0 = target.clone();
+            }
+        }
         self.targets[index] = target;
         pins[index] = pin;
         self.finish_occurrence_write(pins);
@@ -478,20 +563,6 @@ impl ResolvedAbility {
             .enumerate()
             .filter_map(|(declared, stored)| stored.map(|_| declared))
             .collect();
-        // CR 601.2d + CR 608.2b: a dropped target's share goes with it, even when
-        // another target now names the same object (it left, came back and was
-        // chosen again).
-        if let Some(division) = self.distribution.as_mut().filter(|division| {
-            division
-                .iter()
-                .map(|(target, _)| target)
-                .eq(self.targets.iter())
-        }) {
-            *division = positions
-                .iter()
-                .map(|&position| division[position].clone())
-                .collect();
-        }
         self.project_target_occurrences(&positions);
         stored_by_declared
             .into_iter()
@@ -500,8 +571,9 @@ impl ResolvedAbility {
     }
 
     /// Keep exactly the occurrences at `positions` (in that order), moving
-    /// each pin with its target. An occurrence projection (mana role scoping,
-    /// survivor storage), never a re-derivation by object id.
+    /// each pin and each share of a division with its target. An occurrence
+    /// projection (mana role scoping, survivor storage), never a re-derivation by
+    /// object id.
     pub(crate) fn project_target_occurrences(&mut self, positions: &[usize]) {
         let pins = self.begin_occurrence_write();
         let kept: Vec<usize> = positions
@@ -513,6 +585,12 @@ impl ResolvedAbility {
             .iter()
             .map(|&index| (self.targets[index].clone(), pins[index]))
             .unzip();
+        // CR 601.2d + CR 608.2b: a dropped target's share goes with it.
+        if self.shares_follow_targets() {
+            if let Some(division) = self.distribution.as_mut() {
+                *division = kept.iter().map(|&index| division[index].clone()).collect();
+            }
+        }
         self.targets = targets;
         self.finish_occurrence_write(pins);
         self.chosen_target_slots
@@ -548,6 +626,54 @@ mod tests {
 
     fn decode(value: serde_json::Value) -> Result<ResolvedAbility, String> {
         serde_json::from_value(value).map_err(|error| error.to_string())
+    }
+
+    /// CR 400.7 + CR 601.2d: v0.153.0 saved the shares in the order the player listed
+    /// them. Each goes back to the target it names, unless two shares name one object. A
+    /// current save records the order, so it keeps even those.
+    #[test]
+    fn a_decoded_division_is_put_in_target_order_or_refused() {
+        let object = |id| TargetRef::Object(ObjectId(id));
+        let saved = |targets: [TargetRef; 2], division: [(TargetRef, u32); 2]| {
+            let mut ability = node(targets.to_vec());
+            ability.distribution = Some(division.to_vec());
+            serde_json::to_value(&ability).expect("the ability serializes")
+        };
+
+        let reordered = decode(saved(
+            [object(1), object(2)],
+            [(object(2), 2), (object(1), 1)],
+        ))
+        .expect("distinct targets identify their shares");
+        assert_eq!(
+            reordered.distribution,
+            Some(vec![(object(1), 1), (object(2), 2)])
+        );
+        assert!(reordered.shares_follow_targets());
+
+        // v0.153.0 moved both shares of a returned creature when its second target
+        // changed, so the last two can no longer be told apart either.
+        for (targets, shares) in [
+            ([1, 1], [(1, 2), (1, 1)]),
+            ([1, 3], [(3, 1), (3, 3)]),
+            ([1, 3], [(3, 2), (3, 2)]),
+        ] {
+            let refused = decode(saved(
+                targets.map(object),
+                shares.map(|(id, share)| (object(id), share)),
+            ))
+            .expect_err("nothing says which share is which");
+            assert!(refused.contains("RESTORE_INCOMPATIBLE_DIVIDED_SHARES"));
+        }
+
+        let mut current = reordered;
+        current.set_target_at(1, object(1), None);
+        let current = decode(serde_json::to_value(&current).expect("the ability serializes"))
+            .expect("the save records the order");
+        assert_eq!(
+            current.distribution,
+            Some(vec![(object(1), 1), (object(1), 2)])
+        );
     }
 
     /// CR 400.7 + CR 115.3: decoding a legacy keyed pin list for `[P1, A, A]`

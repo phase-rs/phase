@@ -332,6 +332,8 @@
     "assignedBadge": "已分配",
     "attackAll": "全部攻击",
     "attackWith_one": "以{{count}}个生物攻击<name/>",
+    "attackWith_few": "以{{count}}个生物攻击<name/>",
+    "attackWith_many": "以{{count}}个生物攻击<name/>",
     "attackWith_other": "以{{count}}个生物攻击<name/>",
     "attackersColumn": "攻击者",
     "battleTarget": "{{name}}（战役）",
@@ -1639,7 +1641,8 @@
     "title": "分配{{total}}{{unit}}",
     "unitCounter": "个{{counter}}指示物",
     "unitDamage": "点伤害",
-    "unitLife": "点生命"
+    "unitLife": "点生命",
+    "unitPrevention": "点伤害防止"
   },
   "dungeonChoice": {
     "roomSubtitle": "在{{name}}中前进",

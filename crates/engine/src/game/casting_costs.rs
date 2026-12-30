@@ -31476,7 +31476,10 @@ fn finalize_mana_payment_with_resume(
                 let per_target = x_value / num;
                 let distribution: Vec<_> =
                     targets.iter().map(|t| (t.clone(), per_target)).collect();
-                pending_resumed.ability.distribution = Some(distribution);
+                super::ability_utils::record_announced_division(
+                    &mut pending_resumed.ability,
+                    distribution,
+                );
                 state.pending_cast = Some(Box::new(pending_resumed));
 
                 let pending = state.pending_cast.take().unwrap();
@@ -32017,7 +32020,10 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                 let per_target = x_value / num;
                 let distribution: Vec<_> =
                     targets.iter().map(|t| (t.clone(), per_target)).collect();
-                pending_resumed.ability.distribution = Some(distribution);
+                super::ability_utils::record_announced_division(
+                    &mut pending_resumed.ability,
+                    distribution,
+                );
                 state.pending_cast = Some(Box::new(pending_resumed));
 
                 let pending = state.pending_cast.take().unwrap();

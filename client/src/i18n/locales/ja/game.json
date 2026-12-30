@@ -609,6 +609,8 @@
     "splitAttacks": "攻撃を分配",
     "confirmSplitAttacks": "攻撃分配を確定",
     "attackWith_one": "<name/>に{{count}}体で攻撃",
+    "attackWith_few": "<name/>に{{count}}体で攻撃",
+    "attackWith_many": "<name/>に{{count}}体で攻撃",
     "attackWith_other": "<name/>に{{count}}体で攻撃",
     "allTo": "すべて → <name>{{label}}</name>",
     "creatureFallback": "クリーチャー #{{id}}",
@@ -2787,6 +2789,7 @@
     "unitCounter": "{{counter}}カウンター",
     "unitDamage": "ダメージ",
     "unitLife": "ライフ",
+    "unitPrevention": "点のダメージ軽減",
     "title": "{{total}}{{unit}}を分配",
     "subtitle": "各対象に少なくとも1{{unit}}を割り当ててください。残り：{{remaining}}",
     "subtitleAnyNumber": "任意の数を選び、選んだそれぞれに少なくとも1{{unit}}を割り当ててください。残り：{{remaining}}"

@@ -405,8 +405,8 @@ fn override_divides_among_parent_targets(sub: &ResolvedAbility) -> bool {
 /// Fields from `sub`: effect, duration, sub_ability, else_ability,
 /// player_scope, optional, optional_for, optional_targeting, multi_target,
 /// target_constraints, target_choice_timing, description, repeat_for, repeat_timing,
-/// min_x_value, forward_result, unless_pay, distribution, distribute,
-/// target_selection_mode, entry_onset.
+/// min_x_value, forward_result, unless_pay, distribution, distribution_order,
+/// distribute, target_selection_mode, entry_onset.
 ///
 /// Fields preserved from `parent`: controller, source_id, kind, context,
 /// original_controller, scoped_player, chosen_x, cost_paid_object,
@@ -472,6 +472,7 @@ pub(crate) fn apply_instead_swap(
     // CR 601.2d: the division announced among the parent's targets still applies.
     if !override_divides_among_parent_targets(sub) {
         overridden.distribution = sub.distribution.clone();
+        overridden.distribution_order = sub.distribution_order;
     }
     overridden.distribute = sub.distribute.clone();
     overridden.target_selection_mode = sub.target_selection_mode;
@@ -5035,22 +5036,19 @@ pub(super) fn division_amount_node<'a>(
 }
 
 /// CR 601.2d: Stores an announced division on the node that divides, where
-/// resolution and a target change (CR 115.7f) read it, one share per target in
-/// target order.
+/// resolution and a target change (CR 115.7f) read it.
 pub(super) fn record_announced_division(
     ability: &mut ResolvedAbility,
-    mut division: Vec<(TargetRef, u32)>,
+    division: Vec<(TargetRef, u32)>,
 ) {
-    let targets = distribution_targets(ability);
-    division.sort_by_key(|(target, _)| targets.iter().position(|chosen| chosen == target));
     let override_divides = paid_override_with_targets(ability).is_some();
     match ability
         .sub_ability
         .as_deref_mut()
         .filter(|_| override_divides)
     {
-        Some(node) => node.distribution = Some(division),
-        None => ability.distribution = Some(division),
+        Some(node) => node.announce_division(division),
+        None => ability.announce_division(division),
     }
 }
 
@@ -5106,7 +5104,8 @@ pub(crate) fn resolution_time_division(
     // choice, so it is not classified as one (fail closed, not silently).
     match unit {
         DistributionUnit::Damage => Some(unit),
-        DistributionUnit::Counters(_)
+        DistributionUnit::Prevention
+        | DistributionUnit::Counters(_)
         | DistributionUnit::Life
         | DistributionUnit::EvenSplitDamage => None,
     }
@@ -15852,8 +15851,9 @@ pub(crate) fn live_target_pin(
 }
 
 /// CR 115.7f: the announced division can't be changed, so a share stays with
-/// its position when that position's target changes. `moved` lists each changed
-/// position as its address, old target and new target. A division belongs to
+/// its position when that position's target changes. `set_target_at` already moved the
+/// shares stored by target; this moves those that only name a recipient. `moved` lists
+/// each changed position as its address, old target and new target. A division belongs to
 /// its own node's targets (`distribution_targets`), so only changes written at
 /// that node move its shares; another instruction's target that names the same
 /// object (CR 115.3) leaves them alone. All of a node's changes apply at once.
@@ -15866,25 +15866,15 @@ pub(crate) fn move_distribution_shares(
         path: &mut Vec<ChainStep>,
         moved: &[(RetargetSlotAddress, TargetRef, TargetRef)],
     ) {
-        if let Some(distribution) = node.distribution.as_mut() {
-            let changes: Vec<_> = moved
-                .iter()
-                .filter(|(address, ..)| address.path == *path)
-                .filter_map(|(address, old, new)| {
-                    let holds_old = |(target, _): &(TargetRef, u32)| target == old;
-                    // Shares are stored in target order (`record_announced_division`).
-                    // Two can name one object that left and was chosen again (CR 400.7),
-                    // so the position decides; a saved game may hold another order.
-                    let share = distribution
-                        .get(address.slot)
-                        .filter(|share| holds_old(share))
-                        .map(|_| address.slot)
-                        .or_else(|| distribution.iter().position(holds_old))?;
-                    Some((share, new.clone()))
-                })
-                .collect();
-            for (share, new) in changes {
-                distribution[share].0 = new;
+        let by_recipient = !node.shares_follow_targets();
+        if let Some(distribution) = node.distribution.as_mut().filter(|_| by_recipient) {
+            for (target, _) in distribution.iter_mut() {
+                if let Some((_, _, new)) = moved
+                    .iter()
+                    .find(|(address, old, _)| address.path == *path && old == target)
+                {
+                    *target = new.clone();
+                }
             }
         }
         for (step, child) in node.child_links_mut() {

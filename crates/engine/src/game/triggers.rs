@@ -5294,6 +5294,8 @@ fn collect_matching_triggers_inner(
                     None
                 };
                 let mut pending_ability = ability.clone();
+                pending_ability.context.triggering_spell_target =
+                    cast_population_target(state, &trigger_event, &pending_ability);
                 if let GameEvent::CreatureEnlisted {
                     tapped_snapshot, ..
                 } = &trigger_event
@@ -17189,6 +17191,35 @@ pub(super) fn allocate_trigger_entry(state: &mut GameState) -> ObjectId {
     id
 }
 
+/// CR 603.2 + CR 608.2k: Bind “other” before the spell can change targets.
+fn cast_population_target(
+    state: &GameState,
+    event: &GameEvent,
+    ability: &ResolvedAbility,
+) -> Option<ObjectIncarnationRef> {
+    let QuantityExpr::Ref {
+        qty:
+            QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(population),
+            },
+    } = ability.repeat_for.as_ref()?
+    else {
+        return None;
+    };
+    if !population.properties.iter().any(|prop| {
+        matches!(prop, FilterProp::DistinctFrom { reference }
+            if matches!(**reference, TargetFilter::EventTarget))
+    }) {
+        return None;
+    }
+    let entry = match super::targeting::triggering_spell_for_event(state, event)? {
+        super::targeting::TriggeringSpell::OnStack(entry) => entry,
+        super::targeting::TriggeringSpell::Departed(record) => &record.entry,
+        super::targeting::TriggeringSpell::Gone => return None,
+    };
+    super::filter::only_object_target(state, entry)
+}
+
 /// The one constructor of a non-copy triggered stack entry on the live stack
 /// (CR 603.3). It emits the occurrence's `AbilityTriggered { Some(entry) }`
 /// right after the push (CR 603.2); copies use `push_copy_to_stack` and never
@@ -17567,6 +17598,8 @@ fn assign_pending_trigger_entry_ability(
     // CR 400.7 + CR 603.3d: the event pins captured at collection (with the
     // batch ordinal) survive target construction; seeding then fills only gaps.
     if let (Some(provisional), Some(event)) = (provisional_ability.as_ref(), trigger_event) {
+        assigned_ability.context.triggering_spell_target =
+            provisional.context.triggering_spell_target;
         carry_event_referent_pins(state, provisional, &mut assigned_ability, event);
     }
     seed_event_referent_pins(state, &mut assigned_ability, trigger_event, 0);
@@ -17721,7 +17754,10 @@ fn prepare_trigger_targets_with_policy(
     let mut prepared_trigger = trigger.clone();
     if target_slots.is_empty() {
         if prepared_trigger.distribute.is_some() {
-            prepared_trigger.ability.distribution = Some(Vec::new());
+            super::ability_utils::record_announced_division(
+                &mut prepared_trigger.ability,
+                Vec::new(),
+            );
         }
         return PreparedTriggerTargets::NoTargets {
             trigger: prepared_trigger,
@@ -18356,11 +18392,14 @@ fn dispatch_pending_trigger_context_core(
                     let assigned_targets =
                         super::ability_utils::distribution_targets(&prepared_trigger.ability);
                     match assigned_targets.as_slice() {
-                        [] => prepared_trigger.ability.distribution = Some(Vec::new()),
-                        [target] => {
-                            prepared_trigger.ability.distribution =
-                                Some(vec![(target.clone(), total)]);
-                        }
+                        [] => super::ability_utils::record_announced_division(
+                            &mut prepared_trigger.ability,
+                            Vec::new(),
+                        ),
+                        [target] => super::ability_utils::record_announced_division(
+                            &mut prepared_trigger.ability,
+                            vec![(target.clone(), total)],
+                        ),
                         _ => {
                             // CR 601.2d + CR 603.3d: Distribute-among with targets
                             // already chosen but division still pending. Push the
