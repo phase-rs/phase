@@ -13,7 +13,7 @@
 //!
 //! Shield Broker stays on the confirmed-misparse list: "you don't control" lowers to
 //! opponents' creatures, so in team games a teammate's creature is not offered
-//! (CR 102.3, issue #12141). Every game here has two players.
+//! (CR 102.3, issue #12141). No game here has teams.
 
 use crate::support::{assert_complete, shared_card_db};
 use engine::database::card_db::CardDatabase;
