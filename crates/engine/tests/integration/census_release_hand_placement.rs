@@ -1,0 +1,206 @@
+//! A private hand choice supplies the library placement in the controller's order.
+
+use crate::support::{assert_complete, shared_card_db};
+use engine::game::filter_state_for_viewer;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{ObjectSelectionCardinality, TargetRef};
+use engine::types::actions::GameAction;
+use engine::types::confirmed_misparse::ConfirmedMisparses;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+const AGONIZING: (&str, &str, &str) = ("Agonizing Memories", "{2}{B}{B}",
+    "Look at target player's hand and choose two cards from it. Put them on top of that player's library in any order.");
+const PAINFUL: (&str, &str, &str) = ("Painful Memories", "{1}{B}",
+    "Look at target opponent's hand and choose a card from it. Put that card on top of that player's library.");
+
+fn table((name, cost, text): (&str, &str, &str)) -> (GameScenario, ObjectId, [ObjectId; 2]) {
+    let mut s = GameScenario::new_n_player(3, 17);
+    s.at_phase(Phase::PreCombatMain);
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 4],
+    );
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, name, false, text)
+        .with_mana_cost(parse_mtgjson_mana_cost(cost))
+        .id();
+    let tops = [
+        s.add_land_to_library_top(P0, "Island").id(),
+        s.add_land_to_library_top(P1, "Forest").id(),
+    ];
+    (s, spell, tops)
+}
+
+fn hand_card(s: &mut GameScenario, owner: PlayerId, name: &str) -> ObjectId {
+    s.add_real_card(
+        owner,
+        name,
+        Zone::Hand,
+        shared_card_db().expect("printed cards"),
+    )
+}
+
+#[track_caller]
+fn cast(r: &mut GameRunner, spell: ObjectId, target: PlayerId, hand: &[ObjectId], count: u32) {
+    let outcome = r.cast(spell).target_player(target).resolve();
+    assert!(outcome
+        .events()
+        .iter()
+        .any(|e| matches!(e, GameEvent::EffectResolved { source_id, .. } if *source_id == spell)));
+    // CR 701.20e: only the instructed player looks.
+    assert!(!outcome
+        .events()
+        .iter()
+        .any(|e| matches!(e, GameEvent::CardsRevealed { .. })));
+    if hand.is_empty() {
+        assert!(matches!(
+            outcome.final_waiting_for(),
+            WaitingFor::Priority { .. }
+        ));
+        return;
+    }
+    let WaitingFor::RevealChoice {
+        player: P0,
+        cards,
+        optional: false,
+        cardinality: ObjectSelectionCardinality::Exactly { count: actual },
+        ..
+    } = outcome.final_waiting_for()
+    else {
+        panic!(
+            "expected mandatory hand choice, got {:?}",
+            outcome.final_waiting_for()
+        )
+    };
+    assert_eq!(*actual, count);
+    assert_eq!(cards, hand);
+    let chooser = filter_state_for_viewer(r.state(), P0);
+    let observer = filter_state_for_viewer(r.state(), PlayerId(2));
+    for id in hand {
+        assert_eq!(chooser.objects[id].name, r.state().objects[id].name);
+        assert_eq!(observer.objects[id].name, "Hidden Card");
+    }
+}
+
+#[track_caller]
+fn finish(
+    r: &mut GameRunner,
+    spell: ObjectId,
+    target: PlayerId,
+    tops: [ObjectId; 2],
+    chosen: &[ObjectId],
+    left: &[ObjectId],
+) {
+    if !chosen.is_empty() {
+        let answer = r
+            .act(GameAction::SelectCards {
+                cards: chosen.to_vec(),
+            })
+            .expect("ordered selection");
+        assert!(!answer
+            .events
+            .iter()
+            .any(|e| matches!(e, GameEvent::CardsRevealed { .. })));
+    }
+    r.advance_until_stack_empty();
+    let state = r.state();
+    assert_complete(state);
+    assert!(state.private_look_ids.is_empty() && state.private_look_player.is_none());
+    assert!(state.players[0].graveyard.contains(&spell));
+    assert!(state.players[target.0 as usize].hand.iter().eq(left));
+    // CR 400.3, CR 401.4, CR 101.1, CR 608.2c: the controller's explicit
+    // order overrides the owner's default. Neither library loses its old top.
+    for (i, top) in tops.iter().enumerate() {
+        let prefix = if i == target.0 as usize { chosen } else { &[] };
+        assert!(state.players[i]
+            .library
+            .iter()
+            .eq(prefix.iter().chain([top])));
+    }
+}
+
+#[test]
+fn agonizing_memories_places_only_the_two_chosen_cards_in_either_order() {
+    for attempt in 0..4 {
+        let (mut s, spell, tops) = table(AGONIZING);
+        let decoy = hand_card(&mut s, P0, "Murder");
+        let [land, bolt, bears] =
+            ["Swamp", "Lightning Bolt", "Grizzly Bears"].map(|name| hand_card(&mut s, P1, name));
+        let mut r = s.build();
+        cast(&mut r, spell, P1, &[land, bolt, bears], 2);
+        // CR 608.2d: the selection must be two distinct cards from this hand.
+        let invalid = match attempt {
+            0 => vec![land, land],
+            1 => vec![bolt],
+            2 => vec![],
+            _ => vec![land, decoy],
+        };
+        assert!(r.act(GameAction::SelectCards { cards: invalid }).is_err());
+        let chosen = if attempt % 2 == 0 {
+            [bears, land]
+        } else {
+            [land, bears]
+        };
+        finish(&mut r, spell, P1, tops, &chosen, &[bolt]);
+        assert!(r.state().players[0].hand.contains(&decoy));
+    }
+    assert_eq!(
+        ConfirmedMisparses::committed().class_of("agonizing memories"),
+        None
+    );
+}
+
+#[test]
+fn agonizing_memories_can_target_its_controller() {
+    let (mut s, spell, tops) = table(AGONIZING);
+    let hand = ["Swamp", "Murder"].map(|name| hand_card(&mut s, P0, name));
+    let mut r = s.build();
+    cast(&mut r, spell, P0, &hand, 2);
+    finish(&mut r, spell, P0, tops, &[hand[1], hand[0]], &[]);
+}
+
+#[test]
+fn agonizing_memories_takes_all_available_cards_from_short_hands() {
+    // CR 609.3: an empty hand supplies no card to the placement.
+    for n in 0..=1 {
+        let (mut s, spell, tops) = table(AGONIZING);
+        let hand: Vec<_> = (0..n).map(|_| hand_card(&mut s, P1, "Swamp")).collect();
+        let mut r = s.build();
+        cast(&mut r, spell, P1, &hand, n);
+        finish(&mut r, spell, P1, tops, &hand, &[]);
+    }
+}
+
+#[test]
+fn painful_memories_targets_only_opponents_and_places_one_chosen_card() {
+    let (mut s, spell, tops) = table(PAINFUL);
+    let hand = ["Swamp", "Murder"].map(|name| hand_card(&mut s, P1, name));
+    let mut r = s.build();
+    // CR 601.2c: inspect announcement separately from the resolution choice.
+    let mut announcement = GameRunner::from_state(r.state().clone());
+    announcement
+        .act(GameAction::CastSpell {
+            object_id: spell,
+            card_id: r.state().objects[&spell].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Painful Memories");
+    let WaitingFor::TargetSelection { target_slots, .. } = &announcement.state().waiting_for else {
+        panic!("expected target")
+    };
+    assert_eq!(target_slots.len(), 1);
+    assert_eq!(
+        target_slots[0].legal_targets,
+        [TargetRef::Player(P1), TargetRef::Player(PlayerId(2))]
+    );
+    cast(&mut r, spell, P1, &hand, 1);
+    finish(&mut r, spell, P1, tops, &hand[1..], &hand[..1]);
+}

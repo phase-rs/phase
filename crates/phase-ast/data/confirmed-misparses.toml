@@ -38,7 +38,6 @@ face = [
   { key = "agent of acquisitions", class = "missing_effect", clauses = ["Draft this card face up.", "Instead of drafting a card from a booster pack, you may draft each card in that booster pack, one at a time.", "If you do, turn this card face down and you can't draft cards for the rest of this draft round."] },
   { key = "aggravate", class = "wrong_object", clauses = ["Each creature dealt damage this way attacks this turn if able."] },
   { key = "aggressive instinct", class = "wrong_player", clauses = ["Target creature you control deals damage equal to its power to target creature you don't control."] },
-  { key = "agonizing memories", class = "missing_effect", clauses = ["choose two cards from it.", "Put them on top of that player's library in any order."] },
   { key = "agonizing remorse", class = "wrong_zone", clauses = ["You choose a nonland card from it or a card from their graveyard."] },
   { key = "airlift chaplain", class = "dropped_qualifier", clauses = ["You may put a Plains card or a creature card with mana value 3 or less from among the cards milled this way into your hand."] },
   { key = "ajani's aid", class = "wrong_object", clauses = ["When this enchantment enters, you may search your library and/or graveyard for a card named Ajani, Valiant Protector, reveal it, and put it into your hand.", "If you search your library this way, shuffle.", "Sacrifice this enchantment: Prevent all combat damage a creature of your choice would deal this turn."] },
