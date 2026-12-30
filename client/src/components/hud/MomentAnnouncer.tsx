@@ -6,7 +6,6 @@ import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { isSpectatorModeNow } from "../../hooks/useSpectatorMode.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
-import { distinctSeatNames } from "../../viewmodel/seatList.ts";
 import { fill, slots } from "../modal/choiceSlots.tsx";
 
 type Designation = "monarch" | "initiative";
@@ -47,19 +46,15 @@ export function MomentAnnouncer() {
       const changedInitiative = initiativeChanged ? initiative : null;
       const ownSeat = (changedMonarch !== null || changedInitiative !== null) && !isSpectatorModeNow()
         ? getPlayerId() : null;
-      let table: Map<PlayerId, string> | undefined;
       const makeLine = (designation: Designation, holder: PlayerId): Line => {
         const self = holder === ownSeat;
         const { res, usedLng } = self
           ? t(`badges.${designation}AnnouncementSelf`, { returnDetails: true })
           : t(`badges.${designation}Announcement`, { name: slots.player, returnDetails: true });
-        let text: ReactNode = res;
-        if (!self) {
-          table ??= new Map(after.players.map(({ id }) => [id, getPlayerDisplayName(id, undefined, "seat")]));
-          const [name] = distinctSeatNames([holder], table,
-            (name, seat) => t("markers.playerAtSeat", { name, seat: seat + 1, lng: usedLng }));
-          text = fill(res, name);
-        }
+        const text = self ? res : fill(
+          res.replace(slots.player, t("markers.playerAtSeat", { name: slots.player, seat: holder + 1, lng: usedLng })),
+          getPlayerDisplayName(holder, undefined, "seat"),
+        );
         return { key: ++nextKey.current, lang: usedLng, text };
       };
       const newMonarch = changedMonarch !== null ? makeLine("monarch", changedMonarch) : null;

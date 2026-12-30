@@ -224,14 +224,14 @@ it("announces the monarch from a socket update on the mounted game page", async 
     }
   });
   try {
-    expect(screen.queryByText("is now the monarch.")).not.toBeInTheDocument();
+    expect(screen.queryByText("(Seat 2) is now the monarch.")).not.toBeInTheDocument();
     await act(async () => {
       frame(ws, "StateUpdate", { state_revision: 2, state: { ...table, monarch: 1 }, events: [] });
     });
 
-    const line = await screen.findByText("is now the monarch.");
+    const line = await screen.findByText("(Seat 2) is now the monarch.");
     const status = line.closest('[role="status"]');
-    expect(status).toHaveTextContent(/^Ann is now the monarch\.$/);
+    expect(status).toHaveTextContent(/^Ann \(Seat 2\) is now the monarch\.$/);
     expect(status).toHaveAttribute("aria-live", "polite");
   } finally {
     unsubscribe();
