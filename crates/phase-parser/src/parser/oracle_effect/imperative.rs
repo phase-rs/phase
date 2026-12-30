@@ -21456,10 +21456,6 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             clause.multi_target = multi_target;
             clause
         }
-        // CR 601.2d + CR 615.7: a counted prevention "divided as you choose" (Remedy)
-        // — intercepted here so `distribute` and `multi_target` propagate to
-        // `ParsedEffectClause`. The bare Effect returned by `lower_utility_imperative_ast`
-        // cannot carry these fields. Mirrors the ZoneCounter { unless_pay } intercept above.
         ImperativeFamilyAst::Structured(ImperativeAst::Utility(UtilityImperativeAst::Attach {
             attachment,
             target,
@@ -21492,6 +21488,10 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             clause.optional_targeting = host_target.is_some();
             clause
         }
+        // CR 601.2d + CR 615.7: a counted prevention "divided as you choose" (Remedy)
+        // — intercepted here so `distribute` and `multi_target` propagate to
+        // `ParsedEffectClause`. The bare Effect returned by `lower_utility_imperative_ast`
+        // cannot carry these fields. Mirrors the ZoneCounter { unless_pay } intercept above.
         ImperativeFamilyAst::Structured(ImperativeAst::Utility(
             UtilityImperativeAst::Prevent {
                 ref text,

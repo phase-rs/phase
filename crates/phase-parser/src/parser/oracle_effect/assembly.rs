@@ -6449,12 +6449,7 @@ fn restate_divided_prevention(
     else {
         return;
     };
-    let source = source.to_lowercase();
-    if nom_primitives::scan_at_word_boundaries(&source, |i| {
-        tag::<_, _, OracleError<'_>>("damage this way").parse(i)
-    })
-    .is_none()
-    {
+    if !scan_contains_phrase(&source.to_lowercase(), "damage this way") {
         return;
     }
     let (restated, Ok(value)) = (*amount, i32::try_from(*n)) else {
