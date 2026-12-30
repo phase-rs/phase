@@ -31,6 +31,13 @@ const courser = (JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixt
   };
 }).card;
 
+/** The cards of conspire.state.json: without them the engine cannot rebuild the Conspire cost. */
+const conspireCards = Object.fromEntries(["ghastly discovery", "merfolk of the pearl trident", "storm crow"].map((key) => {
+  const file = new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url);
+  const line = readFileSync(file, "utf8").split("\n").find((entry) => entry.startsWith(`{"key":${JSON.stringify(key)},`))!;
+  return [key, (JSON.parse(line) as { card: object }).card];
+}));
+
 const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
 const land = (name: string, subtypes: string[], oracle_text: string) => ({
   name, mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes },
@@ -257,7 +264,7 @@ export async function openEntersTargetScene(page: Page, key: EntersTargetCard): 
 /** Load a saved game through the same UI. */
 export async function openSave(page: Page, save: string, layout: "auto" | "split" = "auto", preferences: object = {}): Promise<void> {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: { ...database, ...conspireCards } }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));
