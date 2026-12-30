@@ -4413,6 +4413,18 @@ fn starts_each_player_predicate_clause_lower(s: &str) -> OracleResult<'_, ()> {
 /// exiling (CR 701.13a) — so ending a bare-`" and "` conjunct with one of them is
 /// unambiguous: a player-subject predicate, never a noun-phrase continuation.
 fn parse_conjugated_player_action_verb(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        parse_conjugated_counted_player_action_verb,
+        value((), alt((tag("sacrifices "), tag("exiles ")))),
+    ))
+    .parse(input)
+}
+
+/// CR 119.3 + CR 121.1 + CR 701.9a + CR 701.17a: the verbs of
+/// `parse_conjugated_player_action_verb` that take a count of life or cards.
+/// `starts_bare_and_clause_lower` uses this subset with an elided subject, where
+/// `next_token_is_player_action_count` must also accept the operand.
+fn parse_conjugated_counted_player_action_verb(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         alt((
@@ -4421,8 +4433,6 @@ fn parse_conjugated_player_action_verb(input: &str) -> OracleResult<'_, ()> {
             tag("draws "),
             tag("discards "),
             tag("mills "),
-            tag("sacrifices "),
-            tag("exiles "),
         )),
     )
     .parse(input)
@@ -5170,15 +5180,7 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
     // (`compute_sentence_where_x`) and player-subject inheritance
     // (`CarriedPlayerSubject`) handle the rest once both chunks
     // reach the chain loop.
-    if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("draws "),
-        tag("loses "),
-        tag("gains "),
-        tag("mills "),
-        tag("discards "),
-    ))
-    .parse(s)
-    {
+    if let Ok((rest, ())) = parse_conjugated_counted_player_action_verb(s) {
         if next_token_is_player_action_count(rest) {
             return true;
         }

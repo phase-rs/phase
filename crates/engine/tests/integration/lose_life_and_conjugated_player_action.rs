@@ -6,7 +6,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -29,7 +29,22 @@ fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
     runner.state().objects[&id].zone
 }
 
-/// CR 601.2c: the one chosen player both loses the life and reveals the hand.
+fn act(runner: &mut GameRunner, action: GameAction, events: &mut Vec<GameEvent>) {
+    let result = runner.act(action).expect("the engine accepts the action");
+    events.extend(result.events);
+}
+
+fn assert_resolved(runner: &GameRunner) {
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "no prompt may be left open, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(runner.state().stack.is_empty());
+}
+
+/// CR 602.2b + CR 601.2c + CR 115.3: one "target" is one choice on activation.
+/// CR 608.2c: that player loses the life first, then reveals the hand.
 fn assert_thoughtcutter_binds_to(target: PlayerId, other: PlayerId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -44,29 +59,100 @@ fn assert_thoughtcutter_binds_to(target: PlayerId, other: PlayerId) {
     ];
     scenario.add_card_to_hand(other, "Other card");
     let mut runner = scenario.build();
+    let (target_life, other_life) = (runner.life(target), runner.life(other));
+    let mut events = Vec::new();
 
-    let outcome = runner.activate(agent, 0).target_player(target).resolve();
-
-    outcome.assert_life_delta(target, -1);
-    outcome.assert_life_delta(other, 0);
-    let mut reveals: Vec<(PlayerId, Vec<ObjectId>)> = outcome
-        .events()
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: agent,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+        &mut events,
+    );
+    let WaitingFor::TargetSelection {
+        player,
+        target_slots,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "activation must ask for its target, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(target_slots.len(), 1, "one \"target\" is one slot");
+    assert!(!target_slots[0].optional);
+    let legal = &target_slots[0].legal_targets;
+    assert_eq!(legal.len(), 2);
+    assert!([P0, P1]
         .iter()
-        .filter_map(|event| match event {
-            GameEvent::CardsRevealed {
-                player, card_ids, ..
-            } => Some((*player, card_ids.clone())),
+        .all(|&player| legal.contains(&TargetRef::Player(player))));
+
+    act(
+        &mut runner,
+        GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(target)),
+        },
+        &mut events,
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ),
+        "one choice completes the activation, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().stack.len(), 1);
+    // CR 601.2h: {U}{B} and {T} are paid.
+    assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 0);
+    assert!(runner.state().objects[&agent].tapped);
+
+    // Both players pass, so the ability resolves.
+    for _ in 0..2 {
+        act(&mut runner, GameAction::PassPriority, &mut events);
+    }
+    assert_resolved(&runner);
+
+    assert_eq!(runner.life(target), target_life - 1);
+    assert_eq!(runner.life(other), other_life);
+    let losses: Vec<(usize, PlayerId, i32)> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match event {
+            GameEvent::LifeChanged {
+                player_id, amount, ..
+            } => Some((index, *player_id, *amount)),
             _ => None,
         })
         .collect();
-    reveals.iter_mut().for_each(|(_, ids)| ids.sort_unstable());
+    let mut reveals: Vec<(usize, PlayerId, Vec<ObjectId>)> = events
+        .iter()
+        .enumerate()
+        .filter_map(|(index, event)| match event {
+            GameEvent::CardsRevealed {
+                player, card_ids, ..
+            } => Some((index, *player, card_ids.clone())),
+            _ => None,
+        })
+        .collect();
+    reveals.iter_mut().for_each(|(.., ids)| ids.sort_unstable());
     target_hand.sort_unstable();
-    assert_eq!(reveals, vec![(target, target_hand)]);
-    assert!(matches!(
-        outcome.final_waiting_for(),
-        WaitingFor::Priority { .. }
-    ));
-    assert!(outcome.state().stack.is_empty());
+    let [(loss_index, loser, amount)] = losses[..] else {
+        panic!("exactly one life change, got {losses:?}");
+    };
+    let [(reveal_index, revealer, revealed)] = &reveals[..] else {
+        panic!("exactly one reveal, got {reveals:?}");
+    };
+    assert_eq!((loser, amount), (target, -1));
+    assert_eq!((*revealer, revealed), (target, &target_hand));
+    assert!(
+        loss_index < *reveal_index,
+        "the life loss precedes the reveal: {loss_index} vs {reveal_index}"
+    );
 }
 
 #[test]
@@ -115,6 +201,7 @@ fn lich_lord_of_unx_target_loses_x_life_and_mills_x_cards() {
     outcome.assert_life_delta(P0, 0);
     outcome.assert_zone(&[first, second], Zone::Graveyard);
     outcome.assert_zone(&[third, own], Zone::Library);
+    assert_resolved(&runner);
 }
 
 /// "That player" is the upkeep's player, not the enchantment's controller.
@@ -168,6 +255,7 @@ fn gibbering_descent_upkeep_player_loses_life_and_discards() {
     assert_eq!(zone(&runner, discarded), Zone::Graveyard);
     assert_eq!(zone(&runner, kept), Zone::Hand);
     assert_eq!(zone(&runner, own), Zone::Hand);
+    assert_resolved(&runner);
 }
 
 /// The damaged player loses life and mills; "then you" returns to the controller.
@@ -228,5 +316,5 @@ fn krydle_damaged_player_loses_life_and_mills_then_controller_gains_and_scries()
         .act(GameAction::SelectCards { cards: vec![own] })
         .expect("keep the scried card on top");
     assert_eq!(zone(&runner, own), Zone::Library);
-    assert!(runner.state().stack.is_empty());
+    assert_resolved(&runner);
 }
