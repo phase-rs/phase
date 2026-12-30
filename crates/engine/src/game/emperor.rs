@@ -22,16 +22,23 @@
 
 use rand::Rng;
 
+use crate::game::casting;
+use crate::game::casting_targets;
 use crate::game::combat;
 use crate::game::engine::EngineError;
+use crate::game::keywords::ProtectionSourceRef;
 use crate::game::players;
 use crate::game::priority;
 use crate::game::range::{self, distance_in_seats};
 use crate::game::stack;
+use crate::game::static_abilities;
 use crate::game::topology;
-use crate::types::ability::{Effect, ResolvedAbility, TargetFilter, TargetRef};
+use crate::types::ability::{
+    AbilityCost, AbilityDefinition, AbilityKind, Effect, ResolvedAbility, StackAbilityKind,
+    TargetFilter, TargetRef,
+};
 use crate::types::card_type::CoreType;
-use crate::types::events::GameEvent;
+use crate::types::events::{ActivatedAbilityKind, BoundActivationCost, GameEvent, Targeter};
 use crate::types::format::{FormatTopology, WinRule};
 use crate::types::game_state::{GameState, RandomDraw, StackEntry, StackEntryKind, WaitingFor};
 use crate::types::identifiers::ObjectId;
@@ -107,6 +114,19 @@ pub(crate) fn emperor_winners_from_living(state: &GameState) -> Vec<PlayerId> {
     topology::winning_side(state, alive[0])
 }
 
+/// Synthetic `AbilityDefinition` representing CR 804.2 Deploy Creatures:
+/// `{T}: Target teammate gains control of this creature. Activate only as a sorcery.`
+fn deploy_ability_def() -> AbilityDefinition {
+    AbilityDefinition::new(
+        AbilityKind::Activated,
+        Effect::GiveControl {
+            target: TargetFilter::SelfRef,
+            recipient: TargetFilter::Any,
+        },
+    )
+    .cost(AbilityCost::Tap)
+}
+
 /// CR 804.2 + CR 809.3b: validate Deploy Creatures —
 /// `{T}: Target teammate gains control of this creature. Activate only as a sorcery.`
 /// Also enforces CR 801.4/801.2 range of influence on `recipient` (so in 6p
@@ -173,10 +193,32 @@ pub(crate) fn validate_deploy_creature(
             "Target teammate is no longer in the game".to_string(),
         ));
     }
+    // CR 602.5: respect activated-ability prohibitions (Pithing Needle, Linvala,
+    // Cursed Totem, City of Solitude, temporary ActivateAbilities bans).
+    if casting::is_activated_ability_prohibited(state, player, creature, &deploy_ability_def()) {
+        return Err(EngineError::InvalidAction(
+            "Activated abilities of this creature cannot be activated right now (CR 602.5)"
+                .to_string(),
+        ));
+    }
     // CR 801.4: target player must be within the activator's range of influence.
     if !range::player_in_range_opt(state.range_snapshot.as_ref(), player, recipient) {
         return Err(EngineError::InvalidAction(
             "Target teammate is outside your range of influence (CR 801.4)".to_string(),
+        ));
+    }
+    // CR 702.18a / CR 702.11c / CR 702.16b: target teammate must be legally
+    // targetable (e.g. not shrouded or protected from the creature).
+    if static_abilities::player_cannot_be_targeted_from(
+        state,
+        recipient,
+        player,
+        ProtectionSourceRef::Live(obj),
+        Some(obj.name.as_str()),
+        Some(player),
+    ) {
+        return Err(EngineError::InvalidAction(
+            "Target teammate cannot be targeted by Deploy Creatures".to_string(),
         ));
     }
     Ok(())
@@ -231,6 +273,26 @@ pub(crate) fn handle_deploy_creature(
         },
         events,
     );
+    // CR 602.2b + CR 601.2c: publish AbilityActivated and BecomesTarget so
+    // triggers watching activated abilities or targeting a player fire.
+    casting_targets::emit_ability_activated(
+        state,
+        player,
+        creature,
+        ActivatedAbilityKind::Normal,
+        BoundActivationCost::Cost(Box::new(AbilityCost::Tap)),
+        Some(entry_id),
+        Zone::Battlefield,
+        events,
+    );
+    casting::emit_targeting_events(
+        state,
+        &[TargetRef::Player(recipient)],
+        creature,
+        player,
+        Some(Targeter::Ability(StackAbilityKind::Activated)),
+        events,
+    );
     priority::clear_priority_passes(state);
     Ok(WaitingFor::Priority { player })
 }
@@ -258,6 +320,7 @@ pub(crate) fn legal_deploy_creatures(
     if recipients.is_empty() {
         return Vec::new();
     }
+    let deploy_def = deploy_ability_def();
     let mut out = Vec::new();
     for &cid in &state.battlefield {
         let Some(obj) = state.objects.get(&cid) else {
@@ -268,9 +331,19 @@ pub(crate) fn legal_deploy_creatures(
             && !obj.tapped
             && obj.card_types.core_types.contains(&CoreType::Creature)
             && !combat::has_summoning_sickness(obj)
+            && !casting::is_activated_ability_prohibited(state, player, cid, &deploy_def)
         {
             for &recipient in &recipients {
-                out.push((cid, recipient));
+                if !static_abilities::player_cannot_be_targeted_from(
+                    state,
+                    recipient,
+                    player,
+                    ProtectionSourceRef::Live(obj),
+                    Some(obj.name.as_str()),
+                    Some(player),
+                ) {
+                    out.push((cid, recipient));
+                }
             }
         }
     }
@@ -499,6 +572,14 @@ mod tests {
         assert!(events.iter().any(
             |e| matches!(e, GameEvent::PermanentTapped { object_id, .. } if *object_id == creature)
         ));
+        assert!(events.iter().any(
+            |e| matches!(e, GameEvent::AbilityActivated { source_id, .. } if *source_id == creature)
+        ));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            GameEvent::BecomesTarget { target: TargetRef::Player(PlayerId(1)), source_id, .. }
+                if *source_id == creature
+        )));
 
         // Non-empty stack rejects sorcery-speed deploy (CR 307.5).
         assert!(validate_deploy_creature(&state, PlayerId(0), creature, PlayerId(1)).is_err());
@@ -547,5 +628,85 @@ mod tests {
             elimination::game_winners(&state),
             vec![PlayerId(0), PlayerId(1), PlayerId(2)]
         );
+    }
+
+    #[test]
+    fn emperor_deploy_respects_shroud_and_activation_bans() {
+        use crate::game::zones::create_object;
+        use crate::types::ability::{
+            ControllerRef, GameRestriction, ProhibitedActivity, RestrictionExpiry,
+            RestrictionPlayerScope, StaticDefinition, TypedFilter,
+        };
+        use crate::types::statics::{ActivationExemption, StaticMode};
+        use crate::types::CardId;
+
+        let mut state = fresh_emperor_state(31);
+        state.active_player = PlayerId(0);
+        state.priority_player = PlayerId(0);
+        state.phase = Phase::PreCombatMain;
+        state.waiting_for = WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+
+        let creature = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        {
+            let obj = state.objects.get_mut(&creature).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.summoning_sick = false;
+        }
+        assert_eq!(
+            legal_deploy_creatures(&state, PlayerId(0)),
+            vec![(creature, PlayerId(1))]
+        );
+
+        // CR 702.18a: Shroud on emperor 1 blocks Deploy Creatures targeting them.
+        let shroud_src = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(1),
+            "Ivory Mask".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&shroud_src)
+            .unwrap()
+            .static_definitions =
+            vec![
+                StaticDefinition::new(StaticMode::Shroud).affected(TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::You),
+                )),
+            ]
+            .into();
+        crate::game::layers::flush_layers(&mut state);
+        assert!(validate_deploy_creature(&state, PlayerId(0), creature, PlayerId(1)).is_err());
+        assert!(legal_deploy_creatures(&state, PlayerId(0)).is_empty());
+
+        // Remove shroud, then apply ProhibitActivity::ActivateAbilities (CR 602.5).
+        state
+            .objects
+            .get_mut(&shroud_src)
+            .unwrap()
+            .static_definitions = Default::default();
+        crate::game::layers::flush_layers(&mut state);
+        assert!(validate_deploy_creature(&state, PlayerId(0), creature, PlayerId(1)).is_ok());
+
+        state.restrictions.push(GameRestriction::ProhibitActivity {
+            source: shroud_src,
+            affected_players: RestrictionPlayerScope::SpecificPlayer(PlayerId(0)),
+            expiry: RestrictionExpiry::EndOfTurn,
+            activity: ProhibitedActivity::ActivateAbilities {
+                exemption: ActivationExemption::ManaAbilities,
+                only_tag: None,
+            },
+        });
+        assert!(validate_deploy_creature(&state, PlayerId(0), creature, PlayerId(1)).is_err());
+        assert!(legal_deploy_creatures(&state, PlayerId(0)).is_empty());
     }
 }

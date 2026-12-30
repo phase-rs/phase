@@ -130,7 +130,7 @@ export function OpponentSeatHeader({ playerId, compact = false, onKickPlayer }: 
       ? "border-rose-300/70 bg-slate-950/64"
     : turnTone === "emerald"
       ? "border-emerald-300/70 bg-slate-950/64"
-      : isTeammate
+      : isTeammate || isEmperorAlly
         ? "border-emerald-400/40 bg-emerald-950/25"
         : "border-white/8 bg-slate-950/64";
 

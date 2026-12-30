@@ -827,7 +827,7 @@ function OpponentTab({
         ? "border-rose-300/70 bg-slate-950/70"
       : turnTone === "emerald"
         ? "border-emerald-300/70 bg-slate-950/70"
-        : ally
+        : ally || isEmperorAlly
           ? isFocused
             ? "border-emerald-400/40 bg-emerald-950/40 ring-1 ring-emerald-300/30"
             : "border-emerald-700/40 bg-slate-950/70 hover:border-emerald-400/40 hover:bg-slate-900/72"

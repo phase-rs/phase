@@ -1731,6 +1731,21 @@ fn cant_activate_abilities_reason(
     })
 }
 
+/// CR 602.5 + CR 117.1b: shared check for all three activated-ability
+/// prohibition gates (Pithing Needle / Linvala / Cursed Totem / Collector Ouphe,
+/// City of Solitude / Grand Abolisher / Myrel, and temporary
+/// `ProhibitActivity::ActivateAbilities`).
+pub(crate) fn is_activated_ability_prohibited(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability_def: &AbilityDefinition,
+) -> bool {
+    is_blocked_by_cant_be_activated(state, player, source_id, ability_def)
+        || is_blocked_by_cant_activate_during(state, player, source_id, ability_def)
+        || is_blocked_by_cant_activate_abilities(state, player, ability_def)
+}
+
 fn is_blocked_by_cant_activate_abilities(
     state: &GameState,
     caster: PlayerId,
@@ -39659,15 +39674,7 @@ fn activation_verdict_inner(
         // and use SuppressTriggers instead).
         // CR 605.1a: The ability definition is passed through so the prohibition can apply
         // its mana-ability exemption (Pithing Needle class) via the single classifier authority.
-        if is_blocked_by_cant_be_activated(state, player, source_id, &ability_def) {
-            return ActivationVerdict::Illegal;
-        }
-        // CR 602.5 + CR 117.1b: Time-axis activation prohibition (City of Solitude,
-        // Yuriko, Hand to Hand, Grand Abolisher, Myrel class).
-        if is_blocked_by_cant_activate_during(state, player, source_id, &ability_def) {
-            return ActivationVerdict::Illegal;
-        }
-        if is_blocked_by_cant_activate_abilities(state, player, &ability_def) {
+        if is_activated_ability_prohibited(state, player, source_id, &ability_def) {
             return ActivationVerdict::Illegal;
         }
     }

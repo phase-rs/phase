@@ -824,6 +824,9 @@ fn a_deck_fixed_color_is_legal_on_every_shared_commander_variant() {
         (GameFormat::TwoHeadedGiantCommander, 98),
         (GameFormat::ArchenemyCommander, 98),
         (GameFormat::PlanechaseCommander, 98),
+        // StarCommander is intentionally omitted here because this fixture deck
+        // is multicolor (violates Star's mono-colour rule).
+        (GameFormat::EmperorCommander, 98),
         (GameFormat::FreeformCommander, 98),
         (GameFormat::CommanderDraft, 58),
     ];

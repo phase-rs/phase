@@ -947,6 +947,14 @@ fn freeform_commander_declares_its_deck_size_subject() {
             GameFormat::CommanderDraft,
             DeckSizeSubject::MainDeckAndCommanders,
         ),
+        (
+            GameFormat::StarCommander,
+            DeckSizeSubject::MainDeckAndCommanders,
+        ),
+        (
+            GameFormat::EmperorCommander,
+            DeckSizeSubject::MainDeckAndCommanders,
+        ),
     ];
     let others: Vec<GameFormat> = GameFormat::iter()
         .filter(|f| {
@@ -1710,6 +1718,28 @@ fn no_other_command_zone_format_s_rules_moved() {
             deck_size: DeckSizeRule::Minimum(60),
             min_players: 3,
             max_players: 8,
+        },
+        Expected {
+            format: GameFormat::StarCommander,
+            pairing: CommanderPairing::PartnerFamilies,
+            sideboard: SideboardPolicy::Forbidden,
+            copy_limit: DeckCopyLimit::UpTo(1),
+            deck_size_subject: DeckSizeSubject::MainDeckAndCommanders,
+            pool: CardPool::LegalityTable(LegalityFormat::Commander),
+            deck_size: DeckSizeRule::Exactly(100),
+            min_players: 5,
+            max_players: 6,
+        },
+        Expected {
+            format: GameFormat::EmperorCommander,
+            pairing: CommanderPairing::PartnerFamilies,
+            sideboard: SideboardPolicy::Forbidden,
+            copy_limit: DeckCopyLimit::UpTo(1),
+            deck_size_subject: DeckSizeSubject::MainDeckAndCommanders,
+            pool: CardPool::LegalityTable(LegalityFormat::Commander),
+            deck_size: DeckSizeRule::Exactly(100),
+            min_players: 6,
+            max_players: 6,
         },
     ];
 

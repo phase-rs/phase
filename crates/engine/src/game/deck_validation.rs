@@ -1603,12 +1603,13 @@ fn check_star_mono_color(
     unknown_cards: &BTreeSet<String>,
     reasons: &mut Vec<String>,
 ) {
-    // Star's mono-colour rule: the submitted deck (main deck, sideboard, and
-    // any commander slot) may show at most one colour. Unknown names are
-    // skipped — they are reported separately, and an unresolvable spelling is
-    // not evidence of a second colour.
+    // Star's mono-colour rule: the submitted deck (main deck, sideboard when
+    // kept, commander, signature spell, and companion) may show at most one
+    // colour. Unknown names are skipped — they are reported separately, and an
+    // unresolvable spelling is not evidence of a second colour.
     let mut resolved: Vec<(&str, Vec<&CardFace>)> = Vec::new();
-    for name in construction_deck_cards(request) {
+    for name in construction_deck_cards(request).chain(request.companion.iter().map(String::as_str))
+    {
         if unknown_cards.contains(name) {
             continue;
         }
@@ -1659,7 +1660,11 @@ fn evaluate_star_commander(
         format_rules,
     );
     let reasons_before = check.reasons.len();
-    check_star_mono_color(db, request, unknown_cards, &mut check.reasons);
+    // CR 903.5e: Commander ignores the sideboard/Maybeboard slot, so Star's
+    // mono-colour check must inspect the same stripped request (while still
+    // checking commander + companion + main deck).
+    let stripped = request_without_sideboard(request);
+    check_star_mono_color(db, &stripped, unknown_cards, &mut check.reasons);
     check.compatible = check.compatible && check.reasons.len() == reasons_before;
     check
 }
@@ -3445,7 +3450,9 @@ fn quick_star_commander_check(
         return check;
     }
     let mut reasons = Vec::new();
-    check_star_mono_color(db, request, &check.unknown_cards, &mut reasons);
+    // CR 903.5e: see evaluate_star_commander — ignore the Maybeboard slot.
+    let stripped = request_without_sideboard(request);
+    check_star_mono_color(db, &stripped, &check.unknown_cards, &mut reasons);
     match reasons.into_iter().next() {
         Some(reason) => QuickCheckResult {
             reason: Some(reason),
@@ -8752,6 +8759,38 @@ mod tests {
                 "oracle_text": null,
                 "non_ability_text": null,
                 "flavor_name": null,
+                "keywords": [
+                    { "Companion": { "type": "MaxPermanentManaValue", "data": 2 } }
+                ],
+                "abilities": [],
+                "triggers": [],
+                "static_abilities": [],
+                "replacements": [],
+                "color_override": null,
+                "scryfall_oracle_id": null,
+                "legalities": { "commander": "legal" }
+            }),
+        );
+        // Mono-White face color with White/Blue Commander color identity
+        // (like Alesha's mono-Red face with W/B/R identity).
+        cards.insert(
+            "mono white azorius identity".to_string(),
+            serde_json::json!({
+                "name": "Mono White Azorius Identity",
+                "mana_cost": { "type": "Cost", "shards": ["White"], "generic": 0 },
+                "color_identity": ["White", "Blue"],
+                "card_type": {
+                    "supertypes": ["Legendary"],
+                    "core_types": ["Creature"],
+                    "subtypes": []
+                },
+                "power": null,
+                "toughness": null,
+                "loyalty": null,
+                "defense": null,
+                "oracle_text": null,
+                "non_ability_text": null,
+                "flavor_name": null,
                 "keywords": [],
                 "abilities": [],
                 "triggers": [],
@@ -8836,6 +8875,63 @@ mod tests {
             .selected_format_reasons
             .iter()
             .any(|reason| reason.contains("Star Commander deck must have")));
+
+        // CR 903.5e: an off-color card in the builder Maybeboard/sideboard slot
+        // must NOT fail Star Commander (both full and summary paths).
+        let with_maybeboard = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 99),
+            sideboard: vec!["Azorius Commander".to_string()],
+            commander: vec!["Legal Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::StarCommander)),
+            player_count: 5,
+            summary_only: false,
+            ..Default::default()
+        };
+        let mb_full = evaluate_deck_compatibility(&db, &with_maybeboard);
+        assert_eq!(
+            mb_full.selected_format_compatible,
+            Some(true),
+            "off-color Maybeboard must be ignored in Star Commander: {:?}",
+            mb_full.selected_format_reasons
+        );
+        let mb_summary = evaluate_deck_compatibility(
+            &db,
+            &DeckCompatibilityRequest {
+                summary_only: true,
+                ..with_maybeboard
+            },
+        );
+        assert_eq!(mb_summary.selected_format_compatible, Some(true));
+
+        // Companion slot MUST be checked by Star's mono-colour rule (even when
+        // Commander color identity allows it via wider rules-text identity).
+        let with_offcolor_companion = DeckCompatibilityRequest {
+            main_deck: expand("Plains", 99),
+            commander: vec!["Mono White Azorius Identity".to_string()],
+            companion: vec!["Azorius Commander".to_string()],
+            selected_format: Some(SelectedFormat::Tag(GameFormat::StarCommander)),
+            player_count: 5,
+            summary_only: false,
+            ..Default::default()
+        };
+        let comp_full = evaluate_deck_compatibility(&db, &with_offcolor_companion);
+        assert_eq!(comp_full.selected_format_compatible, Some(false));
+        assert!(comp_full
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("only one color")));
+        let comp_summary = evaluate_deck_compatibility(
+            &db,
+            &DeckCompatibilityRequest {
+                summary_only: true,
+                ..with_offcolor_companion
+            },
+        );
+        assert_eq!(comp_summary.selected_format_compatible, Some(false));
+        assert!(comp_summary
+            .selected_format_reasons
+            .iter()
+            .any(|reason| reason.contains("only one color")));
     }
 
     #[test]

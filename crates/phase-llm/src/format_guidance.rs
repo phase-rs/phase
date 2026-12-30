@@ -166,6 +166,22 @@ const TWO_HEADED_GIANT: &str = "Two-Headed Giant: you and your teammate share on
      win or lose together. Damage and life gain apply to the team's total, so coordinate with \
      your partner, protect the shared life total, and pressure the opposing team's.";
 
+// CR 810.11: Three-Headed Giant seats two teams of three sharing life, poison, and turns.
+const THREE_HEADED_GIANT: &str = "Three-Headed Giant: your team of three shares one life total \
+     (45), one poison threshold (20), and shared turns. Coordinate plays across all three hands \
+     and focus pressure against the opposing team's shared resources.";
+
+// CR 810.11: Four-Headed Giant seats two teams of four sharing life, poison, and turns.
+const FOUR_HEADED_GIANT: &str = "Four-Headed Giant: your team of four shares one life total \
+     (60), one poison threshold (25), and shared turns. Synchronize threats and interaction across \
+     all four seats to swing wide boards and break the opposing team's defenses.";
+
+// CR 809: two teams of three protect their center emperor with unshared resources.
+const EMPEROR: &str = "Emperor: two teams of three play on individual turns with unshared \
+     resources, trying to defeat the opposing team's center emperor. Generals may only attack \
+     adjacent opponents and can deploy creatures to their emperor; protect your emperor while \
+     pressuring the opposing general beside you.";
+
 // CR 904.1: one archenemy, strengthened by scheme cards, faces a team.
 const ARCHENEMY: &str = "Archenemy: one archenemy strengthened by scheme cards faces a team of \
      heroes. The heroes should coordinate against the archenemy and its schemes; the archenemy \
@@ -223,17 +239,17 @@ fn format_strategy(format: GameFormat) -> Option<&'static [&'static str]> {
         GameFormat::Oathbreaker => &[OATHBREAKER],
         GameFormat::Brawl | GameFormat::HistoricBrawl => &[BRAWL],
         GameFormat::FreeForAll => &[FREE_FOR_ALL],
-        GameFormat::TwoHeadedGiant | GameFormat::ThreeHeadedGiant | GameFormat::FourHeadedGiant => {
-            &[TWO_HEADED_GIANT]
-        }
-        GameFormat::Emperor => &[FREE_FOR_ALL],
+        GameFormat::TwoHeadedGiant => &[TWO_HEADED_GIANT],
+        GameFormat::ThreeHeadedGiant => &[THREE_HEADED_GIANT],
+        GameFormat::FourHeadedGiant => &[FOUR_HEADED_GIANT],
+        GameFormat::Emperor => &[EMPEROR],
         GameFormat::Archenemy => &[ARCHENEMY],
         GameFormat::Planechase => &[PLANECHASE],
         GameFormat::TwoHeadedGiantCommander => &[TWO_HEADED_GIANT, COMMANDER],
         GameFormat::ArchenemyCommander => &[ARCHENEMY, COMMANDER],
         GameFormat::PlanechaseCommander => &[PLANECHASE, COMMANDER],
         GameFormat::StarCommander => &[STAR, COMMANDER],
-        GameFormat::EmperorCommander => &[FREE_FOR_ALL, COMMANDER],
+        GameFormat::EmperorCommander => &[EMPEROR, COMMANDER],
         GameFormat::Momir => &[MOMIR],
         GameFormat::Horde => &[HORDE],
         GameFormat::Star => &[STAR],

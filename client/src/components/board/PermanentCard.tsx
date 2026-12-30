@@ -1703,7 +1703,13 @@ export const PermanentCard = memo(function PermanentCard({
       {obj.sector && (
         <div
           style={{ zoom: "var(--screen-scale)" }}
-          className={`pointer-events-none absolute left-1 ${isUnderAttack || isTokenCopy || isNontokenCopy ? "top-7" : "top-1"} z-20 rounded bg-sky-700/90 px-1.5 py-0.5 text-[9px] font-black uppercase leading-none tracking-wide text-white ring-1 ring-sky-300/60 shadow-[0_1px_4px_rgba(0,0,0,0.6)]`}
+          className={`pointer-events-none absolute left-1 ${
+            isUnderAttack && (isTokenCopy || isNontokenCopy)
+              ? "top-13"
+              : isUnderAttack || isTokenCopy || isNontokenCopy
+                ? "top-7"
+                : "top-1"
+          } z-20 rounded bg-sky-700/90 px-1.5 py-0.5 text-[9px] font-black uppercase leading-none tracking-wide text-white ring-1 ring-sky-300/60 shadow-[0_1px_4px_rgba(0,0,0,0.6)]`}
           title={t(
             obj.sector === "Alpha"
               ? "sectorAssignment.alpha"

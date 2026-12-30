@@ -840,6 +840,9 @@ fn commander_eligibility_rule_from_source_format_covers_every_builtin() {
         (GameFormat::HistoricBrawl, Some(BrawlColorIdentity)),
         (GameFormat::FreeForAll, None),
         (GameFormat::TwoHeadedGiant, None),
+        (GameFormat::ThreeHeadedGiant, None),
+        (GameFormat::FourHeadedGiant, None),
+        (GameFormat::Emperor, None),
         // CR 903.3, unchanged by CR 810 seating.
         (GameFormat::TwoHeadedGiantCommander, Some(Standard)),
         (GameFormat::Archenemy, None),
@@ -862,6 +865,10 @@ fn commander_eligibility_rule_from_source_format_covers_every_builtin() {
         (GameFormat::FreeformCommander, Some(FreeformAnyCastableCard)),
         (GameFormat::Dandan, None),
         (GameFormat::Star, None),
+        // CR 903.3, unchanged by Star ring seating.
+        (GameFormat::StarCommander, Some(Standard)),
+        // CR 903.3, unchanged by CR 809 Emperor seating.
+        (GameFormat::EmperorCommander, Some(Standard)),
     ];
     // This table had NO length assertion at all, despite its name. Ordered
     // equality against the enum is what makes the name true and keeps it true:
@@ -918,6 +925,9 @@ fn game_format_serialization_is_byte_identical_to_old_derive_for_builtins() {
         (GameFormat::HistoricBrawl, "HistoricBrawl"),
         (GameFormat::FreeForAll, "FreeForAll"),
         (GameFormat::TwoHeadedGiant, "TwoHeadedGiant"),
+        (GameFormat::ThreeHeadedGiant, "ThreeHeadedGiant"),
+        (GameFormat::FourHeadedGiant, "FourHeadedGiant"),
+        (GameFormat::Emperor, "Emperor"),
         (
             GameFormat::TwoHeadedGiantCommander,
             "TwoHeadedGiantCommander",
@@ -933,6 +943,8 @@ fn game_format_serialization_is_byte_identical_to_old_derive_for_builtins() {
         (GameFormat::FreeformCommander, "FreeformCommander"),
         (GameFormat::Dandan, "Dandan"),
         (GameFormat::Star, "Star"),
+        (GameFormat::StarCommander, "StarCommander"),
+        (GameFormat::EmperorCommander, "EmperorCommander"),
     ];
     // Replaces `assert_eq!(expectations.len(), 22)`, which could not fail:
     // 22 == 22 holds however the enum grows, and it did — `CommanderDraft`'s

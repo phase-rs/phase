@@ -7583,6 +7583,7 @@ fn unfiltered_divider_seat(
         TargetFilter::ScopedPlayer => ability.scoped_player,
         TargetFilter::ParentTargetController => {
             crate::game::ability_utils::parent_target_controller(ability, state).or_else(|| {
+                // allow-raw-event-referent: player referent lookup for ParentTargetController
                 crate::game::targeting::resolve_event_context_target(
                     state,
                     chooser,
