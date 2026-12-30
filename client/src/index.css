@@ -1089,8 +1089,12 @@ select.select-dark option {
   }
 }
 
-[data-mobile-phase-chip][data-board-choice-overlap] {
-  visibility: hidden;
+/* Keep the chip's space, but hide it immediately while there are board choice buttons. */
+body:has([data-board-choice-actions] > button) [data-mobile-phase-chip] {
+  @variant touch-phone {
+    visibility: hidden;
+    transition-duration: 0s;
+  }
 }
 
 /* Layout zoom only on chrome with fixed metrics. Never zoom a card, a

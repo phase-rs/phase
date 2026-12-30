@@ -603,37 +603,43 @@ for (const { width, height } of PHONES) {
       });
     }
 
-    test("the phase button is hidden or opens phase stops without picking a target", async ({ page }) => {
-      await openScene(page, "target", 4);
-      const choices = page.locator("[data-board-choice-actions] > button");
-      await expect(choices).toHaveCount(5);
-      await settled(page);
-      const dock = width > height ? "[data-testid='action-rail-status-row']" : "[data-mobile-action-left]";
-      const chip = page.locator(`${dock} button[aria-label^="Current phase:"]`);
-      const sheet = page.getByRole("dialog", { name: "Turn phases" });
-      if (await chip.isVisible()) {
-        // Include the foot of the face, where a tap used to pick Jace or Cancel.
-        expect(await chip.evaluate((button) => {
-          const { left, right, top, bottom } = button.getBoundingClientRect();
-          const center = (left + right) / 2;
-          return button.contains(document.elementFromPoint(center, bottom - 1)) &&
-            [left + 5, center, right - 5].every((x) =>
-              [top + 5, (top + bottom) / 2, bottom - 5].every((y) =>
-                button.contains(document.elementFromPoint(x, y))));
-        })).toBe(true);
+    for (const { action, targets } of [
+      { action: "Cancel", targets: [] },
+      { action: "Choose: Ajani", targets: [[{ Player: 1 }]] },
+    ]) {
+      test(`the phase button is hidden while choosing and opens phase stops after ${action}`, async ({ page }) => {
+        await openSave(page, BOLT_SAVE);
+        const row = page.locator("[data-board-choice-actions]");
+        const choices = row.locator(":scope > button");
+        await expect(choices).toHaveCount(5);
+        const dock = width > height ? "[data-testid='action-rail-status-row']" : "[data-mobile-action-left]";
+        const chip = page.locator(`${dock} button[aria-label^="Current phase:"]`);
+        const sheet = page.getByRole("dialog", { name: "Turn phases" });
+        await expect(chip).toHaveCSS("visibility", "hidden");
+
+        if (height > width && action === "Cancel") {
+          // The chip's place is clear of the choice buttons in portrait.
+          await settled(page);
+          const box = await chip.evaluate((button) => {
+            const { x, y, width, height } = button.getBoundingClientRect();
+            return { x, y, width, height };
+          });
+          expect(box.width).toBeGreaterThan(0);
+          expect(box.height).toBeGreaterThan(0);
+          await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2);
+          await expect(sheet).toHaveCount(0);
+          await expect(choices).toHaveCount(5);
+        }
+
+        await row.getByRole("button", { name: action, exact: true }).tap();
+        await expect(choices).toHaveCount(0);
+        await expect.poll(async () => (await savedGame(page)).stack.map((entry) =>
+          entry.kind.type === "Spell" ? entry.kind.data.ability?.targets : undefined)).toEqual(targets);
+        await expect(chip).toBeVisible();
         await chip.tap();
         await expect(sheet).toBeVisible();
-        await page.keyboard.press("Escape");
-        await expect(sheet).toBeHidden();
-        await expect(choices).toHaveCount(5);
-      } else {
-        await expect(chip).toHaveCSS("visibility", "hidden");
-      }
-      await page.keyboard.press("Escape"); // Cancel the pending cast without tapping the hidden chip.
-      await expect(choices).toHaveCount(0);
-      await chip.tap();
-      await expect(sheet).toBeVisible();
-    });
+      });
+    }
 
     test("a dialog's Close button is not covered by its move-out-of-the-way tab", async ({ page }) => {
       await openScene(page, "cost", 2);
@@ -731,6 +737,14 @@ const LARGER = [
 for (const { name, width, height, touch } of LARGER) {
   test.describe(`not a phone: ${name}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 1 });
+
+    if (touch && height > width) {
+      test("the phase button stays visible while choosing a target on a tablet", async ({ page }) => {
+        await openSave(page, BOLT_SAVE);
+        await expect(page.locator("[data-board-choice-actions] > button")).toHaveCount(5);
+        await expect(page.getByRole("button", { name: /^Current phase:/ })).toBeVisible();
+      });
+    }
 
     test("controls grow no extra hit area and the opening hand keeps its size", async ({ page }) => {
       await openScene(page, "board", 2);

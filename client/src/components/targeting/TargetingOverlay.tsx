@@ -163,7 +163,6 @@ function useBoardChoiceAnchor(
     let reach = 0;
     let placed = "";
     let scanned = 0;
-    let hiddenPhaseChip: Element | undefined;
     const readReach = () => {
       reach = Math.max(0, ...Array.from(actions.querySelectorAll<HTMLElement>(":scope > button"), (choice) =>
         getComputedStyle(choice, "::before").position === "absolute" ? 44 - choice.clientHeight : 0));
@@ -220,13 +219,9 @@ function useBoardChoiceAnchor(
       if (key !== placed || now - scanned >= RESCAN_MS) {
         placed = key;
         scanned = now;
-        // Keep the chip in the placement hit test even if the last pass hid it.
-        hiddenPhaseChip?.removeAttribute("data-board-choice-overlap");
-        hiddenPhaseChip = undefined;
-        const choices = actions.querySelectorAll<HTMLElement>(":scope > button");
         let overlap = hud?.height && hud.left < row.right && hud.right > row.left && hud.bottom <= restingTop
           ? hud.bottom - reachTop : 0;
-        for (const choice of choices) {
+        for (const choice of actions.querySelectorAll<HTMLElement>(":scope > button")) {
           // Each choice by its own reach; Cancel reaches down, not up.
           const area = getComputedStyle(choice, "::before");
           const own = area.position === "absolute" && !((Number.parseFloat(area.bottom) || 0) < 0)
@@ -253,18 +248,6 @@ function useBoardChoiceAnchor(
         const nextNudge = Math.max(0, Math.min(Math.ceil(overlap), Math.floor(window.innerHeight - (row.bottom - nudge))));
         if (nextNudge !== nudge) actions.style.translate = nextNudge ? `0 ${nextNudge}px` : "";
         nudge = nextNudge;
-        // Only one chip is laid out: the rail in landscape or the corner in portrait.
-        for (const chip of document.querySelectorAll("[data-mobile-phase-chip]")) {
-          const phase = chip.getBoundingClientRect();
-          if (!phase.width || !phase.height) continue;
-          for (const choice of choices) {
-            if (!choiceOverlapsPhaseChip(choice, phase)) continue;
-            chip.setAttribute("data-board-choice-overlap", "");
-            hiddenPhaseChip = chip;
-            break;
-          }
-          break;
-        }
       }
       left = nextLeft;
       right = nextRight;
@@ -279,28 +262,11 @@ function useBoardChoiceAnchor(
       cancelAnimationFrame(frame);
       sized.disconnect();
       changed.disconnect();
-      hiddenPhaseChip?.removeAttribute("data-board-choice-overlap");
       actions.style.rowGap = "";
       actions.style.translate = "";
       for (const choice of actions.querySelectorAll<HTMLElement>(":scope > button")) choice.style.removeProperty("--board-choice-reach");
     };
   }, [actionsRef, promptRef, boardRef, plate, visible]);
-}
-
-function choiceOverlapsPhaseChip(choice: HTMLElement, phase: DOMRect): boolean {
-  const face = choice.getBoundingClientRect();
-  // The choices are already at least 44px wide. Only vertical reach can extend their tap area.
-  if (face.left >= phase.right || face.right <= phase.left) return false;
-  if (face.top < phase.bottom && face.bottom > phase.top) return true;
-  const area = getComputedStyle(choice, "::before");
-  if (area.position !== "absolute") return false;
-  const border = getComputedStyle(choice);
-  // The pseudo-element reaches to 44px from the opposite padding edge. A zero
-  // inset means that side has no reach (including a cap from the placement scan).
-  return (face.top >= phase.bottom && area.top !== "0px" &&
-    face.bottom - Number.parseFloat(border.borderBottomWidth) - 44 < phase.bottom) ||
-    (face.bottom <= phase.top && area.bottom !== "0px" &&
-      face.top + Number.parseFloat(border.borderTopWidth) + 44 > phase.top);
 }
 
 // A phone's Cancel reaches down by what it lacks of 44px, and no further. On a phone on its side it can share the
