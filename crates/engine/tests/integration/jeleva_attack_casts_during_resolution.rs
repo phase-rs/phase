@@ -896,7 +896,7 @@ fn jeleva_attack_does_not_offer_a_granted_ability_exile() {
         runner.state().exile_links.iter().any(|link| {
             link.exiled_id == divination
                 && link.source_id == jeleva
-                && !matches!(link.supplier, Some(ExileSupplier::Granted))
+                && !link.supplier.is_some_and(ExileSupplier::is_granted)
         }),
         "her own exile links under her printed pair: {:?}",
         runner.state().exile_links
@@ -954,7 +954,7 @@ fn jeleva_attack_does_not_offer_a_granted_ability_exile() {
         .expect("the granted exile links under Jeleva")
         .supplier;
     assert!(
-        matches!(supplier, Some(ExileSupplier::Granted)),
+        supplier.is_some_and(ExileSupplier::is_granted),
         "the granted exile carries the Granted supplier, got {supplier:?}"
     );
 

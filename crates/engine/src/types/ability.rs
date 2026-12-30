@@ -2906,6 +2906,12 @@ pub struct SpellContext {
     /// (which stay fail-closed per CR 607.5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_granted_linked_pair: Option<crate::game::game_object::LinkedAbilitySource>,
+    /// CR 607.5 + CR 201.5b: for an activated ability acquired from another
+    /// object's abilities (e.g. Myr Welder imprinting Shell of the Last Kappa),
+    /// the donor's incarnation captured pre-costs so both abilities acquired
+    /// from that donor share a linked exile pair.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acquired_exile_provider: Option<ObjectIncarnationRef>,
     /// CR 602.2a + CR 607.2a: the exact supplier captured by this activation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub linked_exile_reader: Option<crate::game::game_object::PairedExileSupplier>,
@@ -6710,6 +6716,18 @@ impl ResolvedAbility {
         self.context.self_granted_linked_pair = pair;
         for (_, child) in self.child_links_mut() {
             child.set_self_granted_linked_pair_recursive(pair);
+        }
+    }
+
+    /// CR 607.5 + CR 201.5b: Propagate an acquired ability's donor incarnation
+    /// through every branch of the activated ability.
+    pub fn set_acquired_exile_provider_recursive(
+        &mut self,
+        provider: Option<ObjectIncarnationRef>,
+    ) {
+        self.context.acquired_exile_provider = provider;
+        for (_, child) in self.child_links_mut() {
+            child.set_acquired_exile_provider_recursive(provider);
         }
     }
 

@@ -713,6 +713,9 @@ fn carry_trigger_provenance(
     if context.self_granted_linked_pair.is_some() {
         chosen.set_self_granted_linked_pair_recursive(context.self_granted_linked_pair);
     }
+    if context.acquired_exile_provider.is_some() {
+        chosen.set_acquired_exile_provider_recursive(context.acquired_exile_provider);
+    }
     if let Some(event) = &context.creation_lookback_event {
         chosen.set_creation_lookback_event_recursive(event);
     }

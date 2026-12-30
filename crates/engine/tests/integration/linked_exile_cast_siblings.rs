@@ -3019,12 +3019,21 @@ fn allure_of_the_unknown_full_chain_leaves_window_unfired() {
         "Bolt + Shock + 4 lands fill the library"
     );
 
-    // F7: assert the exact claimed full-Oracle tail (driver + ExiledBySource
-    // binding) directly on the parsed Allure card — removing or altering the
-    // cast tail fails this test even though the wrong_zone middle keeps the
-    // runtime tail silent.
+    // F7 / F3 (round 4): reparse the complete printed Oracle text of Allure of
+    // the Unknown directly through `phase_parser::parse_oracle_text` (not the
+    // committed fixture row) so reverting the parser stamp fails this test even
+    // with `a.jsonl:233` untouched. Pre-existing `wrong_zone` and
+    // chosen-opponent gaps remain outside this driver-only claim.
     {
-        let mut cursor = Some(&runner.state().objects[&allure].abilities[0]);
+        const ALLURE_ORACLE: &str = "Reveal the top six cards of your library. An opponent exiles a nonland card from among them, then you put the rest into your hand. That opponent may cast the exiled card without paying its mana cost.";
+        let parsed = engine::parser::parse_oracle_text(
+            ALLURE_ORACLE,
+            "Allure of the Unknown",
+            &[],
+            &["Sorcery".to_string()],
+            &[],
+        );
+        let mut cursor = Some(&parsed.abilities[0]);
         let mut found_tail = None;
         while let Some(def) = cursor {
             if let Effect::CastFromZone {
@@ -3033,7 +3042,7 @@ fn allure_of_the_unknown_full_chain_leaves_window_unfired() {
                 mode,
                 driver,
                 ..
-            } = &*def.effect
+            } = def.effect.as_ref()
             {
                 found_tail = Some((target.clone(), *without_paying_mana_cost, *mode, *driver));
                 break;
@@ -3041,15 +3050,15 @@ fn allure_of_the_unknown_full_chain_leaves_window_unfired() {
             cursor = def.sub_ability.as_deref();
         }
         let (target, without_paying, mode, driver) =
-            found_tail.expect("Allure's parsed chain must end with the CastFromZone tail");
+            found_tail.expect("reparsed Allure chain must end with the CastFromZone tail");
         assert_eq!(
             target,
             engine::types::ability::TargetFilter::ExiledBySource,
-            "Allure tail must bind ExiledBySource"
+            "reparsed Allure tail must bind ExiledBySource"
         );
         assert!(
             without_paying,
-            "Allure tail must cast without paying mana cost"
+            "reparsed Allure tail must cast without paying mana cost"
         );
         assert_eq!(mode, engine::types::ability::CardPlayMode::Cast);
         assert_eq!(
@@ -3060,7 +3069,7 @@ fn allure_of_the_unknown_full_chain_leaves_window_unfired() {
                     ..Default::default()
                 },
             },
-            "Allure tail must carry the SourceLinked ResolutionWindow driver"
+            "reparsed Allure tail must carry the SourceLinked ResolutionWindow driver"
         );
     }
 
@@ -3169,4 +3178,191 @@ fn allure_of_the_unknown_full_chain_leaves_window_unfired() {
         runner.state().objects[&bolt].casting_permissions.is_empty(),
         "the silence writes no grants"
     );
+}
+
+/// F2 (round 4): CR 607.5 + CR 201.5b — Myr Welder imprints Shell of the Last
+/// Kappa and acquires BOTH of Shell's activated abilities as part of the same
+/// effect. Shell's acquired exile ability exiles P1's Lightning Bolt targeting
+/// P0; on the next turn, Shell's acquired sacrifice+cast ability sacrifices
+/// Myr Welder and offers ONLY Bolt (excluding Welder's own unrelated imprint
+/// exile, Shell itself), and casts Bolt during resolution.
+#[test]
+fn myr_welder_imprinted_shell_casts_own_exiled_bolt_and_excludes_imprint() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_land_to_library_top(P0, "F2r4 P0 Draw");
+    scenario.add_land_to_library_top(P1, "F2r4 P1 Draw");
+    let welder = scenario.add_real_card(P0, "Myr Welder", Zone::Battlefield, db);
+    let shell = scenario.add_real_card(P0, "Shell of the Last Kappa", Zone::Graveyard, db);
+    let bolt = scenario.add_real_card(P1, "Lightning Bolt", Zone::Hand, db);
+    // {R} for P1's Bolt; {3} twice (Turn 1 exile + Turn 2 cast) via three Wastes.
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    for i in 0..3 {
+        scenario.add_land_from_oracle(P0, &format!("F2r4 Waste {i}"), "{T}: Add {C}.");
+    }
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+
+    // Imprint Shell of the Last Kappa onto Myr Welder (Welder's printed pair).
+    let imprint_idx = runner.state().objects[&welder]
+        .abilities
+        .iter()
+        .position(|def| {
+            matches!(
+                &*def.effect,
+                Effect::ChangeZone {
+                    destination: Zone::Exile,
+                    ..
+                }
+            )
+        })
+        .expect("Myr Welder has its imprint ability");
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&welder)
+        .unwrap()
+        .summoning_sick = false;
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: welder,
+            ability_index: imprint_idx,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate imprint");
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(shell)),
+            })
+            .expect("target Shell in graveyard");
+    }
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&shell].zone, Zone::Exile);
+    engine::game::layers::evaluate_layers(runner.state_mut());
+
+    let welder_exile_idx = (0..runner.state().objects[&welder].abilities.len())
+        .find(|&i| {
+            let obj = &runner.state().objects[&welder];
+            i != imprint_idx
+                && matches!(
+                    &*obj.abilities[i].effect,
+                    Effect::ChangeZone {
+                        destination: Zone::Exile,
+                        ..
+                    }
+                )
+        })
+        .expect("Myr Welder gained Shell's exile ability");
+    let welder_cast_idx = (0..runner.state().objects[&welder].abilities.len())
+        .find(|&i| {
+            matches!(
+                &*runner.state().objects[&welder].abilities[i].effect,
+                Effect::CastFromZone { .. }
+            )
+        })
+        .expect("Myr Welder gained Shell's cast ability");
+
+    // Untap Welder, let P1 cast Bolt targeting P0, and exile Bolt with the
+    // acquired Shell exile ability.
+    runner.state_mut().objects.get_mut(&welder).unwrap().tapped = false;
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    runner.cast(bolt).target_player(P0).commit();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes to P0");
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: welder,
+            ability_index: welder_exile_idx,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate acquired Shell exile ability");
+    while matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        runner.act(GameAction::PassPriority).expect("pay {3}");
+    }
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(bolt)),
+            })
+            .expect("target P1's Bolt on stack");
+    }
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
+    assert!(
+        runner.state().exile_links.iter().any(|link| {
+            link.source_id == welder
+                && link.exiled_id == bolt
+                && matches!(link.supplier, Some(ExileSupplier::GrantedFrom { .. }))
+        }),
+        "Bolt carries GrantedFrom provenance, got {:?}",
+        runner.state().exile_links
+    );
+
+    // Next P0 main: untaps Welder + Wastes; activate Shell's acquired
+    // sacrifice+cast ability. Must offer ONLY Bolt (not Welder's imprint Shell).
+    to_next_p0_precombat_main(&mut runner);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: welder,
+            ability_index: welder_cast_idx,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate acquired Shell cast ability");
+    while matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }) {
+        runner.act(GameAction::PassPriority).expect("pay {3}");
+    }
+    let mut saw_offer = false;
+    for _ in 0..16 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept acquired Shell offer");
+            }
+            WaitingFor::EffectZoneChoice { cards, .. } => {
+                assert_eq!(
+                    cards,
+                    vec![bolt],
+                    "acquired Shell cast must offer ONLY Bolt, excluding Welder's imprint"
+                );
+                runner
+                    .act(GameAction::SelectCards { cards: vec![bolt] })
+                    .expect("pick Bolt");
+                saw_offer = true;
+                break;
+            }
+            other => panic!("unexpected prompt activating acquired Shell cast: {other:?}"),
+        }
+    }
+    assert!(saw_offer, "acquired Shell cast offer opened");
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1 with Bolt");
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.state().objects[&welder].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&bolt].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&shell].zone, Zone::Exile);
+    assert_eq!(runner.life(P1), 17, "Bolt resolved for 3 during resolution");
 }

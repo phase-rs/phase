@@ -761,7 +761,21 @@ pub(crate) fn resolving_exile_supplier(
                 .into(),
             ))
         }
-        AbilityProvenance::Granted => Some(ExileSupplier::Granted),
+        AbilityProvenance::Granted => match ability.context.acquired_exile_provider {
+            Some(provider) => {
+                let mut recipient = ability.source_ref(state)?;
+                if matches!(entry.kind, StackEntryKind::ActivatedAbility { .. }) {
+                    if let Some(announced) = ability.announced_source_incarnation {
+                        recipient.incarnation = announced;
+                    }
+                }
+                Some(ExileSupplier::GrantedFrom {
+                    recipient,
+                    provider,
+                })
+            }
+            None => Some(ExileSupplier::Granted),
+        },
     }
 }
 
@@ -2580,6 +2594,16 @@ mod tests {
                 Some(serde_json::json!({ "type": "Paired", "data": pair })),
             ),
             (
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: ObjectIncarnationRef::of(source, 2),
+                    provider: ObjectIncarnationRef::of(card, 5),
+                }),
+                Some(serde_json::json!({ "type": "GrantedFrom", "data": {
+                    "recipient": ObjectIncarnationRef::of(source, 2),
+                    "provider": ObjectIncarnationRef::of(card, 5),
+                } })),
+            ),
+            (
                 Some(ExileSupplier::Paired(PairedExileSupplier {
                     pair,
                     slot: Some(CharacteristicTriggerSlot::Printed {
@@ -2614,6 +2638,18 @@ mod tests {
                     None => assert!(decoded.is_none()),
                     Some(ExileSupplier::Granted) => {
                         assert!(matches!(decoded, Some(ExileSupplier::Granted)));
+                    }
+                    Some(ExileSupplier::GrantedFrom {
+                        recipient,
+                        provider,
+                    }) => {
+                        assert_eq!(
+                            decoded,
+                            Some(ExileSupplier::GrantedFrom {
+                                recipient,
+                                provider,
+                            })
+                        );
                     }
                     Some(ExileSupplier::Paired(pair)) => assert!(matches!(
                         decoded,

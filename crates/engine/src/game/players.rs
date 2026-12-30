@@ -558,39 +558,49 @@ fn pile_reader_pair(state: &GameState, source: &TriggerSourceContext) -> Option<
 /// reads. A characteristic reader (`Paired`) matches the exiling object's
 /// incarnation and copiable ability set (`ExileSupplier::pairs_with`), so it
 /// refuses a granted exile and a different characteristic set's exile.
-/// A granted reader (abilities acquired as a linked pair by one effect,
-/// CR 607.5) accepts a `Granted` supplier and refuses a `Paired` one.
-/// Unknown provenance (`None`) on either side keeps the legacy
-/// fail-open behavior. The grant's effect identity is not tracked, so two
-/// unrelated grants on the same object can still share a pile.
+/// A `GrantedFrom` reader matches only the exact same `(recipient, provider)`
+/// acquisition (CR 607.5 + CR 201.5b). A generic `Granted` reader (no tracked
+/// acquisition identity) accepts only generic `Granted` suppliers and refuses
+/// `Paired` and `GrantedFrom` ones. Unknown provenance (`None`) on either side
+/// keeps the legacy fail-open behavior.
 /// The strict-pairing sibling is `ExileSupplier::pairs_with`.
 pub(crate) fn pair_compatible(
     supplier: Option<ExileSupplier>,
     reader: Option<ExileSupplier>,
 ) -> bool {
-    use ExileSupplier::{Granted, Paired};
+    use ExileSupplier::{Granted, GrantedFrom, Paired};
 
     match (supplier, reader) {
         (None, _) | (Some(_), None) => true,
         (Some(Granted), Some(Granted)) => true,
-        (Some(Paired(_)), Some(Granted)) | (Some(Granted), Some(Paired(_))) => false,
         (Some(supplier @ Paired(_)), Some(reader @ Paired(_))) => supplier.pairs_with(reader),
+        (Some(supplier @ GrantedFrom { .. }), Some(reader @ GrantedFrom { .. })) => {
+            supplier.pairs_with(reader)
+        }
+        (Some(Paired(_) | GrantedFrom { .. }), Some(Granted))
+        | (Some(Granted), Some(Paired(_) | GrantedFrom { .. }))
+        | (Some(Paired(_)), Some(GrantedFrom { .. }))
+        | (Some(GrantedFrom { .. }), Some(Paired(_))) => false,
     }
 }
 
-/// CR 607.2a + CR 607.5: pairing for a triggerless (activated) linked-exile
-/// read. A characteristic reader (including a printed self-grant resolved to
-/// its object's characteristic pair per CR 607.1a at the call site) admits only
-/// its own pair. A foreign granted reader (`Granted`) is linked to nothing
-/// and refuses all suppliers (CR 607.5: linked abilities can't be linked to
-/// any other ability). Unknown provenance (`None`) keeps the legacy fail-open
+/// CR 607.2a + CR 607.5 + CR 201.5b: pairing for a triggerless (activated)
+/// linked-exile read. A characteristic reader (including a printed self-grant
+/// resolved to its object's characteristic pair per CR 607.1a at the call site)
+/// admits only its own pair. A `GrantedFrom` reader admits only exiles made by
+/// abilities acquired from the same donor on the same recipient incarnation
+/// (e.g. Myr Welder imprinting Shell of the Last Kappa). An unattributed
+/// foreign granted reader (`Granted`) is linked to nothing and refuses all
+/// suppliers (CR 607.5). Unknown provenance (`None`) keeps the legacy fail-open
 /// behavior for unannounced fixtures.
 pub(crate) fn activated_pair_compatible(
     supplier: Option<ExileSupplier>,
     reader: Option<ExileSupplier>,
 ) -> bool {
     match reader {
-        Some(ExileSupplier::Paired(_)) => pair_compatible(supplier, reader),
+        Some(ExileSupplier::Paired(_) | ExileSupplier::GrantedFrom { .. }) => {
+            pair_compatible(supplier, reader)
+        }
         Some(ExileSupplier::Granted) => false,
         None => true,
     }

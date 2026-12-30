@@ -8813,6 +8813,16 @@ mod tests {
             (Some(ExileSupplier::Paired(actual)), Some(ExileSupplier::Paired(expected))) => {
                 actual == expected
             }
+            (
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: a_rec,
+                    provider: a_prov,
+                }),
+                Some(ExileSupplier::GrantedFrom {
+                    recipient: e_rec,
+                    provider: e_prov,
+                }),
+            ) => a_rec == e_rec && a_prov == e_prov,
             _ => false,
         };
 

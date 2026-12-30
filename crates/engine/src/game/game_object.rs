@@ -583,10 +583,16 @@ impl From<LinkedAbilitySource> for PairedExileSupplier {
 }
 
 /// CR 607.1 + CR 607.5 + CR 613.1f: known provenance of a linked exile.
-/// `Granted` is foreign to every characteristic pair and is never mirrored
-/// to an emblem. The grant's effect identity is not tracked (CR 607.5), and this
-/// implementation does not model the printed self-grant exception of CR 607.1a. A tracked exile from a runtime
-/// slot classified as granted (such as equip or cycling) also records `Granted`.
+/// Layer-6 grants (`Granted` and `GrantedFrom`) are foreign to every
+/// characteristic pair and are never mirrored to an emblem. `GrantedFrom`
+/// preserves the `(recipient, provider)` acquisition identity so linked
+/// abilities acquired together from the same donor (CR 607.5 + CR 201.5b,
+/// e.g. Myr Welder imprinting Shell of the Last Kappa) pair with each other
+/// while staying foreign to the recipient's own abilities and to other grants.
+/// Printed self-grants (CR 607.1a) remain `Granted` for emblem attribution and
+/// carry their object's characteristic pair separately on `AbilityContext` for
+/// activated linked-exile cast reads. A tracked exile from a runtime slot
+/// classified as granted (such as equip or cycling) records `Granted`.
 ///
 /// `PartialEq`/`Eq` exist only because the containing link types derive `Eq`;
 /// two `Granted` suppliers are equal but don't establish a strict pair.
@@ -598,16 +604,40 @@ impl From<LinkedAbilitySource> for PairedExileSupplier {
 pub enum ExileSupplier {
     Paired(PairedExileSupplier),
     Granted,
+    GrantedFrom {
+        recipient: ObjectIncarnationRef,
+        provider: ObjectIncarnationRef,
+    },
 }
 
 impl ExileSupplier {
-    /// CR 607.1 + CR 607.5: strict pairing requires the same characteristic pair.
+    /// CR 607.5: whether this supplier came from any layer-6 grant (generic or
+    /// acquired from a donor).
+    pub fn is_granted(self) -> bool {
+        matches!(self, Self::Granted | Self::GrantedFrom { .. })
+    }
+
+    /// CR 607.1 + CR 607.5: strict pairing requires the same characteristic pair
+    /// or the same `(recipient, provider)` acquisition.
     pub(crate) fn pairs_with(self, reader: Self) -> bool {
-        use ExileSupplier::{Granted, Paired};
+        use ExileSupplier::{Granted, GrantedFrom, Paired};
 
         match (self, reader) {
             (Paired(supplier), Paired(reader)) => supplier.pair == reader.pair,
-            (Granted, Paired(_) | Granted) | (Paired(_), Granted) => false,
+            (
+                GrantedFrom {
+                    recipient: s_rec,
+                    provider: s_prov,
+                },
+                GrantedFrom {
+                    recipient: r_rec,
+                    provider: r_prov,
+                },
+            ) => s_rec == r_rec && s_prov == r_prov,
+            (Granted, _)
+            | (_, Granted)
+            | (GrantedFrom { .. }, Paired(_))
+            | (Paired(_), GrantedFrom { .. }) => false,
         }
     }
 }

@@ -1097,7 +1097,7 @@ fn kaho_activation_does_not_offer_a_granted_ability_exile() {
         runner.state().exile_links.iter().any(|link| {
             link.exiled_id == shock
                 && link.source_id == kaho
-                && !matches!(link.supplier, Some(ExileSupplier::Granted))
+                && !link.supplier.is_some_and(ExileSupplier::is_granted)
         }),
         "her own exile links under her printed pair: {:?}",
         runner.state().exile_links
@@ -1160,7 +1160,7 @@ fn kaho_activation_does_not_offer_a_granted_ability_exile() {
         .expect("the granted exile links under Kaho")
         .supplier;
     assert!(
-        matches!(supplier, Some(ExileSupplier::Granted)),
+        supplier.is_some_and(ExileSupplier::is_granted),
         "the granted exile carries the Granted supplier, got {supplier:?}"
     );
 

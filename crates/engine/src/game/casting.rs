@@ -43127,6 +43127,20 @@ fn bind_activation_provenance(
             })
     });
     ability.set_self_granted_linked_pair_recursive(self_grant_pair);
+    // CR 607.5 + CR 201.5b: capture the donor incarnation for a foreign
+    // acquired ability before costs can change or remove the source.
+    let acquired_provider = (provenance == Some(crate::types::ability::AbilityProvenance::Granted)
+        && self_grant_pair.is_none())
+    .then(|| {
+        source.and_then(|source| {
+            source
+                .abilities
+                .get(ability_index)
+                .and_then(|def| def.granting_object)
+        })
+    })
+    .flatten();
+    ability.set_acquired_exile_provider_recursive(acquired_provider);
     // CR 113.7a: a copy may show another card once this ability resolves.
     if state.copied_card_data == CopiedCardData::BroughtByAbility && copied_from(ability).is_some()
     {

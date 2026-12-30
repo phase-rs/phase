@@ -1622,7 +1622,9 @@ fn scarlet_modal_face_choice_redacts_hidden_card_for_opponents_and_unseated() {
         assert_eq!(card_id, raw_card_id);
     }
 
-    // Opponent and unseated projections hide both object_id and card_id.
+    // Opponent and unseated projections hide both private ids AND the
+    // face-dependent prompt variant (CR 406.3 + CR 406.3a), exposing only that
+    // the chooser has a pending decision.
     for view in [
         filter_state_for_viewer(runner.state(), P1),
         filter_state_for_unseated_viewer(runner.state()),
@@ -1633,21 +1635,15 @@ fn scarlet_modal_face_choice_redacts_hidden_card_for_opponents_and_unseated() {
             .state()
             .clone(),
     ] {
-        let WaitingFor::ModalFaceChoice {
-            object_id, card_id, ..
-        } = view.waiting_for
-        else {
-            panic!(
-                "observer keeps ModalFaceChoice shape, got {:?}",
-                view.waiting_for
-            );
-        };
         assert_eq!(
-            object_id,
-            ObjectId(0),
-            "hidden card object_id must be redacted"
+            view.waiting_for,
+            WaitingFor::Priority { player: P0 },
+            "observer must see ordinary priority without face-dependent metadata"
         );
-        assert_eq!(card_id, CardId(0), "hidden card card_id must be redacted");
+        assert!(
+            !view.allows_cancel_cast,
+            "observer must not see cancel-cast affordance for a hidden face choice"
+        );
     }
 
     // Chooser can still elect a face and resolve Fire.
@@ -1816,7 +1812,7 @@ fn scarlet_offers_hero_and_noncreature_excludes_bear_and_same_source_grant() {
         runner.state().exile_links.iter().any(|link| {
             link.exiled_id == granted_shock
                 && link.source_id == scarlet
-                && matches!(link.supplier, Some(ExileSupplier::Granted))
+                && link.supplier.is_some_and(ExileSupplier::is_granted)
         }),
         "same-source granted Shock sits on Scarlet's ledger with Granted supplier"
     );
