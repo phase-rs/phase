@@ -65,7 +65,17 @@
           },
           "trigger_events": [
             {
-              "label": "Forest moved hand -> battlefield",
+              "event": {
+                "data": {
+                  "card": {
+                    "data": "Forest",
+                    "type": "Named"
+                  },
+                  "from": "Hand",
+                  "to": "Battlefield"
+                },
+                "type": "ZoneChanged"
+              },
               "object_id": 2,
               "player": 0
             }
@@ -175,7 +185,17 @@
           },
           "trigger_events": [
             {
-              "label": "Forest moved hand -> battlefield",
+              "event": {
+                "data": {
+                  "card": {
+                    "data": "Forest",
+                    "type": "Named"
+                  },
+                  "from": "Hand",
+                  "to": "Battlefield"
+                },
+                "type": "ZoneChanged"
+              },
               "object_id": 4,
               "player": 1
             }
@@ -285,7 +305,17 @@
           },
           "trigger_events": [
             {
-              "label": "Ink-Eyes, Servant of Oni dealt 5 combat damage to Player 2",
+              "event": {
+                "data": {
+                  "amount": 5,
+                  "kind": "Combat",
+                  "recipient": {
+                    "type": "Player"
+                  },
+                  "source": "Ink-Eyes, Servant of Oni"
+                },
+                "type": "DamageDealt"
+              },
               "object_id": 3,
               "player": 2
             }
@@ -391,7 +421,17 @@
           },
           "trigger_events": [
             {
-              "label": "Eternal Witness moved stack -> battlefield",
+              "event": {
+                "data": {
+                  "card": {
+                    "data": "Eternal Witness",
+                    "type": "Named"
+                  },
+                  "from": "Stack",
+                  "to": "Battlefield"
+                },
+                "type": "ZoneChanged"
+              },
               "object_id": 7,
               "player": 1
             }
@@ -457,7 +497,17 @@
           },
           "trigger_events": [
             {
-              "label": "Narcomoeba moved library -> graveyard",
+              "event": {
+                "data": {
+                  "card": {
+                    "data": "Narcomoeba",
+                    "type": "Named"
+                  },
+                  "from": "Library",
+                  "to": "Graveyard"
+                },
+                "type": "ZoneChanged"
+              },
               "object_id": 1,
               "player": 0
             }
@@ -558,7 +608,16 @@
           "source": null,
           "trigger_events": [
             {
-              "label": "An object moved stack -> battlefield",
+              "event": {
+                "data": {
+                  "card": {
+                    "type": "Unknown"
+                  },
+                  "from": "Stack",
+                  "to": "Battlefield"
+                },
+                "type": "ZoneChanged"
+              },
               "player": 0
             }
           ]
@@ -643,7 +702,17 @@
           },
           "trigger_events": [
             {
-              "label": "Ink-Eyes, Servant of Oni dealt 5 combat damage to Player 1",
+              "event": {
+                "data": {
+                  "amount": 5,
+                  "kind": "Combat",
+                  "recipient": {
+                    "type": "Player"
+                  },
+                  "source": "Ink-Eyes, Servant of Oni"
+                },
+                "type": "DamageDealt"
+              },
               "object_id": 1,
               "player": 1
             }
@@ -747,7 +816,17 @@
           },
           "trigger_events": [
             {
-              "label": "Eternal Witness moved stack -> battlefield",
+              "event": {
+                "data": {
+                  "card": {
+                    "data": "Eternal Witness",
+                    "type": "Named"
+                  },
+                  "from": "Stack",
+                  "to": "Battlefield"
+                },
+                "type": "ZoneChanged"
+              },
               "object_id": 5,
               "player": 0
             }

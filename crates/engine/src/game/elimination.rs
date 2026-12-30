@@ -934,6 +934,10 @@ pub(crate) fn eliminate_players(
         state,
         &leaving_set,
     );
+    // CR 800.4a + CR 605.3b: so does a mana ability that already added its mana and waits
+    // in a later instruction. The prompt it was used from comes back first, so the code
+    // below treats the departure as one at that prompt.
+    super::mana_abilities::retire_departed_produced_activation(state, &leaving_set);
 
     // CR 800.4a: elimination can remove frozen stack entries and a session's
     // canonical representative. Restore the pre-overlay preferences before
@@ -6648,6 +6652,7 @@ mod tests {
                 )),
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Library],
             },
             vec![TargetRef::Player(PlayerId(1))],
@@ -6718,6 +6723,7 @@ mod tests {
                     )),
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones,
                 },
                 vec![TargetRef::Player(PlayerId(1))],

@@ -2,6 +2,7 @@
 //! permanent that Ghostly Flicker returns is a new object.
 
 use crate::support::shared_card_db;
+use engine::game::derived_views::{PaymentSubjectView, TriggerContextDisplay, TriggerContextEvent};
 use engine::game::engine::{crew_pending_on_stack, crew_resolved_this_turn_contains};
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::keywords::effective_keyword_instances;
@@ -670,19 +671,32 @@ fn check_payer_trigger(
     let log =
         engine::game::log::resolve_log_entries(std::slice::from_ref(event), r.state(), r.state());
     assert_eq!(log.len(), usize::from(!flicker));
-    if flicker {
-        let views = engine::game::derived_views::derive_views(r.state(), Some(P0));
-        let context = &views.stack_entry_details[&trigger.id].trigger_context;
-        assert_eq!(context.len(), 1);
-        assert_eq!(
-            context[0].label,
-            match activation {
-                Activation::Crew => "The crew cost was paid by 1 creature",
-                Activation::Saddle => "The saddle cost was paid by 1 creature",
-                Activation::Station => unreachable!(),
-            }
-        );
-    }
+    let views = engine::game::derived_views::derive_views(r.state(), Some(P0));
+    let context = &views.stack_entry_details[&trigger.id].trigger_context;
+    let subject = if flicker {
+        PaymentSubjectView::CostOnly
+    } else {
+        PaymentSubjectView::Permanent
+    };
+    let event = match activation {
+        Activation::Crew => TriggerContextEvent::VehicleCrewed {
+            creatures: 1,
+            subject,
+        },
+        Activation::Saddle => TriggerContextEvent::Saddled {
+            creatures: 1,
+            subject,
+        },
+        Activation::Station => unreachable!(),
+    };
+    assert_eq!(
+        context.as_slice(),
+        &[TriggerContextDisplay {
+            event,
+            object_id: None,
+            player: None
+        }]
+    );
     let trigger_id = trigger.id;
     resolve(&mut r, trigger_id, [P0, P1]);
     assert!(r.state().stack.is_empty());
