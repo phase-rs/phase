@@ -4872,11 +4872,10 @@ fn can_pay_resolution(
             if !matches!(cost.target, TargetFilter::SelfRef)
                 && cost.requirement.fixed_count().is_some() =>
         {
-            let eligible = super::casting::find_eligible_sacrifice_targets(
+            let eligible = super::effects::sacrifice::resolution_cost_sacrifice_candidates(
                 state,
+                ability,
                 payer,
-                ability.source_id,
-                ability.context.granting_object,
                 &cost.target,
             );
             cost.requirement

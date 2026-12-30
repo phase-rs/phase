@@ -1,11 +1,13 @@
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::game::quantity::resolve_quantity_with_targets;
 use crate::types::ability::{
-    ControllerRef, Effect, EffectError, EffectKind, EffectResolutionResult, FilterProp,
-    QuantityExpr, ResolvedAbility, TargetFilter, TargetRef, ThisWayCause,
+    ControllerRef, CostCategory, Effect, EffectError, EffectKind, EffectResolutionResult,
+    FilterProp, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef, ThisWayCause,
 };
 use crate::types::events::GameEvent;
-use crate::types::game_state::{GameState, PendingPlayerScopeSacrificeCompletion, WaitingFor};
+use crate::types::game_state::{
+    GameState, PendingPlayerScopeSacrificeCompletion, TriggerSourceContext, WaitingFor,
+};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
@@ -223,25 +225,45 @@ fn trigger_event_scoped_player(state: &GameState, ability: &ResolvedAbility) -> 
     })
 }
 
-/// CR 701.21a + CR 609.3: Whether `ability` is barred from causing `player` to
-/// sacrifice `object_id`. The Master, Multiplied class muzzles the controller's
-/// own triggered abilities for specific permanents; the Sigarda, Host of Herons /
-/// Tajuru Preserver class stops an opponent's spell or ability from making the
-/// protected player sacrifice ANY permanent, regardless of which one.
-fn sacrifice_cause_muzzled(
+/// CR 701.21a + CR 609.3: Whether a spell or ability controlled by
+/// `cause_controller` can make `player` sacrifice `object_id`. The Master,
+/// Multiplied class muzzles the controller's own triggered abilities for specific
+/// permanents; the Sigarda, Host of Herons / Tajuru Preserver class stops an
+/// opponent's spell or ability from making the protected player sacrifice ANY
+/// permanent, regardless of which one. For an instruction that resumes without its
+/// ability; one that has it asks [`can_sacrifice_for_ability`].
+pub(crate) fn can_sacrifice_for_cause(
     state: &GameState,
-    ability: &ResolvedAbility,
+    cause_controller: PlayerId,
+    trigger_source: Option<&TriggerSourceContext>,
     object_id: ObjectId,
     player: PlayerId,
 ) -> bool {
-    crate::game::static_abilities::triggered_cause_sacrifice_or_exile_muzzled(
-        state, ability, object_id, player,
-    ) || crate::game::static_abilities::forced_action_muzzled(
+    !crate::game::static_abilities::triggered_cause_muzzles(
         state,
-        ability.cause_controller(),
+        cause_controller,
+        trigger_source,
+        object_id,
         player,
-        crate::types::ability::CostCategory::SacrificesPermanent,
-    )
+    ) && sacrifice_is_unbarred(state, cause_controller, object_id, player)
+}
+
+/// CR 701.21a + CR 609.3: the refusals that hold whatever kind of spell or
+/// ability asks: the opponent-cause muzzle and the object's own bar.
+fn sacrifice_is_unbarred(
+    state: &GameState,
+    cause_controller: PlayerId,
+    object_id: ObjectId,
+    player: PlayerId,
+) -> bool {
+    // CR 109.5 + CR 701.21a: actor-aware object bar — the same authority as
+    // selection, cost guards and execution (`object_cant_be_sacrificed_by`).
+    !crate::game::static_abilities::forced_action_muzzled(
+        state,
+        cause_controller,
+        player,
+        CostCategory::SacrificesPermanent,
+    ) && !crate::game::static_abilities::object_cant_be_sacrificed_by(state, player, object_id)
 }
 
 /// CR 701.21a + CR 608.2d: The permanents the sacrifice resolver may offer
@@ -297,10 +319,33 @@ pub(crate) fn can_sacrifice_for_ability(
     object_id: ObjectId,
     player: PlayerId,
 ) -> bool {
-    // CR 109.5 + CR 701.21a: actor-aware object bar — the same authority as
-    // selection, cost guards and execution (`object_cant_be_sacrificed_by`).
-    !sacrifice_cause_muzzled(state, ability, object_id, player)
-        && !crate::game::static_abilities::object_cant_be_sacrificed_by(state, player, object_id)
+    // CR 702.82a: devour is a static ability, so a creature a trigger puts onto the
+    // battlefield still devours; that trigger isn't what causes the sacrifice.
+    let muzzled =
+        crate::game::static_abilities::triggered_cause_sacrifice_or_exile_muzzled(
+            state, ability, object_id, player,
+        ) && !crate::game::engine_replacement::is_devour_sacrifice_for_ability(state, ability);
+    !muzzled && sacrifice_is_unbarred(state, ability.cause_controller(), object_id, player)
+}
+
+/// CR 118.3 + CR 118.12 + CR 614.17b: what `payer` can sacrifice for a cost
+/// `ability` asks for while it resolves.
+pub(crate) fn resolution_cost_sacrifice_candidates(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    payer: PlayerId,
+    filter: &TargetFilter,
+) -> Vec<ObjectId> {
+    crate::game::casting::find_eligible_sacrifice_targets(
+        state,
+        payer,
+        ability.source_id,
+        ability.context.granting_object,
+        filter,
+    )
+    .into_iter()
+    .filter(|id| can_sacrifice_for_ability(state, ability, *id, payer))
+    .collect()
 }
 
 /// CR 608.2d + CR 701.21a: Whether a "you may sacrifice <filter>" option has no

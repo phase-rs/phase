@@ -12428,11 +12428,10 @@ pub(crate) fn handle_resolution_optional_sacrifice_for_cost(
             "self sacrifice is not a selectable resolution cost".into(),
         ));
     }
-    let live = super::casting::find_eligible_sacrifice_targets(
+    let live = super::effects::sacrifice::resolution_cost_sacrifice_candidates(
         state,
+        &frame.ability,
         player,
-        frame.ability.source_id,
-        frame.ability.context.granting_object,
         &cost.target,
     );
     if live.len() != advertised_choices.len()
