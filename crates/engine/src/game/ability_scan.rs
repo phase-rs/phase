@@ -13242,8 +13242,8 @@ mod tests {
     }
 
     /// CR 701.54c: Frodo, Adventurous Hobbit's "if Frodo is your Ring-bearer and the Ring has
-    /// tempted you two or more times this game" reads the count of temptations; the count of
-    /// crimes committed this turn is no history member.
+    /// tempted you two or more times this game" reads the count of temptations; a read of the
+    /// crimes committed this turn is attributed to no member.
     #[test]
     fn a_ring_temptation_condition_reads_the_temptation_count() {
         let frodo = crate::test_support::shared_card_db()

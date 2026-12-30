@@ -22027,10 +22027,10 @@ fn sacrifice_newest_boromir(runner: &mut GameRunner) {
     });
 }
 
-/// CR 733.2a + CR 701.54c: Ratadrabik of Urborg, Boromir and Nazgûl loop on the Ring tempting P0.
-/// While Frodo, Sauron's Bane has "Whenever this creature deals combat damage to a player, that
-/// player loses the game if the Ring has tempted you four or more times this game. Otherwise, the
-/// Ring tempts you.", that count is part of what each repetition changes, so nothing is offered.
+/// CR 701.54c: Ratadrabik of Urborg, Boromir and Nazgûl loop on the Ring tempting P0, and beside
+/// Frodo, Sauron's Bane's "that player loses the game if the Ring has tempted you four or more
+/// times this game" the loop is refused, an engine limit and not a rules outcome: a count a live
+/// ability reads is compared exactly, even past the last value that changes its answer.
 #[test]
 fn a_ring_temptation_count_a_live_ability_reads_is_not_set_aside() {
     let Some(db) = shared_card_db() else { return };
