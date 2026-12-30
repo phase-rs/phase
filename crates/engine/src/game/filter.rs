@@ -7778,7 +7778,67 @@ impl<'a> EntryScan<'a> {
                     .filter(|effect| match &effect.affected_filter {
                         TargetFilter::SelfRef => effect.source_id == entrant,
                         TargetFilter::SpecificObject { id } => *id == entrant,
-                        _ => true,
+                        TargetFilter::None
+                        | TargetFilter::Any
+                        | TargetFilter::Player
+                        | TargetFilter::Controller
+                        | TargetFilter::SourceController
+                        | TargetFilter::ControllerAndControlledPermanents { .. }
+                        | TargetFilter::Opponent
+                        | TargetFilter::GrantingObject { .. }
+                        | TargetFilter::SourceOrPaired
+                        | TargetFilter::Typed(..)
+                        | TargetFilter::Not { .. }
+                        | TargetFilter::Or { .. }
+                        | TargetFilter::And { .. }
+                        | TargetFilter::StackAbility { .. }
+                        | TargetFilter::StackSpell
+                        | TargetFilter::CastingSpell
+                        | TargetFilter::SpecificPlayer { .. }
+                        | TargetFilter::PlayerWhoChoseLabel { .. }
+                        | TargetFilter::PlayerMatching { .. }
+                        | TargetFilter::Neighbor { .. }
+                        | TargetFilter::ScopedPlayer
+                        | TargetFilter::AttachedTo
+                        | TargetFilter::LastCreated
+                        | TargetFilter::LastRevealed
+                        | TargetFilter::LastZoneChanged
+                        | TargetFilter::CostPaidObject
+                        | TargetFilter::AmassedArmy
+                        | TargetFilter::ChosenCard
+                        | TargetFilter::ChoiceResult
+                        | TargetFilter::TrackedSet { .. }
+                        | TargetFilter::TrackedSetFiltered { .. }
+                        | TargetFilter::ChoiceAssignment { .. }
+                        | TargetFilter::ExiledBySource
+                        | TargetFilter::ExiledCardByIndex { .. }
+                        | TargetFilter::TriggeringSpellController
+                        | TargetFilter::TriggeringSpellOwner
+                        | TargetFilter::TriggeringPlayer
+                        | TargetFilter::TriggeringSource
+                        | TargetFilter::AttackedPlayerOrPlaneswalker
+                        | TargetFilter::EventTarget
+                        | TargetFilter::TriggeringSourceController
+                        | TargetFilter::EventTargetController
+                        | TargetFilter::ParentTarget
+                        | TargetFilter::ParentTargetSlot { .. }
+                        | TargetFilter::DeclaredPlayer { .. }
+                        | TargetFilter::ParentTargetController
+                        | TargetFilter::ParentTargetOwner
+                        | TargetFilter::AffectedObjectOwner
+                        | TargetFilter::SourceChosenPlayer
+                        | TargetFilter::OriginalController
+                        | TargetFilter::OriginalSource
+                        | TargetFilter::PostReplacementSourceController
+                        | TargetFilter::PostReplacementDamageSource
+                        | TargetFilter::PostReplacementDamageTarget
+                        | TargetFilter::PostReplacementDamageTargetOwner
+                        | TargetFilter::DefendingPlayer { .. }
+                        | TargetFilter::HasChosenName
+                        | TargetFilter::ChosenDamageSource { .. }
+                        | TargetFilter::Named { .. }
+                        | TargetFilter::Owner
+                        | TargetFilter::AllPlayers => true,
                     })
                     .fold(CharacteristicKinds::EMPTY, |writes, effect| {
                         writes.union(crate::game::layers::modification_characteristic_writes(

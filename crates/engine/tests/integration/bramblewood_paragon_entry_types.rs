@@ -7,13 +7,14 @@
 //! reading of the entering permanent (CR 614.12) for a type that stops a match, for color, for
 //! "wasn't cast", and for a stolen spell.
 
-use crate::support::shared_card_db;
+use crate::support::{pass_until_prompt, shared_card_db};
 use engine::game::filter::{
     battlefield_entry_projection_builds, reset_battlefield_entry_projection_builds,
 };
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
@@ -29,6 +30,23 @@ const LORDS: [(&str, &str, &str); 3] = [
     ("Oona's Blackguard", "Bane Alley Blackguard", "Rogue"),
     ("Slinza, the Spiked Stampede", "Kalonian Tusker", "Beast"),
 ];
+
+/// How a card gets onto the battlefield.
+#[derive(Clone, Copy)]
+enum EntryMode {
+    Cast,
+    /// Put there from the graveyard by an effect.
+    Put,
+}
+
+impl EntryMode {
+    fn origin(self) -> Zone {
+        match self {
+            Self::Cast => Zone::Hand,
+            Self::Put => Zone::Graveyard,
+        }
+    }
+}
 
 fn card(s: &mut GameScenario, player: PlayerId, name: &str, zone: Zone) -> ObjectId {
     s.add_real_card(player, name, zone, shared_card_db().expect("card fixture"))
@@ -168,18 +186,18 @@ fn a_lord_entering_at_the_same_time_adds_no_counter() {
 /// P0 has `lord` and Xenograft naming `chosen`: counters on Runeclaw Bear when it is cast and
 /// when it is returned from the graveyard.
 fn bear_with_xenograft(lord: &str, chosen: &str) -> [u32; 2] {
-    [Zone::Hand, Zone::Graveyard].map(|from| {
+    [EntryMode::Cast, EntryMode::Put].map(|mode| {
         let mut s = table();
         card(&mut s, P0, lord, Zone::Battlefield);
         let xenograft = card(&mut s, P0, "Xenograft", Zone::Hand);
-        let bear = card(&mut s, P0, "Runeclaw Bear", from);
+        let bear = card(&mut s, P0, "Runeclaw Bear", mode.origin());
         let spell = card(&mut s, P0, "Reanimate", Zone::Hand);
         let mut r = build(s);
         r.cast(xenograft).choose_option(chosen).resolve();
         assert_eq!(settled_zone(&r, xenograft), Zone::Battlefield);
-        match from {
-            Zone::Hand => cast(&mut r, bear),
-            _ => reanimate(&mut r, spell, bear),
+        match mode {
+            EntryMode::Cast => cast(&mut r, bear),
+            EntryMode::Put => reanimate(&mut r, spell, bear),
         }
     })
 }
@@ -241,25 +259,25 @@ fn darkest_hour_turns_off_curator_beasties_counters() {
 /// because of March of the Machines is exiled. A cast one is not.
 #[test]
 fn containment_priest_exiles_an_animated_sol_ring_only_if_it_was_not_cast() {
-    let zone = |march: bool, from: Zone| {
+    let zone = |march: bool, mode: EntryMode| {
         let mut s = table();
         card(&mut s, P0, "Containment Priest", Zone::Battlefield);
         if march {
             card(&mut s, P0, "March of the Machines", Zone::Battlefield);
         }
-        let ring = card(&mut s, P0, "Sol Ring", from);
+        let ring = card(&mut s, P0, "Sol Ring", mode.origin());
         let beacon = card(&mut s, P0, "Beacon of Unrest", Zone::Hand);
         let mut r = build(s);
-        match from {
-            Zone::Hand => r.cast(ring).resolve(),
-            _ => r.cast(beacon).target_object(ring).resolve(),
+        match mode {
+            EntryMode::Cast => r.cast(ring).resolve(),
+            EntryMode::Put => r.cast(beacon).target_object(ring).resolve(),
         };
         settled_zone(&r, ring)
     };
-    assert_eq!(zone(true, Zone::Hand), Zone::Battlefield, "cast");
-    assert_eq!(zone(true, Zone::Graveyard), Zone::Exile, "put");
+    assert_eq!(zone(true, EntryMode::Cast), Zone::Battlefield, "cast");
+    assert_eq!(zone(true, EntryMode::Put), Zone::Exile, "put");
     assert_eq!(
-        zone(false, Zone::Graveyard),
+        zone(false, EntryMode::Put),
         Zone::Battlefield,
         "put, not a creature"
     );
@@ -285,19 +303,45 @@ fn a_stolen_bear_counts_for_the_thiefs_paragon_and_xenograft() {
 }
 
 /// Kalonian Tusker is 3/3; its extra counter gives it the power 4 that Slinza's trigger needs.
+/// CR 603.12: the fight is a second trigger, so its target is chosen only after the payment, and
+/// declining to pay asks for no target.
 #[test]
 fn slinza_fights_when_a_beast_enters_with_its_counter_and_you_pay() {
+    let mana = |r: &GameRunner| r.state().players[0].mana_pool.total();
     let fight = |pay: bool| {
         let mut s = table();
         let slinza = card(&mut s, P0, "Slinza, the Spiked Stampede", Zone::Battlefield);
         let tusker = card(&mut s, P0, "Kalonian Tusker", Zone::Hand);
         let giant = card(&mut s, P1, "Hill Giant", Zone::Battlefield);
         let mut r = build(s);
-        let spell = r.cast(tusker).target_object(giant);
+        drop(r.cast(tusker).commit());
+        pass_until_prompt(&mut r);
+        assert!(
+            matches!(
+                r.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player: P0, .. }
+            ),
+            "{:?}",
+            r.state().waiting_for
+        );
+        let unpaid = mana(&r);
+        r.act(GameAction::DecideOptionalEffect { accept: pay })
+            .expect("the payment choice is answered");
+        pass_until_prompt(&mut r);
         if pay {
-            spell.accept_optional().resolve();
+            let WaitingFor::TriggerTargetSelection { target_slots, .. } = &r.state().waiting_for
+            else {
+                panic!("the fight asks for a target: {:?}", r.state().waiting_for);
+            };
+            assert_eq!(target_slots[0].legal_targets, [TargetRef::Object(giant)]);
+            assert_eq!(mana(&r), unpaid - 2, "paid before the target is chosen");
+            r.act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(giant)),
+            })
+            .expect("Hill Giant is a legal target");
+            pass_until_prompt(&mut r);
         } else {
-            spell.decline_optional().resolve();
+            assert_eq!(mana(&r), unpaid);
         }
         assert_eq!(counters(&r, tusker), 1);
         (
