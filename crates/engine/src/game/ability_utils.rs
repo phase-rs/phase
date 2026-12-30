@@ -1974,9 +1974,10 @@ fn modal_assignment_for_indices(
     }
 }
 
-/// The face-a-dilemma rule (absent from the pinned rules edition) counts one
-/// dilemma for the mode chooser under CR 700.2a, CR 700.2b, or CR 700.2e, and
-/// none when zero modes are chosen (CR 603.3c removes a zero-mode trigger).
+/// CR 700.17: a player faces a dilemma whenever they choose one or more modes
+/// for a spell or ability. That is one dilemma for the mode chooser under CR
+/// 700.2a, CR 700.2b, or CR 700.2e, and none when zero modes are chosen (CR
+/// 603.3c removes a zero-mode trigger).
 ///
 /// The selection procedure does not change the chooser: a "choose one at
 /// random" trigger (Cult of Skaro) is still the controller's mode choice.
