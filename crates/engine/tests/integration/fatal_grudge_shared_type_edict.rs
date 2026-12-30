@@ -14,7 +14,7 @@ use engine::game::visibility::filter_state_for_viewer;
 use engine::types::ability::{AdditionalCostOrigin, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, PayCostKind, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
@@ -32,6 +32,7 @@ const FATAL_GRUDGE: &str = "As an additional cost to cast this spell, sacrifice 
 const DRAGON_FODDER: &str = "Create two 1/1 red Goblin creature tokens.";
 const ENDEMIC_PLAGUE: &str = "As an additional cost to cast this spell, sacrifice a creature.\nDestroy all creatures that share a creature type with the sacrificed creature. They can't be regenerated.";
 const CRIB_SWAP: &str = "Changeling (This card is every creature type.)\nExile target creature. Its controller creates a 1/1 colorless Shapeshifter creature token with changeling.";
+const PYRE_OF_HEROES: &str = "{2}, {T}, Sacrifice a creature: Search your library for a creature card that shares a creature type with the sacrificed creature and has mana value equal to 1 plus that creature's mana value. Put that card onto the battlefield, then shuffle. Activate only as a sorcery.";
 
 const GRUDGE_MANA: [ManaType; 2] = [ManaType::Black, ManaType::Red];
 
@@ -517,6 +518,73 @@ fn endemic_plague_compares_with_a_sacrificed_token() {
 
     assert_eq!(zone(&runner, goblin), Zone::Graveyard);
     assert_eq!(zone(&runner, bears), Zone::Battlefield);
+}
+
+/// CR 608.2h: Pyre of Heroes compares both the creature type and the mana value (0,
+/// CR 202.3a) of a Goblin token that no longer exists when the search happens.
+#[test]
+fn pyre_of_heroes_searches_with_a_sacrificed_token() {
+    let mut scenario = scenario(2);
+    let pyre = scenario
+        .add_artifact_from_oracle(P0, "Pyre of Heroes", PYRE_OF_HEROES)
+        .with_mana_cost(parse_mtgjson_mana_cost("{2}"))
+        .id();
+    let raging_goblin = scenario.add_real_card(P0, "Raging Goblin", Zone::Library, db());
+    // A Goblin with mana value 2, and a mana value 1 creature that is no Goblin.
+    let goblin_piker = scenario.add_real_card(P0, "Goblin Piker", Zone::Library, db());
+    let llanowar_elves = scenario.add_real_card(P0, "Llanowar Elves", Zone::Library, db());
+    let fodder = sorcery_in_hand(&mut scenario, "Dragon Fodder", "{1}{R}", DRAGON_FODDER);
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db().creature_type_vocabulary().to_vec();
+    let tokens = cast_dragon_fodder(&mut runner, fodder);
+    fund(&mut runner, P0, &[ManaType::Colorless; 2]);
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: pyre,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate Pyre of Heroes");
+    let WaitingFor::PayCost {
+        player,
+        kind: PayCostKind::Sacrifice,
+        choices,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!(
+            "the sacrifice is asked for: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0);
+    assert_same_objects(&choices, &tokens);
+    choose(&mut runner, tokens[0]);
+    assert!(!runner.state().objects.contains_key(&tokens[0]));
+    assert!(runner.state().objects[&pyre].tapped);
+    assert_eq!(runner.state().stack.len(), 1);
+
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    let offered = match runner.state().waiting_for.clone() {
+        WaitingFor::SearchChoice { player, cards, .. } => {
+            assert_eq!(player, P0);
+            cards
+        }
+        // A search that finds no match asks for nothing.
+        WaitingFor::Priority { .. } => vec![],
+        other => panic!("unexpected prompt while searching: {other:?}"),
+    };
+    assert_same_objects(&offered, &[raging_goblin]);
+    choose(&mut runner, raging_goblin);
+    settle_without_choice(&mut runner);
+
+    assert_eq!(zone(&runner, raging_goblin), Zone::Battlefield);
+    for decoy in [goblin_piker, llanowar_elves] {
+        assert_eq!(zone(&runner, decoy), Zone::Library);
+    }
 }
 
 /// CR 205.1a + CR 613.3 + CR 608.2h: Crib Swap's token has changeling, but once
