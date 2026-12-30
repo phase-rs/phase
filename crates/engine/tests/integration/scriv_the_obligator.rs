@@ -2,11 +2,20 @@ use engine::game::combat::AttackTarget;
 use engine::game::functioning_abilities::active_trigger_definitions;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
+use engine::game::printed_cards::{
+    apply_card_face_to_object, install_card_db, rehydrate_game_from_card_db_with_finalization,
+    CardDbRehydrationFinalization,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{Effect, TargetFilter, TargetRef, TypedFilter};
+use engine::types::ability::{
+    AbilityDefinition, Effect, PtValue, TargetFilter, TargetRef, TypedFilter,
+};
 use engine::types::actions::GameAction;
+use engine::types::card::CardFace;
 use engine::types::card_type::CoreType;
-use engine::types::game_state::{StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::ManaColor;
@@ -395,15 +404,8 @@ fn doubled_contracts() {
 }
 
 fn restore_pending_contract(
-    creation: Option<engine::types::ability::AbilityDefinition>,
+    creation: Option<AbilityDefinition>,
 ) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
-    use engine::game::printed_cards::{
-        apply_card_face_to_object, install_card_db, rehydrate_game_from_card_db_with_finalization,
-        CardDbRehydrationFinalization,
-    };
-    use engine::types::ability::PtValue;
-    use engine::types::card::CardFace;
-    use engine::types::game_state::{PersistedGameState, PersistedRestoreFinalization};
     let (s, scriv, host) = board(P1);
     let mut r = s.build();
     let obj = &r.state().objects[&scriv];
@@ -472,10 +474,11 @@ fn current_pending_contract_survives_restore() {
 }
 
 #[test]
-fn released_pending_contract_survives_printed_face_refresh() {
-    // Base export of Scriv's triggers[0].execute, including the separate LastCreated grant.
+fn pending_contract_with_a_legacy_definition_survives_restore() {
+    // Scriv's triggers[0].execute as parsed before the token owned its trigger: the
+    // grant is a separate LastCreated effect. The save itself is written by this build.
     let creation =
-        serde_json::from_str(include_str!("../fixtures/scriv_released_creation.json")).unwrap();
+        serde_json::from_str(include_str!("../fixtures/scriv_legacy_creation.json")).unwrap();
     let (mut r, scriv, host, original) = restore_pending_contract(Some(creation));
     // The catalog trigger and the separate grant are both pending.
     assert_eq!(r.state().stack.len(), 2);
