@@ -589,6 +589,7 @@ pub fn find_first_target_filter_in_chain(ability: &ResolvedAbility) -> Option<&T
     announced_child_links(ability).find_map(|(_, child, disposition)| match disposition {
         AnnouncementDisposition::Declare => find_first_target_filter_in_chain(child),
         AnnouncementDisposition::Inherited => find_first_announced_filter_below(child),
+        AnnouncementDisposition::AfterDeferred => find_first_filter_after_deferred(child),
     })
 }
 
@@ -596,7 +597,19 @@ fn find_first_announced_filter_below(ability: &ResolvedAbility) -> Option<&Targe
     announced_child_links(ability).find_map(|(_, child, disposition)| match disposition {
         AnnouncementDisposition::Declare => find_first_target_filter_in_chain(child),
         AnnouncementDisposition::Inherited => find_first_announced_filter_below(child),
+        AnnouncementDisposition::AfterDeferred => find_first_filter_after_deferred(child),
     })
+}
+
+fn find_first_filter_after_deferred(ability: &ResolvedAbility) -> Option<&TargetFilter> {
+    match after_deferred_disposition(ability)? {
+        AnnouncementDisposition::Declare => find_first_target_filter_in_chain(ability),
+        AnnouncementDisposition::AfterDeferred => ability
+            .sub_ability
+            .as_deref()
+            .and_then(find_first_filter_after_deferred),
+        AnnouncementDisposition::Inherited => find_first_announced_filter_below(ability),
+    }
 }
 
 enum DeclaredTargetRequirement {
@@ -1039,15 +1052,12 @@ pub fn additional_cost_instead_spell_has_legal_targets(
 /// modes' slots.
 ///
 /// The resulting slots are slot-for-slot identical (order and count) to the
-/// whole-chain `build_target_slots(&build_chained_resolved(...))` pass for every
-/// current card, which the resolver relies on because it consumes the COMBINED
-/// chain and maps selected targets back by slot index. ExchangeControl,
-/// ExchangeLifeTotals and Fight head modes descend through the shared child
-/// routing, so later modes retain their declarations. A mode behind one that
-/// leaves a choice for its resolution is reached through `announced_sub_route`.
-///
-/// A `debug_assert_eq!` below catches a divergence should a mode combination
-/// reach one.
+/// whole-chain `build_target_slots(&build_chained_resolved(...))` pass, which
+/// the resolver relies on because it consumes the COMBINED chain and maps
+/// selected targets back by slot index. ExchangeControl, ExchangeLifeTotals and
+/// Fight head modes descend through the shared child routing, and
+/// `announcement_route` restarts the walk at each mode, so later modes retain
+/// their declarations. A `debug_assert_eq!` below checks that the counts agree.
 ///
 /// Indices are sorted (printed order, CR 608.2c) to match
 /// `build_chained_resolved`; duplicate indices (CR 700.2d) repeat the mode.
@@ -1126,8 +1136,9 @@ pub fn build_target_slots_labelled(
     // CR 700.2c: The resolver consumes the COMBINED chain and maps selected
     // targets back by slot index, so this per-mode slot count MUST equal the
     // whole-chain `build_target_slots(&build_chained_resolved(...))` count.
-    // This detection-only assert makes a divergent combination fail loudly in
-    // test/debug builds. Release builds do not pay the double-build cost, and an Err from the
+    // This detection-only assert makes a combination that breaks it fail loudly
+    // in test/debug builds.
+    // Release builds do not pay the double-build cost, and an Err from the
     // comparison build cannot change the returned slots or labels.
     #[cfg(debug_assertions)]
     {
@@ -4366,6 +4377,30 @@ pub(crate) fn declared_group_player_slots(
     found
 }
 
+/// CR 601.2c + CR 608.2b: the slot number of the first player target `node`
+/// announced, as [`declared_targets_in_chain`] numbers `root`'s chain. `node` is a
+/// node of that chain; `None` when it announced no player.
+pub(crate) fn declared_player_slot_of(
+    root: &ResolvedAbility,
+    node: &ResolvedAbility,
+) -> Option<usize> {
+    let mut found = None;
+    walk_declared_slots(
+        root,
+        DeclaredNumbering::of(root),
+        &mut |visited, _, declared| {
+            if std::ptr::eq(visited, node) {
+                found = declared.and_then(|declared| {
+                    declared.slots().find_map(|(position, slot)| {
+                        matches!(visited.targets[position], TargetRef::Player(_)).then_some(slot)
+                    })
+                });
+            }
+        },
+    );
+    found
+}
+
 /// The groups declared by the nodes of `root`'s chain, first-seen order, distinct.
 pub(crate) fn declared_groups_in_chain(
     root: &ResolvedAbility,
@@ -4608,11 +4643,9 @@ impl DeclaredNumbering {
 /// [`declared_slots_ahead_of`] and the validation restamp — so they all agree.
 /// The bare shape test (`sub_ability_inherits_parent_creature_target_only`) is
 /// necessary but not sufficient: a deferred parent's sub, or a sub chosen at
-/// resolution, selects its own targets, and a chosen mode is no rider of the mode
-/// before it (CR 700.2).
+/// resolution, selects its own targets.
 fn rider_entries_are_inherited(parent: &ResolvedAbility, sub: &ResolvedAbility) -> bool {
-    sub.modal_instruction_ordinal.is_none()
-        && !defers_sub_ability_target_selection(&parent.effect)
+    !defers_sub_ability_target_selection(&parent.effect)
         && !defers_conditional_target_selection(sub)
         && sub_ability_inherits_parent_creature_target_only(parent, sub)
 }
@@ -4792,32 +4825,31 @@ pub(crate) fn clear_illegal_local_target_slots(ability: &mut ResolvedAbility) {
 /// known information (issues #5965, #8058).
 ///
 /// The discriminator mirrors the GENERIC TAIL of those two functions — the
-/// condition under which the tail performs the push — in its STRUCTURAL
-/// conjuncts, and deliberately NOT in its value-testing one:
+/// condition under which the tail performs the push — in its three STRUCTURAL
+/// conjuncts, and deliberately NOT in its fourth, value-testing one:
 ///
 ///   `sub_ability_inherits_parent_creature_target_only(parent, sub)`
 ///   `  && !defers_sub_ability_target_selection(&parent.effect)`
 ///   `  && !defers_conditional_target_selection(sub)`
-///   `  && sub.modal_instruction_ordinal.is_none()`
 ///
-/// Those lines are a STATEMENT OF THE CONDITION, not of anyone's
+/// Those three lines are a STATEMENT OF THE CONDITION, not of anyone's
 /// evaluation order. The producer evaluates the defer-head guard first
 /// (:7898), then the PREDICATE (:7907 — computed before the `as_mut()` borrow,
 /// because the helper needs `&parent` and `&sub` at once), then the defer-sub
 /// guard (:7916). The mirror below regroups BOTH gates ahead of the predicate,
 /// deliberately, so a reader sees both refusals before the classification.
-/// Same verdict either way — and only because all the structural conjuncts are pure and
+/// Same verdict either way — and only because all three conjuncts are pure and
 /// total over already-loaded fields, and none of them reads `.targets`. If any
 /// one of them ever gains a side effect or an early `.targets` read, the
 /// regrouping stops being free: re-derive it then rather than assuming it.
 ///
-/// THE PRODUCER HAS A VALUE-TESTING GATE, AND MIRRORING IT WOULD BE A BUG. The push is
+/// THE PRODUCER HAS A FOURTH GATE, AND MIRRORING IT WOULD BE A BUG. The push is
 /// additionally guarded by `if let Some(creature) = parent_creature_target`
 /// (:7920 / :8345) — a `find_map` over the PARENT's own `TargetRef::Object`s.
 /// It is omitted here for a reason stronger than redundancy: it is the one gate
 /// that READS `.targets`, and `.targets` is exactly the field
 /// `validate_targets_in_chain` rewrites. On the ORIGINAL side the head still
-/// holds its chosen object, so that conjunct would say "inherited"; on the
+/// holds its chosen object, so a fourth conjunct would say "inherited"; on the
 /// VALIDATED side the head's `targets` has been emptied by the very
 /// re-validation under test, so it would say "NOT inherited" and count the
 /// rider's snapshot — resurrecting the exact defect this function exists to fix.
@@ -4885,13 +4917,13 @@ pub(crate) fn clear_illegal_local_target_slots(ability: &mut ResolvedAbility) {
 ///
 /// The predicate alone is NECESSARY BUT NOT SUFFICIENT. On the deferred path
 /// (`Scry`/`Dig`/`Surveil`/`ChooseCard`/`SearchLibrary`/`RevealHand`/`Choose`
-/// heads) the producer does not push a snapshot at all — `announced_sub_route`
-/// declares the sub, so the assigner writes REAL, player-selected targets into
-/// it, while the predicate still returns true. Skipping those
+/// heads) the producer does not push a snapshot at all — it routes through
+/// `assign_targets_after_deferred_effect`, which writes REAL, player-selected
+/// targets into the sub, while the predicate still returns true. Skipping those
 /// would stop a chain fizzling that correctly fizzles today: the same defect,
 /// inverted.
 ///
-/// All the conjuncts are purely structural — none reads `.targets` — and
+/// All three conjuncts are purely structural — none reads `.targets` — and
 /// `validate_targets_in_chain` clones the ability and mutates only `.targets`,
 /// so the verdict is provably identical on the original and validated sides and
 /// on both sides of the fizzle comparison. Any future widening of the
@@ -4927,7 +4959,7 @@ pub(crate) fn flatten_specified_targets_in_chain(ability: &ResolvedAbility) -> V
             // :8323 / :8341 — REGROUPED ahead of the predicate. This is NOT
             // the producer's order: it evaluates the predicate at :7907,
             // BETWEEN its two gates. The regrouping is verdict-preserving
-            // because all the conjuncts are pure and none reads `.targets`.
+            // because all three conjuncts are pure and none reads `.targets`.
             // On the deferred path the sub receives REAL selected targets
             // instead of a snapshot.
             let inherited = rider_entries_are_inherited(ability, sub);
@@ -7512,13 +7544,17 @@ fn collect_target_slots_inner(
 /// through the generic recipient ladder above, which would surface companion
 /// slots the node never claims.
 ///
-/// `announced_child_links` routes the descent, including past the nodes that
-/// follow a deferred effect (Scry / Dig / Surveil / ChooseCard / SearchLibrary /
-/// RevealHand / Choose).
+/// BOTH tail statements moved here, in order: the
+/// `defers_sub_ability_target_selection` branch that hands the sub-chain to
+/// `collect_target_slots_after_deferred_effect` (Scry / Dig / Surveil /
+/// ChooseCard / SearchLibrary / RevealHand / Choose), and the ordinary
+/// `sub_ability` descent. Moving only the second would delete the first for
+/// every generic caller.
 ///
-/// The gate inside is load-bearing: a sub whose targets are
-/// chosen at resolution (`defers_conditional_target_selection`, e.g. Arteeoh's
-/// "When you do…" reflexive body) surfaces NO slot here, and one that inherits
+/// The gate inside is load-bearing: a sub whose targets are chosen at
+/// resolution (`defers_conditional_target_selection`, e.g. Arteeoh's "When you
+/// do…" reflexive body) surfaces NO slot here, though a later chosen mode below
+/// it still does (`announcement_route`), and one that inherits
 /// the parent's creature target (`rider_entries_are_inherited`)
 /// surfaces none either. See the plan's §Newly Reachable Descent: all nine
 /// paired-with-sub_ability corpus chains were MEASURED to surface the same
@@ -7543,9 +7579,14 @@ fn collect_sub_chain_slots(
         let result = match disposition {
             AnnouncementDisposition::Declare => collect_target_slots(state, child, acc),
             AnnouncementDisposition::Inherited => collect_sub_chain_slots(state, child, acc),
+            AnnouncementDisposition::AfterDeferred => {
+                collect_target_slots_after_deferred_effect(state, Some(child), acc)
+            }
         };
         acc.coin_depth -= usize::from(enters_coin);
-        acc.path.truncate(depth);
+        if track_path {
+            acc.path.truncate(depth);
+        }
         result?;
     }
     Ok(())
@@ -9820,6 +9861,15 @@ fn collect_sub_chain_slot_specs(
             AnnouncementDisposition::Inherited => {
                 collect_sub_chain_slot_specs(state, child, specs, next_instance, pools)
             }
+            AnnouncementDisposition::AfterDeferred => {
+                collect_target_slot_specs_after_deferred_effect(
+                    state,
+                    Some(child),
+                    specs,
+                    next_instance,
+                    pools,
+                )
+            }
         }
         for spec in &mut specs[start..] {
             spec.path.splice(0..0, route.steps());
@@ -11216,89 +11266,136 @@ fn skips_stack_targets_after_deferred_effect(effect: &Effect) -> bool {
 enum AnnouncementDisposition {
     Declare,
     Inherited,
+    AfterDeferred,
 }
 
-/// How an announcement walker reaches the next node that declares targets: the
-/// edge it leaves by, then `skipped` more `sub_ability` steps past nodes that
-/// declare none.
-#[derive(Clone, Copy)]
-struct AnnouncedRoute {
-    edge: ChainStep,
-    skipped: usize,
-}
-
-impl AnnouncedRoute {
-    fn steps(self) -> impl Iterator<Item = ChainStep> {
-        std::iter::once(self.edge).chain(std::iter::repeat_n(ChainStep::SubAbility, self.skipped))
+fn after_deferred_disposition(node: &ResolvedAbility) -> Option<AnnouncementDisposition> {
+    // CR 700.2c: the next chosen mode is not part of the deferred instruction.
+    if super::effects::crosses_modal_boundary(node) {
+        Some(AnnouncementDisposition::Declare)
+    } else if defers_conditional_target_selection(node) {
+        None
+    } else if skips_stack_targets_after_deferred_effect(&node.effect) {
+        Some(AnnouncementDisposition::AfterDeferred)
+    } else {
+        Some(AnnouncementDisposition::Declare)
     }
 }
 
-/// The next node on `parent`'s `sub_ability` line that declares targets.
-///
-/// CR 601.2c + CR 700.2c: every chosen mode's targets are announced as the spell
-/// is cast. `build_chained_resolved` hangs a mode below the previous one, so a
-/// choice left for that mode's resolution (CR 608.2d) ends the walk of that mode
-/// only (Witherbloom Command).
-fn announced_sub_route(
+fn announcement_child_disposition(
     parent: &ResolvedAbility,
-) -> Option<(AnnouncedRoute, &ResolvedAbility, AnnouncementDisposition)> {
-    let after_deferred = defers_sub_ability_target_selection(&parent.effect);
-    let mut rest_of_mode_deferred = false;
-    let mut child = parent.sub_ability.as_deref()?;
-    let mut skipped = 0;
-    loop {
-        rest_of_mode_deferred |= defers_conditional_target_selection(child);
-        let disposition = if child.modal_instruction_ordinal.is_some() {
-            Some(AnnouncementDisposition::Declare)
-        } else if rest_of_mode_deferred
-            || (after_deferred && skips_stack_targets_after_deferred_effect(&child.effect))
-        {
-            None
-        } else if rider_entries_are_inherited(parent, child) {
-            Some(AnnouncementDisposition::Inherited)
-        } else {
-            Some(AnnouncementDisposition::Declare)
-        };
-        if let Some(disposition) = disposition {
-            let route = AnnouncedRoute {
-                edge: ChainStep::SubAbility,
-                skipped,
-            };
-            return Some((route, child, disposition));
+    edge: ChainStep,
+    child: &ResolvedAbility,
+) -> Option<AnnouncementDisposition> {
+    match edge {
+        ChainStep::CoinFlipBranch { .. } => {
+            if paid_instead_delegate(parent).is_some() || defers_conditional_target_selection(child)
+            {
+                None
+            } else {
+                Some(AnnouncementDisposition::Declare)
+            }
         }
-        child = child.sub_ability.as_deref()?;
-        skipped += 1;
+        ChainStep::SubAbility => {
+            if defers_sub_ability_target_selection(&parent.effect) {
+                after_deferred_disposition(child)
+            } else if defers_conditional_target_selection(child) {
+                None
+            } else if rider_entries_are_inherited(parent, child) {
+                Some(AnnouncementDisposition::Inherited)
+            } else {
+                Some(AnnouncementDisposition::Declare)
+            }
+        }
+        ChainStep::ElseAbility => None,
     }
+}
+
+/// The steps from a node to the next node its announcement walk visits: the
+/// child edge, then every `sub_ability` link passed over on the way.
+#[derive(Clone, Copy)]
+struct AnnouncementRoute {
+    edge: ChainStep,
+    passed_over: usize,
+}
+
+impl AnnouncementRoute {
+    fn steps(self) -> impl Iterator<Item = ChainStep> {
+        std::iter::once(self.edge)
+            .chain(std::iter::repeat_n(ChainStep::SubAbility, self.passed_over))
+    }
+}
+
+/// CR 601.2c + CR 700.2c: where the announcement walk goes from `parent` along
+/// `edge`. An instruction whose choices wait until resolution ends the walk only
+/// for the mode it belongs to. The targets of every later chosen mode are still
+/// announced, so the walk passes over the rest of that mode and declares the
+/// next one, just as it would declare that mode chosen alone.
+fn announcement_route(
+    parent: &ResolvedAbility,
+    edge: ChainStep,
+    child: &ResolvedAbility,
+) -> Option<(AnnouncementRoute, AnnouncementDisposition)> {
+    let direct = announcement_child_disposition(parent, edge, child);
+    let chain = || std::iter::successors(Some(child), |node| node.sub_ability.as_deref());
+    let walk_ends = match direct {
+        Some(AnnouncementDisposition::Declare | AnnouncementDisposition::Inherited) => false,
+        Some(AnnouncementDisposition::AfterDeferred) => chain()
+            .map(after_deferred_disposition)
+            .find(|next| *next != Some(AnnouncementDisposition::AfterDeferred))
+            .is_some_and(|next| next.is_none()),
+        None => edge == ChainStep::SubAbility,
+    };
+    let (passed_over, disposition) = if walk_ends {
+        let next_mode = chain().position(super::effects::crosses_modal_boundary)?;
+        (next_mode, AnnouncementDisposition::Declare)
+    } else {
+        (0, direct?)
+    };
+    Some((AnnouncementRoute { edge, passed_over }, disposition))
 }
 
 fn announced_child_links(
     ability: &ResolvedAbility,
-) -> impl Iterator<Item = (AnnouncedRoute, &ResolvedAbility, AnnouncementDisposition)> {
-    ability
-        .child_links()
-        .filter_map(move |(edge, child)| match edge {
-            ChainStep::CoinFlipBranch { .. } => (paid_instead_delegate(ability).is_none()
-                && !defers_conditional_target_selection(child))
-            .then_some((
-                AnnouncedRoute { edge, skipped: 0 },
-                child,
-                AnnouncementDisposition::Declare,
-            )),
-            ChainStep::SubAbility => announced_sub_route(ability),
-            ChainStep::ElseAbility => None,
-        })
+) -> impl Iterator<Item = (AnnouncementRoute, &ResolvedAbility, AnnouncementDisposition)> {
+    ability.child_links().filter_map(move |(edge, child)| {
+        let (route, disposition) = announcement_route(ability, edge, child)?;
+        let node = std::iter::successors(Some(child), |node| node.sub_ability.as_deref())
+            .nth(route.passed_over)?;
+        Some((route, node, disposition))
+    })
 }
 
 fn announced_child_links_mut(
     ability: &mut ResolvedAbility,
 ) -> impl Iterator<Item = (&mut ResolvedAbility, AnnouncementDisposition)> {
-    let announced: Vec<_> = announced_child_links(ability)
-        .map(|(route, _, disposition)| (route, disposition))
-        .collect();
+    let disposition = |edge| {
+        ability
+            .child_links()
+            .find(|(candidate, _)| *candidate == edge)
+            .and_then(|(_, child)| announcement_route(ability, edge, child))
+    };
+    let won = disposition(ChainStep::CoinFlipBranch {
+        result: crate::types::ability::CoinFlipResult::Won,
+    });
+    let lost = disposition(ChainStep::CoinFlipBranch {
+        result: crate::types::ability::CoinFlipResult::Lost,
+    });
+    let sub = disposition(ChainStep::SubAbility);
     ability.child_links_mut().filter_map(move |(edge, child)| {
-        let (route, disposition) = *announced.iter().find(|(route, _)| route.edge == edge)?;
+        let disposition = match edge {
+            ChainStep::CoinFlipBranch {
+                result: crate::types::ability::CoinFlipResult::Won,
+            } => won,
+            ChainStep::CoinFlipBranch {
+                result: crate::types::ability::CoinFlipResult::Lost,
+            } => lost,
+            ChainStep::SubAbility => sub,
+            ChainStep::ElseAbility => None,
+        };
+        let (route, disposition) = disposition?;
         let mut node = child;
-        for _ in 0..route.skipped {
+        for _ in 0..route.passed_over {
             node = node.sub_ability.as_deref_mut()?;
         }
         Some((node, disposition))
@@ -11316,6 +11413,16 @@ pub(crate) fn walk_announced_nodes<'a>(
         disposition: AnnouncementDisposition,
         visit: &mut impl FnMut(&'a ResolvedAbility, &[ChainStep]),
     ) {
+        if disposition == AnnouncementDisposition::AfterDeferred {
+            if let Some(sub) = node.sub_ability.as_deref() {
+                if let Some(next) = after_deferred_disposition(sub) {
+                    path.push(ChainStep::SubAbility);
+                    go(sub, path, next, visit);
+                    path.pop();
+                }
+            }
+            return;
+        }
         if let Some(delegate) = paid_instead_delegate(node) {
             path.push(ChainStep::SubAbility);
             go(delegate, path, disposition, visit);
@@ -11349,6 +11456,14 @@ pub(crate) fn walk_announced_nodes_mut(
         disposition: AnnouncementDisposition,
         visit: &mut impl FnMut(&mut ResolvedAbility),
     ) {
+        if disposition == AnnouncementDisposition::AfterDeferred {
+            if let Some(sub) = node.sub_ability.as_deref_mut() {
+                if let Some(next) = after_deferred_disposition(sub) {
+                    go(sub, next, visit);
+                }
+            }
+            return;
+        }
         if paid_instead_delegate(node).is_some() {
             if let Some(delegate) = node.sub_ability.as_deref_mut() {
                 go(delegate, disposition, visit);
@@ -11364,6 +11479,60 @@ pub(crate) fn walk_announced_nodes_mut(
     }
     go(ability, AnnouncementDisposition::Declare, visit);
 }
+fn collect_target_slots_after_deferred_effect(
+    state: &GameState,
+    sub_ability: Option<&ResolvedAbility>,
+    acc: &mut SlotAccumulator,
+) -> Result<(), TargetSlotBuildError> {
+    let Some(sub_ability) = sub_ability else {
+        return Ok(());
+    };
+    if after_deferred_disposition(sub_ability).is_none() {
+        return Ok(());
+    }
+    if after_deferred_disposition(sub_ability) == Some(AnnouncementDisposition::AfterDeferred) {
+        acc.path.push(ChainStep::SubAbility);
+        let result = collect_target_slots_after_deferred_effect(
+            state,
+            sub_ability.sub_ability.as_deref(),
+            acc,
+        );
+        acc.path.pop();
+        return result;
+    }
+    collect_target_slots(state, sub_ability, acc)
+}
+
+fn collect_target_slot_specs_after_deferred_effect(
+    state: &GameState,
+    sub_ability: Option<&ResolvedAbility>,
+    specs: &mut Vec<TargetSlotSpec>,
+    next_instance: &mut usize,
+    pools: TargetSpecPools<'_>,
+) {
+    let Some(sub_ability) = sub_ability else {
+        return;
+    };
+    if after_deferred_disposition(sub_ability).is_none() {
+        return;
+    }
+    if after_deferred_disposition(sub_ability) == Some(AnnouncementDisposition::AfterDeferred) {
+        let start = specs.len();
+        collect_target_slot_specs_after_deferred_effect(
+            state,
+            sub_ability.sub_ability.as_deref(),
+            specs,
+            next_instance,
+            pools,
+        );
+        for spec in &mut specs[start..] {
+            spec.path.insert(0, ChainStep::SubAbility);
+        }
+        return;
+    }
+    collect_target_slot_specs(state, sub_ability, specs, next_instance, pools);
+}
+
 fn build_target_assignments(
     target_slots: &[TargetSelectionSlot],
     constraints: &[TargetSelectionConstraint],
@@ -13594,6 +13763,9 @@ fn assign_sub_chain_targets(
                 }
                 assign_sub_chain_targets(state, child, targets, next_target)?;
             }
+            AnnouncementDisposition::AfterDeferred => {
+                assign_targets_after_deferred_effect(state, Some(child), targets, next_target)?
+            }
         }
     }
     Ok(())
@@ -14104,9 +14276,64 @@ fn assign_sub_chain_selected_slots(
                     announced,
                 )?;
             }
+            AnnouncementDisposition::AfterDeferred => assign_selected_slots_after_deferred_effect(
+                state,
+                Some(child),
+                selected_slots,
+                next_slot,
+                announced,
+            )?,
         }
     }
     Ok(())
+}
+
+fn assign_targets_after_deferred_effect(
+    state: &GameState,
+    sub_ability: Option<&mut ResolvedAbility>,
+    targets: &[TargetRef],
+    next_target: &mut usize,
+) -> Result<(), EngineError> {
+    let Some(sub_ability) = sub_ability else {
+        return Ok(());
+    };
+    if after_deferred_disposition(sub_ability).is_none() {
+        return Ok(());
+    }
+    if after_deferred_disposition(sub_ability) == Some(AnnouncementDisposition::AfterDeferred) {
+        return assign_targets_after_deferred_effect(
+            state,
+            sub_ability.sub_ability.as_deref_mut(),
+            targets,
+            next_target,
+        );
+    }
+    assign_targets_recursive(state, sub_ability, targets, next_target)
+}
+
+fn assign_selected_slots_after_deferred_effect(
+    state: &GameState,
+    sub_ability: Option<&mut ResolvedAbility>,
+    selected_slots: &[Option<TargetRef>],
+    next_slot: &mut usize,
+    announced: Option<&AnnouncedGroupEnds>,
+) -> Result<(), EngineError> {
+    let Some(sub_ability) = sub_ability else {
+        return Ok(());
+    };
+    if after_deferred_disposition(sub_ability).is_none() {
+        return Ok(());
+    }
+    if after_deferred_disposition(sub_ability) == Some(AnnouncementDisposition::AfterDeferred) {
+        return assign_selected_slots_after_deferred_effect(
+            state,
+            sub_ability.sub_ability.as_deref_mut(),
+            selected_slots,
+            next_slot,
+            announced,
+        );
+    }
+    assign_selected_slots_recursive(state, sub_ability, selected_slots, next_slot, announced)
 }
 
 /// CR 115.7a + CR 115.7d + CR 115.7e + CR 601.2c: re-validate the
@@ -14591,8 +14818,7 @@ pub(super) fn chain_has_potential_target_sink(ability: &ResolvedAbility) -> bool
         return true;
     }
     if defers_sub_ability_target_selection(&ability.effect) {
-        return announced_sub_route(ability)
-            .is_some_and(|(_, child, _)| chain_has_target_sink(child));
+        return chain_has_target_sink_after_deferred_effect(ability.sub_ability.as_deref());
     }
     ability.child_links().any(|(edge, child)| match edge {
         ChainStep::CoinFlipBranch { .. } => {
@@ -14607,7 +14833,23 @@ fn chain_has_target_sink_below(ability: &ResolvedAbility) -> bool {
     announced_child_links(ability).any(|(_, child, disposition)| match disposition {
         AnnouncementDisposition::Declare => chain_has_target_sink(child),
         AnnouncementDisposition::Inherited => chain_has_target_sink_below(child),
+        AnnouncementDisposition::AfterDeferred => {
+            chain_has_target_sink_after_deferred_effect(Some(child))
+        }
     })
+}
+
+fn chain_has_target_sink_after_deferred_effect(sub_ability: Option<&ResolvedAbility>) -> bool {
+    let Some(sub_ability) = sub_ability else {
+        return false;
+    };
+    if after_deferred_disposition(sub_ability).is_none() {
+        return false;
+    }
+    if after_deferred_disposition(sub_ability) == Some(AnnouncementDisposition::AfterDeferred) {
+        return chain_has_target_sink_after_deferred_effect(sub_ability.sub_ability.as_deref());
+    }
+    chain_has_target_sink(sub_ability)
 }
 
 // ============================================================================
@@ -15376,9 +15618,11 @@ impl DeclaredPositions {
     }
 }
 
-/// Descent shape mirrors `collect_sub_chain_slot_specs` exactly: both follow
-/// `announced_child_links`, and a node that only inherits the parent's creature
-/// target (`rider_entries_are_inherited`) emits no binding.
+/// Descent shape mirrors `collect_sub_chain_slot_specs` exactly: deferred
+/// effects (Scry/Dig/…) route through the deferred-descent helper below; every
+/// other node descends via `sub_ability`, skipping a sub that defers its own
+/// selection (`defers_conditional_target_selection`) or that only inherits the
+/// parent's creature target (`rider_entries_are_inherited`).
 fn descend_retarget_slots(
     ability: &ResolvedAbility,
     path: &[ChainStep],
@@ -15397,8 +15641,54 @@ fn descend_retarget_slots(
             AnnouncementDisposition::Inherited => {
                 descend_retarget_slots(child, &child_path, declared, bindings, next_run)
             }
+            AnnouncementDisposition::AfterDeferred => {
+                // The route already names the skipped immediate child.
+                descend_retarget_slots_after_deferred_effect(
+                    child.sub_ability.as_deref(),
+                    &child_path,
+                    declared,
+                    bindings,
+                    next_run,
+                );
+            }
         }
     }
+}
+
+/// Mirror of `collect_target_slot_specs_after_deferred_effect`: a deferred
+/// effect's immediate sub may itself have no target slot of its own
+/// (`skips_stack_targets_after_deferred_effect` — `ChangeZone`/`Shuffle`/
+/// `PutAtLibraryPosition`), in which case the walk continues one level deeper
+/// WITHOUT emitting a binding for the skipped node, until it lands on a node
+/// whose own slots (if any) are emitted and whose further chain is descended
+/// through the ordinary path above.
+fn descend_retarget_slots_after_deferred_effect(
+    sub_ability: Option<&ResolvedAbility>,
+    path: &[ChainStep],
+    declared: &DeclaredPositions,
+    bindings: &mut Vec<RetargetSlotBinding>,
+    next_run: &mut usize,
+) {
+    let Some(sub) = sub_ability else {
+        return;
+    };
+    if after_deferred_disposition(sub).is_none() {
+        return;
+    }
+    let mut sub_path = path.to_vec();
+    sub_path.push(ChainStep::SubAbility);
+    if after_deferred_disposition(sub) == Some(AnnouncementDisposition::AfterDeferred) {
+        descend_retarget_slots_after_deferred_effect(
+            sub.sub_ability.as_deref(),
+            &sub_path,
+            declared,
+            bindings,
+            next_run,
+        );
+        return;
+    }
+    emit_node(sub, &sub_path, false, declared, bindings, next_run);
+    descend_retarget_slots(sub, &sub_path, declared, bindings, next_run);
 }
 
 pub fn chain_retarget_slots(ability: &ResolvedAbility) -> Vec<RetargetSlotBinding> {
@@ -16706,9 +16996,8 @@ pub(crate) fn retarget_slot_violation(
 fn minimum_targets_in_chain(state: &GameState, ability: &ResolvedAbility) -> usize {
     // CR 601.2c + CR 603.3d: only resolution-time choices avoid reserving slots
     // from an earlier multi-target sibling. Ordinary conditional and paid-cost
-    // continuations still announce their targets while the ability is stacked.
-    // A node chosen on resolution reserves none of its own, but the modes below it
-    // still do (Cosmium Confluence's second mode before "Destroy target enchantment.").
+    // continuations still announce their targets while the ability is stacked,
+    // and so do the instructions announced below a mode that waits.
     if defers_conditional_target_selection(ability) {
         return minimum_targets_below(state, ability);
     }
@@ -16941,8 +17230,27 @@ fn minimum_targets_below(state: &GameState, ability: &ResolvedAbility) -> usize 
         .map(|(_, child, disposition)| match disposition {
             AnnouncementDisposition::Declare => minimum_targets_in_chain(state, child),
             AnnouncementDisposition::Inherited => minimum_targets_below(state, child),
+            AnnouncementDisposition::AfterDeferred => {
+                minimum_targets_after_deferred_effect(state, Some(child))
+            }
         })
         .sum()
+}
+
+fn minimum_targets_after_deferred_effect(
+    state: &GameState,
+    sub_ability: Option<&ResolvedAbility>,
+) -> usize {
+    let Some(sub_ability) = sub_ability else {
+        return 0;
+    };
+    if after_deferred_disposition(sub_ability).is_none() {
+        return 0;
+    }
+    if after_deferred_disposition(sub_ability) == Some(AnnouncementDisposition::AfterDeferred) {
+        return minimum_targets_after_deferred_effect(state, sub_ability.sub_ability.as_deref());
+    }
+    minimum_targets_in_chain(state, sub_ability)
 }
 
 /// CR 700.2a: The controller of a modal spell or activated ability chooses the mode(s)
@@ -21896,9 +22204,9 @@ mod tests {
 
     /// V10 — the MG1 sibling-negative. On the DEFERRED path
     /// (`Scry`/`Dig`/`Surveil`/`ChooseCard`/`SearchLibrary`/`RevealHand`/
-    /// `Choose` heads) the producer does NOT push a snapshot:
-    /// `announced_sub_route` declares the sub, so the assigner writes REAL,
-    /// player-selected targets into it — while the predicate still returns
+    /// `Choose` heads) the producer does NOT push a snapshot: it routes through
+    /// `assign_targets_after_deferred_effect`, which writes REAL,
+    /// player-selected targets into the sub — while the predicate still returns
     /// true. Mirroring the predicate ALONE would skip those and stop a chain
     /// fizzling that correctly fizzles today: the same defect, inverted.
     #[test]
@@ -21939,20 +22247,19 @@ mod tests {
             flatten_specified_targets_in_chain(&ability),
             vec![TargetRef::Object(victim)],
             "CR 608.2b: on the deferred path the sub's targets are \
-             player-SELECTED (`announced_sub_route` declares it), not a \
+             player-SELECTED (assign_targets_after_deferred_effect), not a \
              propagated snapshot — they must still be counted"
         );
     }
 
     /// V10b — the sibling that pins the SECOND defer guard,
     /// `!defers_conditional_target_selection(sub)`. V10's head is `Surveil`, so
-    /// V10 is refused by the deferred-head conjunct and would still pass if the
-    /// deferred-sub conjunct were deleted in isolation — a pair-wise mutation
-    /// check cannot tell the two apart. This fixture inverts that: a
-    /// NON-deferring head (the deferred-head conjunct holds) over a
-    /// `WhenYouDo`-conditioned GainLife anaphor sub, so the deferred-sub conjunct
-    /// is the only conjunct that can refuse. Delete it and this returns one
-    /// entry, not two.
+    /// V10 is refused by conjunct 1 and would still pass if conjunct 2 were
+    /// deleted in isolation — a pair-wise mutation check cannot tell the two
+    /// apart. This fixture inverts that: a NON-deferring head (conjunct 1 holds)
+    /// over a `WhenYouDo`-conditioned GainLife anaphor sub, so conjunct 2 is the
+    /// only conjunct that can refuse. Delete it and this returns one entry, not
+    /// two.
     #[test]
     fn flatten_specified_targets_in_chain_keeps_conditional_deferred_sub_targets() {
         let victim = ObjectId(77);
@@ -21965,19 +22272,16 @@ mod tests {
         ability.sub_ability = Some(Box::new(rider));
 
         // The verdict is decided by the FIRST failing conjunct, not the last one named.
-        // REACH GUARD (paired positive, MANDATORY) — the deferred-head conjunct
-        // must NOT refuse:
+        // REACH GUARD (paired positive, MANDATORY) — conjunct 1 must NOT refuse:
         assert!(
             !defers_sub_ability_target_selection(&ability.effect),
-            "reach-guard: the head must NOT be in the deferring set, or the \
-             deferred-head conjunct refuses first and the conjunct under test is \
-             never exercised"
+            "reach-guard: the head must NOT be in the deferring set, or conjunct 1 \
+             refuses first and the conjunct under test is never exercised"
         );
-        // REACH GUARD — the predicate must hold. It is the inheritance
-        // predicate, evaluated LAST, so it does not refuse "first" in any
-        // ordering sense; the point is that a false predicate would make this
-        // test pass vacuously under the deferred-sub conjunct's deletion
-        // mutation, since `&&` would never reach it:
+        // REACH GUARD — the predicate must hold. It is conjunct 3, evaluated
+        // LAST, so it does not refuse "first" in any ordering sense; the point
+        // is that a false predicate would make this test pass vacuously under
+        // the conjunct-2 deletion mutation, since `&&` would never reach it:
         assert!(
             sub_ability_inherits_parent_creature_target_only(
                 &ability,
@@ -32578,6 +32882,85 @@ mod tests {
                 .all(|l| l.as_deref() == Some("Tap a creature.")),
             "every fanned-out slot inherits the mode label"
         );
+    }
+
+    /// CR 601.2c + CR 700.2c: an instruction that waits until resolution to
+    /// choose ends the announcement of its own mode only. A later chosen mode
+    /// still announces its target, and the rest of the waiting mode does not.
+    /// The second mode here is a single waiting instruction.
+    ///
+    /// The modes are synthetic so that one chain holds every case: a waiting
+    /// instruction with a targeting instruction after it in the same mode, one
+    /// that follows a scry, and one that is a whole mode. No single printed card
+    /// has them all; Obscura Confluence and Scour for Scrap are played in
+    /// `integration/modal_modes_bind_their_own_player.rs`.
+    #[test]
+    fn resolution_choice_in_one_mode_keeps_the_next_modes_target() {
+        let mut state = crate::types::game_state::GameState::new_two_player(42);
+        spawn_creatures(&mut state, PlayerId(0), 2);
+        let creature = || TargetFilter::Typed(TypedFilter::creature());
+        let tap = || {
+            single_target_mode(Effect::SetTapState {
+                target: creature(),
+                scope: EffectScope::Single,
+                state: TapStateChange::Tap,
+            })
+        };
+        let destroy = || {
+            single_target_mode(Effect::Destroy {
+                target: creature(),
+                cant_regenerate: false,
+            })
+        };
+        let waiting = || {
+            let mut waiting = destroy();
+            waiting.target_choice_timing = TargetChoiceTiming::Resolution;
+            waiting.sub_ability = Some(Box::new(tap()));
+            Box::new(waiting)
+        };
+
+        let mut after_target = tap();
+        after_target.sub_ability = Some(waiting());
+        let mut shuffle = single_target_mode(Effect::Shuffle {
+            target: TargetFilter::Controller,
+        });
+        shuffle.sub_ability = Some(waiting());
+        let mut after_scry = single_target_mode(Effect::Scry {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        });
+        after_scry.sub_ability = Some(Box::new(shuffle));
+
+        let mut waiting_mode = destroy();
+        waiting_mode.target_choice_timing = TargetChoiceTiming::Resolution;
+
+        for (first_mode, announced, last_mode_depth) in [(after_target, 2, 4), (after_scry, 1, 5)] {
+            let abilities = vec![first_mode, waiting_mode.clone(), destroy()];
+            let mut chain =
+                build_chained_resolved(&abilities, &[0, 1, 2], ObjectId(10), PlayerId(0)).unwrap();
+            assert_eq!(minimum_targets_in_chain(&state, &chain), announced);
+            let slots =
+                build_target_slots(&state, &chain).expect("both targeting modes have targets");
+            assert_eq!(slots.len(), announced);
+
+            let mut last_path = Vec::new();
+            walk_announced_nodes(&chain, &mut |_, path| last_path = path.to_vec());
+            assert_eq!(last_path, vec![ChainStep::SubAbility; last_mode_depth]);
+
+            let chosen: Vec<_> = slots
+                .iter()
+                .filter_map(|slot| slot.legal_targets.last().cloned())
+                .collect();
+            let selected: Vec<_> = chosen.iter().cloned().map(Some).collect();
+            let mut by_slot = chain.clone();
+            assign_selected_slots_in_chain(&state, &mut by_slot, &selected).expect("slots assign");
+            assign_targets_in_chain(&state, &mut chain, &chosen).expect("targets assign");
+            for mut assigned in [chain, by_slot] {
+                let last_mode = node_at_mut(&mut assigned, &last_path).expect("last mode");
+                assert_eq!(last_mode.modal_instruction_ordinal, Some(2));
+                assert_eq!(last_mode.targets, chosen[announced - 1..]);
+            }
+        }
     }
 
     /// A single chosen index with no matching `mode_descriptions` entry yields a
