@@ -653,7 +653,7 @@ fn gift_kind_comes_only_from_the_printed_gift_line() {
     assert!(ability_deliveries(&whorl).is_empty(), "no gift wrapper");
     let gaps = engine::game::coverage::card_face_gaps(&whorl);
     assert!(
-        gaps.contains(&"Keyword:Gift a Rhystic Study".to_string()),
+        gaps.iter().any(|gap| gap == "Keyword:Gift a Rhystic Study"),
         "the gift line stays a coverage gap: {gaps:?}"
     );
     assert!(
