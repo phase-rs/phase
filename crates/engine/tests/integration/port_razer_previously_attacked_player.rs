@@ -188,8 +188,8 @@ fn declare(runner: &mut GameRunner, attacks: &[(ObjectId, AttackTarget)]) {
         .unwrap_or_else(|err| panic!("{attacks:?} is a legal declaration: {err:?}"));
 }
 
-/// CR 508.1c: declaring `attacker` at `player` is refused by the per-target
-/// restriction, and by nothing else.
+/// CR 508.1c: declaring `attacker` at `player` is refused by the check of that
+/// attacker against that target, not by a check of the attacker alone.
 fn assert_refused(runner: &mut GameRunner, attacker: ObjectId, player: PlayerId) {
     let target = AttackTarget::Player(player);
     match runner.declare_attackers(&[(attacker, target)]) {
@@ -297,6 +297,17 @@ fn noncombat_damage_neither_triggers_nor_counts_as_an_attack() {
         .commit();
     runner.advance_until_stack_empty();
     assert_eq!(runner.life(P1), 16, "reach guard: Razer dealt 4 to P1");
+    let dealt: Vec<_> = runner
+        .state()
+        .damage_dealt_this_turn
+        .iter()
+        .map(|record| (record.source_id, record.amount, record.is_combat))
+        .collect();
+    assert_eq!(
+        dealt,
+        vec![(razer, 4, false)],
+        "reach guard: Razer is the source"
+    );
     assert_eq!(runner.state().phase, Phase::PreCombatMain);
     assert!(is_tapped(&runner, bystander), "no untap");
     assert!(runner.state().extra_phases.is_empty(), "no added combat");
