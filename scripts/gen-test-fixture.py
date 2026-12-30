@@ -81,6 +81,7 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "colfenor's urn",
     "danitha, sword of hope",
     "dawnhand dissident",
+    "donnie & april, adorkable duo",
     "doran, the siege tower",
     "drana, kalastria bloodchief",
     "efreet flamepainter",
