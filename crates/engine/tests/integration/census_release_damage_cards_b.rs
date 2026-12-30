@@ -1067,7 +1067,7 @@ fn flames_checks_power_after_harms_way_redirects_wither_damage() {
     }
 }
 
-// CR 712.11b + CR 712.14 + CR 400.7: the flickered back face returns as a new Alrund.
+// CR 712.8b + CR 712.11 + CR 400.7: the flickered back face returns as a new Alrund.
 // CR 113.7a + CR 701.22a: Hakka's original controller still scries two.
 #[test]
 fn hakka_scries_without_returning_the_flickered_front_face_to_hand() {
