@@ -22007,3 +22007,85 @@ fn curio_settle(runner: &mut GameRunner, back: ObjectId) {
     }
     panic!("the drive did not settle");
 }
+
+/// P0 sacrifices its newest Boromir, Warden of the Tower, and plays on to an empty stack or an
+/// offer, choosing the newest creature as its Ring-bearer (CR 701.54a).
+fn sacrifice_newest_boromir(runner: &mut GameRunner) {
+    let state = runner.state();
+    let boromir = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| state.objects[id].name == "Boromir, Warden of the Tower")
+        .max()
+        .expect("P0 has a Boromir");
+    let index = ability(state, boromir, false);
+    activate(runner, boromir, index);
+    settle(runner, &|action| match action {
+        GameAction::ChooseRingBearer { target } => target.0 as i32,
+        _ => 0,
+    });
+}
+
+/// CR 733.2a + CR 701.54c: Ratadrabik of Urborg, Boromir and Nazgûl loop on the Ring tempting P0.
+/// While Frodo, Sauron's Bane has "Whenever this creature deals combat damage to a player, that
+/// player loses the game if the Ring has tempted you four or more times this game. Otherwise, the
+/// Ring tempts you.", that count is part of what each repetition changes, so nothing is offered.
+#[test]
+fn a_ring_temptation_count_a_live_ability_reads_is_not_set_aside() {
+    let Some(db) = shared_card_db() else { return };
+    for frodo in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Black, ObjectId(0), false, vec![]); 5],
+        );
+        for name in [
+            "Ratadrabik of Urborg",
+            "Boromir, Warden of the Tower",
+            "Nazgûl",
+        ] {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let frodo = frodo
+            .then(|| scenario.add_real_card(P0, "Frodo, Sauron's Bane", Zone::Battlefield, db));
+        let mut runner = scenario.build();
+        runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+        runner.state_mut().loop_detection = LoopDetectionMode::Off;
+        if let Some(frodo) = frodo {
+            for text in ["is a Citizen", "is a Scout"] {
+                let index = described(runner.state(), frodo, text).expect("Frodo's ability");
+                activate(&mut runner, frodo, index);
+                settle(&mut runner, &|_| 0);
+            }
+            // CR 205.1a: the new creature types replace the old ones.
+            assert_eq!(
+                runner.state().objects[&frodo].card_types.subtypes,
+                ["Halfling", "Rogue"],
+                "reach"
+            );
+        }
+        for _ in 0..4 {
+            sacrifice_newest_boromir(&mut runner);
+        }
+        assert_eq!(runner.state().ring_tempt_count.get(&P0), Some(&4), "reach");
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        for _ in 0..4 {
+            if !is_offer(runner.state()) {
+                sacrifice_newest_boromir(&mut runner);
+            }
+        }
+        assert_eq!(is_offer(runner.state()), frodo.is_none());
+        if frodo.is_some() {
+            let verdicts = confirm_for_tests(runner.state());
+            assert!(!verdicts.is_empty(), "reach: the trace names a span");
+            for (span, verdict) in verdicts {
+                assert!(
+                    matches!(verdict, Err(OfferRefusal::Cover(_))),
+                    "{span:?}: {verdict:?}"
+                );
+            }
+        }
+    }
+}

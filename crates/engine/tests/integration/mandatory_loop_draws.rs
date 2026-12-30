@@ -948,6 +948,40 @@ fn thundermaw_worldgorger_loop_is_drawn() {
     assert!(run.entries >= 1, "reach: the Dragon re-entered");
 }
 
+/// CR 104.4b + CR 733.4: Uruk-hai Berserker ("When this creature enters, the Ring tempts you."),
+/// exiled and returned by Worldgorger Dragon under Animate Dead, tempts P0 every cycle, and with
+/// nothing reading how often, the mandatory loop is a draw.
+fn ring_tempting_loop_is_drawn(drive: Drive) {
+    let board = Board {
+        p0_cards: &["Uruk-hai Berserker"],
+        ..PLAIN
+    };
+    let Some(run) = run(board, LoopDetectionMode::Interactive, drive, 40) else {
+        return;
+    };
+    assert_eq!(run.terminal, Terminal::GameOver(None));
+    assert!(run.entries >= 1, "reach: the Dragon re-entered");
+    assert!(
+        run.state().ring_tempt_count.get(&P0) >= Some(&1),
+        "reach: the Ring tempted P0"
+    );
+}
+
+#[test]
+fn a_mandatory_loop_in_which_the_ring_tempts_is_a_draw_passing() {
+    ring_tempting_loop_is_drawn(Drive::Pass);
+}
+
+#[test]
+fn a_mandatory_loop_in_which_the_ring_tempts_is_a_draw_until_turn_boundary() {
+    ring_tempting_loop_is_drawn(Drive::UntilTurnBoundary);
+}
+
+#[test]
+fn a_mandatory_loop_in_which_the_ring_tempts_is_a_draw_until_stack_empty() {
+    ring_tempting_loop_is_drawn(Drive::UntilStackEmpty);
+}
+
 /// CR 104.4b + CR 615.7: the synthetic creature's mandatory, target-free ETB appends one
 /// identical amount shield to `pending_damage_replacements` every Worldgorger Dragon /
 /// Animate Dead cycle. This mechanism test checks that the comparator's multiplicity rule

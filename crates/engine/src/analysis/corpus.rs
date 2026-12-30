@@ -456,7 +456,7 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             cards: &["Ratadrabik of Urborg", "Boromir, Warden of the Tower"],
             family: ResourceFamily::Tokens,
             win_kind: WinKind::Advantage,
-            spec: refused(Cover(ResourceRecurrence(None)), drive_ratadrabik_boromir),
+            spec: rules_refusal(OfferRefusal::NoAxis, drive_ratadrabik_boromir),
         },
         ComboRow {
             name: "Niv-Mizzet, Parun + Ophidian Eye",
@@ -4996,8 +4996,12 @@ fn drive_broodscale_rosie(db: &CardDatabase) -> Option<Driven> {
 }
 
 /// Boromir's "Sacrifice Boromir" under Ratadrabik's "Whenever another legendary creature you
-/// control dies, create a token that's a copy of that creature, except it's not legendary".
-fn drive_ratadrabik_boromir(db: &CardDatabase) -> Option<Driven> {
+/// control dies, create a token that's a copy of that creature, except it's not legendary":
+/// chosen as the Ring-bearer, the token is legendary (CR 701.54c). P0 also has `payoffs`.
+pub(crate) fn ratadrabik_boromir_board(
+    db: &CardDatabase,
+    payoffs: &[&'static str],
+) -> Option<Board> {
     let mut sc = scenario(db, 30)?;
     put(&mut sc, db, P0, "Ratadrabik of Urborg", Zone::Battlefield)?;
     put(
@@ -5007,17 +5011,25 @@ fn drive_ratadrabik_boromir(db: &CardDatabase) -> Option<Driven> {
         "Boromir, Warden of the Tower",
         Zone::Battlefield,
     )?;
-    played(
-        finish(sc),
-        11,
-        |s| {
+    for card in payoffs {
+        put(&mut sc, db, P0, card, Zone::Battlefield)?;
+    }
+    Some(Board {
+        runner: finish(sc),
+        stop: 60,
+        play: |s| {
             let boromir = newest(s, "Boromir, Warden of the Tower")?;
             idle(s)
                 .then(|| ab_id(s, boromir, has("Sacrifice")))
                 .flatten()
         },
-        |s, a| names_id(a, newest(s, "Boromir, Warden of the Tower")),
-    )
+        score: |s, a| names_id(a, newest(s, "Boromir, Warden of the Tower")),
+    })
+}
+
+/// Without a payoff each repetition only replaces one token with the next, so nothing accrues.
+fn drive_ratadrabik_boromir(db: &CardDatabase) -> Option<Driven> {
+    ratadrabik_boromir_board(db, &[])?.played()
 }
 
 /// Opt's draw fires Niv-Mizzet, Parun's "Whenever you draw a card, Niv-Mizzet deals 1 damage to

@@ -2724,6 +2724,60 @@ fn separately_placed_attendant_triggers_keep_the_offered_repetition() {
     );
 }
 
+/// CR 701.54a + CR 733.2a: Boromir, Warden of the Tower's loop under Ratadrabik of Urborg tempts P0
+/// once a repetition and nothing runs out, so beside a card that gains something each time it is
+/// offered at the cap: Nazgûl ("Whenever the Ring tempts you, put a +1/+1 counter on each Wraith
+/// you control.") and Faramir, Field Commander ("Whenever the Ring tempts you, if you chose a
+/// creature other than Faramir as your Ring-bearer, create a 1/1 white Human Soldier creature
+/// token.").
+#[test]
+fn a_payoff_that_watches_the_ring_is_offered_at_the_cap() {
+    use crate::analysis::corpus::ResourceFamily;
+    use crate::analysis::IterationCount;
+    /// P0's temptations, and the +1/+1 counters and Human Soldiers they made.
+    fn progress(state: &GameState) -> (u32, usize) {
+        let made = state
+            .battlefield
+            .iter()
+            .map(|id| &state.objects[id])
+            .map(|object| match object.name.as_str() {
+                "Nazgûl" => object.counters(Reader::Outside).values().sum::<u32>() as usize,
+                "Human Soldier" => 1,
+                _ => 0,
+            })
+            .sum();
+        (state.ring_tempt_count.get(&P0).copied().unwrap_or(0), made)
+    }
+    for (payoff, family) in [
+        ("Nazgûl", ResourceFamily::Counters),
+        ("Faramir, Field Commander", ResourceFamily::Tokens),
+    ] {
+        let board = || {
+            corpus::ratadrabik_boromir_board(card_db(), &[payoff])
+                .expect("Ratadrabik of Urborg + Boromir, Warden of the Tower's board")
+        };
+        let (reading, offered) = board().played_to();
+        let Ok(corpus::Driven::Offered { certificate, count }) = reading else {
+            panic!("{payoff}: {reading:?}");
+        };
+        assert_eq!(
+            count,
+            IterationCount::Fixed(crate::game::engine::MAX_SHORTCUT_CYCLES),
+            "{payoff}"
+        );
+        assert_combo(family, WinKind::Advantage, &certificate);
+
+        let (temptations, made) = progress(&offered);
+        let before = board()
+            .played_until(|state| state.stack.is_empty() && progress(state).0 + 1 == temptations);
+        assert_eq!(
+            progress(&before),
+            (temptations - 1, made - 1),
+            "reach: {payoff} gains one each time the Ring tempts P0"
+        );
+    }
+}
+
 /// CR 104.4a: Earthquake ("Earthquake deals X damage to each creature without flying and each
 /// player.") for 1 with both players at 1 life draws the game by the rules, which is no
 /// detector-declared end, while Worldgorger Dragon + Animate Dead's declared draw is (CR 104.4b +

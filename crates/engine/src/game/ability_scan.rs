@@ -4314,7 +4314,9 @@ fn scan_quantity_ref(x: &QuantityRef, mode: ScanMode) -> Axes<'_> {
             ));
             acc
         }
-        QuantityRef::CrimesCommittedThisTurn | QuantityRef::RingTemptCount => Axes::NONE,
+        QuantityRef::CrimesCommittedThisTurn => Axes::NONE,
+        // CR 701.54c: how many times the Ring has tempted a player this game.
+        QuantityRef::RingTemptCount => Axes::history_of(HistoryMember::RingTemptCount),
         // CR 107.14 + CR 122.1: controller energy-spent journal; a projected
         // per-turn resource tracker like `LifeLost`.
         QuantityRef::EnergyPaidOrLostThisTurn => Axes {
@@ -13237,6 +13239,33 @@ mod tests {
 
         // The arm keeps every non-history axis fail-closed.
         assert!(scan_resolved_continuous_static(&quark, ScanMode::LoopFirewall).projected);
+    }
+
+    /// CR 701.54c: Frodo, Adventurous Hobbit's "if Frodo is your Ring-bearer and the Ring has
+    /// tempted you two or more times this game" reads the count of temptations; the count of
+    /// crimes committed this turn is no history member.
+    #[test]
+    fn a_ring_temptation_condition_reads_the_temptation_count() {
+        let frodo = crate::test_support::shared_card_db()
+            .get_face_by_name("Frodo, Adventurous Hobbit")
+            .expect("Frodo, Adventurous Hobbit");
+        let attack = frodo
+            .triggers
+            .iter()
+            .find(|def| def.mode == TriggerMode::Attacks)
+            .expect("reach: Frodo's attack trigger");
+        assert!(
+            trigger_definition_history(attack).reads(HistoryMember::RingTemptCount),
+            "{attack:?}"
+        );
+        assert_eq!(
+            scan_quantity_ref(
+                &QuantityRef::CrimesCommittedThisTurn,
+                ScanMode::LoopFirewall
+            )
+            .history,
+            HistoryReads::NONE
+        );
     }
 
     #[test]

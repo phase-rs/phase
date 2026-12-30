@@ -6380,6 +6380,7 @@ history_members! {
         ModalModesChosenThisGame => modal_modes_chosen_this_game: true,
         ParadigmPrimed => paradigm_primed: false,
         PlayerActionsThisWay => player_actions_this_way: false,
+        RingTemptCount => ring_tempt_count: true,
         TriggersFiredThisGame => triggers_fired_this_game: true,
         TurnNumber => turn_number: true,
         CardsDrawnThisTurn => cards_drawn_this_turn: true,
