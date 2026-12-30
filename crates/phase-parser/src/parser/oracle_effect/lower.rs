@@ -5528,12 +5528,18 @@ pub(super) fn bind_plural_sacrifice(
     };
     // CR 603.7c: a folded named copy batch publishes the entire committed
     // cohort through LastCreated, which pins its incarnations at installation.
+    // So does one copy instruction over everything an earlier instruction
+    // affected ("for each card exiled this way, create a token that's a copy of
+    // it"), whose tracked set also holds the cards it copied.
     if *uses_tracked_set
         && nested_creator.is_none()
         && matches!(
             producer,
             Effect::CopyTokenOf {
                 attack_destination: crate::types::ability::TokenAttackDestination::EachPlayer { .. },
+                ..
+            } | Effect::CopyTokenOf {
+                target: TargetFilter::TrackedSet { .. },
                 ..
             }
         )
