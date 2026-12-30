@@ -614,9 +614,90 @@ fn a_form_choice_outlasts_only_other_players() {
     assert_form_prompt(&runner, thresher, "{2}{W}");
     concede(&mut runner, P0);
     assert_at_rest(&runner);
-    assert_eq!(runner.state().objects[&thresher].zone, Zone::Exile);
-    assert_eq!(look(&runner, thresher), thresher_as(Normal));
+    assert_uncast(&runner, thresher, Zone::Exile, thresher_as(Normal));
     walk(&mut runner, |state| state.active_player == P2);
+}
+
+/// CR 608.2g + CR 800.4a: Silent-Blade Oni lets P0 cast a card from P1's hand, and
+/// P0 concedes halfway: while choosing Combat Thresher's form, or Mind Rot's
+/// target. The card stays in P1's hand, and P1 can cast it only in their own main
+/// phase, as usual (CR 302.1, CR 307.1).
+#[test]
+fn a_card_in_hand_keeps_its_ordinary_timing_after_the_chooser_leaves() {
+    for name in ["Combat Thresher", "Mind Rot"] {
+        let mut scenario = three_players();
+        library(&mut scenario, P0, []);
+        library(&mut scenario, P1, []);
+        let oni = scenario.add_real_card(P0, "Silent-Blade Oni", Zone::Battlefield, db());
+        let card = scenario.add_real_card(P1, name, Zone::Hand, db());
+        for color in [ManaColor::White, ManaColor::Black] {
+            for _ in 0..3 {
+                scenario.add_basic_land(P1, color);
+            }
+        }
+        let mut runner = scenario.build();
+        let printed = look(&runner, card);
+        runner.advance_to_combat();
+        runner
+            .declare_attackers(&[(oni, AttackTarget::Player(P1))])
+            .expect("Silent-Blade Oni attacks");
+        walk(&mut runner, |state| {
+            matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
+        });
+        accept_optional(&mut runner);
+        act(&mut runner, GameAction::SelectCards { cards: vec![card] });
+        match name {
+            "Combat Thresher" => assert_form_prompt(&runner, card, "{2}{W}"),
+            _ => assert!(
+                matches!(
+                    runner.state().waiting_for,
+                    WaitingFor::TargetSelection { player: P0, .. }
+                ),
+                "REACH: {:?}",
+                runner.state().waiting_for
+            ),
+        }
+        assert_eq!(runner.state().objects[&card].casting_permissions.len(), 1);
+
+        concede(&mut runner, P0);
+        assert_at_rest(&runner);
+        assert_uncast(&runner, card, Zone::Hand, printed);
+
+        let cast = GameAction::CastSpell {
+            object_id: card,
+            card_id: runner.state().objects[&card].card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        };
+        let p1_acts_in_main_phase_of = |state: &GameState, active: PlayerId| {
+            state.active_player == active
+                && state.phase == Phase::PreCombatMain
+                && matches!(state.waiting_for, WaitingFor::Priority { player: P1 })
+        };
+        // The rest of P0's turn, then P2's main phase.
+        for wait_for_p2 in [false, true] {
+            walk(&mut runner, |state| match wait_for_p2 {
+                true => p1_acts_in_main_phase_of(state, P2),
+                false => matches!(state.waiting_for, WaitingFor::Priority { player: P1 }),
+            });
+            assert!(
+                apply(runner.state_mut(), P1, cast.clone()).is_err(),
+                "{name}"
+            );
+            assert_eq!(runner.state().objects[&card].zone, Zone::Hand);
+        }
+        walk(&mut runner, |state| p1_acts_in_main_phase_of(state, P1));
+        act(&mut runner, cast);
+        if name == "Combat Thresher" {
+            let choice = Alternative;
+            act(&mut runner, GameAction::ChooseAlternativeCast { choice });
+            run(&mut runner);
+            assert_at_rest(&runner);
+            let object = &runner.state().objects[&card];
+            assert_eq!((object.zone, object.controller), (Zone::Battlefield, P1));
+            assert_eq!(look(&runner, card), thresher_as(Alternative));
+        }
+    }
 }
 
 /// CR 608.2c: Etali, Primal Conqueror offers the first nonland card of every
@@ -1288,6 +1369,8 @@ fn a_prototyped_spell_is_priced_by_its_color_after_other_effects() {
                 activate(&mut runner, chandra, 0);
                 run(&mut runner);
                 accept_paid_offer(&mut runner, thresher);
+                // The prompt shows the form's mana cost, not what is left to pay.
+                assert_form_prompt(&runner, thresher, "{2}{W}");
             }
             let choice = Alternative;
             act(&mut runner, GameAction::ChooseAlternativeCast { choice });

@@ -2328,6 +2328,8 @@
     "prototypeNormalLabel": "Conjurar Normalmente",
     "prototypeAltLabel": "Conjurar com Protótipo",
     "prototypeSubtitle": "Conjure {{name}} normalmente, ou conjure-o como mágica protótipo com seu custo de mana, poder e resistência menores e sua cor.",
+    "resolutionBaseManaCost": "Custo de mana base:",
+    "resolutionTotalNote": "Aumentos e reduções de custo podem mudar o total que você paga.",
     "spectacleEyebrow": "Espetáculo",
     "spectacleNormalLabel": "Conjurar Normalmente",
     "spectacleAltLabel": "Conjurar com Espetáculo",

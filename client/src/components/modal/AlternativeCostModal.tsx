@@ -310,7 +310,8 @@ function AlternativeCostContent({
   alternativeAdditionalCost: SerializedAbilityCost | null;
   alternativeAdditionalCostDescription: AlternativeAdditionalCostDescription | null;
   // CR 118.9 + CR 608.2g: set for a cast made during a resolution. The two mana
-  // costs then describe the forms, and this is what the player pays.
+  // costs then describe the forms, and this is the effect's payment instruction.
+  // The engine works out the total while the spell is cast (CR 601.2f).
   resolutionCost: ResolutionCastCost | undefined;
   cancelAction: CancelCastAction | undefined;
   dispatch: (action: GameAction) => Promise<unknown>;
@@ -321,8 +322,13 @@ function AlternativeCostContent({
   if (!obj) return null;
 
   const cardName = obj.name;
-  const paymentSuffix = resolutionCost && (
+  const manaCostLabel = resolutionCost && (
     <span className="ml-2 text-xs text-slate-400">
+      {t("alternativeCost.resolutionBaseManaCost")}
+    </span>
+  );
+  const paymentInstruction = resolutionCost && (
+    <span className="mt-1 block text-xs text-slate-400">
       {describeResolutionCastCost(resolutionCost, t)}
     </span>
   );
@@ -356,10 +362,11 @@ function AlternativeCostContent({
           className="rounded-[16px] border border-white/8 bg-white/5 px-4 py-3 text-left transition hover:bg-white/8 hover:ring-1 hover:ring-cyan-400/30"
         >
           <span className="font-semibold text-white">{copy.normalLabel}</span>
+          {manaCostLabel}
           <span className="ml-2">
             <ManaCostSymbols cost={normalCost} />
           </span>
-          {paymentSuffix}
+          {paymentInstruction}
         </button>
         <button
           onClick={() =>
@@ -372,11 +379,13 @@ function AlternativeCostContent({
         >
           <span className="font-semibold text-white">{copy.altLabel}</span>
           {alternativeCost && (
-            <span className="ml-2">
-              <ManaCostSymbols cost={alternativeCost} />
-            </span>
+            <>
+              {manaCostLabel}
+              <span className="ml-2">
+                <ManaCostSymbols cost={alternativeCost} />
+              </span>
+            </>
           )}
-          {paymentSuffix}
           {alternativeAdditionalCost && (
             <span className="ml-2 text-xs text-slate-300">
               {alternativeAdditionalCostDescription
@@ -389,7 +398,13 @@ function AlternativeCostContent({
               {copy.altSuffix}
             </span>
           )}
+          {paymentInstruction}
         </button>
+        {resolutionCost && (
+          <p className="px-1 text-xs text-slate-400">
+            {t("alternativeCost.resolutionTotalNote")}
+          </p>
+        )}
       </div>
     </DialogShell>
   );

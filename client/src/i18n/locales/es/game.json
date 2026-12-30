@@ -2328,6 +2328,8 @@
     "prototypeNormalLabel": "Lanzar normalmente",
     "prototypeAltLabel": "Lanzar con Prototipo",
     "prototypeSubtitle": "Lanza {{name}} normalmente, o lánzala como hechizo prototipo con su coste de maná, fuerza y resistencia menores y su color.",
+    "resolutionBaseManaCost": "Coste de maná base:",
+    "resolutionTotalNote": "Los aumentos y reducciones de coste pueden cambiar el total que pagas.",
     "spectacleEyebrow": "Espectáculo",
     "spectacleNormalLabel": "Lanzar normalmente",
     "spectacleAltLabel": "Lanzar con Espectáculo",

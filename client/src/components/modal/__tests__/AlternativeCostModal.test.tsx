@@ -79,6 +79,32 @@ function setSpectacleChoice(
   });
 }
 
+/** Combat Thresher ({7}, prototype {2}{W}), cast while an effect resolves. */
+function setThresherChoice(resolutionCost: ResolutionCastCost) {
+  setSpectacleChoice("Prototype", null, [], resolutionCost);
+  const { gameState, waitingFor } = useGameStore.getState();
+  if (!gameState || waitingFor?.type !== "AlternativeCastChoice") throw new Error("no choice");
+  const normal_cost: ManaCost = { type: "Cost", shards: [], generic: 7 };
+  const alternative_cost: ManaCost = { type: "Cost", shards: ["White"], generic: 2 };
+  const thresherChoice: WaitingFor = {
+    ...waitingFor,
+    data: { ...waitingFor.data, normal_cost, alternative_cost },
+  };
+  const thresher = buildGameObjectWithCoreTypes(["Artifact", "Creature"], {
+    id: 52,
+    card_id: 52,
+    zone: "Exile",
+    name: "Combat Thresher",
+    mana_cost: normal_cost,
+    color: [],
+    base_color: [],
+  });
+  useGameStore.setState({
+    gameState: { ...gameState, objects: buildObjectMap(thresher), waiting_for: thresherChoice },
+    waitingFor: thresherChoice,
+  });
+}
+
 describe("AlternativeCostModal", () => {
   beforeEach(() => {
     dispatchMock.mockReset();
@@ -189,35 +215,42 @@ describe("AlternativeCostModal", () => {
     expect(subtitle).not.toHaveTextContent(/\bpay\b/i);
   });
 
-  // The mana cost on each button describes the form; the text after it says what the
-  // player pays (CR 118.9).
-  it.each<[string, ResolutionCastCost, RegExp]>([
-    ["nothing", { type: "Free" }, /\(without paying its mana cost\)/],
-    ["its mana cost", { type: "FullCost" }, /\(pay its mana cost\)/],
+  // CR 601.2f: Chandra, Torch of Defiance says "You may cast that card." With Grand
+  // Arbiter Augustin IV the prototyped Combat Thresher costs {1}{W}, not its {2}{W}
+  // (`a_prototyped_spell_is_priced_by_its_color_after_other_effects` in the engine).
+  // So the symbols are labelled as the form's base mana cost, the payment
+  // instruction (CR 118.9) stands apart, and the total is said to be adjustable.
+  it.each<[string, ResolutionCastCost, string]>([
+    ["nothing", { type: "Free" }, "(without paying its mana cost)"],
+    ["its mana cost", { type: "FullCost" }, "(pay its mana cost)"],
     [
       "life",
       {
         type: "Alternative",
         cost: { type: "PayLife", amount: { type: "Ref", qty: { type: "SelfManaValue" } } },
       },
-      /\(paying life equal to its mana value instead of its mana cost\)/,
+      "(paying life equal to its mana value instead of its mana cost)",
     ],
-  ])("says that a cast made during a resolution costs %s", (_label, cost, payment) => {
-    setSpectacleChoice("Prototype", null, [], cost);
+  ])("tells the forms' mana costs from a payment of %s", (_label, cost, payment) => {
+    setThresherChoice(cost);
     render(<AlternativeCostModal />);
 
     expect(screen.queryByText("Choose Casting Cost")).not.toBeInTheDocument();
-    expect(screen.getByText("Cast Light Up the Stage?")).toBeInTheDocument();
-    // {3}{R} is the card's own mana cost, {R} the prototyped form's.
+    expect(screen.getByText("Cast Combat Thresher?")).toBeInTheDocument();
     for (const [form, symbols] of [
-      [/Cast Normally/, ["3", "R"]],
-      [/Cast with Prototype/, ["R"]],
+      [/Cast Normally/, ["7"]],
+      [/Cast with Prototype/, ["2", "W"]],
     ] as const) {
       const button = screen.getByRole("button", { name: form });
-      expect(within(button).getAllByRole("img").map((symbol) => symbol.getAttribute("alt")))
-        .toEqual(symbols);
-      expect(button).toHaveTextContent(payment);
+      const label = within(button).getByText("Base mana cost:");
+      expect(within(label.nextElementSibling as HTMLElement).getAllByRole("img")
+        .map((symbol) => symbol.getAttribute("alt"))).toEqual(symbols);
+      const instruction = within(button).getByText(payment);
+      expect(within(instruction).queryByRole("img")).not.toBeInTheDocument();
     }
+    expect(
+      screen.getByText("Cost increases and reductions can change the total you pay."),
+    ).toBeInTheDocument();
   });
 
   it("shows only the two costs for a cast from hand", () => {
@@ -226,6 +259,8 @@ describe("AlternativeCostModal", () => {
 
     expect(screen.getByText("Choose Casting Cost")).toBeInTheDocument();
     expect(screen.queryByText(/\((without paying|pay|paying) /)).not.toBeInTheDocument();
+    expect(screen.queryByText("Base mana cost:")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Cost increases and reductions/)).not.toBeInTheDocument();
   });
 
   it("renders Emerge's engine-provided sacrifice description", () => {

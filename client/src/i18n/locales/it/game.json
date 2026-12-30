@@ -2328,6 +2328,8 @@
     "prototypeNormalLabel": "Lancia normalmente",
     "prototypeAltLabel": "Lancia con Prototipo",
     "prototypeSubtitle": "Lancia {{name}} normalmente, o lanciala come magia prototipo con costo di mana, forza e costituzione inferiori e con il suo colore.",
+    "resolutionBaseManaCost": "Costo di mana base:",
+    "resolutionTotalNote": "Aumenti e riduzioni di costo possono cambiare il totale che paghi.",
     "spectacleEyebrow": "Spettacolo",
     "spectacleNormalLabel": "Lancia normalmente",
     "spectacleAltLabel": "Lancia con Spettacolo",

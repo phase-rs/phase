@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::game::engine::EngineError;
 use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
-use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef};
+use crate::types::ability::{
+    CastingPermission, Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef,
+};
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameEndCause, GameState,
@@ -235,6 +237,37 @@ fn abandon_pending_casts(
     // modes for the abandoned announcement (CR 700.2e); placement never records it.
     if let Some(chooser) = dilemma_chooser {
         super::ability_utils::record_face_dilemma_history(state, chooser);
+    }
+}
+
+/// CR 608.2g + CR 800.4a: a permission to cast a card while a spell or ability
+/// resolves ends when the player it was granted to leaves, wherever that cast was
+/// paused (its form, its targets, its payment). A survivor's card (Silent-Blade
+/// Oni picks from the damaged player's hand) stays in the game, and left on it
+/// the permission would exempt the owner's own cast from timing rules.
+fn retire_resolution_cast_permissions(state: &mut GameState, departing_player: PlayerId) {
+    let is_retired = |permission: &CastingPermission| {
+        matches!(
+            permission,
+            CastingPermission::ExileWithAltCost {
+                granted_to: Some(grantee),
+                resolution_cleanup: Some(_),
+                ..
+            } if *grantee == departing_player
+        )
+    };
+    let holders: Vec<_> = state
+        .objects
+        .iter()
+        .filter(|(_, object)| object.casting_permissions.iter().any(is_retired))
+        .map(|(id, _)| *id)
+        .collect();
+    for id in holders {
+        if let Some(object) = state.objects.get_mut(&id) {
+            object
+                .casting_permissions
+                .retain(|permission| !is_retired(permission));
+        }
     }
 }
 
@@ -4008,6 +4041,7 @@ fn remove_stack_objects_controlled_by_leaving_players(
             }
         }
         abandon_pending_casts(state, player, &abandoned_spell_ids);
+        retire_resolution_cast_permissions(state, player);
 
         // CR 800.4a fourth step: a CARD-represented stack object is EXILED, not
         // merely un-stacked. A leaver-OWNED spell already left in step 1 (which

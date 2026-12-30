@@ -2372,6 +2372,8 @@
     "prototypeNormalLabel": "Cast Normally",
     "prototypeAltLabel": "Cast with Prototype",
     "prototypeSubtitle": "Cast {{name}} normally, or cast it as a prototyped spell with its smaller mana cost, power, and toughness, and its color.",
+    "resolutionBaseManaCost": "Base mana cost:",
+    "resolutionTotalNote": "Cost increases and reductions can change the total you pay.",
     "spectacleEyebrow": "Spectacle",
     "spectacleNormalLabel": "Cast Normally",
     "spectacleAltLabel": "Cast with Spectacle",

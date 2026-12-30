@@ -2328,6 +2328,8 @@
     "prototypeNormalLabel": "Lancer normalement",
     "prototypeAltLabel": "Lancer avec Prototype",
     "prototypeSubtitle": "Lancez {{name}} normalement, ou lancez-la comme un sort prototype avec son coût de mana, sa force et son endurance réduits et sa couleur.",
+    "resolutionBaseManaCost": "Coût de mana de base :",
+    "resolutionTotalNote": "Les augmentations et réductions de coût peuvent modifier le total que vous payez.",
     "spectacleEyebrow": "Spectacle",
     "spectacleNormalLabel": "Lancer normalement",
     "spectacleAltLabel": "Lancer avec Spectacle",

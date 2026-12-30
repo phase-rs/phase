@@ -2328,6 +2328,8 @@
     "prototypeNormalLabel": "Rzuć normalnie",
     "prototypeAltLabel": "Rzuć z Prototype",
     "prototypeSubtitle": "Rzuć {{name}} normalnie lub rzuć go jako czar z Prototype, z mniejszym kosztem many, siłą i wytrzymałością oraz jego kolorem.",
+    "resolutionBaseManaCost": "Podstawowy koszt many:",
+    "resolutionTotalNote": "Zwiększenia i zmniejszenia kosztu mogą zmienić łączną kwotę, którą zapłacisz.",
     "spectacleEyebrow": "Spectacle",
     "spectacleNormalLabel": "Rzuć normalnie",
     "spectacleAltLabel": "Rzuć z Spectacle",

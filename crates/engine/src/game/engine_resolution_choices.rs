@@ -1833,7 +1833,9 @@ pub(crate) fn capture_resolution_cast_election(
 /// CR 800.4a + CR 608.2c: after players leave, end a [`ResolutionCastElection`]
 /// whose card left with its owner. The card can't be cast, so the choice is
 /// settled as if its player had declined, and the resolution goes on. A choice
-/// whose card is still there, or whose own player left, is not settled here.
+/// whose card is still there stays open. One whose own player left ends with that
+/// player's resolution, and the permission on the card is retired with their
+/// unfinished casts (`retire_resolution_cast_permissions` in `elimination.rs`).
 pub(crate) fn settle_resolution_cast_election_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
