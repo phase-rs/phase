@@ -148,7 +148,7 @@ fn plus_one(count: u32) -> HashMap<CounterType, u32> {
 }
 
 /// CR 602.2b + CR 302.6: the cost has no tap symbol, so Picard himself, a
-/// summoning-sick Officer and a new token can pay it. CR 721.2b: seven counters make
+/// summoning-sick Officer and a new token can pay it. CR 722.2b: seven counters make
 /// Sledge-Class Seedship a creature as it arrives.
 #[test]
 fn picard_puts_seven_charge_counters_on_the_spacecraft_he_finds() {
@@ -223,7 +223,7 @@ fn picard_puts_seven_charge_counters_on_the_spacecraft_he_finds() {
     assert_eq!(power_toughness(&runner, seedship), (Some(5), Some(6)));
 }
 
-/// CR 721.2b: Exploration Broodship is a creature at eight or more counters, so
+/// CR 722.2b: Exploration Broodship is a creature at eight or more counters, so
 /// seven leave it an artifact. CR 614.1a: Doubling Season makes them fourteen.
 #[test]
 fn picard_counters_meet_the_found_spacecrafts_own_threshold() {
