@@ -111,9 +111,14 @@ beforeEach(async () => {
   localStorage.clear();
   installFifoWebLocks();
   await resetSavedDeckLibraryForTests();
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => (url === "/decks.json"
-    ? new Response(JSON.stringify({ Elves_DD1: half("Elves", "Forest"), Goblins_DD1: half("Goblins", "Mountain") }))
-    : new Response("", { status: 404 }))));
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/set-list.json") {
+      return new Response(JSON.stringify({ DD1: { code: "DD1", name: "Duel Decks: Elves vs. Goblins", isOnlineOnly: false } }));
+    }
+    return url === "/decks.json"
+      ? new Response(JSON.stringify({ Elves_DD1: half("Elves", "Forest"), Goblins_DD1: half("Goblins", "Mountain") }))
+      : new Response("", { status: 404 });
+  }));
   usePreferencesStore.setState({
     aiSeats: [{ difficulty: "Medium", deckId: AI_DECK_RANDOM }],
     aiArchetypeFilter: "Any",

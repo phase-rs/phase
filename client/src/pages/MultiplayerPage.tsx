@@ -1607,6 +1607,8 @@ function MultiplayerPageContent({
             <MyDecks
               mode="select"
               selectedFormat={selectedFormat}
+              // Known only once host-setup is submitted: its form does not outlive this view.
+              selectedMatchType={pendingAction?.type === "host" ? pendingAction.settings.matchType : undefined}
               onSelectDeck={handleSelectDeck}
               onEditDeck={handleEditDeck}
               activeDeckName={activeDeckName}

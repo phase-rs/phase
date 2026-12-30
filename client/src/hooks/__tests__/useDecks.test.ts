@@ -19,13 +19,16 @@ function validDeckMap() {
   };
 }
 
+/** Answers what a test queues no response for: the set list, read after a valid deck map. */
+const noSetList = async (_url: string) => new Response("", { status: 404 });
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
 
 describe("loadPreconDeckMap", () => {
   it("retries invalid loads, shares an in-flight retry, and keeps a successful map cached", async () => {
-    const fetchMock = vi.fn();
+    const fetchMock = vi.fn(noSetList);
     vi.stubGlobal("fetch", fetchMock);
     const { loadPreconDeckMap } = await loadDecksModule();
 
@@ -73,7 +76,7 @@ describe("loadPreconDeckMap", () => {
     await expect(first).resolves.toEqual(validDeckMap());
     await expect(second).resolves.toEqual(validDeckMap());
     await expect(loadPreconDeckMap()).resolves.toEqual(validDeckMap());
-    expect(fetchMock).toHaveBeenCalledTimes(10);
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/decks.json")).toHaveLength(10);
   });
 
   it("names the product of a loaded Duel Deck", async () => {
@@ -84,10 +87,9 @@ describe("loadPreconDeckMap", () => {
       coveragePct: 100,
       mainBoard: [{ name: card, count: 60 }],
     });
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({
-      Elves_DD1: half("Elves", "Forest"),
-      Goblins_DD1: half("Goblins", "Mountain"),
-    }), { status: 200 })));
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => new Response(url === "/set-list.json"
+      ? JSON.stringify({ DD1: { code: "DD1", name: "Duel Decks: Elves vs. Goblins", isOnlineOnly: false } })
+      : JSON.stringify({ Elves_DD1: half("Elves", "Forest"), Goblins_DD1: half("Goblins", "Mountain") }))));
     const { loadPreconDeckMap } = await loadDecksModule();
 
     expect((await loadPreconDeckMap())?.Goblins_DD1.product).toBe("Elves vs. Goblins");
@@ -96,7 +98,7 @@ describe("loadPreconDeckMap", () => {
   it("has the AI deck catalog scan again once a load succeeds after a failure", async () => {
     const changed = vi.fn();
     window.addEventListener(DECKS_CHANGED_EVENT, changed);
-    const fetchMock = vi.fn().mockRejectedValueOnce(new Error("offline"));
+    const fetchMock = vi.fn(noSetList).mockRejectedValueOnce(new Error("offline"));
     vi.stubGlobal("fetch", fetchMock);
     const { loadPreconDeckMap } = await loadDecksModule();
 

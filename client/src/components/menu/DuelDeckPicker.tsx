@@ -82,7 +82,7 @@ function MatchupRow({
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0">
           <h3 id={headingId} className="text-base font-semibold text-white">
-            {t("duelDecks.matchup", { first: first.deck.name, second: second.deck.name })}
+            {first.deck.product ?? t("duelDecks.matchup", { first: first.deck.name, second: second.deck.name })}
           </h3>
           <p className="mt-0.5 text-xs text-slate-500">
             {matchup.code}

@@ -6,6 +6,7 @@ import type { GameFormat, MatchType } from "../../adapter/types";
 import type { FeedDeck } from "../../types/feed";
 import {
   ACTIVE_DECK_KEY,
+  DECKS_CHANGED_EVENT,
   RANDOM_DECK_SELECTION,
   listSavedDeckNames,
   getDeckMeta,
@@ -721,6 +722,11 @@ export function MyDecks({
   const [coverageStatus, setCoverageStatus] = useState<{ deckName: string; remaining: number } | null>(null);
   const [coverageQueueVersion, setCoverageQueueVersion] = useState(0);
   const [catalogCandidates, setCatalogCandidates] = useState<DeckCatalogCandidate[]>([]);
+  /** Catalog ids of the precons the engine accepts for best of three in `format`. */
+  const [bestOfThreePrecons, setBestOfThreePrecons] = useState<{
+    format: GameFormat;
+    ids: ReadonlySet<string>;
+  } | null>(null);
   const [preconDisplayCount, setPreconDisplayCount] = useState(PRECON_PAGE_SIZE);
   const feedCache = useFeedCacheSnapshot();
 
@@ -931,11 +937,17 @@ export function MyDecks({
 
   // Cloud sync's applyRemote() overwrites the user-owned localStorage keys
   // in place (no page reload). Subscribe to the broadcast so the deck list
-  // re-fetches when a peer device's snapshot lands.
+  // re-fetches when a peer device's snapshot lands. DECKS_CHANGED_EVENT covers this
+  // tab's own writes, and the published decks loading after an earlier failure: the
+  // fresh list rebuilds the catalog below even when it holds the same names.
   useEffect(() => {
-    const onProfileReplaced = () => setDeckNames(listSavedDeckNames());
-    window.addEventListener(PROFILE_REPLACED_EVENT, onProfileReplaced);
-    return () => window.removeEventListener(PROFILE_REPLACED_EVENT, onProfileReplaced);
+    const refresh = () => setDeckNames(listSavedDeckNames());
+    window.addEventListener(PROFILE_REPLACED_EVENT, refresh);
+    window.addEventListener(DECKS_CHANGED_EVENT, refresh);
+    return () => {
+      window.removeEventListener(PROFILE_REPLACED_EVENT, refresh);
+      window.removeEventListener(DECKS_CHANGED_EVENT, refresh);
+    };
   }, []);
 
   useEffect(() => {
@@ -1187,6 +1199,32 @@ export function MyDecks({
     });
   }, [mode, preconSetFilter, searchFiltered, selectSourceFilter]);
 
+  // The format a precon is sold for does not settle whether it can play best of three, so
+  // there the engine is asked, and none is offered until it has answered.
+  useEffect(() => {
+    if (selectedMatchType !== "Bo3" || !selectedFormatForCompatibility) return;
+    const published = catalogCandidates.filter((candidate) =>
+      candidate.source.type === "precon" && candidate.knownFormat === selectedFormatForCompatibility);
+    if (published.length === 0) return;
+    let cancelled = false;
+    evaluateDeckCompatibilityBatch(published.map(({ id, deck }) => ({ name: id, deck })), {
+      selectedFormat: selectedFormatForCompatibility,
+      selectedMatchType,
+      summaryOnly: true,
+    }).then((results) => {
+      if (cancelled) return;
+      setBestOfThreePrecons({
+        format: selectedFormatForCompatibility,
+        ids: new Set(published.flatMap(({ id }) => (results[id]?.selected_format_compatible ? [id] : []))),
+      });
+    }).catch((error) => {
+      if (!cancelled) setCompatibilityError(error instanceof Error ? error.message : String(error));
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [catalogCandidates, selectedFormatForCompatibility, selectedMatchType]);
+
   // Precons are offered only under the format their product line is played in.
   const filteredPreconCandidates = useMemo(() => {
     if (!selectedFormatForCompatibility) return [];
@@ -1195,6 +1233,8 @@ export function MyDecks({
     return catalogCandidates
       .filter((candidate) =>
         candidate.source.type === "precon" && candidate.knownFormat === selectedFormatForCompatibility)
+      .filter((candidate) => selectedMatchType !== "Bo3"
+        || (bestOfThreePrecons?.format === selectedFormatForCompatibility && bestOfThreePrecons.ids.has(candidate.id)))
       .filter((candidate) => {
         const prefixed = PRECON_DECK_PREFIX + candidate.name;
         if (saved.has(prefixed) || saved.has(candidate.name)) return false;
@@ -1205,7 +1245,7 @@ export function MyDecks({
           .localeCompare(a.source.type === "precon" ? a.source.releaseDate ?? "" : "");
         return dateCompare || a.name.localeCompare(b.name);
       });
-  }, [catalogCandidates, deckNames, searchQuery, selectedFormatForCompatibility]);
+  }, [bestOfThreePrecons, catalogCandidates, deckNames, searchQuery, selectedFormatForCompatibility, selectedMatchType]);
 
   const legalPreconCandidates = useMemo(() => {
     if (deckBracketConstraint === null) return filteredPreconCandidates;

@@ -192,8 +192,9 @@ export interface DeckFolder {
  * and removals, feed subscriptions and origins) or folder membership or star
  * state MUST call this, and every registry write goes through
  * `saveFolderStore` which calls it — this is what drives `useDeckFolders` to
- * regroup and the shared AI deck catalog to rescan. A new mutator that
- * forgets it will leave views showing stale decks or groupings.
+ * regroup, the deck grid to re-read and the shared AI deck catalog to rescan.
+ * A new mutator that forgets it will leave views showing stale decks or
+ * groupings.
  */
 function notifyDecksChanged(): void {
   if (typeof window !== "undefined") {

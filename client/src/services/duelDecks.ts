@@ -1,4 +1,5 @@
 import type { DeckEntry, DeckMap } from "../hooks/useDecks";
+import type { SetList } from "../hooks/useSetList";
 
 /** MTGJSON product types sold as two decks meant to be played against each other. */
 const DUEL_DECK_TYPES: ReadonlySet<string> = new Set(["Duel Deck", "MTGO Duel Deck"]);
@@ -56,20 +57,21 @@ export function duelDeckMatchups(decks: DeckMap): DuelDeckMatchup[] {
       (b.releaseDate ?? "").localeCompare(a.releaseDate ?? "") || a.code.localeCompare(b.code));
 }
 
+/** What precedes the two sides in a Duel Decks set name: "Duel Decks: Elves vs. Goblins". */
+const PRODUCT_LINE = /^Duel Decks(?: Anthology)?: /;
+
 /**
  * Name the product each Duel Deck was sold in, foreign-language printings included.
  * "Elves" alone does not say which deck it was built to face, and the set code only does
- * to a player who knows it. The name becomes part of saved deck names, so it stays the
- * same in every UI language.
+ * to a player who knows it. The title is the set's own, because the halves' names do not
+ * always give it: "Elves vs. Inventors" holds "Woodland Warriors" and "Ingenious
+ * Machinists". Without the set list the halves keep their plain names. The title becomes
+ * part of saved deck names, so it stays the same in every UI language.
  */
-export function withDuelDeckProducts(decks: DeckMap): DeckMap {
-  const products = new Map(
-    duelDeckMatchups(decks).map(({ code, halves }) =>
-      [code, halves.map(({ deck }) => deck.name).join(" vs. ")] as const),
-  );
+export function withDuelDeckProducts(decks: DeckMap, sets: SetList | null): DeckMap {
   return Object.fromEntries(
     Object.entries(decks).map(([deckId, deck]) => {
-      const product = isDuelDeck(deck) ? products.get(deck.code) : undefined;
+      const product = isDuelDeck(deck) ? sets?.[deck.code]?.name.replace(PRODUCT_LINE, "") : undefined;
       return [deckId, product ? { ...deck, product } : deck];
     }),
   );

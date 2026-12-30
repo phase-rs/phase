@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import type { GameFormat } from "../adapter/types";
 import { DECKS_CHANGED_EVENT } from "../constants/storage";
 import { isDuelDeck, withDuelDeckProducts } from "../services/duelDecks";
+import { loadSetList } from "./useSetList";
 
 export interface DeckCardEntry {
   name: string;
@@ -79,7 +80,7 @@ export function loadPreconDeckMap(): Promise<DeckMap | null> {
       if (!response.ok) return null;
       const data: unknown = await response.json();
       if (!isDeckMap(data)) return null;
-      cached = withDuelDeckProducts(data);
+      cached = withDuelDeckProducts(data, await loadSetList());
       return cached;
     })()
       .catch(() => null);
@@ -89,7 +90,8 @@ export function loadPreconDeckMap(): Promise<DeckMap | null> {
         lastLoadFailed = true;
         if (fetchPromise === pending) fetchPromise = null;
       } else if (lastLoadFailed) {
-        // The AI deck catalog built from the failed load holds no precons; have it scan again.
+        // The deck grid and the AI deck catalog were built from the failed load without the
+        // published decks; have both read them again.
         lastLoadFailed = false;
         window.dispatchEvent(new Event(DECKS_CHANGED_EVENT));
       }

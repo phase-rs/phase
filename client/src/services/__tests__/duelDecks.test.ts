@@ -73,26 +73,36 @@ describe("duelDeckMatchups", () => {
   });
 });
 
+const set = (code: string, name: string) => ({ code, name, isOnlineOnly: false });
+
 describe("withDuelDeckProducts", () => {
-  it("puts the matchup in each half's listed name and leaves every other deck's name alone", () => {
+  it("puts the product's published title in each half's listed name and keeps the half's own name", () => {
     const named = withDuelDeckProducts({
-      Goblins_DD1: half("Goblins", "DD1", "Mountain"),
-      Elves_DD1: half("Elves", "DD1", "Forest"),
+      WoodlandWarriors_DDU: half("Woodland Warriors", "DDU", "Forest"),
+      IngeniousMachinists_DDU: half("Ingenious Machinists", "DDU", "Island"),
       ChandraJapanese_DD2: half("Chandra Japanese", "DD2", "Mountain"),
-      Chandra_DD2: half("Chandra", "DD2", "Mountain"),
-      Jace_DD2: half("Jace", "DD2", "Island"),
-      Lonely_AAA: half("Lonely", "AAA", "Forest"),
-      Commander_DD1: half("Commander", "DD1", "Swamp", { type: "Commander Deck" }),
+      Demonic_DVD: half("Demonic", "DVD", "Swamp"),
+      Unlisted_AAA: half("Unlisted", "AAA", "Forest"),
+      Commander_DDU: half("Commander", "DDU", "Swamp", { type: "Commander Deck" }),
+    }, {
+      DDU: set("DDU", "Duel Decks: Elves vs. Inventors"),
+      DD2: set("DD2", "Duel Decks: Jace vs. Chandra"),
+      DVD: set("DVD", "Duel Decks Anthology: Divine vs. Demonic"),
     });
 
     expect(Object.values(named).map(preconDisplayName)).toEqual([
-      "Elves vs. Goblins - Goblins (DD1)",
-      "Elves vs. Goblins - Elves (DD1)",
-      "Chandra vs. Jace - Chandra Japanese (DD2)",
-      "Chandra vs. Jace - Chandra (DD2)",
-      "Chandra vs. Jace - Jace (DD2)",
-      "Lonely (AAA)",
-      "Commander (DD1)",
+      "Elves vs. Inventors - Woodland Warriors (DDU)",
+      "Elves vs. Inventors - Ingenious Machinists (DDU)",
+      "Jace vs. Chandra - Chandra Japanese (DD2)",
+      "Divine vs. Demonic - Demonic (DVD)",
+      "Unlisted (AAA)",
+      "Commander (DDU)",
     ]);
+    expect(named.WoodlandWarriors_DDU.name).toBe("Woodland Warriors");
+  });
+
+  it("leaves the halves their plain names without the set list", () => {
+    expect(withDuelDeckProducts({ Elves_DD1: half("Elves", "DD1", "Forest") }, null).Elves_DD1.product)
+      .toBeUndefined();
   });
 });

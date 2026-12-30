@@ -21,15 +21,20 @@ export type SetList = Record<string, SetMeta>;
 let cached: SetList | null = null;
 let fetchPromise: Promise<SetList | null> | null = null;
 
-function fetchSetList(): Promise<SetList | null> {
+/** The full set-list, or `null` if it could not be loaded; a failed load is tried again on the next call. */
+export function loadSetList(): Promise<SetList | null> {
   if (!fetchPromise) {
-    fetchPromise = fetch(__SET_LIST_URL__)
+    const pending = fetch(__SET_LIST_URL__)
       .then((res) => (res.ok ? (res.json() as Promise<SetList>) : null))
       .then((data) => {
         if (data && typeof data === "object") cached = data;
         return cached;
       })
       .catch(() => null);
+    fetchPromise = pending;
+    void pending.then((data) => {
+      if (!data && fetchPromise === pending) fetchPromise = null;
+    });
   }
   return fetchPromise;
 }
@@ -43,7 +48,7 @@ export function useSetList(): SetList | null {
 
   useEffect(() => {
     if (cached) return;
-    fetchSetList().then((l) => { if (l) setList(l); });
+    loadSetList().then((l) => { if (l) setList(l); });
   }, []);
 
   return list;

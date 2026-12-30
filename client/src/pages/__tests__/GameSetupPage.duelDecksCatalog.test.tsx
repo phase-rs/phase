@@ -66,6 +66,9 @@ it("lets the player reopen Duel Decks and pick a matchup after the catalog faile
   const user = userEvent.setup();
   let catalogRequests = 0;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/set-list.json") {
+      return new Response(JSON.stringify({ DD1: { code: "DD1", name: "Duel Decks: Elves vs. Goblins", isOnlineOnly: false } }));
+    }
     if (url !== "/decks.json") return new Response("", { status: 404 });
     catalogRequests += 1;
     return catalogRequests === 1
