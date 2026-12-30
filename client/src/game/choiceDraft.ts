@@ -298,14 +298,10 @@ export function blockAimTargets(offer: BlockOffer, assignments: BlockerAssignmen
   return (held ? targets?.filter((id) => !held.has(id)) : targets) ?? [];
 }
 
-function canAimBlock(offer: BlockOffer, blocker: ObjectId, attacker: ObjectId, held: ReadonlySet<ObjectId> | undefined) {
-  return !held?.has(attacker) && movableTargets(offer, blocker, held?.size ?? 0)?.includes(attacker);
-}
-
 export function aimBlock(offer: BlockOffer, blocker: ObjectId, attacker: ObjectId) {
   const assignments = useUiStore.getState().blockerAssignments;
   const held = assignments.get(blocker);
-  if (!canAimBlock(offer, blocker, attacker, held)) return false;
+  if (!blockAimTargets(offer, assignments, blocker).includes(attacker)) return false;
   const selected = [attacker];
   const members = held && !canToggleBlock(offer, assignments, blocker, attacker) ? [...held, attacker] : selected;
   return editBlockGroup(offer, blocker, members, selected);

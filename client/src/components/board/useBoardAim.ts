@@ -4,15 +4,13 @@ import type { ObjectId } from "../../adapter/types.ts";
 import { useArrowDraftStore, type ArrowDraft } from "../../arrows/arrowEntries.ts";
 import { startAimGesture } from "../../game/aimGesture.ts";
 import { aimDecision, aimTargetAt, boardAimFrom, dropAim, isAimAggregate, useBoardAimStore, type BoardAim } from "../../game/boardAim.ts";
-import { LONG_PRESS_DELAY_MS, OWNS_TAP_ATTRIBUTE } from "../../hooks/useLongPress.ts";
+import { LONG_PRESS_DELAY_MS, MOVE_THRESHOLD, OWNS_TAP_ATTRIBUTE } from "../../hooks/useLongPress.ts";
 import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import { BoardInputGatedContext } from "./BoardInteractionContext.tsx";
 import { seatReplayOf } from "./seatActivation.ts";
 
 const OWN_PRESS = `button, a, input, [${OWNS_TAP_ATTRIBUTE}]`;
-// Leave the unsteady press to inspection, just as on a card that cannot aim.
-const AIM_START_PX = 10;
 
 /** One mouse handler for the whole board, after controls on individual cards have kept their presses. */
 export function useBoardAim(): (event: ReactPointerEvent<HTMLElement>) => void {
@@ -64,7 +62,8 @@ export function useBoardAim(): (event: ReactPointerEvent<HTMLElement>) => void {
       sharesPress: true,
       holds: holds.current,
       fresh,
-      starts: ({ x, y }) => x * x + y * y > AIM_START_PX * AIM_START_PX
+      // An unsteady press stays with inspection, just as on a card that cannot aim.
+      starts: ({ x, y }) => x * x + y * y > MOVE_THRESHOLD * MOVE_THRESHOLD
         && performance.now() - pressedAt < LONG_PRESS_DELAY_MS,
       accepts: (point, lift) => {
         if (lift && seatReplayOf(lift)) return false;
