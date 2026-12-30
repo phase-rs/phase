@@ -6000,8 +6000,9 @@ fn play_from_exile_permission_source_with_index(
 /// CR 709.3a + CR 601.3e + CR 702.127a: a permission to cast evaluates only the
 /// half being cast, never the card types of both halves that a split card has
 /// off the stack (CR 709.4c). Until a half is elected, `matches` reads the card
-/// as its showing half; a face election or resolution offer projects the other
-/// half itself. Filters that aren't a permission to cast don't come here.
+/// as its showing half, so a card whose other half alone qualifies isn't offered
+/// on these paths. A resolution offer judges each half itself, and filters that
+/// aren't a permission to cast don't come here.
 pub(crate) fn matches_as_cast_half(
     state: &GameState,
     object_id: ObjectId,
