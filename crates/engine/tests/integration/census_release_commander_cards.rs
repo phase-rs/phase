@@ -447,6 +447,91 @@ fn hraesvelgr_lets_one_opponents_attacker_past_another_opponents_blocker() {
     assert_eq!([P0, P1, P2].map(|player| r.life(player)), [20, 18, 17]);
 }
 
+// "When Hraesvelgr enters", on an opponent's turn too: here Cloudshift returns her
+// during P1's combat.
+#[test]
+fn hraesvelgr_entering_on_an_opponents_turn_triggers_too() {
+    let mut s = table(2);
+    let [hraesvelgr, piker, bears, crow] = [
+        (P0, "Hraesvelgr of the First Brood"),
+        (P0, "Goblin Piker"),
+        (P1, "Grizzly Bears"),
+        (P1, "Storm Crow"),
+    ]
+    .map(|(player, name)| card(&mut s, player, name, Zone::Battlefield));
+    let cloudshift = card(&mut s, P0, "Cloudshift", Zone::Hand);
+    let mut r = s.build();
+    pass_to(&mut r, P1, Phase::PreCombatMain);
+    attack(&mut r, &[bears, crow], P0);
+
+    priority(&mut r, P0);
+    refill(&mut r, P0);
+    r.cast(cloudshift).target_object(hraesvelgr).commit();
+    r.resolve_top();
+    assert_eq!(stats(&r, hraesvelgr), (6, 5), "the trigger for Cloudshift");
+    r.resolve_top();
+    assert_targets(&mut r, P0, &[hraesvelgr, piker, bears, crow]);
+    choose(&mut r, TargetRef::Object(bears));
+    finish(&mut r);
+    assert_eq!(
+        [hraesvelgr, bears].map(|id| stats(&r, id)),
+        [(5, 5), (3, 2)]
+    );
+
+    to_blocks(&mut r, P0);
+    let block = r.declare_blockers(&[(piker, bears)]);
+    assert!(block.is_err(), "P0 blocked the Bears");
+    r.declare_blockers(&[(hraesvelgr, crow)])
+        .expect("she flies, so she blocks the Crow");
+}
+
+// CR 109.5: "you" is her controller. P0 owns her and donates her to P1.
+#[test]
+fn hraesvelgr_works_for_a_new_controller() {
+    let mut s = table(2);
+    let [hraesvelgr, piker] = ["Hraesvelgr of the First Brood", "Goblin Piker"]
+        .map(|name| card(&mut s, P0, name, Zone::Battlefield));
+    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+    let donate = card(&mut s, P0, "Donate", Zone::Hand);
+    let murder = card(&mut s, P0, "Murder", Zone::Hand);
+    let cloudshift = card(&mut s, P1, "Cloudshift", Zone::Hand);
+    let mut r = s.build();
+    r.cast(donate)
+        .target_player(P1)
+        .target_object(hraesvelgr)
+        .resolve();
+    settled(&r);
+    assert_eq!(r.state().objects[&hraesvelgr].controller, P1);
+
+    r.cast(murder).target_object(hraesvelgr).commit();
+    assert_eq!(r.state().stack.len(), 2, "only ward, for P0's Murder");
+    r.resolve_top();
+    r.act(GameAction::PayUnlessCost { pay: false })
+        .expect("answer ward");
+    finish(&mut r);
+    assert_eq!(zone(&r, hraesvelgr), Zone::Battlefield, "Murder countered");
+
+    priority(&mut r, P1);
+    r.cast(cloudshift).target_object(hraesvelgr).commit();
+    assert_eq!(r.state().stack.len(), 2, "a trigger for P1's Cloudshift");
+    r.resolve_top();
+    r.resolve_top();
+    // She enters under P1's control, so P1 chooses.
+    assert_targets(&mut r, P1, &[hraesvelgr, piker, bears]);
+    choose(&mut r, TargetRef::Object(piker));
+    finish(&mut r);
+    assert_eq!(stats(&r, piker), (3, 1));
+
+    pass_to(&mut r, P1, Phase::PreCombatMain);
+    attack(&mut r, &[hraesvelgr, bears], P0);
+    assert!(!r.state().objects[&hraesvelgr].tapped, "vigilance");
+    to_blocks(&mut r, P0);
+    let block = r.declare_blockers(&[(piker, hraesvelgr)]);
+    assert!(block.is_err(), "P0's Piker blocked a flier");
+    r.declare_blockers(&[(piker, bears)])
+        .expect("block the Bears");
+}
+
 // CR 509.1h: a blocked creature stays blocked.
 #[test]
 fn hraesvelgr_does_not_unblock_a_blocked_creature() {
@@ -479,7 +564,7 @@ fn hraesvelgr_does_not_unblock_a_blocked_creature() {
 }
 
 // "Flying, vigilance, ward {2}". CR 702.21a: unless its controller pays {2}, the
-// Murder is countered.
+// Murder is countered. Ward works on P0's turn and on P1's.
 #[test]
 fn hraesvelgr_flies_with_vigilance_and_ward_two() {
     for pays in [false, true] {
@@ -503,6 +588,9 @@ fn hraesvelgr_flies_with_vigilance_and_ward_two() {
         assert!(r.declare_blockers(&[(giant, hraesvelgr)]).is_err());
         r.declare_blockers(&[(giant, bears)]).expect("block");
 
+        if pays {
+            pass_to(&mut r, P1, Phase::PreCombatMain);
+        }
         priority(&mut r, P1);
         refill(&mut r, P1);
         r.cast(murder).target_object(hraesvelgr).commit();
@@ -536,12 +624,20 @@ struct Offer {
     bears: ObjectId,
 }
 
-/// Herald has entered and offers the Aura; P1's Bears is the only other creature.
+/// Herald has entered on `turn` and offers the Aura; P1's Bears is the only other
+/// creature. P0 cast it on their own turn, or blinked it with Cloudshift on P1's.
 /// `older` is an Aura P0 already had in exile.
-fn herald_offer(seed: u64) -> Offer {
+fn herald_offer(seed: u64, turn: PlayerId) -> Offer {
     let mut s = GameScenario::new_n_player(2, seed);
     s.at_phase(Phase::PreCombatMain);
-    let herald = card(&mut s, P0, "Herald of Amity", Zone::Hand);
+    let blinked = turn == P1;
+    let from = if blinked {
+        Zone::Battlefield
+    } else {
+        Zone::Hand
+    };
+    let herald = card(&mut s, P0, "Herald of Amity", from);
+    let cloudshift = card(&mut s, P0, "Cloudshift", Zone::Hand);
     let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
     let older = card(&mut s, P0, "Holy Strength", Zone::Exile);
     let mut library = |names: &[&str]| -> Vec<ObjectId> {
@@ -564,7 +660,16 @@ fn herald_offer(seed: u64) -> Offer {
     s.with_mana_pool(P0, mana(&[ManaType::White], 4));
     let mut r = s.build();
     r.state_mut().players[0].library = top.iter().chain(&deep).copied().collect();
-    r.cast(herald).commit();
+    if blinked {
+        pass_to(&mut r, P1, Phase::Upkeep);
+        priority(&mut r, P0);
+        for unit in mana(&[ManaType::White], 1) {
+            r.state_mut().add_mana_to_pool(P0, unit);
+        }
+        r.cast(cloudshift).target_object(herald).commit();
+    } else {
+        r.cast(herald).commit();
+    }
     for _ in [P0, P1] {
         r.pass_holding_team().expect("pass");
     }
@@ -590,7 +695,7 @@ fn herald_of_amity_casts_one_aura_and_bottoms_seven_at_random() {
             top,
             deep,
             bears,
-        } = herald_offer(seed);
+        } = herald_offer(seed, P0);
         // Eight cards, not the whole library.
         assert!(top.iter().all(|id| zone(&r, *id) == Zone::Exile));
         assert!(r.state().library_of(P0).iter().eq(&deep));
@@ -640,7 +745,7 @@ fn herald_of_amity_casts_one_aura_and_bottoms_seven_at_random() {
 fn herald_of_amity_free_aura_still_costs_a_creature() {
     let Offer {
         mut r, top, bears, ..
-    } = herald_offer(1);
+    } = herald_offer(1, P0);
     let identity = top[1];
     let selection = Some(identity);
     r.act(GameAction::FreeCastWindowChoice { selection })
@@ -659,25 +764,102 @@ fn herald_of_amity_free_aura_still_costs_a_creature() {
     assert_eq!(r.state().objects[&bears].controller, P0);
 }
 
+// "When this creature enters", on an opponent's turn too. The Aura is cast there and
+// the rest go to the bottom.
+#[test]
+fn herald_of_amity_entering_on_an_opponents_turn_casts_the_aura_there() {
+    let Offer {
+        mut r,
+        top,
+        deep,
+        bears,
+        ..
+    } = herald_offer(1, P1);
+    assert_eq!(r.state().active_player, P1);
+    let scream = top[0];
+    let selection = Some(scream);
+    r.act(GameAction::FreeCastWindowChoice { selection })
+        .expect("cast Endless Scream");
+    choose(&mut r, TargetRef::Object(bears));
+    finish(&mut r);
+    assert_eq!(host(&r, scream), Some(AttachTarget::Object(bears)));
+    let library: Vec<_> = r.state().library_of(P0).iter().copied().collect();
+    assert_eq!(library[..2], deep[..], "the untouched cards stay on top");
+    let rest = &library[2..];
+    assert!(top[1..].iter().all(|id| rest.contains(id)), "{rest:?}");
+}
+
+// CR 109.5: "you" is Herald's controller. P0 attacks with it, then P1 steals it, attacks
+// with it and blinks it.
+#[test]
+fn herald_of_amity_works_for_a_new_controller() {
+    let mut s = table(2);
+    let herald = card(&mut s, P0, "Herald of Amity", Zone::Battlefield);
+    let piker = card(&mut s, P0, "Goblin Piker", Zone::Battlefield);
+    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+    let forest = card(&mut s, P1, "Forest", Zone::Battlefield);
+    let [treason, growth, cloudshift] = ["Act of Treason", "Wild Growth", "Cloudshift"]
+        .map(|name| card(&mut s, P1, name, Zone::Hand));
+    let pacifism = card(&mut s, P1, "Pacifism", Zone::Library);
+    let mut r = s.build();
+    attack(&mut r, &[herald], P1);
+    finish(&mut r);
+    assert_eq!(stats(&r, herald), (2, 2), "P0 controls no Aura");
+
+    pass_to(&mut r, P1, Phase::PreCombatMain);
+    refill(&mut r, P1);
+    r.cast(treason).target_object(herald).resolve();
+    r.cast(growth).target_object(forest).resolve();
+    settled(&r);
+
+    // P1 controls one Aura, on a land.
+    attack(&mut r, &[herald, bears], P0);
+    finish(&mut r);
+    assert_eq!(stats(&r, herald), (3, 3), "P1 controls one");
+    to_blocks(&mut r, P0);
+    let block = r.declare_blockers(&[(piker, herald)]);
+    assert!(block.is_err(), "P0's Piker blocked a flier");
+    r.declare_blockers(&[]).expect("no blocks");
+
+    // "Your library" is P1's.
+    pass_to(&mut r, P1, Phase::PostCombatMain);
+    refill(&mut r, P1);
+    let [theirs, mine] = [P0, P1].map(|player| r.state().library_of(player).clone());
+    assert_eq!(mine.len(), 8);
+    r.cast(cloudshift).target_object(herald).commit();
+    r.advance_until_stack_empty();
+    let exiled = mine.iter().all(|id| zone(&r, *id) == Zone::Exile);
+    assert!(exiled, "the top eight of P1's library");
+    let selection = Some(pacifism);
+    r.act(GameAction::FreeCastWindowChoice { selection })
+        .expect("P1 casts Pacifism");
+    choose(&mut r, TargetRef::Object(piker));
+    finish(&mut r);
+    assert_eq!(host(&r, pacifism), Some(AttachTarget::Object(piker)));
+    assert_eq!(r.state().objects[&pacifism].controller, P1);
+    assert_eq!(r.state().library_of(P1).len(), 7);
+    assert_eq!(*r.state().library_of(P0), theirs, "P0's is untouched");
+}
+
 // CR 608.2h: X is counted as the trigger resolves. Your Aura on an opponent's
 // creature counts, and so does one you took; an opponent's Aura doesn't.
 #[test]
 fn herald_of_amity_counts_your_auras_as_the_trigger_resolves() {
     let mut s = table(2);
-    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
-    // The Bears is the only creature there, so P1's Auras enter attached to it.
+    let drake = card(&mut s, P1, "Wind Drake", Zone::Battlefield);
+    // The Drake is the only creature there, so P1's Auras enter attached to it.
     let [theirs, taken] = [(); 2].map(|()| card(&mut s, P1, "Holy Strength", Zone::Battlefield));
     let herald = card(&mut s, P0, "Herald of Amity", Zone::Battlefield);
     // An enchantment, but no Aura.
     let courser = card(&mut s, P0, "Courser of Kruphix", Zone::Battlefield);
     let goblin = card(&mut s, P0, "Raging Goblin", Zone::Hand);
-    let mine = [(); 2].map(|()| card(&mut s, P0, "Holy Strength", Zone::Hand));
+    let [lost, kept, late] = [(); 3].map(|()| card(&mut s, P0, "Holy Strength", Zone::Hand));
     let graft = card(&mut s, P0, "Aura Graft", Zone::Hand);
     let assault = card(&mut s, P0, "Relentless Assault", Zone::Hand);
     let disenchant = card(&mut s, P1, "Disenchant", Zone::Hand);
     let mut r = s.build();
-    for aura in mine {
-        r.cast(aura).target_object(bears).resolve();
+    for aura in [lost, kept] {
+        r.cast(aura).target_object(drake).resolve();
     }
     r.cast(graft).target_object(taken).commit();
     r.resolve_top();
@@ -695,34 +877,36 @@ fn herald_of_amity_counts_your_auras_as_the_trigger_resolves() {
     assert_eq!(r.state().stack.len(), 1, "only Herald's attack: {prompt:?}");
     priority(&mut r, P1);
     refill(&mut r, P1);
-    r.cast(disenchant).target_object(mine[0]).commit();
+    r.cast(disenchant).target_object(lost).commit();
     r.resolve_top();
-    assert_eq!(zone(&r, mine[0]), Zone::Graveyard);
+    assert_eq!(zone(&r, lost), Zone::Graveyard);
     assert_eq!(stats(&r, herald), (2, 2));
     finish(&mut r);
-    for (aura, creature) in [(mine[1], bears), (theirs, bears), (taken, courser)] {
+    for (aura, creature) in [(kept, drake), (theirs, drake), (taken, courser)] {
         assert_eq!(host(&r, aura), Some(AttachTarget::Object(creature)));
     }
     // Only Herald gets it, not the Goblin attacking beside it.
     assert_eq!([herald, goblin].map(|id| stats(&r, id)), [(4, 4), (1, 1)]);
 
-    // The bonus outlasts the combat, and the next attack of the turn adds another.
+    // The bonus outlasts the combat, and a third Aura doesn't change it. The next
+    // attack of the turn counts three and adds them.
     pass_to(&mut r, P0, Phase::PostCombatMain);
     refill(&mut r, P0);
+    r.cast(late).target_object(drake).resolve();
     r.cast(assault).resolve();
-    assert_eq!(stats(&r, herald), (4, 4));
+    assert_eq!(stats(&r, herald), (4, 4), "the first bonus is fixed");
     attack(&mut r, &[herald], P1);
     finish(&mut r);
-    assert_eq!(stats(&r, herald), (6, 6));
+    assert_eq!(stats(&r, herald), (7, 7), "the second one counts three");
     pass_to(&mut r, P1, Phase::Upkeep);
     assert_eq!(stats(&r, herald), (2, 2));
 
-    // Blocking triggers nothing.
+    // Blocking triggers nothing. It takes a flier to block the Drake.
     pass_to(&mut r, P0, Phase::Upkeep);
     pass_to(&mut r, P1, Phase::PreCombatMain);
-    attack(&mut r, &[bears], P0);
+    attack(&mut r, &[drake], P0);
     to_blocks(&mut r, P0);
-    r.declare_blockers(&[(herald, bears)]).expect("block");
+    r.declare_blockers(&[(herald, drake)]).expect("block");
     settled(&r);
 }
 
@@ -730,18 +914,32 @@ fn herald_of_amity_counts_your_auras_as_the_trigger_resolves() {
 // would be dealt this turn." Moment's Peace: "Prevent all combat damage that would be
 // dealt this turn. / Flashback {2}{G}" ----
 
+const FOGS: [(&str, Zone); 3] = [
+    ("Kami of False Hope", Zone::Battlefield),
+    ("Moment's Peace", Zone::Hand),
+    ("Moment's Peace", Zone::Graveyard),
+];
+
+/// Sacrifices the Kami, or casts Moment's Peace from its zone. It targets nothing.
+#[track_caller]
+fn use_fog(r: &mut GameRunner, fog: ObjectId) {
+    if zone(r, fog) == Zone::Battlefield {
+        r.act(activation(fog, 0)).expect("sacrifice the Kami");
+        assert_eq!(zone(r, fog), Zone::Graveyard, "the cost is paid");
+    } else {
+        r.cast(fog).commit();
+    }
+    assert_eq!(r.state().stack.len(), 1);
+    finish(r);
+}
+
 // CR 615.1: the shield is not on one target or source. It covers players, a
 // planeswalker, both sides of a block, and a creature that arrives later.
 #[test]
 fn fog_effects_prevent_all_combat_damage_for_the_whole_turn() {
-    for name in ["Kami of False Hope", "Moment's Peace"] {
+    for (name, from) in FOGS {
+        let case = format!("{name} from {from:?}");
         let mut s = table(2);
-        let is_kami = name == "Kami of False Hope";
-        let from = if is_kami {
-            Zone::Battlefield
-        } else {
-            Zone::Hand
-        };
         let fog = card(&mut s, P0, name, from);
         let attackers = [(); 2].map(|()| card(&mut s, P0, "Hill Giant", Zone::Battlefield));
         let goblin = card(&mut s, P0, "Raging Goblin", Zone::Hand);
@@ -750,18 +948,10 @@ fn fog_effects_prevent_all_combat_damage_for_the_whole_turn() {
         let blocker = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
         let liliana = card(&mut s, P1, "Liliana of the Veil", Zone::Battlefield);
         let mut r = s.build();
-        if is_kami {
-            r.act(activation(fog, 0)).expect("sacrifice the Kami");
-            assert_eq!(zone(&r, fog), Zone::Graveyard, "the cost is paid");
-        } else {
-            r.cast(fog).commit();
-        }
-        // It targets nothing.
-        assert_eq!(r.state().stack.len(), 1);
-        finish(&mut r);
+        use_fog(&mut r, fog);
         r.cast(goblin).resolve();
         r.cast(shock).target_player(P1).resolve();
-        assert_eq!(r.life(P1), 18, "{name}: Shock deals no combat damage");
+        assert_eq!(r.life(P1), 18, "{case}: Shock deals no combat damage");
 
         r.advance_to_combat();
         r.declare_attackers(&[
@@ -774,12 +964,14 @@ fn fog_effects_prevent_all_combat_damage_for_the_whole_turn() {
         r.declare_blockers(&[(blocker, attackers[1])])
             .expect("block");
         r.combat_damage();
-        assert_eq!(r.life(P1), 18, "{name}");
+        assert_eq!(r.life(P1), 18, "{case}");
         assert_eq!(
             r.state().objects[&liliana].loyalty(Reader::Outside),
-            Some(3)
+            Some(3),
+            "{case}"
         );
-        assert_eq!([blocker, attackers[1]].map(|id| marked(&r, id)), [0, 0]);
+        let damage = [blocker, attackers[1]].map(|id| marked(&r, id));
+        assert_eq!(damage, [0, 0], "{case}");
         assert_eq!(zone(&r, blocker), Zone::Battlefield);
 
         // A second combat of the same turn, then the first one of the next turn.
@@ -790,14 +982,67 @@ fn fog_effects_prevent_all_combat_damage_for_the_whole_turn() {
         to_blocks(&mut r, P1);
         r.declare_blockers(&[]).expect("no blocks");
         r.combat_damage();
-        assert_eq!(r.life(P1), 18, "{name}: the second combat");
+        assert_eq!(r.life(P1), 18, "{case}: the second combat");
         pass_to(&mut r, P1, Phase::PreCombatMain);
         attack(&mut r, &[blocker], P0);
         to_blocks(&mut r, P0);
         r.declare_blockers(&[]).expect("no blocks");
         r.combat_damage();
-        assert_eq!(r.life(P0), 18, "{name}: over by the next turn");
+        assert_eq!(r.life(P0), 18, "{case}: over by the next turn");
     }
+}
+
+// "All combat damage", in an opponent's combat: also what P1's creatures and P2's deal
+// to each other, and what P1's deal to P2.
+#[test]
+fn fog_effects_cover_every_player_in_an_opponents_combat() {
+    for (name, from) in FOGS {
+        let mut s = table(3);
+        let fog = card(&mut s, P0, name, from);
+        let giants = [(); 3].map(|()| card(&mut s, P1, "Hill Giant", Zone::Battlefield));
+        let bears = card(&mut s, P2, "Grizzly Bears", Zone::Battlefield);
+        let mut r = s.build();
+        pass_to(&mut r, P1, Phase::PreCombatMain);
+        r.advance_to_combat();
+        let attacks = [
+            (giants[0], AttackTarget::Player(P0)),
+            (giants[1], AttackTarget::Player(P2)),
+            (giants[2], AttackTarget::Player(P2)),
+        ];
+        r.declare_attackers(&attacks).expect("attack");
+        to_blocks(&mut r, P2);
+        r.declare_blockers(&[(bears, giants[2])]).expect("block");
+        // Only the Kami could block for P0.
+        if matches!(r.state().waiting_for, WaitingFor::DeclareBlockers { .. }) {
+            r.declare_blockers(&[]).expect("no blocks by P0");
+        }
+
+        priority(&mut r, P0);
+        refill(&mut r, P0);
+        use_fog(&mut r, fog);
+        r.combat_damage();
+        let life = [P0, P1, P2].map(|player| r.life(player));
+        assert_eq!(life, [20; 3], "{name} from {from:?}");
+        let damage = [bears, giants[2]].map(|id| marked(&r, id));
+        assert_eq!(damage, [0, 0], "{name} from {from:?}");
+    }
+}
+
+// CR 602.2: only the Kami's controller activates its ability: P1, who stole it.
+#[test]
+fn kami_of_false_hope_works_for_a_new_controller() {
+    let mut s = table(2);
+    let kami = card(&mut s, P0, "Kami of False Hope", Zone::Battlefield);
+    let giant = card(&mut s, P1, "Hill Giant", Zone::Battlefield);
+    let treason = card(&mut s, P1, "Act of Treason", Zone::Hand);
+    let mut r = s.build();
+    pass_to(&mut r, P1, Phase::PreCombatMain);
+    refill(&mut r, P1);
+    r.cast(treason).target_object(kami).resolve();
+    use_fog(&mut r, kami);
+    attack(&mut r, &[giant], P0);
+    r.combat_damage();
+    assert_eq!(r.life(P0), 20);
 }
 
 // CR 702.34a: cast from the graveyard for {2}{G}, the card is exiled whether it
@@ -853,16 +1098,18 @@ fn zur_search(s: &mut GameScenario, from: Zone, library: &[&str]) -> (ObjectId, 
     (zur, library)
 }
 
-/// Zur is one of the `attackers`. Returns the events of the "may" decision.
+/// Zur is one of the `attackers`. The attacking player decides on the "may"; returns
+/// the events of that decision.
 fn zur_attacks(r: &mut GameRunner, attackers: &[ObjectId], accept: bool) -> Vec<GameEvent> {
-    attack(r, attackers, P1);
+    let you = r.state().active_player;
+    attack(r, attackers, if you == P0 { P1 } else { P0 });
     let prompt = &r.state().waiting_for;
     assert_eq!(r.state().stack.len(), 1, "only Zur's attack: {prompt:?}");
     r.resolve_top();
     assert!(
         matches!(
             r.state().waiting_for,
-            WaitingFor::OptionalEffectChoice { player: P0, .. }
+            WaitingFor::OptionalEffectChoice { player, .. } if player == you
         ),
         "{:?}",
         r.state().waiting_for
@@ -872,11 +1119,11 @@ fn zur_attacks(r: &mut GameRunner, attackers: &[ObjectId], accept: bool) -> Vec<
         .events
 }
 
-/// P0 searches for one of the `expected` cards.
+/// The attacking player searches for one of the `expected` cards.
 #[track_caller]
 fn assert_found(r: &GameRunner, expected: &[ObjectId]) {
     let WaitingFor::SearchChoice {
-        player: P0,
+        player,
         cards,
         count: 1,
         reveal: false,
@@ -885,8 +1132,24 @@ fn assert_found(r: &GameRunner, expected: &[ObjectId]) {
     else {
         panic!("{:?}", r.state().waiting_for);
     };
+    assert_eq!(*player, r.state().active_player);
     assert_eq!(cards.len(), expected.len(), "{cards:?} vs {expected:?}");
     assert!(expected.iter().all(|id| cards.contains(id)));
+}
+
+/// The players who shuffled their library.
+fn shuffled(events: &[GameEvent]) -> Vec<PlayerId> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::PlayerPerformedAction {
+                player_id,
+                action: PlayerActionKind::ShuffledLibrary,
+                ..
+            } => Some(*player_id),
+            _ => None,
+        })
+        .collect()
 }
 
 #[test]
@@ -895,6 +1158,9 @@ fn zur_searches_for_an_enchantment_of_mana_value_three_or_less() {
         "Rhystic Study",
         "Courser of Kruphix",
         "Pacifism",
+        "Holy Strength",
+        // CR 202.3a: a land has no mana cost, so its mana value is 0.
+        "Urza's Saga",
         "Control Magic",
         "Sphere of Safety",
         "Mind Stone",
@@ -907,27 +1173,18 @@ fn zur_searches_for_an_enchantment_of_mana_value_three_or_less() {
         card(&mut s, P0, "Pacifism", Zone::Graveyard);
         let (zur, library) = zur_search(&mut s, Zone::Battlefield, &names);
         let mut r = s.build();
-        assert!(r.state().objects[&zur].has_keyword(&Keyword::Flying));
         let mut events = zur_attacks(&mut r, &[zur], accept);
+        assert!(r.state().objects[&zur].has_keyword(&Keyword::Flying));
         let picked = picked.map(|index: usize| library[index]);
         if accept {
-            assert_found(&r, &library[..3]);
+            assert_found(&r, &library[..5]);
             let cards = picked.into_iter().collect();
             let search = r.act(GameAction::SelectCards { cards }).expect("search");
             events.extend(search.events);
         }
         settled(&r);
-        let shuffled = events.iter().any(|event| {
-            matches!(
-                event,
-                GameEvent::PlayerPerformedAction {
-                    player_id: P0,
-                    action: PlayerActionKind::ShuffledLibrary,
-                    ..
-                }
-            )
-        });
-        assert_eq!(shuffled, accept, "only a search shuffles");
+        let expected = if accept { vec![P0] } else { vec![] };
+        assert_eq!(shuffled(&events), expected, "only a search shuffles");
         for id in library {
             let found = picked == Some(id);
             let expected = if found {
@@ -951,18 +1208,18 @@ fn zur_lets_you_choose_what_a_found_aura_enchants() {
     for (name, on_player) in [("Pacifism", false), ("Curse of Predation", true)] {
         let mut s = table(2);
         let bogle = card(&mut s, P1, "Slippery Bogle", Zone::Battlefield);
-        let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+        let crow = card(&mut s, P1, "Storm Crow", Zone::Battlefield);
         let (zur, library) = zur_search(&mut s, Zone::Hand, &[name]);
         let aura = library[0];
         let mut r = s.build();
         assert!(r.state().objects[&bogle].has_keyword(&Keyword::Hexproof));
-        // Neither entering nor blocking triggers him.
+        // Neither entering nor blocking triggers him. Flying, he can block the Crow.
         r.cast(zur).commit();
         finish(&mut r);
         pass_to(&mut r, P1, Phase::PreCombatMain);
-        attack(&mut r, &[bears], P0);
+        attack(&mut r, &[crow], P0);
         to_blocks(&mut r, P0);
-        r.declare_blockers(&[(zur, bears)]).expect("block");
+        r.declare_blockers(&[(zur, crow)]).expect("block");
         settled(&r);
         pass_to(&mut r, P0, Phase::PreCombatMain);
         zur_attacks(&mut r, &[zur], true);
@@ -978,7 +1235,7 @@ fn zur_lets_you_choose_what_a_found_aura_enchants() {
         let hosts: Vec<_> = if on_player {
             [P0, P1].map(TargetRef::Player).to_vec()
         } else {
-            [zur, bogle, bears].map(TargetRef::Object).to_vec()
+            [zur, bogle, crow].map(TargetRef::Object).to_vec()
         };
         assert_eq!(legal_targets.len(), hosts.len(), "{legal_targets:?}");
         assert!(hosts.iter().all(|host| legal_targets.contains(host)));
@@ -992,6 +1249,35 @@ fn zur_lets_you_choose_what_a_found_aura_enchants() {
         assert_eq!(zone(&r, aura), Zone::Battlefield);
         assert_eq!(host(&r, aura), Some(expected));
     }
+}
+
+// CR 109.5: "you" is Zur's controller: P1, who steals him from P0.
+#[test]
+fn zur_searches_his_new_controllers_library() {
+    let mut s = table(2);
+    let (zur, _) = zur_search(&mut s, Zone::Battlefield, &["Rhystic Study"]);
+    let study = card(&mut s, P1, "Rhystic Study", Zone::Library);
+    let piker = card(&mut s, P0, "Goblin Piker", Zone::Battlefield);
+    let bears = card(&mut s, P1, "Grizzly Bears", Zone::Battlefield);
+    let treason = card(&mut s, P1, "Act of Treason", Zone::Hand);
+    let mut r = s.build();
+    pass_to(&mut r, P1, Phase::PreCombatMain);
+    refill(&mut r, P1);
+    r.cast(treason).target_object(zur).resolve();
+    let mut events = zur_attacks(&mut r, &[zur, bears], true);
+    assert_found(&r, &[study]);
+    let cards = vec![study];
+    let search = r.act(GameAction::SelectCards { cards }).expect("search");
+    events.extend(search.events);
+    settled(&r);
+    assert_eq!(shuffled(&events), [P1]);
+    assert_eq!(zone(&r, study), Zone::Battlefield);
+    assert_eq!(r.state().objects[&study].controller, P1);
+    to_blocks(&mut r, P0);
+    let block = r.declare_blockers(&[(piker, zur)]);
+    assert!(block.is_err(), "P0's Piker blocked a flier");
+    r.declare_blockers(&[(piker, bears)])
+        .expect("block the Bears");
 }
 
 // CR 303.4g: Daybreak Coronet enchants a "creature with another Aura attached to it".
@@ -1095,6 +1381,79 @@ fn silver_shroud_costume_attaches_to_its_target_on_entering() {
     to_blocks(&mut r, P1);
     assert!(r.declare_blockers(&[(giant, piker)]).is_err());
     r.declare_blockers(&[(giant, bears)]).expect("block");
+}
+
+// "Flash", on an opponent's turn: the shroud is for that turn, the Costume stays on.
+#[test]
+fn silver_shroud_costume_flashes_in_on_an_opponents_turn() {
+    let mut s = table(2);
+    let costume = card(&mut s, P0, "Silver Shroud Costume", Zone::Hand);
+    let bears = card(&mut s, P0, "Grizzly Bears", Zone::Battlefield);
+    let piker = card(&mut s, P0, "Goblin Piker", Zone::Battlefield);
+    let giant = card(&mut s, P1, "Hill Giant", Zone::Battlefield);
+    let murder = card(&mut s, P1, "Murder", Zone::Hand);
+    let mut r = s.build();
+    pass_to(&mut r, P1, Phase::PreCombatMain);
+    priority(&mut r, P0);
+    refill(&mut r, P0);
+    r.cast(costume).commit();
+    r.advance_until_stack_empty();
+    assert_targets(&mut r, P0, &[bears, piker]);
+    choose(&mut r, TargetRef::Object(bears));
+    finish(&mut r);
+    assert_eq!(host(&r, costume), Some(AttachTarget::Object(bears)));
+
+    priority(&mut r, P1);
+    refill(&mut r, P1);
+    assert!(announce(&mut r, murder));
+    assert_targets(&mut r, P1, &[piker, giant]);
+    r.act(GameAction::CancelCast).expect("take Murder back");
+
+    // P0's next turn.
+    pass_to(&mut r, P0, Phase::PreCombatMain);
+    let shroud = r.state().objects[&bears].has_keyword(&Keyword::Shroud);
+    assert!(!shroud, "it ended with P1's turn");
+    attack(&mut r, &[bears, piker], P1);
+    to_blocks(&mut r, P1);
+    let block = r.declare_blockers(&[(giant, bears)]);
+    assert!(block.is_err(), "P1 blocked the Bears");
+    r.declare_blockers(&[(giant, piker)])
+        .expect("block the Piker");
+}
+
+// CR 109.5: "you" is the Costume's controller: P1, who takes it from P0's graveyard.
+#[test]
+fn silver_shroud_costume_works_for_a_new_controller() {
+    let mut s = table(2);
+    let costume = card(&mut s, P0, "Silver Shroud Costume", Zone::Graveyard);
+    let piker = card(&mut s, P0, "Goblin Piker", Zone::Battlefield);
+    let [bears, giant, goblin] = ["Grizzly Bears", "Hill Giant", "Raging Goblin"]
+        .map(|name| card(&mut s, P1, name, Zone::Battlefield));
+    let beacon = card(&mut s, P1, "Beacon of Unrest", Zone::Hand);
+    let mut r = s.build();
+    pass_to(&mut r, P1, Phase::PreCombatMain);
+    refill(&mut r, P1);
+    r.cast(beacon).target_object(costume).commit();
+    r.advance_until_stack_empty();
+    assert_eq!(r.state().objects[&costume].controller, P1);
+    assert_targets(&mut r, P1, &[bears, giant, goblin]);
+    choose(&mut r, TargetRef::Object(bears));
+    finish(&mut r);
+
+    attack(&mut r, &[bears, giant], P0);
+    to_blocks(&mut r, P0);
+    let block = r.declare_blockers(&[(piker, bears)]);
+    assert!(block.is_err(), "P0 blocked the Bears");
+    r.declare_blockers(&[]).expect("no blocks");
+
+    pass_to(&mut r, P1, Phase::PostCombatMain);
+    refill(&mut r, P1);
+    r.act(activation(costume, 0)).expect("equip");
+    // The Bears still has shroud.
+    assert_targets(&mut r, P1, &[giant, goblin]);
+    choose(&mut r, TargetRef::Object(giant));
+    finish(&mut r);
+    assert_eq!(host(&r, costume), Some(AttachTarget::Object(giant)));
 }
 
 // "Equipped creature", whoever controls it. CR 301.5d: the Costume stays P0's.
@@ -1295,6 +1654,47 @@ fn naktamun_lorespinner_casts_one_wheel_of_fortune() {
         assert_eq!(r.state().players[player.0 as usize].graveyard.len(), held);
     }
     assert_eq!(wheels(&r), 0);
+}
+
+// "Each player", with three of them: an empty hand and one of more than seven cards.
+#[test]
+fn naktamun_lorespinners_wheel_of_fortune_replaces_every_hand() {
+    let (s, id) = lorespinner(&[2, 0, 9]);
+    let mut r = s.build();
+    r.advance_to_upkeep();
+    finish(&mut r);
+    pass_to(&mut r, P0, Phase::PreCombatMain);
+    refill(&mut r, P0);
+    let players = [P0, P1, P2];
+    assert_eq!(players.map(|player| hand(&r, player)), [3, 0, 9]);
+    r.act(GameAction::CastPreparedCopy { source: id })
+        .expect("cast the copy");
+    finish(&mut r);
+    let discarded = players.map(|p| r.state().players[p.0 as usize].graveyard.len());
+    assert_eq!(discarded, [3, 0, 9], "each discarded their hand");
+    let drawn = players.map(|player| hand(&r, player));
+    assert_eq!(drawn, [7; 3], "each drew seven");
+}
+
+// CR 109.5: "your upkeep" is its controller's. P0 owns it and donates it to P1.
+#[test]
+fn naktamun_lorespinner_triggers_in_its_new_controllers_upkeep() {
+    let (mut s, id) = lorespinner(&[0, 0]);
+    s.at_phase(Phase::PreCombatMain);
+    let donate = card(&mut s, P0, "Donate", Zone::Hand);
+    let mut r = s.build();
+    r.cast(donate).target_player(P1).target_object(id).resolve();
+    settled(&r);
+    pass_to(&mut r, P1, Phase::Upkeep);
+    assert_eq!(r.state().stack.len(), 1, "P1's upkeep");
+    finish(&mut r);
+    assert!(prepared(&r, id));
+    pass_to(&mut r, P1, Phase::PreCombatMain);
+    refill(&mut r, P1);
+    assert!(may_cast_wheel(&r, P1, id));
+    pass_to(&mut r, P0, Phase::Upkeep);
+    assert_eq!(hand(&r, P0), 0);
+    assert!(r.state().stack.is_empty(), "not P0's upkeep");
 }
 
 // CR 723.3c: the current controller may cast the copy. It lasts while the creature is
