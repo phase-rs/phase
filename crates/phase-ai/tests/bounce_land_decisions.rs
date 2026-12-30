@@ -1348,6 +1348,514 @@ mod timing {
         copy
     }
 
+    const MINER: &str = "Pardic Miner";
+    const JOCKEY: &str = "Rock Jockey";
+    const WOUND: &str = "Turf Wound";
+
+    fn prohibited(st: &GameState, p: PlayerId) -> bool {
+        engine::game::static_abilities::player_has_static_other(st, p, "CantPlayLand")
+    }
+
+    fn ready(mut s: GameScenario, lands: &[ObjectId], casts: &[ObjectId]) -> GameRunner {
+        libraries(&mut s);
+        let mut r = s.build();
+        engine::game::layers::evaluate_layers(r.state_mut());
+        let st = r.state();
+        done(&r);
+        assert_eq!(
+            (
+                st.phase,
+                st.active_player,
+                st.priority_player,
+                st.lands_played_this_turn
+            ),
+            (Phase::PreCombatMain, P0, P0, 0)
+        );
+        assert!(!prohibited(st, P0));
+        let c = issued(st);
+        assert_eq!((c.authorized_actor, c.semantic_owner), (P0, P0));
+        let (mut plays, mut spells) = (vec![], vec![]);
+        for row in &c.candidates {
+            let (id, card) = match row.action {
+                GameAction::PlayLand { object_id, card_id } => {
+                    plays.push(object_id);
+                    (object_id, card_id)
+                }
+                GameAction::CastSpell {
+                    object_id, card_id, ..
+                } => {
+                    spells.push(object_id);
+                    (object_id, card_id)
+                }
+                _ => continue,
+            };
+            assert_eq!(
+                (row.metadata.actor, row.metadata.semantic_owner, card),
+                (Some(P0), Some(P0), st.objects[&id].card_id)
+            );
+        }
+        assert_eq!(plays, lands);
+        assert_eq!(spells, casts);
+        let f = forecast(st).unwrap();
+        let facts = f
+            .lands
+            .iter()
+            .flatten()
+            .find(|x| x.land == lands[0])
+            .unwrap();
+        assert_eq!(facts.entry, EtbTapState::Tapped);
+        assert_eq!(
+            facts.sole_return_trigger.as_ref().unwrap().source.object_id,
+            lands[0]
+        );
+        eprintln!("issued {plays:?} {spells:?} forecast {facts:?}");
+        r
+    }
+
+    fn diagnostic(st: &GameState, c: &AiDecisionContract) -> (GameAction, Vec<u8>) {
+        let d = choose_action_with_session_diagnostic(
+            st,
+            &config(),
+            &mut SmallRng::seed_from_u64(42),
+            &AiSession::arc_from_game(st),
+            c,
+        );
+        (
+            d.action.unwrap(),
+            serde_json::to_vec(&d.receipt.unwrap()).unwrap(),
+        )
+    }
+
+    fn commit_first(r: &mut GameRunner, ch: ObjectId) -> GameAction {
+        let st = r.state();
+        let (expected, bytes) = diagnostic(st, &issued(st));
+        if matches!(expected, GameAction::CastSpell { .. }) {
+            held(st, ch);
+        }
+        let session = AiSession::arc_from_game(st);
+        let a = step(r, &session, &mut SmallRng::seed_from_u64(42));
+        eprintln!(
+            "committed {a:?} drops {} receipt {}",
+            r.state().lands_played_this_turn,
+            String::from_utf8_lossy(&bytes)
+        );
+        assert_eq!(a, expected);
+        a
+    }
+
+    fn finish_chamber(r: &mut GameRunner, ch: ObjectId, field: &[ObjectId], pick: ObjectId) {
+        // CR 305.1: the special action has already spent the drop before priority.
+        let st = r.state();
+        assert_eq!(st.lands_played_this_turn, 1);
+        assert!(st.objects[&ch].zone == Battlefield && st.objects[&ch].tapped);
+        assert_eq!(st.stack.len(), 1);
+        assert!(
+            matches!(st.stack[0].kind,StackEntryKind::TriggeredAbility{source_id,..} if source_id==ch)
+        );
+        r.resolve_top();
+        let mut pool = field.to_vec();
+        pool.push(ch);
+        contract(r.state(), P0, ch, &pool);
+        r.act(select(pick)).unwrap();
+        // CR 400.3: the chosen card returns to its owner's hand.
+        assert!(r.state().players[0].hand.contains(&pick));
+        done(r);
+    }
+
+    fn both_mains(r: &mut GameRunner, ch: ObjectId, drops: u8) {
+        // CR 101.2: even an unused allowance cannot overcome the prohibition.
+        for phase in [Phase::PreCombatMain, Phase::PostCombatMain] {
+            if phase == Phase::PostCombatMain {
+                r.advance_to_phase(phase);
+                if matches!(r.state().waiting_for, WaitingFor::DeclareAttackers { .. }) {
+                    r.declare_attackers(&[]).unwrap();
+                    r.advance_to_phase(phase);
+                }
+            }
+            done(r);
+            let st = r.state();
+            assert!(matches!(
+                st.waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            assert_eq!((st.phase, st.lands_played_this_turn), (phase, drops));
+            assert_eq!(
+                st.objects[&ch].zone,
+                if drops == 0 { Hand } else { Battlefield }
+            );
+            assert!(prohibited(st, P0));
+            let c = issued(st);
+            assert!(c.contains_action(st, &GameAction::PassPriority));
+            assert!(!c
+                .candidates
+                .iter()
+                .any(|x| matches!(x.action, GameAction::PlayLand { .. })));
+            eprintln!(
+                "{phase:?} prohibited, drops {drops}, Chamber {:?}",
+                st.objects[&ch].zone
+            );
+        }
+    }
+
+    fn respond(r: &mut GameRunner, source: ObjectId, h: &[ObjectId], drops: u8) {
+        use engine::types::game_state::CastPaymentMode;
+        // CR 117.1b + CR 117.4: the opponent can act above Elves before it resolves.
+        assert_eq!(r.state().stack.len(), 1);
+        assert_eq!(r.state().stack[0].source_id, h[1]);
+        if r.state().priority_player == P0 {
+            r.act(GameAction::PassPriority).unwrap();
+        }
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P1 }
+        ));
+        let miner = r.state().objects[&source].zone == Battlefield;
+        let draw = r.state().players[1].library[0];
+        if miner {
+            r.act(GameAction::ActivateAbility {
+                source_id: source,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .unwrap();
+        } else {
+            let spell = AiDecisionContract::issue(r.state(), P1)
+                .candidates
+                .into_iter()
+                .find(
+                    |c| matches!(c.action,GameAction::CastSpell{object_id,..} if object_id==source),
+                )
+                .unwrap();
+            r.act(spell.action).unwrap();
+        }
+        let target = TargetRef::Player(P0);
+        assert!(
+            matches!(&r.state().waiting_for,WaitingFor::TargetSelection{player:P1,target_slots,..} if target_slots[0].legal_targets.contains(&target))
+        );
+        r.act(GameAction::ChooseTarget {
+            target: Some(target.clone()),
+        })
+        .unwrap();
+        let st = r.state();
+        assert_eq!(st.stack.len(), 2);
+        assert_eq!(st.stack[1].ability().unwrap().targets, [target]);
+        // CR 602.2b + CR 601.2h: sacrifice is paid at commitment.
+        if miner {
+            assert_eq!(st.objects[&source].zone, Zone::Graveyard);
+        }
+        r.resolve_top();
+        assert_eq!(r.state().stack.len(), 1);
+        assert_eq!(r.state().objects[&source].zone, Zone::Graveyard);
+        if !miner {
+            assert!(r.state().players[1].hand.contains(&draw));
+        }
+        assert!(prohibited(r.state(), P0) && !prohibited(r.state(), P1));
+        r.resolve_top();
+        assert_eq!(r.state().objects[&h[1]].zone, Battlefield);
+        both_mains(r, h[0], drops);
+    }
+
+    fn visible_response(name: &str) {
+        let (mut s, field, h) = setup(&[F, F], &[CHAMBER, ELVES]);
+        let source = if name == MINER {
+            add(&mut s, P1, MINER, Battlefield)
+        } else {
+            add(&mut s, P0, "Telepathy", Battlefield);
+            for _ in 0..3 {
+                add(&mut s, P1, M, Battlefield);
+            }
+            add(&mut s, P1, WOUND, Hand)
+        };
+        let mut r = ready(s, &h[..1], &h[1..]);
+        let st = r.state();
+        assert_eq!(
+            engine::game::derived::continuously_revealed_cards(st).contains(&source),
+            name == WOUND
+        );
+        let mut loss = GameRunner::from_state(st.clone());
+        let elves = cast(st, h[1]).unwrap();
+        let play = land(st, h[0]);
+        let a = commit_first(&mut r, h[0]);
+        if a == play {
+            finish_chamber(&mut r, h[0], &field, field[0]);
+            r.act(cast(r.state(), h[1]).unwrap()).unwrap();
+            respond(&mut r, source, &h, 1);
+            loss.act(elves).unwrap();
+            respond(&mut loss, source, &h, 0);
+        } else {
+            assert_eq!(a, elves);
+            respond(&mut r, source, &h, 0);
+        }
+        assert_eq!(a, play);
+    }
+
+    #[test]
+    fn pardic_miner_cannot_take_the_drop() {
+        visible_response(MINER);
+    }
+    #[test]
+    fn revealed_wound() {
+        visible_response(WOUND);
+    }
+
+    #[test]
+    fn concealed_wound() {
+        let mut readings = vec![];
+        for name in [WOUND, ELVES] {
+            let (mut s, _, h) = setup(&[F, F], &[CHAMBER, ELVES]);
+            for _ in 0..3 {
+                add(&mut s, P1, M, Battlefield);
+            }
+            let id = add(&mut s, P1, name, Hand);
+            let mut r = ready(s, &h[..1], &h[1..]);
+            let st = r.state();
+            assert!(engine::game::derived::continuously_revealed_cards(st).is_empty());
+            let c = issued(st);
+            let read = diagnostic(st, &c);
+            assert_eq!(read, diagnostic(st, &restricted(&c, &[land(st, h[0])])));
+            assert_eq!(read.0, cast(st, h[1]).unwrap());
+            assert_eq!(commit_first(&mut r, h[0]), read.0);
+            readings.push((id, serde_json::to_vec(&read.0).unwrap()));
+            if name == WOUND {
+                respond(&mut r, id, &h, 0);
+            }
+        }
+        assert_eq!(readings[0], readings[1]);
+    }
+
+    fn threshold(owner: PlayerId) {
+        use engine::types::events::{GameEvent, PlayerActionKind};
+        let (mut s, field, h) = setup(&[F; 4], &[CHAMBER, "Explosive Vegetation"]);
+        for _ in 0..4 {
+            add(&mut s, P1, M, Battlefield);
+        }
+        add(&mut s, owner, "Limited Resources", Battlefield);
+        let basics = [F, M].map(|n| add(&mut s, P0, n, Library));
+        let mut r = ready(s, &h[..1], &h[1..]);
+        let mut loss = GameRunner::from_state(r.state().clone());
+        let spell = cast(r.state(), h[1]).unwrap();
+        let play = land(r.state(), h[0]);
+        let a = commit_first(&mut r, h[0]);
+        if a == play {
+            finish_chamber(&mut r, h[0], &field, field[0]);
+            loss.act(spell).unwrap();
+        } else {
+            assert_eq!(a, spell);
+            loss = r;
+        }
+        loss.resolve_top();
+        assert!(
+            matches!(&loss.state().waiting_for,WaitingFor::SearchChoice{player:P0,cards,count:2,..} if cards.len()==2 && basics.iter().all(|id|cards.contains(id)))
+        );
+        for picks in [vec![], basics.to_vec()] {
+            let mut fork = GameRunner::from_state(loss.state().clone());
+            let n = picks.len();
+            let events = fork
+                .act(GameAction::SelectCards { cards: picks })
+                .unwrap()
+                .events;
+            assert!(events.iter().any(|e| matches!(
+                e,
+                GameEvent::PlayerPerformedAction {
+                    player_id: P0,
+                    action: PlayerActionKind::ShuffledLibrary,
+                    ..
+                }
+            )));
+            done(&fork);
+            let st = fork.state();
+            // CR 305.4: putting lands into play spends no land allowance.
+            assert_eq!(st.lands_played_this_turn, 0);
+            assert_eq!(st.battlefield.len(), 9 + n);
+            assert_eq!(issued(st).contains_action(st, &play), n == 0);
+            assert!([P0, P1].iter().all(|&p| prohibited(st, p) == (n == 2)));
+            if n == 2 {
+                assert!(basics
+                    .iter()
+                    .all(|id| st.objects[id].zone == Battlefield && st.objects[id].tapped));
+                both_mains(&mut fork, h[0], 0);
+            }
+        }
+        assert_eq!(a, play);
+    }
+    #[test]
+    fn opposing_resources() {
+        threshold(P1);
+    }
+    #[test]
+    fn own_resources() {
+        threshold(P0);
+    }
+
+    fn cast_lock(hand: &[&str], red: bool) {
+        let (s, field, h) = setup(&[F, F, if red { M } else { F }], hand);
+        let j = hand.iter().position(|&n| n == JOCKEY).unwrap();
+        let mut r = ready(s, &h[..1], if red { &h[1..] } else { &h[2..] });
+        let mut loss = GameRunner::from_state(r.state().clone());
+        let play = land(r.state(), h[0]);
+        let a = commit_first(&mut r, h[0]);
+        if !red {
+            assert_eq!(Some(a), cast(loss.state(), h[2]));
+            return;
+        }
+        if a == play {
+            finish_chamber(&mut r, h[0], &field, h[0]);
+            assert!(field.iter().all(|id| !r.state().objects[id].tapped));
+            assert!(cast(r.state(), h[j]).is_none() && !prohibited(r.state(), P0));
+            if h.len() == 3 {
+                assert!(cast(r.state(), h[3 - j]).is_some());
+            }
+        } else {
+            assert!(h[1..]
+                .iter()
+                .any(|&id| cast(loss.state(), id).as_ref() == Some(&a)));
+        }
+        if h.len() == 2 {
+            if a == play {
+                loss.act(cast(loss.state(), h[j]).unwrap()).unwrap();
+            } else {
+                loss = r;
+            }
+            loss.resolve_top();
+            assert_eq!(loss.state().objects[&h[j]].zone, Battlefield);
+            both_mains(&mut loss, h[0], 0);
+        }
+        assert_eq!(a, play);
+    }
+    #[test]
+    fn jockey_only() {
+        cast_lock(&[CHAMBER, JOCKEY], true);
+    }
+    #[test]
+    fn jockey_first() {
+        cast_lock(&[CHAMBER, JOCKEY, ELVES], true);
+    }
+    #[test]
+    fn jockey_last() {
+        cast_lock(&[CHAMBER, ELVES, JOCKEY], true);
+    }
+    #[test]
+    fn unpayable_jockey() {
+        cast_lock(&[CHAMBER, JOCKEY, ELVES], false);
+    }
+
+    #[test]
+    fn ordinary_island() {
+        for miner in [false, true] {
+            let (mut s, field, h) = setup(&[F, F], &[CHAMBER, ISLAND, ELVES]);
+            if miner {
+                add(&mut s, P1, MINER, Battlefield);
+            }
+            let mut r = ready(s, &h[..2], &h[2..]);
+            // With two lands a cast alone cannot establish a hold. The private
+            // ranking test checks publication and the ordinary preference.
+            let st = r.state();
+            let ordinary = first(st);
+            let (expected, bytes) = diagnostic(st, &issued(st));
+            assert_eq!(expected, ordinary);
+            let session = AiSession::arc_from_game(st);
+            let a = step(&mut r, &session, &mut SmallRng::seed_from_u64(42));
+            eprintln!(
+                "miner={miner} committed {a:?} receipt {}",
+                String::from_utf8_lossy(&bytes)
+            );
+            assert_eq!(a, ordinary);
+            let drops = match a {
+                GameAction::PlayLand { object_id, .. } if object_id == h[0] => {
+                    finish_chamber(&mut r, h[0], &field, field[0]);
+                    1
+                }
+                GameAction::PlayLand { object_id, .. } if object_id == h[1] => {
+                    assert!(!r.state().objects[&h[1]].tapped);
+                    1
+                }
+                GameAction::CastSpell { object_id, .. } if object_id == h[2] => {
+                    r.resolve_top();
+                    assert_eq!(r.state().objects[&h[2]].zone, Battlefield);
+                    0
+                }
+                _ => panic!("{a:?}"),
+            };
+            done(&r);
+            assert_eq!(r.state().lands_played_this_turn, drops);
+        }
+    }
+
+    fn singleton(source: Option<&str>) {
+        let (mut s, _, mut h) = setup(
+            if source == Some(JOCKEY) {
+                &[F, F, M]
+            } else {
+                &[F, F]
+            },
+            &[CHAMBER, ELVES],
+        );
+        match source {
+            Some(MINER) => {
+                add(&mut s, P1, MINER, Battlefield);
+            }
+            Some(JOCKEY) => h.push(add(&mut s, P0, JOCKEY, Hand)),
+            None => {}
+            _ => unreachable!(),
+        }
+        let mut r = ready(s, &h[..1], &h[1..]);
+        let st = r.state();
+        let c = issued(st);
+        let elves = cast(st, h[1]).unwrap();
+        let mut rng = SmallRng::seed_from_u64(42);
+        let before = rng.clone().next_u64();
+        let d = select_from_worker_scores(
+            st,
+            &AiSession::arc_from_game(st),
+            &c,
+            vec![(elves.clone(), 1.)],
+            1.,
+            &mut rng,
+            true,
+        );
+        eprintln!(
+            "worker {source:?} {:?} {:?}",
+            d.action,
+            serde_json::to_string(&d.receipt).unwrap()
+        );
+        if d.action.is_none() {
+            assert!(d.receipt.is_none());
+            assert_eq!(before, rng.next_u64());
+            held(st, h[0]);
+        }
+        if source.is_none() {
+            assert!(d.action.is_none());
+            assert_eq!(commit_first(&mut r, h[0]), elves);
+            r.resolve_top();
+            done(&r);
+            assert!(issued(r.state()).contains_action(r.state(), &land(r.state(), h[0])));
+        } else {
+            assert_eq!(d.action, Some(elves.clone()));
+            let receipt = d.receipt.unwrap();
+            assert_eq!(receipt.status, AiDecisionReceiptStatus::Ranked);
+            assert_eq!(receipt.selected_action, elves);
+            assert!(
+                matches!(receipt.candidates.as_slice(),[row] if row.is_selected && row.is_top_ranked && row.action==elves)
+            );
+            assert!(matches!(
+                apply_ai_action_proposal(&mut st.clone(), &c, P0, elves, 0),
+                AiProposalApplication::AppliedAction { .. }
+            ));
+        }
+    }
+    #[test]
+    fn worker_miner() {
+        singleton(Some(MINER));
+    }
+    #[test]
+    fn worker_unscored_jockey() {
+        singleton(Some(JOCKEY));
+    }
+    #[test]
+    fn worker_no_prohibition() {
+        singleton(None);
+    }
+
     #[test]
     fn ordinary_reference() {
         let mut differences = vec![];

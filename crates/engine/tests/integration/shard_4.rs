@@ -310,6 +310,7 @@ mod lady_loki_agent_of_chaos;
 mod laezel_acrobatics_tracked_set_double_exile;
 mod land_development;
 mod land_equilibrium_forced_sacrifice;
+mod land_play_prohibition;
 mod landing_zone_this_way_quantity;
 mod last_night_together_restricted_combat;
 mod lasting_cast_from_hand_permission;

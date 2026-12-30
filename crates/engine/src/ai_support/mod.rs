@@ -156,6 +156,82 @@ pub fn pact_cast_work(
     Some(budget - left)
 }
 
+/// Conservative timing evidence, not a legality check. A visible prohibition
+/// can become applicable before the stack clears (CR 305.1 and CR 101.2).
+/// Exhaustion returns None. The one continuous disclosure gather, including
+/// condition evaluation, is separate from the structural inspection budget.
+pub fn visible_land_play_prohibition(
+    state: &GameState,
+    actor: PlayerId,
+    cast_sources: &[ObjectId],
+    remaining: &mut usize,
+) -> Option<bool> {
+    use crate::game::{derived::continuously_revealed_cards, game_object::GameObject};
+    use crate::types::{
+        ability::{Effect, StaticDefinition},
+        statics::StaticMode,
+    };
+
+    fn prohibits(defs: &[StaticDefinition], left: &mut usize) -> Option<bool> {
+        *left = left.checked_sub(defs.len())?;
+        Some(
+            defs.iter()
+                .any(|d| matches!(&d.mode, StaticMode::Other(name) if name == "CantPlayLand")),
+        )
+    }
+    fn inspect(obj: &GameObject, left: &mut usize) -> Option<bool> {
+        // CR 613.1f: use live abilities after grants and removal.
+        if prohibits(obj.static_definitions.as_slice(), left)? {
+            return Some(true);
+        }
+        *left = left.checked_sub(obj.abilities.len())?;
+        for root in obj
+            .abilities
+            .iter()
+            .filter(|a| matches!(a.kind, AbilityKind::Activated | AbilityKind::Spell))
+        {
+            let mut next = Some(root);
+            while let Some(node) = next {
+                *left = left.checked_sub(1)?;
+                if let Effect::GenericEffect {
+                    static_abilities, ..
+                } = node.effect.as_ref()
+                {
+                    if prohibits(static_abilities, left)? {
+                        return Some(true);
+                    }
+                }
+                next = node.sub_ability.as_deref();
+            }
+        }
+        Some(false)
+    }
+    let lookup = |id: &ObjectId, left: &mut usize| {
+        *left = left.checked_sub(1)?;
+        state.objects.get(id)
+    };
+    for id in &state.battlefield {
+        let obj = lookup(id, remaining)?;
+        // CR 702.26b: phased-out permanents are treated as nonexistent.
+        if !obj.is_phased_out() && inspect(obj, remaining)? {
+            return Some(true);
+        }
+    }
+    for id in cast_sources {
+        if inspect(lookup(id, remaining)?, remaining)? {
+            return Some(true);
+        }
+    }
+    // CR 701.20a: use current continuous disclosures, not past reveals or looks.
+    for id in continuously_revealed_cards(state) {
+        let obj = lookup(&id, remaining)?;
+        if obj.owner != actor && inspect(obj, remaining)? {
+            return Some(true);
+        }
+    }
+    Some(false)
+}
+
 pub use swarm::{
     adversarial_swarm_witness, SwarmCombatWitness, SwarmWitnessIndeterminate, SwarmWitnessResult,
     SWARM_WITNESS_MAX_DECLARATIONS,

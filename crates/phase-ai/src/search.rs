@@ -4753,6 +4753,7 @@ impl HeldLands {
 #[cfg(test)]
 #[derive(Default, Debug)]
 struct TimingWork {
+    prohibition: usize,
     issued: usize,
     membership: usize,
     definitions: usize,
@@ -4780,6 +4781,7 @@ struct PactTrace {
 thread_local! {
     static TIMING_PACT_TRACE: std::cell::RefCell<Option<PactTrace>> = const {std::cell::RefCell::new(None)};
     static TIMING_JOINS: std::cell::RefCell<Option<Vec<TimingJoin>>> = const {std::cell::RefCell::new(None)};
+    static PROHIBITION_LIMIT: std::cell::Cell<Option<usize>> = const {std::cell::Cell::new(None)};
     static TIMING_WORK: std::cell::RefCell<TimingWork> = Default::default();
     static TIMING_BEAM: std::cell::RefCell<Option<Vec<GameAction>>> = const {std::cell::RefCell::new(None)};
     static TIMING_CHECKS: std::cell::Cell<usize> = const {std::cell::Cell::new(0)};
@@ -4861,6 +4863,7 @@ fn prospective_land_timing(
     TIMING_WORK.with_borrow_mut(|w| w.definitions += 128 - definitions);
     qualifying_land?;
     let mut qualifying_cast = None;
+    let mut cast_sources = Vec::with_capacity(MAX_TIMING_ACTIONS);
     // The structural scan and the existing predicate each get the same
     // aggregate reservation. No certification or affordability probe here.
     let mut remaining = 128;
@@ -4877,6 +4880,7 @@ fn prospective_land_timing(
         if !owned(c) || obj.card_id != card_id {
             return None;
         }
+        cast_sources.push(object_id);
         let reservation = pact_cast_work(&obj.abilities, remaining);
         #[cfg(test)]
         TIMING_PACT_TRACE.with_borrow_mut(|trace| {
@@ -4905,7 +4909,19 @@ fn prospective_land_timing(
             evidence[index] = Some(TimingEvidence::Cast);
         }
     }
-    qualifying_cast.map(|_| ProspectiveTiming(evidence))
+    qualifying_cast?;
+    let limit = 1_024;
+    #[cfg(test)]
+    let limit = PROHIBITION_LIMIT.get().unwrap_or(limit);
+    let mut left = limit;
+    let answer =
+        engine::ai_support::visible_land_play_prohibition(state, actor, &cast_sources, &mut left);
+    #[cfg(test)]
+    TIMING_WORK.with_borrow_mut(|w| w.prohibition += limit - left);
+    if answer? {
+        return None;
+    }
+    Some(ProspectiveTiming(evidence))
 }
 
 impl ProspectiveTiming {
@@ -34706,10 +34722,163 @@ mod land_root_tests {
         );
     }
 
+    use engine::ai_support::CandidateAction;
+    use engine::game::{
+        layers::evaluate_layers, replacement::measure_replacement_work, scenario::P1,
+    };
+
+    fn timing_contract(
+        st: &GameState,
+        lands: &[ObjectId],
+        casts: &[ObjectId],
+    ) -> AiDecisionContract {
+        let p = st.active_player;
+        let c = issue_chooser_contract(st, p);
+        assert_eq!((c.authorized_actor, c.semantic_owner), (p, p));
+        let (mut plays, mut spells) = (lands.iter(), casts.iter());
+        for row in &c.candidates {
+            let (ids, id, card) = match row.action {
+                GameAction::PlayLand { object_id, card_id } => (&mut plays, object_id, card_id),
+                GameAction::CastSpell {
+                    object_id, card_id, ..
+                } => (&mut spells, object_id, card_id),
+                _ => continue,
+            };
+            assert_eq!(ids.next(), Some(&id));
+            assert_eq!(card, st.objects[&id].card_id);
+            assert_eq!(row.metadata.actor, Some(p));
+            assert_eq!(row.metadata.semantic_owner, Some(p));
+        }
+        assert!(plays.next().is_none() && spells.next().is_none());
+        c
+    }
+
+    fn screen(
+        st: &GameState,
+        rows: &[CandidateAction],
+        pact: Option<ObjectId>,
+        spent: usize,
+        walks: u64,
+    ) -> bool {
+        TIMING_WORK.take();
+        TIMING_PACT_TRACE.set(Some(PactTrace::default()));
+        let (shape, work) =
+            measure_replacement_work(|| prospective_land_timing(st, st.active_player, rows));
+        let trace = TIMING_PACT_TRACE.take().unwrap();
+        assert_eq!(TIMING_WORK.take().prohibition, spent);
+        assert_eq!(work.static_walks, walks);
+        let mut left = 128;
+        let mut calls = trace.calls.into_iter();
+        let mut reservations = trace.reservations.into_iter();
+        for (i, row) in rows.iter().enumerate() {
+            let GameAction::CastSpell { object_id: id, .. } = row.action else {
+                continue;
+            };
+            let is_pact = Some(id) == pact;
+            assert_eq!(calls.next(), Some((i, id, is_pact)));
+            let slots = st.objects[&id].abilities.len();
+            let cost = if is_pact { 7 } else { slots };
+            assert_eq!(reservations.next(), Some((i, id, left, Some(cost))));
+            left -= cost;
+        }
+        assert!(calls.next().is_none() && reservations.next().is_none());
+        shape.is_some()
+    }
+
+    fn observed(st: &GameState, ch: ObjectId, elf: ObjectId, spent: usize, walks: u64) -> bool {
+        use crate::policies::context::LAND_LIMITS;
+        use engine::ai_support::analyze_land_plays;
+        use engine::types::zones::EtbTapState;
+        let c = timing_contract(st, &[ch], &[elf]);
+        let analysis =
+            analyze_land_plays(st, P0, &c.candidates, LAND_LIMITS, Deadline::none()).unwrap();
+        let facts = analysis.lands[0].as_ref().unwrap();
+        assert_eq!((facts.land, facts.entry), (ch, EtbTapState::Tapped));
+        let trigger = facts.sole_return_trigger.as_ref().unwrap();
+        assert_eq!(trigger.source.object_id, ch);
+        let shape = screen(st, &c.candidates, None, spent, walks);
+        let mut root = RootScoringContext::default();
+        let cfg =
+            create_config_for_players(AiDifficulty::Hard, Platform::Native, 2).into_measurement(42);
+        let scores = score_candidates_core_for_root(
+            &RootPriorityDomain::new(st, P0),
+            &cfg,
+            &AiSession::arc_from_game(st),
+            None,
+            &mut root,
+            RootReuse::Fresh,
+            RootScoringPass::new(PromptAnswerValidation::EachCandidate),
+        );
+        let offered = land_ids(&scores.into_iter().map(|x| x.0).collect::<Vec<_>>());
+        let held = root.held_lands.unwrap().0;
+        if shape {
+            assert_eq!(held, [(ch, st.objects[&ch].card_id)]);
+            assert!(offered.is_empty());
+        } else {
+            assert!(held.is_empty());
+            assert_eq!(offered, [ch]);
+        }
+        assert_eq!(TIMING_WORK.take().prohibition, spent);
+        shape
+    }
+
+    fn miner_board(owner: Option<PlayerId>) -> (GameState, ObjectId, ObjectId) {
+        let mut s = GameScenario::new_n_player(2, 42);
+        s.at_phase(Phase::PreCombatMain);
+        s.add_real_card(P0, "Forest", Zone::Battlefield, db());
+        if owner.is_some() {
+            s.add_real_card(P0, "Forest", Zone::Battlefield, db());
+        }
+        let [ch, elf] = [CHAMBER, ELVES].map(|n| s.add_real_card(P0, n, Zone::Hand, db()));
+        if let Some(p) = owner {
+            s.add_real_card(p, "Pardic Miner", Zone::Battlefield, db());
+        }
+        for seat in [P0, P1] {
+            for _ in 0..10 {
+                s.add_real_card(seat, "Shivan Dragon", Zone::Library, db());
+            }
+        }
+        let mut st = s.build().state().clone();
+        evaluate_layers(&mut st);
+        (st, ch, elf)
+    }
+
+    #[test]
+    fn timing_miner_both_seats() {
+        let results = [P0, P1].map(|p| {
+            let (st, ch, e) = miner_board(Some(p));
+            observed(&st, ch, e, 10, 0)
+        });
+        assert_eq!(results, [false; 2]);
+    }
+
+    #[test]
+    fn timing_prohibition_exhaustion() {
+        let (st, ch, e) = miner_board(None);
+        // One Forest and one issued Elves each cost an id, a slot and a node.
+        let held = [6, 5].map(|limit| {
+            let old = PROHIBITION_LIMIT.replace(Some(limit));
+            let result = observed(&st, ch, e, limit, u64::from(limit == 6));
+            PROHIBITION_LIMIT.set(old);
+            result
+        });
+        assert_eq!(held, [true, false]);
+    }
+
     #[test]
     fn timing_charge_bounds() {
         use crate::policies::context::LAND_WORK;
-        for (lands, spells, analyses) in [
+        let format = FormatConfig::standard();
+        let (st, lands, _) = setup(
+            &["Forest"; 2],
+            &[CHAMBER],
+            &[],
+            Phase::PreCombatMain,
+            format,
+        );
+        let c = timing_contract(&st, &lands, &[]);
+        assert!(!screen(&st, &c.candidates, None, 0, 0));
+        for ((lands, spells, analyses), expected) in [
             (vec!["Forest"], vec![ELVES], 0),
             (vec!["Forest", "Island"], vec![ELVES], 1),
             (vec![CHAMBER], vec![ELVES], 1),
@@ -34721,14 +34890,34 @@ mod land_root_tests {
             ),
             (vec![CHAMBER], vec!["Pact of the Titan"], 0),
             (vec![CHAMBER], vec!["Pact of the Titan", ELVES], 1),
-        ] {
-            let (st, _, _) = setup(
+        ]
+        .into_iter()
+        .zip([0, 0, 9, 9, 9, 0, 14])
+        {
+            let (st, ids, casts) = setup(
                 &["Forest", "Forest"],
                 &lands,
                 &spells,
                 Phase::PreCombatMain,
                 FormatConfig::standard(),
             );
+            let n = casts.len() - usize::from(spells.contains(&"Divination"));
+            let mut c = timing_contract(&st, &ids, &casts[..n]);
+            let pact = (spells[0] == "Pact of the Titan").then_some(casts[0]);
+            if lands[0] == "Forest" {
+                let (shape, work) =
+                    measure_replacement_work(|| prospective_land_timing(&st, P0, &c.candidates));
+                assert!(shape.is_none());
+                assert_eq!(work.static_walks, 0);
+            } else {
+                let walks = u64::from(expected > 0);
+                let shape = screen(&st, &c.candidates, pact, expected, walks);
+                assert_eq!(shape, expected > 0);
+                if expected == 14 {
+                    c.candidates.reverse();
+                    assert!(screen(&st, &c.candidates, pact, 14, 1));
+                }
+            }
             TIMING_WORK.take();
             TIMING_PACT_WORK.set((0, 0));
             LAND_WORK.set(None);
@@ -34752,15 +34941,19 @@ mod land_root_tests {
             assert_eq!(forecast.entry_simulations as usize, analyses * lands.len());
             let snapshots =
                 (forecast.entry_simulations + forecast.continuation_submissions) as usize;
-            let definitions = w.definitions + 2 * pact + 128 * snapshots;
-            let screening = w.issued + w.membership + w.definitions + 2 * pact;
+            assert_eq!(w.prohibition, expected);
+            let definitions = w.definitions + 2 * pact + 128 * snapshots + w.prohibition;
+            let screening = w.issued + w.membership + w.definitions + 2 * pact + w.prohibition;
             let total =
                 screening + w.gated + w.sessions + 129 * snapshots + w.joins + w.ranking + w.views;
             eprintln!("{lands:?} {spells:?} {w:?} {forecast:?} pact={pact} reserved={total} definitions={definitions}");
             assert!(w.issued <= 128 && w.membership <= 112 && w.definitions <= 128 && pact <= 128);
             assert!(w.gated <= 64 && w.sessions <= 64 && snapshots <= 35);
             assert!(w.joins <= 49 && w.ranking <= 49 && w.views <= 1792 + 448);
-            assert!(definitions <= 4864 && total <= 7605);
+            assert!(screening <= 1648 && definitions <= 5888 && total <= 8629);
+            if expected == 0 {
+                assert!(definitions <= 4864 && total <= 7605);
+            }
             if lands[0] == "Forest" {
                 assert!(screening <= 304);
                 assert_eq!((pact, w.gated, w.sessions, w.views), (0, 0, 0, 0));
