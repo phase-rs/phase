@@ -144,6 +144,7 @@ mod dune_chanter_deserts;
 mod duskmantle_seer_each_player_reveal;
 mod dwarven_armorer_counter_choice;
 mod dynamic_x_cost_reduction;
+mod each_of_those_creatures_retaliates;
 mod each_opponent_after_elimination_cost_rider;
 mod each_player_chooses_quality;
 mod each_player_they_control_scope;
@@ -172,6 +173,7 @@ mod end_combat_phase;
 mod endure_spirit_token;
 mod energy_counters_paid_or_lost;
 mod energy_keyed_per_seat;
+mod energy_paid_for_each;
 mod engine_b_event_subjects;
 #[cfg(feature = "proptest")]
 mod engine_invariants;

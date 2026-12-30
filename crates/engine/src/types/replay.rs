@@ -133,16 +133,20 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// Version 22 lets a Case's "Solved" triggered ability trigger only while the Case is solved
 /// (CR 702.169c; Case of the Crimson Pulse). Earlier formats let it trigger from the moment the
 /// Case entered; they replay with the rules they were made with (see `SolvedTriggerRules`).
-/// Version 23 takes the cards of a player who leaves out of the game (CR 800.4a). The copies
+/// Version 24 takes the cards of a player who leaves out of the game (CR 800.4a). The copies
 /// that another player may still cast of them (Flawless Forgery, Mnemonic Deluge) are made as
 /// their owner leaves (CR 707.12), so they and every later object have other ids, and the
 /// remaining copies of one card are offered together. `ReplayPlayer` rejects an older recording
-/// at such a departure unless it ends the game.
-pub const REPLAY_FORMAT_VERSION: u32 = DEPARTED_CARD_COPY_FORMAT_VERSION;
+/// at such a departure unless it ends the game. Version 24 also applies stack-exit exile through
+/// replacement ordering and treats Hinder's unsupported redirect as a parse gap.
+pub const REPLAY_FORMAT_VERSION: u32 = 24;
 
 /// First format version in which the copies still owed of a leaving player's cards are made
 /// before those cards leave the game.
-pub const DEPARTED_CARD_COPY_FORMAT_VERSION: u32 = 23;
+pub const DEPARTED_CARD_COPY_FORMAT_VERSION: u32 = 24;
+
+/// First format version with stack-exit exile handled by replacement ordering.
+pub const STACK_EXIT_EXILE_FORMAT_VERSION: u32 = 24;
 
 /// First format version in which a "Solved" triggered ability needs its Case to be solved.
 pub const SOLVED_TRIGGER_FORMAT_VERSION: u32 = 22;

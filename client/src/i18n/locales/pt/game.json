@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "Uma carta oculta",
+    "Unknown": "Um objeto",
+    "source": "Uma fonte",
+    "object": "um objeto",
+    "zone": {
+      "Battlefield": "{{card}} entrou no campo de batalha",
+      "Graveyard": "{{card}} foi para o cemitério",
+      "Exile": "{{card}} foi para o exílio",
+      "Hand": "{{card}} foi para a mão de seu dono",
+      "Library": "{{card}} foi para o grimório",
+      "Command": "{{card}} foi para a zona de comando",
+      "Stack": "{{card}} foi para a pilha"
+    },
+    "activatedSource": "Uma habilidade de {{source}} foi ativada",
+    "activated": "Uma habilidade foi ativada",
+    "other": {
+      "cast": "{{player}} conjurou {{spell}}",
+      "castSpell": "{{player}} conjurou uma mágica",
+      "reveal": "{{player}} revelou {{card}}",
+      "mill": {
+        "Battlefield": "{{player}} triturou uma carta, que entrou no campo de batalha",
+        "Graveyard": "{{player}} triturou uma carta",
+        "Exile": "{{player}} triturou uma carta, que foi para o exílio",
+        "Hand": "{{player}} triturou uma carta, que foi para a mão de seu dono",
+        "Library": "{{player}} triturou uma carta, que foi para o grimório",
+        "Command": "{{player}} triturou uma carta, que foi para a zona de comando",
+        "Stack": "{{player}} triturou uma carta, que foi para a pilha"
+      },
+      "Combat_one": "{{source}} causou {{amount}} de dano de combate a {{recipient}}",
+      "Combat_few": "{{source}} causou {{amount}} de dano de combate a {{recipient}}",
+      "Combat_many": "{{source}} causou {{amount}} de dano de combate a {{recipient}}",
+      "Combat_other": "{{source}} causou {{amount}} de dano de combate a {{recipient}}",
+      "Noncombat_one": "{{source}} causou {{amount}} de dano a {{recipient}}",
+      "Noncombat_few": "{{source}} causou {{amount}} de dano a {{recipient}}",
+      "Noncombat_many": "{{source}} causou {{amount}} de dano a {{recipient}}",
+      "Noncombat_other": "{{source}} causou {{amount}} de dano a {{recipient}}",
+      "revealCards_one": "{{player}} revelou {{count}} carta",
+      "revealCards_few": "{{player}} revelou {{count}} cartas",
+      "revealCards_many": "{{player}} revelou {{count}} cartas",
+      "revealCards_other": "{{player}} revelou {{count}} cartas"
+    },
+    "self": {
+      "cast": "Você conjurou {{spell}}",
+      "castSpell": "Você conjurou uma mágica",
+      "reveal": "Você revelou {{card}}",
+      "mill": {
+        "Battlefield": "Você triturou uma carta, que entrou no campo de batalha",
+        "Graveyard": "Você triturou uma carta",
+        "Exile": "Você triturou uma carta, que foi para o exílio",
+        "Hand": "Você triturou uma carta, que foi para a mão de seu dono",
+        "Library": "Você triturou uma carta, que foi para o grimório",
+        "Command": "Você triturou uma carta, que foi para a zona de comando",
+        "Stack": "Você triturou uma carta, que foi para a pilha"
+      },
+      "Combat_one": "{{source}} causou {{amount}} de dano de combate a você",
+      "Combat_few": "{{source}} causou {{amount}} de dano de combate a você",
+      "Combat_many": "{{source}} causou {{amount}} de dano de combate a você",
+      "Combat_other": "{{source}} causou {{amount}} de dano de combate a você",
+      "Noncombat_one": "{{source}} causou {{amount}} de dano a você",
+      "Noncombat_few": "{{source}} causou {{amount}} de dano a você",
+      "Noncombat_many": "{{source}} causou {{amount}} de dano a você",
+      "Noncombat_other": "{{source}} causou {{amount}} de dano a você",
+      "revealCards_one": "Você revelou {{count}} carta",
+      "revealCards_few": "Você revelou {{count}} cartas",
+      "revealCards_many": "Você revelou {{count}} cartas",
+      "revealCards_other": "Você revelou {{count}} cartas"
+    },
+    "VehicleCrewed": {
+      "Permanent": "Um Veículo foi tripulado",
+      "CostOnly": "O custo de tripular foi pago",
+      "PermanentBy_one": "Um Veículo foi tripulado com {{count}} criatura",
+      "PermanentBy_few": "Um Veículo foi tripulado com {{count}} criaturas",
+      "PermanentBy_many": "Um Veículo foi tripulado com {{count}} criaturas",
+      "PermanentBy_other": "Um Veículo foi tripulado com {{count}} criaturas",
+      "CostOnlyBy_one": "O custo de tripular foi pago com {{count}} criatura",
+      "CostOnlyBy_few": "O custo de tripular foi pago com {{count}} criaturas",
+      "CostOnlyBy_many": "O custo de tripular foi pago com {{count}} criaturas",
+      "CostOnlyBy_other": "O custo de tripular foi pago com {{count}} criaturas"
+    },
+    "Saddled": {
+      "Permanent": "Uma permanente foi selada",
+      "CostOnly": "O custo de selar foi pago",
+      "PermanentBy_one": "Uma permanente foi selada com {{count}} criatura",
+      "PermanentBy_few": "Uma permanente foi selada com {{count}} criaturas",
+      "PermanentBy_many": "Uma permanente foi selada com {{count}} criaturas",
+      "PermanentBy_other": "Uma permanente foi selada com {{count}} criaturas",
+      "CostOnlyBy_one": "O custo de selar foi pago com {{count}} criatura",
+      "CostOnlyBy_few": "O custo de selar foi pago com {{count}} criaturas",
+      "CostOnlyBy_many": "O custo de selar foi pago com {{count}} criaturas",
+      "CostOnlyBy_other": "O custo de selar foi pago com {{count}} criaturas"
+    }
+  },
   "placementOrder": {
     "title": "Ordem de colocação",
     "top": "A carta na posição 1 fica no topo do grimório.",
@@ -2715,7 +2808,9 @@
     "confirm": "Confirmar ({{selected}}/{{count}})",
     "confirmBudget": "Confirmar ({{spent}}/{{budget}} {P})",
     "clear": "Limpar",
-    "alreadyChosen": "(já escolhido)"
+    "alreadyChosen": "(já escolhido)",
+    "noLegalTargets": "(sem alvos válidos)",
+    "unavailable": "(indisponível)"
   },
   "namedChoice": {
     "title": {

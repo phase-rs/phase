@@ -464,7 +464,7 @@ fn apply_zone_exit_cleanup(
             .find(|entry| entry.id == object_id)
             .cloned();
         if let Some(entry) = departed_entry {
-            super::stack::record_departed_stack_spell(state, &entry);
+            super::stack::record_departed_stack_spell(state, &entry, None);
         }
     }
     let occurrence = state

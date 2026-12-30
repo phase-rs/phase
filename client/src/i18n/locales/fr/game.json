@@ -1,4 +1,97 @@
 {
+  "triggerContext": {
+    "Hidden": "Une carte cachée",
+    "Unknown": "Un objet",
+    "source": "Une source",
+    "object": "un objet",
+    "zone": {
+      "Battlefield": "{{card}} a rejoint le champ de bataille",
+      "Graveyard": "{{card}} a rejoint le cimetière",
+      "Exile": "{{card}} a rejoint l’exil",
+      "Hand": "{{card}} a rejoint la main de son propriétaire",
+      "Library": "{{card}} a rejoint la bibliothèque",
+      "Command": "{{card}} a rejoint la zone de commandement",
+      "Stack": "{{card}} a rejoint la pile"
+    },
+    "activatedSource": "Une capacité de {{source}} a été activée",
+    "activated": "Une capacité a été activée",
+    "other": {
+      "cast": "{{player}} a lancé {{spell}}",
+      "castSpell": "{{player}} a lancé un sort",
+      "reveal": "{{player}} a révélé {{card}}",
+      "mill": {
+        "Battlefield": "{{player}} a meulé une carte, qui est arrivée sur le champ de bataille",
+        "Graveyard": "{{player}} a meulé une carte",
+        "Exile": "{{player}} a meulé une carte, qui a été exilée",
+        "Hand": "{{player}} a meulé une carte, qui a rejoint la main de son propriétaire",
+        "Library": "{{player}} a meulé une carte, qui a rejoint la bibliothèque",
+        "Command": "{{player}} a meulé une carte, qui a rejoint la zone de commandement",
+        "Stack": "{{player}} a meulé une carte, qui a rejoint la pile"
+      },
+      "Combat_one": "{{source}} a infligé {{amount}} blessure de combat à {{recipient}}",
+      "Combat_few": "{{source}} a infligé {{amount}} blessures de combat à {{recipient}}",
+      "Combat_many": "{{source}} a infligé {{amount}} blessures de combat à {{recipient}}",
+      "Combat_other": "{{source}} a infligé {{amount}} blessures de combat à {{recipient}}",
+      "Noncombat_one": "{{source}} a infligé {{amount}} blessure à {{recipient}}",
+      "Noncombat_few": "{{source}} a infligé {{amount}} blessures à {{recipient}}",
+      "Noncombat_many": "{{source}} a infligé {{amount}} blessures à {{recipient}}",
+      "Noncombat_other": "{{source}} a infligé {{amount}} blessures à {{recipient}}",
+      "revealCards_one": "{{player}} a révélé {{count}} carte",
+      "revealCards_few": "{{player}} a révélé {{count}} cartes",
+      "revealCards_many": "{{player}} a révélé {{count}} cartes",
+      "revealCards_other": "{{player}} a révélé {{count}} cartes"
+    },
+    "self": {
+      "cast": "Vous avez lancé {{spell}}",
+      "castSpell": "Vous avez lancé un sort",
+      "reveal": "Vous avez révélé {{card}}",
+      "mill": {
+        "Battlefield": "Vous avez meulé une carte, qui est arrivée sur le champ de bataille",
+        "Graveyard": "Vous avez meulé une carte",
+        "Exile": "Vous avez meulé une carte, qui a été exilée",
+        "Hand": "Vous avez meulé une carte, qui a rejoint la main de son propriétaire",
+        "Library": "Vous avez meulé une carte, qui a rejoint la bibliothèque",
+        "Command": "Vous avez meulé une carte, qui a rejoint la zone de commandement",
+        "Stack": "Vous avez meulé une carte, qui a rejoint la pile"
+      },
+      "Combat_one": "{{source}} vous a infligé {{amount}} blessure de combat",
+      "Combat_few": "{{source}} vous a infligé {{amount}} blessures de combat",
+      "Combat_many": "{{source}} vous a infligé {{amount}} blessures de combat",
+      "Combat_other": "{{source}} vous a infligé {{amount}} blessures de combat",
+      "Noncombat_one": "{{source}} vous a infligé {{amount}} blessure",
+      "Noncombat_few": "{{source}} vous a infligé {{amount}} blessures",
+      "Noncombat_many": "{{source}} vous a infligé {{amount}} blessures",
+      "Noncombat_other": "{{source}} vous a infligé {{amount}} blessures",
+      "revealCards_one": "Vous avez révélé {{count}} carte",
+      "revealCards_few": "Vous avez révélé {{count}} cartes",
+      "revealCards_many": "Vous avez révélé {{count}} cartes",
+      "revealCards_other": "Vous avez révélé {{count}} cartes"
+    },
+    "VehicleCrewed": {
+      "Permanent": "Un véhicule a été piloté",
+      "CostOnly": "Le coût de pilotage a été payé",
+      "PermanentBy_one": "Un véhicule a été piloté par {{count}} créature",
+      "PermanentBy_few": "Un véhicule a été piloté par {{count}} créatures",
+      "PermanentBy_many": "Un véhicule a été piloté par {{count}} créatures",
+      "PermanentBy_other": "Un véhicule a été piloté par {{count}} créatures",
+      "CostOnlyBy_one": "Le coût de pilotage a été payé avec {{count}} créature",
+      "CostOnlyBy_few": "Le coût de pilotage a été payé avec {{count}} créatures",
+      "CostOnlyBy_many": "Le coût de pilotage a été payé avec {{count}} créatures",
+      "CostOnlyBy_other": "Le coût de pilotage a été payé avec {{count}} créatures"
+    },
+    "Saddled": {
+      "Permanent": "Un permanent a été sellé",
+      "CostOnly": "Le coût de la capacité de selle a été payé",
+      "PermanentBy_one": "Un permanent a été sellé avec {{count}} créature",
+      "PermanentBy_few": "Un permanent a été sellé avec {{count}} créatures",
+      "PermanentBy_many": "Un permanent a été sellé avec {{count}} créatures",
+      "PermanentBy_other": "Un permanent a été sellé avec {{count}} créatures",
+      "CostOnlyBy_one": "Le coût de la capacité de selle a été payé avec {{count}} créature",
+      "CostOnlyBy_few": "Le coût de la capacité de selle a été payé avec {{count}} créatures",
+      "CostOnlyBy_many": "Le coût de la capacité de selle a été payé avec {{count}} créatures",
+      "CostOnlyBy_other": "Le coût de la capacité de selle a été payé avec {{count}} créatures"
+    }
+  },
   "placementOrder": {
     "title": "Ordre de placement",
     "top": "La position 1 se retrouve au-dessus de la bibliothèque.",
@@ -2715,7 +2808,9 @@
     "confirm": "Confirmer ({{selected}}/{{count}})",
     "confirmBudget": "Confirmer ({{spent}}/{{budget}} {P})",
     "clear": "Effacer",
-    "alreadyChosen": "(déjà choisi)"
+    "alreadyChosen": "(déjà choisi)",
+    "noLegalTargets": "(aucune cible légale)",
+    "unavailable": "(indisponible)"
   },
   "namedChoice": {
     "title": {

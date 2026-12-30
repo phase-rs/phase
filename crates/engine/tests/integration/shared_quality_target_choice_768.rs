@@ -230,7 +230,12 @@ fn unbury_excludes_mode_without_a_pair_and_keeps_single_target_mode() {
     };
     assert_eq!(*player, P0);
     // CR 601.2c: the mode with no legal pair is unavailable.
-    assert_eq!(unavailable_modes, &[1]);
+    assert_eq!(
+        unavailable_modes,
+        &[engine::types::game_state::UnavailableMode::no_legal_target(
+            1
+        )]
+    );
     select_mode(&mut runner, 0);
     offers(&runner, 0, &[goblin, elf]);
     choose(&mut runner, elf);

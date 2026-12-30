@@ -9,7 +9,7 @@
 //! caching so scrubbing to an arbitrary point doesn't re-simulate the whole
 //! game from turn 1 every time.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use thiserror::Error;
@@ -21,18 +21,21 @@ use crate::game::engine_payment_choices::draw_payment_is_parked;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::departed_choice_sits_in_surviving_work;
 use crate::types::ability::{
-    AbilityCondition, AbilityDefinition, AbilityProvenance, AbilityTag, CharacteristicSetRef,
-    ChoiceType, Comparator, ContinuousModification, Effect, EffectKind, PlayerScope, QuantityExpr,
-    QuantityRef, ResolvedAbility, TargetRef,
+    AbilityCondition, AbilityDefinition, AbilityKind, AbilityProvenance, AbilityTag,
+    CharacteristicSetRef, ChoiceType, Comparator, ContinuousModification, Effect, EffectKind,
+    PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
 };
 use crate::types::actions::GameAction;
-use crate::types::events::{CoinFlipReading, EventObjectSnapshot, GameEvent};
+use crate::types::events::{
+    CoinFlipReading, EventObjectSnapshot, GameEvent, StackResolutionOutcome,
+};
 use crate::types::game_state::{
     ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
     PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StoredFaceCleanupRules,
     WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
+use crate::types::keywords::Keyword;
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::replacements::ReplacementEvent;
@@ -44,9 +47,9 @@ use crate::types::replay::{
     EXILE_CARD_COPY_FORMAT_VERSION, EXPLORE_COMPLETION_FORMAT_VERSION,
     FACE_ONLY_COIN_FORMAT_VERSION, OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
-    SOLVED_TRIGGER_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
-    STORED_FACE_CLEANUP_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
-    TARGET_LIFE_CHECK_FORMAT_VERSION,
+    SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
+    STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
+    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
@@ -464,6 +467,7 @@ impl ReplayPlayer {
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
             let copied_cards_leave =
                 concedes_with_copied_cards(self.log.format_version, &state, &recorded.action);
+            let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
                     index: recorded.seq,
@@ -563,6 +567,12 @@ impl ReplayPlayer {
                 &state,
                 recorded.seq,
             )?;
+            reject_pre_stack_exit_exile_recording(
+                stack_exit_before,
+                &state,
+                &applied.events,
+                recorded.seq,
+            )?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -589,6 +599,8 @@ impl ReplayPlayer {
                 let boundary_before = ExploreStepContext::capture(self.log.format_version, &state);
                 let flips_before = FlipStepContext::capture(&state);
                 let targetless_rerun = TargetlessRerun::capture(self.log.format_version, &state);
+                let stack_exit_before =
+                    StackExitReplayStep::capture(self.log.format_version, &state);
                 let fast_forward = resolve_all_ready_prefix(&mut state, boundary.requester)
                     .map_err(|error| ReplayError::Desync {
                         index: recorded.seq,
@@ -632,6 +644,12 @@ impl ReplayPlayer {
                 reject_pre_resolution_loss_timing_choice(
                     self.log.format_version,
                     &state,
+                    recorded.seq,
+                )?;
+                reject_pre_stack_exit_exile_recording(
+                    stack_exit_before,
+                    &state,
+                    &fast_forward.events,
                     recorded.seq,
                 )?;
             }
@@ -1193,6 +1211,137 @@ fn reject_pre_resolution_loss_timing_choice(
                  {RESOLUTION_LOSS_TIMING_FORMAT_VERSION}: a player whose loss was due left the \
                  game when a resolving spell or ability asked them for a choice, and now makes \
                  that choice first (CR 704.3, CR 704.4)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+fn spell_effects(object: &GameObject) -> impl Iterator<Item = &Effect> {
+    object
+        .abilities
+        .iter()
+        .filter(|ability| ability.kind == AbilityKind::Spell)
+        .flat_map(|ability| {
+            std::iter::successors(Some(ability), |node| node.sub_ability.as_deref())
+                .map(|node| node.effect.as_ref())
+        })
+}
+
+struct StackExitReplayStep {
+    hinder_sources: HashSet<ObjectId>,
+    spell_cast_counts: HashMap<PlayerId, u32>,
+}
+
+impl StackExitReplayStep {
+    fn capture(format_version: Option<u32>, state: &GameState) -> Option<Self> {
+        (format_version? < STACK_EXIT_EXILE_FORMAT_VERSION).then(|| Self {
+            hinder_sources: state
+                .objects
+                .iter()
+                .filter_map(|(&id, object)| (object.name == "Hinder").then_some(id))
+                .collect(),
+            spell_cast_counts: state.spells_cast_this_game.clone(),
+        })
+    }
+}
+
+/// Reject the first step affected by stack-exit replacement ordering or by a
+/// changed exit. The event records the cast's origin before the move clears it.
+/// The destination checks also conservatively reject ordinary hand/library
+/// moves of graveyard casts, encoded or countered cipher spells and countered
+/// self-moving spells from a graveyard, and any spell countered by Hinder.
+fn reject_pre_stack_exit_exile_recording(
+    before: Option<StackExitReplayStep>,
+    state: &GameState,
+    events: &[GameEvent],
+    index: u32,
+) -> Result<(), ReplayError> {
+    let Some(StackExitReplayStep {
+        mut hinder_sources,
+        spell_cast_counts,
+    }) = before
+    else {
+        return Ok(());
+    };
+    // CR 400.1 + CR 601.2a: use the zone's owner at the cast, even if the
+    // spell has already resolved or was itself a cast copy of a card.
+    let cast_from_another_players_zone =
+        state
+            .spells_cast_this_game_by_player
+            .iter()
+            .any(|(caster, casts)| {
+                let already_cast = spell_cast_counts.get(caster).copied().unwrap_or(0);
+                casts.iter().skip(already_cast as usize).any(|cast| {
+                    matches!(cast.from_zone, Zone::Graveyard | Zone::Library)
+                        && cast.from_zone_owner.is_some_and(|owner| owner != *caster)
+                })
+            });
+    let change = if cast_from_another_players_zone {
+        Some("a spell was cast from another player's graveyard or library")
+    } else if super::replacement::pending_has_stack_exit_replacement(state) {
+        Some("a stack-exit replacement choice is now offered")
+    } else {
+        events.iter().find_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Stack),
+                to,
+                record,
+            } if record.cast_from_zone == Some(Zone::Graveyard) => {
+                // CR 702.27a: a resolving buyback spell could already return
+                // to hand. Read the departure and resolution from this step,
+                // which can have cast the spell as well.
+                let buyback_return = *to == Zone::Hand
+                    // allow-raw-authority: replay reads the keyword snapshot at stack exit.
+                    && record.keywords.iter().any(|keyword| matches!(keyword, Keyword::Buyback(_)))
+                    && events.iter().any(|event| matches!(
+                        event,
+                        GameEvent::StackResolved { object_id: resolved, outcome: StackResolutionOutcome::Resolved }
+                            if resolved == object_id
+                    ));
+                let changed_destination = (matches!(to, Zone::Hand | Zone::Library)
+                    && !buyback_return)
+                    || (*to == Zone::Exile
+                        && (record.keywords.contains(&Keyword::Cipher) // allow-raw-authority: replay reads the keyword snapshot at stack exit.
+                            || state.objects.get(object_id).is_some_and(|object| {
+                                spell_effects(object).any(|effect| {
+                                    matches!(
+                                        effect,
+                                        Effect::ChangeZone {
+                                            target: TargetFilter::SelfRef,
+                                            destination,
+                                            ..
+                                        } if *destination != Zone::Exile
+                                    )
+                                })
+                            })));
+                changed_destination
+                    .then_some("a spell cast from a graveyard may leave for a different zone")
+            }
+            // CR 707.10 + CR 704.5e: a copy can counter a spell and cease to
+            // exist in the same step. Follow its copy event while it is known.
+            GameEvent::SpellCopied {
+                object_id,
+                original_id,
+                ..
+            } if hinder_sources.contains(original_id) => {
+                hinder_sources.insert(*object_id);
+                None
+            }
+            GameEvent::SpellCountered { countered_by, .. }
+                if hinder_sources.contains(countered_by) =>
+            {
+                Some("the countered spell may stay in a different zone after Hinder resolves")
+            }
+            _ => None,
+        })
+    };
+    if let Some(change) = change {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {STACK_EXIT_EXILE_FORMAT_VERSION}: {change}"
             ),
         });
     }
