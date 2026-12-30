@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4097
-- **Total card appearances across root causes:** 4124 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4093
+- **Total card appearances across root causes:** 4120 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -745,7 +745,7 @@ per-player target announcement.
 
 </details>
 
-### 2. Dropped intervening-if / gating condition (condition: null)  (516 cards)
+### 2. Dropped intervening-if / gating condition (condition: null)  (515 cards)
 
 **Signature.** Trigger/static/replacement/spell condition left null though Oracle has an 'if/while/as long as/unless' game-state gate; the effect resolves unconditionally (CR 603.4 / 608.2c).
 
@@ -841,7 +841,6 @@ per-player target announcement.
 - Confounding Conundrum
 - Congregation Gryff
 - Consuming Ashes
-- Contaminant Grafter
 - Counterbalance
 - Court of Vantress
 - Creakwood Safewright
@@ -1632,7 +1631,7 @@ per-player target announcement.
 
 </details>
 
-### 4. Conjoined / chained second effect clause dropped  (343 cards)
+### 4. Conjoined / chained second effect clause dropped  (342 cards)
 
 **Signature.** A multi-clause effect ('X and Y' / 'then Z') emits only the first conjunct; sub_ability is null and the trailing imperative/effect chain is omitted.
 
@@ -1932,7 +1931,6 @@ per-player target announcement.
 - Tenza, Godo's Maul
 - Thassa's Intervention
 - That's Rough Buddy
-- The Destined Thief
 - The Parting of the Ways
 - The Windy City
 - Thorna and Twigtooth
