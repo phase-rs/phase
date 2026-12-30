@@ -31584,8 +31584,9 @@ pub enum NamedChoicePurpose {
 /// CR 701.20a: what answering a [`WaitingFor::RevealChoice`] does.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RevealChoicePurpose {
-    /// Pick among cards that were already revealed (Duress). Default, omitted on
-    /// the wire.
+    /// Every other prompt: a pick among cards already revealed or looked at
+    /// (Duress), or a reveal land's optional reveal (Port Town). Default,
+    /// omitted on the wire.
     #[default]
     PickFromRevealed,
     /// The selection is the reveal: nothing is shown until it is answered
@@ -32649,8 +32650,8 @@ pub enum WaitingFor {
             skip_serializing_if = "super::ability::ObjectSelectionCardinality::is_single"
         )]
         cardinality: super::ability::ObjectSelectionCardinality,
-        /// CR 701.20a: whether the selection picks among cards already revealed
-        /// or is itself the reveal. Read it through
+        /// CR 701.20a: whether answering a mandatory selection reveals the
+        /// selected cards. Read it through
         /// [`RevealChoicePurpose::selection_is_the_reveal`].
         #[serde(
             default,

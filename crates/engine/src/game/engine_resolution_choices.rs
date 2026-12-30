@@ -1808,8 +1808,7 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
 /// - the "up to" zone choice of an "each player" seat (Sail into the West's
 ///   "each player returns up to two cards from their graveyard to their hand");
 /// - the choice of which cards to reveal from their hand (Blackmail's "target
-///   player reveals three cards from their hand"), while the ability's
-///   controller is still in the game to go on with it.
+///   player reveals three cards from their hand").
 ///
 /// Only the empty answer remains; answering it continues the resolution for the
 /// players still in the game. Reports whether it settled, so a departed
@@ -1849,11 +1848,7 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
             pending_mana_ability: None,
             ..
         } if purpose.selection_is_the_reveal(*cardinality) => {
-            if super::players::is_alive(state, *player)
-                || !state
-                    .active_ability_continuation()
-                    .is_some_and(|parked| super::players::is_alive(state, parked.chain.controller))
-            {
+            if super::players::is_alive(state, *player) {
                 return Ok(DepartureSettlement::NotSettled);
             }
             state.edit_waiting_for(|waiting| {

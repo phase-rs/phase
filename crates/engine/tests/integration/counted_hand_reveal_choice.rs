@@ -15,7 +15,11 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
 use engine::types::ability::ObjectSelectionCardinality;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{RevealChoicePurpose, WaitingFor};
+use engine::types::events::GameEvent;
+use engine::types::game_state::{
+    PersistedGameState, PersistedRestoreFinalization, RevealChoicePurpose, WaitingFor,
+    ZoneOpponentChooserPurpose,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::interaction::{
     InteractionOpportunityResponse, InteractionPresentationSurface, InteractionResponse,
@@ -27,6 +31,7 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 const BLACKMAIL: &str = "Target player reveals three cards from their hand and you choose one of them. That player discards that card.";
 const CABAL_INTERROGATOR: &str = "{X}{B}, {T}: Target player reveals X cards from their hand and you choose one of them. That player discards that card. Activate only as a sorcery.";
@@ -506,6 +511,145 @@ fn blackmail_finishes_when_its_target_leaves_the_game() {
         assert_eq!(zone(&runner, blackmail), Zone::Graveyard);
         assert_eq!(hand(&runner, P0), own);
     }
+}
+
+/// `player` concedes; returns how many times `spell` was reported resolved.
+fn concede(runner: &mut GameRunner, player: PlayerId, spell: ObjectId) -> usize {
+    let result = runner
+        .act(GameAction::Concede { player_id: player })
+        .expect("a player may concede at any time");
+    times_resolved(&result.events, spell)
+}
+
+fn times_resolved(events: &[GameEvent], spell: ObjectId) -> usize {
+    events
+        .iter()
+        .filter(
+            |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == spell),
+        )
+        .count()
+}
+
+/// The spell finished: nothing is parked, a player still in the game has priority,
+/// and the state survives the engine's save and restore.
+fn assert_settled_and_restorable(runner: &GameRunner) {
+    assert_settled(runner);
+    let state = runner.state();
+    assert!(state.resolving_stack_entry.is_none());
+    assert!(state.resolution_stack.is_empty());
+    let WaitingFor::Priority { player } = state.waiting_for else {
+        unreachable!("settled")
+    };
+    assert!(!state.players[usize::from(player.0)].is_eliminated);
+    let json = serde_json::to_string(&PersistedGameState::capture(state.clone()))
+        .expect("state serializes");
+    serde_json::from_str::<PersistedGameState>(&json)
+        .expect("persisted state decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("persisted state is admissible")
+        .finalize_after_rehydration(|_| Ok(()))
+        .expect("restored state is publishable");
+}
+
+/// CR 800.4a + CR 608.2m + CR 117.2e: the caster targets themselves and leaves the
+/// game while picking the cards to reveal. Blackmail and the hand leave with them,
+/// and the spell still finishes before anyone gets priority.
+#[test]
+fn blackmail_on_yourself_finishes_when_you_leave_the_game() {
+    let mut scenario = scenario(3);
+    let blackmail = sorcery(&mut scenario, "Blackmail", BLACKMAIL);
+    let cards = give_hand(&mut scenario, P0, 4);
+    let others = [P1, P2].map(|player| (player, give_hand(&mut scenario, player, 2)));
+    let mut runner = scenario.build();
+    runner.cast(blackmail).target_player(P0).resolve();
+    assert_eq!(owner_prompt(&runner, P0, 3), cards);
+
+    let resolved = concede(&mut runner, P0, blackmail);
+
+    assert_settled_and_restorable(&runner);
+    assert_eq!(resolved, 1);
+    for (player, kept) in others {
+        assert_eq!(hand(&runner, player), kept);
+    }
+}
+
+/// CR 800.4a + CR 608.2m + CR 117.2e: the caster leaves the game while the target
+/// picks the cards to reveal, then the target leaves too. The spell finishes for
+/// the two players still in the game.
+#[test]
+fn blackmail_finishes_when_its_caster_and_then_its_target_leave_the_game() {
+    let mut scenario = scenario(4);
+    let blackmail = sorcery(&mut scenario, "Blackmail", BLACKMAIL);
+    let cards = give_hand(&mut scenario, P1, 5);
+    let others = [P2, P3].map(|player| (player, give_hand(&mut scenario, player, 2)));
+    let mut runner = scenario.build();
+    runner.cast(blackmail).target_player(P1).resolve();
+    assert_eq!(concede(&mut runner, P0, blackmail), 0);
+    assert_eq!(owner_prompt(&runner, P1, 3), cards);
+
+    let resolved = concede(&mut runner, P1, blackmail);
+
+    assert_settled_and_restorable(&runner);
+    assert_eq!(resolved, 1);
+    for (player, kept) in others {
+        assert_eq!(hand(&runner, player), kept);
+    }
+}
+
+/// CR 608.2m + CR 800.4g + CR 800.4h: the caster leaves the game while the target
+/// picks the cards to reveal. The target still reveals three, the next player in
+/// turn order names who chooses in the caster's place, and that card is discarded.
+#[test]
+fn blackmail_goes_on_with_a_substitute_when_only_its_caster_leaves_the_game() {
+    let mut scenario = scenario(3);
+    let blackmail = sorcery(&mut scenario, "Blackmail", BLACKMAIL);
+    let cards = give_hand(&mut scenario, P1, 5);
+    let mut runner = scenario.build();
+    runner.cast(blackmail).target_player(P1).resolve();
+    assert_eq!(concede(&mut runner, P0, blackmail), 0);
+    assert_eq!(owner_prompt(&runner, P1, 3), cards);
+
+    select(&mut runner, &cards[1..4]);
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseFromZoneOpponentChooser {
+                player: P1,
+                candidates,
+                purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+                ..
+            } if *candidates == [P1, P2]
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseZoneOpponentChooser { opponent: P2 })
+        .expect("any player still in the game can be named");
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ChooseFromZoneChoice {
+                player: P2,
+                cards: offered,
+                count: 1,
+                up_to: false,
+                ..
+            } if *offered == cards[1..4]
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![cards[2]],
+        })
+        .expect("the substitute chooses a revealed card");
+
+    assert_settled_and_restorable(&runner);
+    assert_eq!(times_resolved(&result.events, blackmail), 1);
+    assert_eq!(zone(&runner, cards[2]), Zone::Graveyard);
+    assert_eq!(hand(&runner, P1), [cards[0], cards[1], cards[3], cards[4]]);
 }
 
 /// `actor`'s one interaction must be a selection of `min..=max` cards over exactly
