@@ -1,12 +1,17 @@
 //! Decision-local land forecasts. The caller supplies all issued actions.
 use super::{activates_mana_ability, candidate_actions, CandidateAction};
 use crate::game::{
-    casting::{can_cast_object_now_with_probe, PriorityCastProbe},
+    casting::{can_cast_object_now_with_probe, spell_objects_available_to_cast, PriorityCastProbe},
     engine::{
-        apply_interaction_for_simulation, land_face_played, modal_land_face_election_available,
+        apply_interaction_for_simulation, land_face_played, land_play_elects_back_face,
+        modal_land_face_election_available,
     },
     functioning_abilities::active_static_definitions_indexed,
     game_object::GameObject,
+    mana_sources::{
+        activatable_mana_actions_for_player, mana_source_option_has_drawback,
+        resolved_mana_for_action,
+    },
     replacement,
     static_abilities::land_allowance_reached,
     turn_control,
@@ -16,6 +21,7 @@ use crate::types::{
     card_type::CoreType,
     game_state::{GameState, NamedChoiceSourceBinding, WaitingFor},
     identifiers::ObjectId,
+    mana::ManaType,
     phase::Phase,
     player::PlayerId,
     zones::{EtbTapState, Zone},
@@ -51,12 +57,38 @@ pub struct LandPlayFacts {
     pub tapped_left_behind: Option<u8>,
 }
 
+/// Engine-projected mana bundles, one per currently activatable entrant action.
+#[derive(Debug, PartialEq)]
+pub struct LandMana {
+    /// Unknown if even one action's output cannot be read.
+    pub all: Option<Vec<Vec<ManaType>>>,
+    /// Readable bundles with no activation drawback or spending restriction.
+    pub free: Vec<Vec<ManaType>>,
+}
+
+/// The successor reached by paying life for an elected land back.
+#[derive(Debug, PartialEq)]
+pub struct PaidLand {
+    pub land: ObjectId,
+    pub amount: i32,
+    pub entry: EtbTapState,
+    pub enabled_now: Option<Vec<ObjectId>>,
+    pub mana: Option<LandMana>,
+}
+
 #[derive(Debug)]
 pub struct LandAnalysis {
     /// One root action other than playing a land, passing or activating a mana ability.
     pub other_root_action: Option<GameAction>,
     /// Aligned with the issued land plays. An unsupported entry leaves its slot empty.
     pub lands: Vec<Option<LandPlayFacts>>,
+    /// Empty without an elected land back. Otherwise aligned with lands,
+    /// with no reading for unsupported, paid, named or stack-bearing entries.
+    pub mana: Vec<Option<LandMana>>,
+    pub paid: Vec<PaidLand>,
+    /// Cast sources outside the frozen hand and own commanders, per elected
+    /// land back. A missing pair is unknown, an empty list is a known result.
+    pub outside_sources: Vec<(ObjectId, Vec<ObjectId>)>,
     pub work: LandAnalysisWork,
 }
 #[derive(Clone, Copy)]
@@ -72,6 +104,10 @@ pub struct LandAnalysisWork {
     pub cast_probes: u32,
     pub cast_checks: u32,
     pub outlook_queries: u32,
+    pub source_queries: u32,
+    pub payment_queries: u32,
+    pub mana_scans: u32,
+    pub output_reads: u32,
 }
 
 /// Supply every issued action in order. A refusal or deadline discards all facts.
@@ -135,11 +171,14 @@ pub fn analyze_land_plays_with_work(
     // CR 712.9: include modal land backs even when the front is a spell.
     // Require one issued play per hand land before using the ids for outlook.
     let mut hand_lands = 0;
+    let mut first_election = None;
     for id in hand {
         let obj = state.objects.get(id)?;
-        if obj.card_types.core_types.contains(&CoreType::Land)
-            || modal_land_face_election_available(obj)
-        {
+        let land_front = obj.card_types.core_types.contains(&CoreType::Land);
+        if land_front || modal_land_face_election_available(obj) {
+            if !land_front && first_election.is_none() && land_play_elects_back_face(obj) {
+                first_election = Some(*id);
+            }
             hand_lands += 1;
             if hand_lands > usize::from(limits.max_lands) || !ids.contains(id) {
                 return None;
@@ -181,6 +220,12 @@ pub fn analyze_land_plays_with_work(
         .cloned();
     let statics = applying_statics(state).collect::<Vec<_>>();
     let mut facts = Vec::with_capacity(ids.len());
+    let mut mana = Vec::new();
+    if first_election.is_some() {
+        mana.resize_with(ids.len(), || None);
+    }
+    let mut paid = Vec::new();
+    let mut outside_sources = Vec::new();
     for (&land, c) in ids.iter().zip(lands) {
         // CR 712.9: inspect the elected land face.
         let original = &state.objects[&land];
@@ -193,21 +238,47 @@ pub fn analyze_land_plays_with_work(
         let Some(Entry {
             next,
             entry,
-            alternatives,
-        }) = scan.enter(state, land, &c.action)?
+            named,
+            paid_life,
+        }) = scan.enter(state, land, &c.action, projected.as_ref())?
         else {
             facts.push(None);
             continue;
         };
+        // CR 702.131c + CR 702.195b: player designations live outside the player record.
+        let unchanged = || {
+            state.city_blessing == next.city_blessing
+                && state.enduring_story == next.enduring_story
+                && applying_statics(&next).eq(statics.iter().copied())
+        };
         // CR 305.2a: this forecast covers only the last allowance of the turn.
+        // A paid successor never participates in ordinary outlooks or refusals.
+        if let Some(amount) = paid_life {
+            facts.push(None);
+            if named.is_none()
+                && entry == EtbTapState::Untapped
+                && land_allowance_reached(&next, actor)
+                && unchanged()
+            {
+                paid.push(PaidLand {
+                    land,
+                    amount,
+                    entry,
+                    enabled_now: scan.enabled_now(&next, land)?,
+                    mana: scan.entrant_mana(
+                        &next,
+                        land,
+                        projected.as_ref(),
+                        &mut outside_sources,
+                    )?,
+                });
+            }
+            continue;
+        }
         if !land_allowance_reached(&next, actor) {
             return None;
         }
-        // CR 702.131c + CR 702.195b: player designations live outside the player record.
-        if state.city_blessing != next.city_blessing
-            || state.enduring_story != next.enduring_story
-            || applying_statics(&next).ne(statics.iter().copied())
-        {
+        if !unchanged() {
             facts.push(None);
             continue;
         }
@@ -227,19 +298,27 @@ pub fn analyze_land_plays_with_work(
                 replacement::self_entry_tap_outlook(&next, other, actor),
             ));
         }
-        let enabled_now = if let Some(alternatives) = alternatives {
-            let mut common = scan.enabled_now(&next, land)?;
-            for alternative in alternatives {
-                if common.is_none() {
-                    break;
+        let enabled_now = if let Some(named) = named {
+            if let Some(alternatives) = named.alternatives {
+                let mut common = scan.enabled_now(&next, land)?;
+                for alternative in alternatives {
+                    if common.is_none() {
+                        break;
+                    }
+                    if scan.enabled_now(&alternative, land)? != common {
+                        common = None;
+                    }
                 }
-                if scan.enabled_now(&alternative, land)? != common {
-                    common = None;
-                }
+                common
+            } else {
+                None
             }
-            common
         } else {
-            None
+            let enabled = scan.enabled_now(&next, land)?;
+            if let Some(slot) = mana.get_mut(facts.len()) {
+                *slot = scan.entrant_mana(&next, land, projected.as_ref(), &mut outside_sources)?;
+            }
+            enabled
         };
         facts.push(Some((land, entry, enabled_now, outlook)));
     }
@@ -281,6 +360,9 @@ pub fn analyze_land_plays_with_work(
     (!deadline.expired()).then_some(LandAnalysis {
         other_root_action,
         lands,
+        mana,
+        paid,
+        outside_sources,
         work: *work,
     })
 }
@@ -301,11 +383,61 @@ struct Forecast<'a> {
 struct Entry {
     next: GameState,
     entry: EtbTapState,
+    paid_life: Option<i32>,
+    named: Option<NamedEntry>,
+}
+struct NamedEntry {
     /// None when the named choice exceeds the simulation limit.
     alternatives: Option<Vec<GameState>>,
 }
 
 impl Forecast<'_> {
+    fn entrant_mana(
+        &mut self,
+        state: &GameState,
+        land: ObjectId,
+        elected: Option<&GameObject>,
+        outside_sources: &mut Vec<(ObjectId, Vec<ObjectId>)>,
+    ) -> Option<Option<LandMana>> {
+        // CR 603.3: even the entrant's own trigger precedes empty-stack priority.
+        if !state.stack.is_empty() {
+            return Some(None);
+        }
+        if elected.is_some() {
+            count(self.deadline, &mut self.work.source_queries)?;
+            let outside = spell_objects_available_to_cast(state, self.actor)
+                .into_iter()
+                .filter(|id| !self.sources.contains(id))
+                .collect();
+            outside_sources.push((land, outside));
+        }
+        // CR 605.3a: use the actions available at this successor's priority.
+        count(self.deadline, &mut self.work.mana_scans)?;
+        let mut all = Some(Vec::new());
+        let mut free = Vec::new();
+        for action in activatable_mana_actions_for_player(state, self.actor)
+            .into_iter()
+            .filter(|action| action.source_object() == Some(land))
+        {
+            count(self.deadline, &mut self.work.output_reads)?;
+            let Some((option, units)) = resolved_mana_for_action(state, &action) else {
+                all = None;
+                continue;
+            };
+            // CR 106.6: spending restrictions do not change the mana's type.
+            let bundle = units.iter().map(|unit| unit.mana_type).collect::<Vec<_>>();
+            if let Some(rows) = &mut all {
+                rows.push(bundle.clone());
+            }
+            if !mana_source_option_has_drawback(state, &option)
+                && units.iter().all(|unit| unit.restrictions.is_empty())
+            {
+                free.push(bundle);
+            }
+        }
+        Some(Some(LandMana { all, free }))
+    }
+
     fn enabled_now(&mut self, state: &GameState, land: ObjectId) -> Option<Option<Vec<ObjectId>>> {
         // CR 603.3: triggers go on the stack before priority. Count zero for the
         // land's own trigger and avoid resolving others against hidden information.
@@ -337,6 +469,7 @@ impl Forecast<'_> {
         state: &GameState,
         land: ObjectId,
         action: &GameAction,
+        elected: Option<&GameObject>,
     ) -> Option<Option<Entry>> {
         count(self.deadline, &mut self.work.entry_simulations)?;
         let mut next = state.clone();
@@ -344,12 +477,30 @@ impl Forecast<'_> {
         if apply_interaction_for_simulation(&mut next, actor, actor, action.clone()).is_err() {
             return Some(None);
         }
+        let mut paid_life = None;
         for _ in 0..2 {
             if self.deadline.expired() {
                 return None;
             }
             let answer = match &next.waiting_for {
                 WaitingFor::Priority { .. } => break,
+                // CR 614.12 + CR 119.4: pay only for a proven untapped entry
+                // of the elected land back, using this prompt's life cost.
+                WaitingFor::ReplacementChoice { .. }
+                    if elected.is_some() && paid_life.is_none() =>
+                {
+                    count(self.deadline, &mut self.work.payment_queries)?;
+                    let Some(replacement::EntryPayment::Life {
+                        amount,
+                        paid: Some(EtbTapState::Untapped),
+                        ..
+                    }) = replacement::entry_payment(&next, land, actor)
+                    else {
+                        return Some(None);
+                    };
+                    paid_life = Some(amount);
+                    Some(GameAction::ChooseReplacement { index: 0 })
+                }
                 WaitingFor::RevealChoice {
                     player,
                     optional: true,
@@ -371,7 +522,7 @@ impl Forecast<'_> {
                     && src.binding == NamedChoiceSourceBinding::PendingEntry
                     && src.prompt.identity.reference.object_id == land =>
                 {
-                    return self.named_entry(&next, land);
+                    return self.named_entry(&next, land, paid_life);
                 }
                 _ => None,
             };
@@ -386,11 +537,17 @@ impl Forecast<'_> {
         Some(self.entry_state(&next, land).map(|entry| Entry {
             next,
             entry,
-            alternatives: Some(Vec::new()),
+            paid_life,
+            named: None,
         }))
     }
 
-    fn named_entry(&mut self, pending: &GameState, land: ObjectId) -> Option<Option<Entry>> {
+    fn named_entry(
+        &mut self,
+        pending: &GameState,
+        land: ObjectId,
+        paid_life: Option<i32>,
+    ) -> Option<Option<Entry>> {
         const MAX_OPTIONS: usize = 5;
         let mut answers = candidate_actions(pending)
             .into_iter()
@@ -418,7 +575,10 @@ impl Forecast<'_> {
         Some(branches.next().map(|next| Entry {
             next,
             entry: EtbTapState::Tapped,
-            alternatives: exhaustive.then(|| branches.collect()),
+            paid_life,
+            named: Some(NamedEntry {
+                alternatives: exhaustive.then(|| branches.collect()),
+            }),
         }))
     }
 

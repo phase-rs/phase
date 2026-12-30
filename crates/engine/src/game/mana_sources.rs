@@ -1012,6 +1012,15 @@ pub fn produced_mana_for_action(
     state: &GameState,
     action: &GameAction,
 ) -> Option<Vec<LiveManaOutputUnit>> {
+    resolved_mana_for_action(state, action).map(|(_, units)| units)
+}
+
+/// Keep the live option alongside its output so callers can inspect its
+/// activation cost without resolving the same selection twice.
+pub(crate) fn resolved_mana_for_action(
+    state: &GameState,
+    action: &GameAction,
+) -> Option<(ManaSourceOption, Vec<LiveManaOutputUnit>)> {
     let (selection, resolve) = match action {
         GameAction::TapLandForMana { selection, .. } => (
             selection,
@@ -1031,7 +1040,8 @@ pub fn produced_mana_for_action(
     ) {
         return None;
     }
-    Some(live_mana_output_for_option(state, player, &option))
+    let units = live_mana_output_for_option(state, player, &option);
+    Some((option, units))
 }
 
 fn live_base_mana_output(

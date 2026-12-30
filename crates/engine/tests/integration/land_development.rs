@@ -2,14 +2,15 @@ use crate::support::shared_card_db;
 use engine::ai_support::legal_actions;
 use engine::ai_support::{
     analyze_land_plays, analyze_land_plays_with_work, candidate_actions, CandidateAction,
-    LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandPlayFacts,
+    LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandMana, LandPlayFacts, PaidLand,
 };
+use engine::game::mana_sources::{activatable_mana_actions_for_player, produced_mana_for_action};
 use engine::game::scenario::GameRunner;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{ManaChoice, WaitingFor};
-use engine::types::mana::ManaType;
+use engine::types::game_state::{ManaChoice, ReplacementChoiceKind, WaitingFor};
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::{
     game_state::GameState, identifiers::ObjectId, player::PlayerId, zones::EtbTapState,
@@ -97,8 +98,14 @@ fn entry_candidates_and_real_play() {
                 ));
                 let facts = analyze(&root);
                 assert!(matches!(facts.lands.as_slice(), [None]));
-                assert_eq!(facts.work.entry_simulations, 1);
-                assert_eq!(facts.work.continuation_submissions, 0);
+                assert_no_comparisons(&facts);
+                assert_eq!(
+                    facts.work,
+                    LandAnalysisWork {
+                        entry_simulations: 1,
+                        ..Default::default()
+                    }
+                );
                 continue;
             }
             "Thriving Grove" | "Thriving Bluff" | "Thran Portal" => {
@@ -191,6 +198,18 @@ fn issued(s: &GameState) -> Vec<CandidateAction> {
 }
 fn analyze(s: &GameState) -> LandAnalysis {
     analyze_land_plays(s, P0, &candidate_actions(s), LIMITS, Deadline::none()).unwrap()
+}
+fn assert_no_comparisons(a: &LandAnalysis) {
+    assert!(a.mana.is_empty() && a.paid.is_empty() && a.outside_sources.is_empty());
+}
+fn comparison_work(a: &LandAnalysis) -> [u32; 4] {
+    let w = a.work;
+    [
+        w.source_queries,
+        w.payment_queries,
+        w.mana_scans,
+        w.output_reads,
+    ]
 }
 fn fact(a: &LandAnalysis, id: ObjectId) -> &LandPlayFacts {
     a.lands
@@ -395,6 +414,350 @@ fn modal_face_first_drop_is_unsupported() {
 }
 
 #[test]
+fn entrant_facts() {
+    use ManaType::{Black as B, Blue as U, Colorless as C, Green as G, Red as R, White as W};
+
+    const H: &str = "Hydroelectric Specimen";
+    const F: &str = "Fell the Profane";
+    const T: &str = "Stump Stomp";
+    const DUAL: &str = "Morphic Pool";
+
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Setup {
+        Basic,
+        Plain,
+        Funded,
+        Haste,
+        Coffers,
+        Urborg,
+        Commander,
+        Outside(usize),
+    }
+    use Setup::*;
+
+    fn casts(state: &GameState) -> Vec<ObjectId> {
+        candidate_actions(state)
+            .into_iter()
+            .filter_map(|c| match c.action {
+                GameAction::CastSpell { object_id, .. } => Some(object_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn sorted(mut bundles: Vec<Vec<ManaType>>) -> Vec<Vec<ManaType>> {
+        bundles.sort();
+        bundles
+    }
+
+    fn check_entry(state: &GameState, id: ObjectId, name: &str, tapped: bool, life: i32) {
+        // CR 712.9 + CR 117.3c: the elected face enters and the actor regains priority.
+        let obj = &state.objects[&id];
+        assert_eq!(obj.zone, Zone::Battlefield);
+        assert_eq!(obj.controller, P0);
+        assert_eq!(obj.name, name);
+        assert_eq!(obj.tapped, tapped);
+        assert_eq!(state.players[0].life, life);
+        assert!(state.stack.is_empty());
+        assert_eq!(state.priority_player, P0);
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+    }
+
+    let db = shared_card_db().unwrap();
+    let mut failures = Vec::new();
+    // Each inner vector is one action. A missing ALL still has readable siblings.
+    let blue = vec![vec![U]];
+    let dual = vec![vec![U], vec![B]];
+    let colorless = vec![vec![C]];
+    let filter = vec![vec![C], vec![U, U], vec![U, R], vec![R, R]];
+    let pain = vec![vec![C], vec![U], vec![R]];
+    let rainbow = vec![vec![W], vec![U], vec![B], vec![R], vec![G]];
+    let black = vec![vec![B]];
+    let green = vec![vec![G]];
+    let empty = vec![];
+    for (name, setup, all, free, reads) in [
+        ("Island", Basic, Some(&blue), &blue, 2),
+        (DUAL, Plain, Some(&dual), &dual, 3),
+        ("Shivan Reef", Plain, Some(&pain), &colorless, 4),
+        ("Cascade Bluffs", Plain, Some(&colorless), &colorless, 2),
+        ("Cascade Bluffs", Funded, Some(&filter), &colorless, 5),
+        // CR 302.6 + CR 702.10c: only haste permits the new creature to tap.
+        ("Dryad Arbor", Plain, Some(&empty), &empty, 1),
+        ("Dryad Arbor", Haste, Some(&green), &green, 2),
+        ("Ancient Ziggurat", Plain, Some(&rainbow), &empty, 6),
+        ("Cabal Coffers", Coffers, Some(&black), &empty, 2),
+        ("Calciform Pools", Funded, None, &colorless, 3),
+        // CR 305.6 + CR 305.7: both lands gain the Swamp ability and keep blue.
+        ("Island", Urborg, Some(&dual), &dual, 4),
+        ("Island", Commander, Some(&blue), &blue, 1),
+        ("Dryad Arbor", Outside(5), Some(&empty), &empty, 0),
+        ("Dryad Arbor", Outside(4), Some(&empty), &empty, 0),
+    ] {
+        for reverse in [false, true] {
+            let label = format!("{name} {setup:?} reverse={reverse}");
+            let (front, back, back_output) = match setup {
+                Commander | Outside(_) => (T, "Burnwillow Clearing", &empty),
+                Coffers => (F, "Fell Mire", &black),
+                Urborg => (H, "Hydroelectric Laboratory", &dual),
+                _ => (H, "Hydroelectric Laboratory", &blue),
+            };
+            let seats = if name == DUAL || setup == Commander {
+                4
+            } else {
+                2
+            };
+            let mut s = if setup == Commander {
+                GameScenario::new_with_format(
+                    engine::types::format::FormatConfig::commander(),
+                    seats,
+                    42,
+                )
+            } else {
+                GameScenario::new_n_player(seats, 42)
+            };
+            s.at_phase(Phase::PreCombatMain);
+            for p in (0..seats).map(PlayerId) {
+                s.with_life(p, 40);
+                for _ in 0..3 {
+                    s.add_real_card(p, "Wastes", Zone::Library, db);
+                }
+            }
+            let mut taps = Vec::new();
+            let mut commander = None;
+            let mut outside = Vec::new();
+            match setup {
+                Basic | Plain => {}
+                Funded | Coffers => {
+                    if setup == Coffers {
+                        taps.push((s.add_real_card(P0, "Swamp", Zone::Battlefield, db), B));
+                    }
+                    taps.push((s.add_real_card(P0, "Island", Zone::Battlefield, db), U));
+                }
+                Haste => {
+                    s.add_real_card(P0, "Fervor", Zone::Battlefield, db);
+                }
+                Urborg => {
+                    s.add_real_card(P1, "Urborg, Tomb of Yawgmoth", Zone::Battlefield, db);
+                }
+                Commander => {
+                    // CR 106.7 + CR 903.8: Pool can copy tapped Clearing's green for Animar.
+                    for card in ["Island", "Mountain", "Reflecting Pool"] {
+                        s.add_real_card(P0, card, Zone::Battlefield, db);
+                    }
+                    let id = s.add_real_card(P0, "Animar, Soul of Elements", Zone::Command, db);
+                    s.with_commander(id);
+                    commander = Some(id);
+                }
+                Outside(n) => {
+                    // CR 702.138a + CR 101.2: Ward bars escape after Arbor, and
+                    // four other cards cannot pay the cost even after Clearing.
+                    s.add_real_card(P1, "Ward of Bones", Zone::Battlefield, db);
+                    let id = s.add_real_card(P0, "Lunar Hatchling", Zone::Graveyard, db);
+                    for _ in 0..n {
+                        s.add_real_card(P0, "Wastes", Zone::Graveyard, db);
+                    }
+                    if n == 5 {
+                        outside.push(id);
+                    }
+                    s.with_mana_pool(
+                        P0,
+                        [C, C, C, C, G, U]
+                            .map(|m| ManaUnit::new(m, ObjectId(0), false, vec![]))
+                            .into(),
+                    );
+                }
+            }
+            let mut hand = vec![name, front];
+            if setup == Basic {
+                hand.push("Preordain");
+            }
+            if reverse {
+                hand.reverse();
+            }
+            let mut ids = hand
+                .iter()
+                .map(|card| s.add_real_card(P0, card, Zone::Hand, db))
+                .collect::<Vec<_>>();
+            if reverse {
+                ids.reverse();
+            }
+            let (real, spell) = (ids[0], ids[1]);
+            let preordain = &ids[2..];
+            let mut r = s.build();
+            for (id, color) in taps {
+                let tap = activatable_mana_actions_for_player(r.state(), P0)
+                    .into_iter()
+                    .find(|action| action.source_object() == Some(id))
+                    .unwrap();
+                let units = produced_mana_for_action(r.state(), &tap).unwrap();
+                assert_eq!(
+                    units.iter().map(|u| u.mana_type).collect::<Vec<_>>(),
+                    [color]
+                );
+                r.act(tap).unwrap();
+                assert!(r.state().objects[&id].tapped);
+            }
+            let root = r.state();
+            assert!(casts(root).is_empty(), "{label}");
+            let plays = issued(root);
+            assert_eq!(plays.len(), 2);
+            let mut a = analyze(root);
+            assert_eq!(a.lands.len(), 2);
+            assert_eq!(a.mana.len(), 2);
+            let pays = front != T;
+            let mut expected_paid = Vec::new();
+            for id in [real, spell] {
+                let slot = plays
+                    .iter()
+                    .position(|c| c.action.source_object() == Some(id))
+                    .unwrap();
+                let mut replay = GameRunner::from_state(root.clone());
+                play(&mut replay, id);
+                let payment = id == spell && pays;
+                if payment {
+                    // CR 614.12 + CR 119.4: compare both branches of the same life payment.
+                    assert!(matches!(&replay.state().waiting_for,
+                        WaitingFor::ReplacementChoice { player: P0, kind: ReplacementChoiceKind::OptionalBranch,
+                            candidate_count: 2, candidates, .. }
+                        if candidates.len() == 2 && candidates.iter().all(|c| c.source_id == id)));
+                    if setup == Basic {
+                        let mut decline = GameRunner::from_state(replay.state().clone());
+                        decline
+                            .act(GameAction::ChooseReplacement { index: 1 })
+                            .unwrap();
+                        check_entry(decline.state(), id, back, true, 40);
+                    }
+                    replay
+                        .act(GameAction::ChooseReplacement { index: 0 })
+                        .unwrap();
+                }
+                let next = replay.state();
+                let tapped = id == spell && !pays;
+                let face = if id == spell { back } else { name };
+                check_entry(next, id, face, tapped, if payment { 37 } else { 40 });
+                let mut enabled = preordain.to_vec();
+                let mut offers = enabled.clone();
+                if id == spell {
+                    enabled.extend(commander);
+                    offers.extend(commander);
+                    offers.extend(&outside);
+                }
+                assert_eq!(casts(next), offers, "{label} {face}");
+
+                let (expected_all, expected_free) = if id == spell {
+                    (Some(back_output), back_output)
+                } else {
+                    (all, free)
+                };
+                let mut readable = Vec::new();
+                let mut unknown = 0;
+                for action in activatable_mana_actions_for_player(next, P0)
+                    .into_iter()
+                    .filter(|action| action.source_object() == Some(id))
+                {
+                    if let Some(units) = produced_mana_for_action(next, &action) {
+                        assert!(matches!(action, GameAction::TapLandForMana { .. }));
+                        // CR 106.6: Ziggurat restricts spending, Reef's damage does not.
+                        assert!(units
+                            .iter()
+                            .all(|u| u.restrictions.is_empty() == (face != "Ancient Ziggurat")));
+                        readable.push(units.iter().map(|u| u.mana_type).collect());
+                    } else {
+                        assert!(matches!(action, GameAction::ActivateAbility { .. }));
+                        unknown += 1;
+                    }
+                }
+                assert_eq!(unknown, usize::from(expected_all.is_none()), "{label}");
+                assert_eq!(
+                    sorted(readable),
+                    sorted(expected_all.unwrap_or(&colorless).clone()),
+                    "{label} {face}"
+                );
+                let expected = LandMana {
+                    all: expected_all.cloned().map(sorted),
+                    free: sorted(expected_free.clone()),
+                };
+                let entry = if tapped {
+                    EtbTapState::Tapped
+                } else {
+                    EtbTapState::Untapped
+                };
+                if payment {
+                    assert!(a.lands[slot].is_none() && a.mana[slot].is_none());
+                    expected_paid.push(PaidLand {
+                        land: id,
+                        amount: 3,
+                        entry,
+                        enabled_now: Some(enabled),
+                        mana: Some(expected),
+                    });
+                } else {
+                    let ordinary = a.lands[slot].as_ref().unwrap();
+                    assert_eq!((ordinary.land, ordinary.entry), (id, entry));
+                    if ordinary.enabled_now.as_ref() != Some(&enabled) {
+                        failures.push(format!(
+                            "{label} {face} enabled {:?}, expected {enabled:?}",
+                            ordinary.enabled_now
+                        ));
+                    }
+                    let mana = a.mana[slot].as_mut().unwrap();
+                    if let Some(rows) = &mut mana.all {
+                        rows.sort();
+                    }
+                    mana.free.sort();
+                    if *mana != expected {
+                        failures.push(format!("{label} {face} {mana:?}, expected {expected:?}"));
+                    }
+                }
+            }
+            for mana in a.paid.iter_mut().filter_map(|p| p.mana.as_mut()) {
+                if let Some(rows) = &mut mana.all {
+                    rows.sort();
+                }
+                mana.free.sort();
+            }
+            if a.paid != expected_paid {
+                failures.push(format!(
+                    "{label} paid {:?}, expected {expected_paid:?}",
+                    a.paid
+                ));
+            }
+            if a.outside_sources != [(spell, outside.clone())] {
+                failures.push(format!(
+                    "{label} outside {:?}, expected {spell:?} {outside:?}",
+                    a.outside_sources
+                ));
+            }
+            let w = a.work;
+            let work = [
+                w.entry_simulations,
+                w.continuation_submissions,
+                w.cast_probes,
+                w.cast_checks,
+                w.outlook_queries,
+                w.source_queries,
+                w.payment_queries,
+                w.mana_scans,
+                w.output_reads,
+            ];
+            let expected = match setup {
+                Basic => [2, 1, 2, 6, 1, 1, 1, 2, 2],
+                Commander => [2, 0, 2, 6, 2, 1, 0, 2, 1],
+                Outside(_) => [2, 0, 2, 4, 2, 1, 0, 2, 0],
+                _ => [2, 1, 2, 4, 1, 1, 1, 2, reads],
+            };
+            if work != expected {
+                failures.push(format!("{label} work {work:?}, expected {expected:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn thriving_bluff_castability_requires_agreement_across_entry_colors() {
     let db = shared_card_db().unwrap();
     for board in ["Reflecting Pool", "Island"] {
@@ -594,6 +957,9 @@ fn e4_outlook_and_e5_consumed_witness() {
         assert_eq!(fact(&a, ids[0]).tapped_left_behind, Some(1), "{name}");
         assert_eq!(fact(&a, ids[1]).tapped_left_behind, None, "{name}");
         assert_eq!(fact(&a, ids[2]).tapped_left_behind, Some(0), "{name}");
+        if name == "Bala Ged Recovery" {
+            assert_eq!(comparison_work(&a), [1, 0, 3, 1]);
+        }
     }
     let (r, ids) = position(&["Root Maze"], &["Swamp", "Forest"]);
     assert_eq!(fact(&analyze(r.state()), ids[0]).tapped_left_behind, None);
@@ -770,6 +1136,7 @@ fn review_filter_work() {
         &["Forest", "Mistvault Bridge", "Unnatural Growth"],
     );
     let a = analyze(r.state());
+    assert_no_comparisons(&a);
     for id in &ids[..2] {
         assert!(fact(&a, *id).enabled_now.as_ref().unwrap().is_empty());
     }
@@ -804,14 +1171,17 @@ fn prohibited_hand(n: usize, card: &str, named: &str) {
     control.objects.get_mut(&plains).unwrap().tapped = true;
     let before = issued(&control);
     assert_eq!(before.len(), n);
-    assert_eq!(
-        analyze_land_plays(&control, P0, &before, LIMITS, Deadline::none()).is_some(),
-        n <= 4
-    );
+    let forecast = analyze_land_plays(&control, P0, &before, LIMITS, Deadline::none());
+    assert_eq!(forecast.is_some(), n <= 4);
     if n <= 4 {
+        let root = analyze(r.state());
         assert!(
-            matches!(analyze(r.state()).other_root_action, Some(GameAction::CastSpell {object_id, ..}) if object_id == ban)
+            matches!(root.other_root_action, Some(GameAction::CastSpell {object_id, ..}) if object_id == ban)
         );
+        if card == "Tangled Florahedron" {
+            assert_eq!(comparison_work(&forecast.unwrap()), [1, 0, 4, 3]);
+            assert_eq!(comparison_work(&root), [1, 0, 4, 3]);
+        }
     }
     let outcome = r.cast(ban).resolve();
     assert!(
@@ -1074,6 +1444,7 @@ fn e9_limits_and_work() {
     for id in [ids[1], ids[3]] {
         assert_eq!(fact(&a, id).enabled_now, Some(vec![ids[4]]));
     }
+    assert_no_comparisons(&a);
     assert_eq!(
         a.work,
         LandAnalysisWork {
@@ -1081,7 +1452,8 @@ fn e9_limits_and_work() {
             continuation_submissions: 1,
             cast_probes: 2,
             cast_checks: 10,
-            outlook_queries: 9
+            outlook_queries: 9,
+            ..Default::default()
         }
     );
 }
