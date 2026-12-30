@@ -8,11 +8,13 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
+use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -38,6 +40,10 @@ const UNCIVIL_UNREST: &str = "Nontoken creatures you control have riot. (They en
 const REPEL_THE_ABOMINABLE: &str =
     "Prevent all damage that would be dealt this turn by non-Human sources.";
 const QUEST_FOR_PURE_FLAME: &str = "Whenever a source you control deals damage to an opponent, you may put a quest counter on this enchantment.\nRemove four quest counters from this enchantment and sacrifice it: If any source you control would deal damage to a permanent or player this turn, it deals double that damage to that permanent or player instead.";
+
+const RAY_OF_COMMAND: &str = "Untap target creature an opponent controls and gain control of it until end of turn. That creature gains haste until end of turn. When you lose control of the creature, tap it.";
+const UNSUMMON: &str = "Return target creature to its owner's hand.";
+const ENERGY_FIELD: &str = "Prevent all damage that would be dealt to you by sources you don't control.\nWhen a card is put into your graveyard from anywhere, sacrifice this enchantment.";
 
 fn scenario() -> GameScenario {
     let mut scenario = GameScenario::new();
@@ -382,13 +388,13 @@ fn wall_of_vapor_prevents_damage_from_a_sacrificed_creature_it_is_blocking() {
 
 /// P0 casts P1's Hypothesizzle from the graveyard with Memory Plunder, or P1 casts it from
 /// hand. Its caster discards a Sol Ring and aims the 4 damage at `target`; returns the damage
-/// marked there.
+/// marked there and the life the caster gained.
 fn hypothesizzle_damage(
     mut scenario: GameScenario,
     stolen: bool,
     target: ObjectId,
     before: impl FnOnce(&mut GameRunner),
-) -> u32 {
+) -> (u32, i32) {
     let db = shared_card_db().expect("the committed integration card fixture is required");
     let (caster, zone) = if stolen {
         (P0, Zone::Graveyard)
@@ -418,6 +424,7 @@ fn hypothesizzle_damage(
         drop(runner.cast(hypothesizzle).commit());
     }
 
+    let life = runner.life(caster);
     let mut targeted = 0;
     for _ in 0..40 {
         let action = match &runner.state().waiting_for {
@@ -442,7 +449,31 @@ fn hypothesizzle_damage(
         runner.act(action).expect("step accepted");
     }
     assert_eq!(targeted, 1);
-    runner.state().objects[&target].damage_marked(Reader::Outside)
+    (
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        runner.life(caster) - life,
+    )
+}
+
+/// CR 603.7d + CR 702.15c: Hypothesizzle had lifelink as it last existed on the stack, so its
+/// "when you do" damage still gains life.
+#[test]
+fn reflexive_damage_keeps_the_lifelink_granted_to_its_spell() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    for granted in [false, true] {
+        let mut scenario = scenario();
+        let ancients = scenario
+            .add_creature(P0, "Indomitable Ancients", 2, 10)
+            .id();
+        if granted {
+            scenario.add_real_card(P1, "Firesong and Sunspeaker", Zone::Battlefield, db);
+        }
+        let gained = if granted { 4 } else { 0 };
+        assert_eq!(
+            hypothesizzle_damage(scenario, false, ancients, |_| {}),
+            (4, gained)
+        );
+    }
 }
 
 /// CR 603.7d + CR 603.12: the source of "when you do" is the spell, which P0 controlled when
@@ -458,10 +489,158 @@ fn quest_for_pure_flame_reads_the_controller_of_a_reflexive_abilitys_spell() {
             .add_enchantment_from_oracle(P0, "Quest for Pure Flame", QUEST_FOR_PURE_FLAME)
             .id();
         scenario.with_counter(quest, CounterType::Generic("quest".to_string()), 4);
-        let marked = hypothesizzle_damage(scenario, stolen, ancients, |runner| {
+        let (marked, _) = hypothesizzle_damage(scenario, stolen, ancients, |runner| {
             runner.activate(quest, 0).resolve();
         });
         assert_eq!(marked, damage);
+    }
+}
+
+/// The Channel ability of a card in hand.
+fn channel_ability(runner: &GameRunner, card: ObjectId) -> usize {
+    runner.state().objects[&card]
+        .abilities
+        .iter()
+        .position(|ability| ability.activation_zone == Some(Zone::Hand))
+        .expect("the card has a Channel ability")
+}
+
+/// Passes priority until `player` holds it; in a team game the whole team passes.
+fn pass_priority_to(runner: &mut GameRunner, player: PlayerId) {
+    for _ in 0..4 {
+        if runner.state().waiting_for == (WaitingFor::Priority { player }) {
+            return;
+        }
+        runner.pass_holding_team().expect("pass priority");
+    }
+    panic!("{player:?} never received priority");
+}
+
+/// `thief` takes `creature` with Ray of Command and returns it to its owner's hand with
+/// Unsummon, so the permanent it last was had another controller than the card has now.
+fn steal_and_return(
+    runner: &mut GameRunner,
+    thief: PlayerId,
+    creature: ObjectId,
+    [ray, unsummon]: [ObjectId; 2],
+) {
+    pass_priority_to(runner, thief);
+    runner.cast(ray).target_object(creature).resolve();
+    assert_eq!(runner.state().objects[&creature].controller, thief);
+    pass_priority_to(runner, thief);
+    runner.cast(unsummon).target_object(creature).resolve();
+    assert_eq!(runner.state().objects[&creature].zone, Zone::Hand);
+}
+
+fn thief_spells(scenario: &mut GameScenario, thief: PlayerId) -> [ObjectId; 2] {
+    [("Ray of Command", RAY_OF_COMMAND), ("Unsummon", UNSUMMON)].map(|(name, text)| {
+        scenario
+            .add_spell_to_hand_from_oracle(thief, name, true, text)
+            .id()
+    })
+}
+
+/// CR 108.4a: the source of the damage is the card in P0's graveyard, which is P0's although
+/// P1 controlled the permanent it last was.
+#[test]
+fn quest_for_pure_flame_counts_channel_damage_from_a_card_an_opponent_once_controlled() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    for stolen in [false, true] {
+        let mut scenario = scenario();
+        let quest = scenario
+            .add_enchantment_from_oracle(P0, "Quest for Pure Flame", QUEST_FOR_PURE_FLAME)
+            .id();
+        let zone = if stolen {
+            Zone::Battlefield
+        } else {
+            Zone::Hand
+        };
+        let sniper = scenario.add_real_card(P0, "Twinshot Sniper", zone, db);
+        let spells = thief_spells(&mut scenario, P1);
+        let mut runner = scenario.build();
+        if stolen {
+            steal_and_return(&mut runner, P1, sniper, spells);
+        }
+
+        pass_priority_to(&mut runner, P0);
+        for _ in 0..2 {
+            let red = ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]);
+            let _ = runner.state_mut().add_mana_to_pool(P0, red);
+        }
+        let before = runner.life(P1);
+        let channel = channel_ability(&runner, sniper);
+        runner
+            .activate(sniper, channel)
+            .target_player(P1)
+            .accept_optional()
+            .resolve();
+        assert_eq!(before - runner.life(P1), 2);
+        assert_eq!(runner.state().objects[&sniper].zone, Zone::Graveyard);
+        assert_eq!(
+            runner.state().objects[&quest]
+                .counters(Reader::Outside)
+                .get(&CounterType::Generic("quest".to_string())),
+            Some(&1),
+            "stolen: {stolen}"
+        );
+    }
+}
+
+/// CR 102.3: "sources you don't control" are a teammate's too.
+#[test]
+fn energy_field_prevents_a_teammates_damage_but_not_your_own() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let p2 = PlayerId(2);
+    // P0 and P1 are a team. P2 stole the teammate's Sniper before.
+    for (protected, channeler, stolen) in [(P1, P0, true), (P0, p2, false), (P0, P0, true)] {
+        let mut scenario =
+            GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 13167);
+        scenario.at_phase(Phase::PreCombatMain);
+        let field = scenario
+            .add_enchantment_from_oracle(protected, "Energy Field", ENERGY_FIELD)
+            .id();
+        let own = pyromancer(&mut scenario, P0);
+        let zone = if stolen {
+            Zone::Battlefield
+        } else {
+            Zone::Hand
+        };
+        let sniper = scenario.add_real_card(channeler, "Twinshot Sniper", zone, db);
+        let spells = thief_spells(&mut scenario, p2);
+        let mut runner = scenario.build();
+        if stolen {
+            steal_and_return(&mut runner, p2, sniper, spells);
+        }
+
+        pass_priority_to(&mut runner, channeler);
+        for _ in 0..2 {
+            let red = ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]);
+            let _ = runner.state_mut().add_mana_to_pool(channeler, red);
+        }
+        let life = team_life_total(runner.state(), P0);
+        let channel = channel_ability(&runner, sniper);
+        runner
+            .activate(sniper, channel)
+            .target_player(protected)
+            .resolve();
+        assert_eq!(runner.state().objects[&sniper].zone, Zone::Graveyard);
+        assert!(runner.state().stack.is_empty());
+        if protected == channeler {
+            // The discarded card also made its owner sacrifice Energy Field.
+            assert_eq!(life - team_life_total(runner.state(), P0), 2);
+            assert!(!runner.state().battlefield.contains(&field));
+            continue;
+        }
+        assert_eq!(team_life_total(runner.state(), P0), life);
+
+        // The Pyromancer is P0's: a teammate's source for P1, P0's own for P0.
+        pass_priority_to(&mut runner, P0);
+        runner.activate(own, 0).target_player(protected).resolve();
+        assert!(runner.state().battlefield.contains(&field));
+        assert_eq!(
+            life - team_life_total(runner.state(), P0),
+            i32::from(protected == P0)
+        );
     }
 }
 
