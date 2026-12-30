@@ -157,11 +157,11 @@ function pressAttachment(input: "mouse" | "touch") {
     pointerId, pointerType: input, isPrimary: true, button: 0, buttons: 1, clientX: 5, clientY: 5,
     bubbles: true, cancelable: true,
   });
-  // Both the attachment's and the host's useLongPress handlers capture the pointer;
-  // in a browser the later host capture wins. happy-dom records both captures and
-  // does not move the capture owner, so deliver the host's own gotpointercapture.
-  expect(capture.mock.contexts).toEqual(expect.arrayContaining([attachment, host]));
-  host!.dispatchEvent(new PointerEvent("gotpointercapture", {
+  // happy-dom does not deliver gotpointercapture. Model the browser's final
+  // capture owner: the attachment on mouse down, or the host on touch down.
+  expect(capture.mock.contexts).toEqual(input === "mouse" ? [attachment] : [attachment, host]);
+  const owner = input === "mouse" ? attachment! : host!;
+  owner.dispatchEvent(new PointerEvent("gotpointercapture", {
     bubbles: true, pointerId, pointerType: input, isPrimary: true,
   }));
   return { ...view, host: host!, attachment: attachment!, pointerId };

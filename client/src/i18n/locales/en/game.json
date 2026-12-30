@@ -609,6 +609,8 @@
     "splitAttacks": "Split Attacks",
     "confirmSplitAttacks": "Confirm Split Attacks",
     "attackWith_one": "Attack <name/> with {{count}} creature",
+    "attackWith_few": "Attack <name/> with {{count}} creatures",
+    "attackWith_many": "Attack <name/> with {{count}} creatures",
     "attackWith_other": "Attack <name/> with {{count}} creatures",
     "allTo": "All → <name>{{label}}</name>",
     "creatureFallback": "Creature #{{id}}",
