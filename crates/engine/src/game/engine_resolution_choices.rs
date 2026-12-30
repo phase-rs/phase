@@ -1810,9 +1810,8 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
 /// by a mandatory choice (CR 609.3); answering with nothing continues the
 /// resolution for the players still in the game. A choice with a candidate that
 /// stays (a creature the departed player controlled but didn't own) is not
-/// settled here. Reports whether it
-/// settled, so a departed controller's spell the walk continued is not retired
-/// as eliminated.
+/// settled here. Reports whether it settled, so a departed controller's spell the
+/// walk continued is not retired as eliminated.
 pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -2120,7 +2119,8 @@ fn settle_zone_pick_candidates_after_departure(
         .copied()
         .filter(|id| !departed.contains(id));
     // CR 608.2d: the departure may have taken the only host of an offered Aura,
-    // or the source of the entry ban that withheld a candidate.
+    // the source of the entry ban that withheld a candidate, or the player the
+    // cards would enter under (CR 800.4b).
     let (live, live_withheld) = if *destination == Some(Zone::Battlefield) {
         crate::game::zone_pipeline::BattlefieldPickGate::new(
             state,

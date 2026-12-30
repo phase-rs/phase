@@ -10251,7 +10251,7 @@ fn specified_aura_host_outcome(
     }
 }
 
-/// CR 608.2d + CR 614.17d + CR 303.4g: the cards one battlefield pick may offer; an Aura with a named host is left to delivery (CR 303.4i).
+/// CR 608.2d + CR 614.17d + CR 303.4g + CR 800.4b: the cards one battlefield pick may offer; an Aura with a named host is left to delivery (CR 303.4i).
 pub(crate) struct BattlefieldPickGate<'a> {
     state: &'a GameState,
     judge: AuraEntryHostJudge<'a>,
@@ -10327,6 +10327,17 @@ impl<'a> BattlefieldPickGate<'a> {
                 .get(&id)
                 .is_some_and(|obj| obj.zone == Zone::Battlefield);
         };
+        // CR 800.4b + CR 608.2d: nothing can enter under a departed player's control, so it is no option.
+        if self.state.objects.get(&id).is_some_and(|object| {
+            entry_controller_has_left(
+                self.state,
+                object,
+                Zone::Battlefield,
+                self.controller_override,
+            )
+        }) {
+            return false;
+        }
         // CR 614.17d binds every entry; a named host replaces CR 303.4g's host check with CR 303.4i's at delivery.
         zones::can_enter_battlefield(self.state, id, self.enter_transformed)
             && (self.attach_to.is_some() || !self.judge.lacks_legal_host(entry))

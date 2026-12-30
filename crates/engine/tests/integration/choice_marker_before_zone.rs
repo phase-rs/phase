@@ -108,3 +108,42 @@ fn tasha_finishes_whether_the_opponent_picks_or_concedes() {
         runner.pass_both_players();
     }
 }
+
+/// Tasha's controller concedes while the opponent is choosing. No creature can
+/// enter under a departed player's control (CR 800.4b), so there is no legal
+/// option left (CR 608.2d) and the ability finishes with nothing moved
+/// (CR 609.3) without asking the opponent for an answer.
+#[test]
+fn tasha_finishes_when_her_controller_concedes_during_the_choice() {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let tasha = scenario
+        .add_planeswalker_from_oracle(P0, "Tasha, Unholy Archmage", "Tasha", 4, TASHA)
+        .id();
+    let theirs = ["Grizzly Bears", "Air Elemental"]
+        .map(|name| scenario.add_creature_to_graveyard(P1, name, 2, 2).id());
+    let mut runner = scenario.build();
+
+    runner.activate(tasha, 1).target_player(P1).resolve();
+    let WaitingFor::EffectZoneChoice { player, cards, .. } = &runner.state().waiting_for else {
+        panic!("no pick: {:?}", runner.state().waiting_for);
+    };
+    assert_eq!((*player, cards.len()), (P1, 2));
+    runner
+        .act(GameAction::Concede { player_id: P0 })
+        .expect("a player may concede at any time");
+
+    let state = runner.state();
+    let WaitingFor::Priority { player } = state.waiting_for else {
+        panic!("the choice is still open: {:?}", state.waiting_for);
+    };
+    assert_ne!(player, P0, "a living player has priority");
+    assert!(state.stack.is_empty() && state.resolving_stack_entry.is_none());
+    assert!(state.resolution_stack.is_empty(), "nothing stays parked");
+    for id in theirs {
+        let card = &state.objects[&id];
+        assert_eq!(card.zone, Zone::Graveyard);
+        assert!(!card.has_keyword(&Keyword::Ward(WardCost::Mana(ManaCost::generic(2)))));
+    }
+    runner.pass_both_players();
+}
