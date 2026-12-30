@@ -1357,6 +1357,37 @@ pub(crate) fn finish_work_a_departed_choice_left(
     waiting.map(|_| DepartureSettlement::Settled)
 }
 
+/// CR 118.3 + CR 701.68b + CR 800.4a: a creature chosen for a counter cost can
+/// stay on the battlefield while the departure makes the payment illegal: it
+/// changes controller, stops being a creature, or can't have the counters any
+/// more. Every printed cost that puts counters on a chosen permanent puts
+/// -1/-1 counters on a creature the payer controls, as blight does.
+fn counter_cost_recipient_survives(state: &GameState, event: &ProposedEvent) -> bool {
+    let ProposedEvent::AddCounter {
+        placement: CounterPlacement::Object {
+            actor, object_id, ..
+        },
+        count,
+        ..
+    } = *event
+    else {
+        return true;
+    };
+    let pays_cast = state.pending_cast.as_deref().is_some_and(|cast| {
+        cast.ability.controller == actor
+            && cast
+                .blight_in_flight
+                .is_some_and(|recipient| recipient.object_id == object_id)
+    });
+    let pays_unless = matches!(
+        &state.pending_cost_move_resume,
+        Some(PendingCostMoveResume::CounterAdditionUnlessPayment { blight: Some(blight), .. })
+            if blight.payer == actor && blight.recipient.object_id == object_id
+    );
+    !(pays_cast || pays_unless)
+        || effects::blight::blightable_creatures(state, actor, count).any(|id| id == object_id)
+}
+
 fn settle_replacement_after_departure_inner(
     state: &mut GameState,
     interrupted: InterruptedReplacement,
@@ -1421,7 +1452,8 @@ fn settle_replacement_after_departure_inner(
         .into_iter()
         .flatten()
         .all(|subject| subject.is_current(state))
-        && super::replacement::replacement_event_survives(state, &pending.proposed);
+        && super::replacement::replacement_event_survives(state, &pending.proposed)
+        && counter_cost_recipient_survives(state, &pending.proposed);
     if !survives {
         // CR 800.4a + CR 121.6b + CR 614.17c: this is the one place that decides
         // what becomes of a parked replacement whose event left with a player.
@@ -2303,7 +2335,7 @@ fn finish_replacement_execute_epilogue(
                 .filter(|cast| cast.blight_in_flight.is_some())
                 .cloned()
             {
-                if super::casting_costs::activation_blight_in_flight(&cast) {
+                if super::casting_costs::activation_counters_in_flight(&cast) {
                     return Err(EngineError::SpellCastReversed {
                         player: cast.ability.controller,
                         pending: cast,

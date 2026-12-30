@@ -1300,7 +1300,7 @@ fn eliminate_players_with_drain(
             .pending_cast
             .as_ref()
             .filter(|cast| {
-                super::casting_costs::activation_blight_in_flight(cast)
+                super::casting_costs::activation_counters_in_flight(cast)
                     && !super::casting_costs::activation_remainder_is_payable(
                         state,
                         cast.ability.controller,

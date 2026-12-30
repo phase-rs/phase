@@ -15648,15 +15648,20 @@ fn surface_next_interactive_activation_cost_leg(
     Ok(None)
 }
 
-/// CR 701.68a + CR 616.1: the placement carrier is shared with other
-/// counter costs. The chosen leg has left the residual, so identify it
-/// from the activation cost captured before payment.
-pub(super) fn activation_blight_in_flight(pending: &PendingCast) -> bool {
-    pending.blight_in_flight.is_some()
-        && pending
-            .activation_cost_snapshot
-            .as_deref()
-            .is_some_and(|snapshot| activation_blight_cost(&snapshot.base_cost).is_some())
+/// CR 701.68a + CR 616.1: whether an activation's counter cost waits for the
+/// order of its replacements. A blight and a cost that puts counters on a
+/// chosen permanent share this placement.
+pub(super) fn activation_counters_in_flight(pending: &PendingCast) -> bool {
+    pending.activation_ability_index.is_some() && pending.blight_in_flight.is_some()
+}
+
+/// Whether `cost` still owes a blight, or counters on a chosen permanent.
+pub(super) fn owes_counter_placement(cost: &AbilityCost) -> bool {
+    first_activation_cost_component_matching(cost, |leg| {
+        matches!(leg, AbilityCost::Blight { .. })
+            || leg.counters_on_chosen_permanent_cost().is_some()
+    })
+    .is_some()
 }
 
 /// CR 118.3 + CR 601.2h + CR 602.2b: whether `player` can still pay every leg

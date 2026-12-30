@@ -7728,13 +7728,18 @@ fn activation_needs_inverse(state: &GameState) -> bool {
         .filter_map(|owner| state.pending_cast_at(owner))
         .any(|pending| {
             pending.activation_ability_index.is_some()
-                && (matches!(state.waiting_for, WaitingFor::BlightChoice { .. })
-                    || pending
-                        .activation_cost
-                        .as_ref()
-                        .and_then(super::casting_costs::activation_blight_cost)
-                        .is_some()
-                    || super::casting_costs::activation_blight_in_flight(pending))
+                && (matches!(
+                    state.waiting_for,
+                    WaitingFor::BlightChoice { .. }
+                        | WaitingFor::PayCost {
+                            kind: PayCostKind::PutCounters { .. },
+                            ..
+                        }
+                ) || pending
+                    .activation_cost
+                    .as_ref()
+                    .is_some_and(super::casting_costs::owes_counter_placement)
+                    || super::casting_costs::activation_counters_in_flight(pending))
         })
 }
 
