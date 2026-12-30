@@ -3913,23 +3913,45 @@ fn pronoun_counters_read_the_object_the_trigger_is_about() {
         );
     }
 
-    // CR 608.2c: one instruction names the source and then counts "on it". The Serra Angel
-    // token is an `Unimplemented` gap, so this row checks only the counters.
+    // CR 608.2c: two instructions. The first puts one counter on the source; the second counts
+    // "on it", still the source. The Serra Angel token is an `Unimplemented` gap.
     let treizeci = parse_trigger_line(
         "Whenever you cast a nostalgic spell, you may pay {2}. If you do, put a +1/+1 counter on Treizeci, then for each +1/+1 counter on it, create a Serra Angel token.",
         "Treizeci, Sun of Serra",
     );
-    let execute = treizeci
+    let placement = treizeci
         .execute
         .as_deref()
-        .expect("Treizeci has a trigger body");
+        .and_then(|pay| pay.sub_ability.as_deref())
+        .expect("Treizeci puts a counter after the payment");
     assert_eq!(
-        counter_recipients_and_counts(execute),
-        (
-            vec![TargetFilter::SelfRef],
-            vec![(source, Some(CounterType::Plus1Plus1))]
-        )
+        *placement.effect,
+        Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::SelfRef,
+        }
     );
+    assert_eq!(placement.repeat_for, None);
+    let token = placement
+        .sub_ability
+        .as_deref()
+        .expect("Treizeci creates tokens after the counter");
+    assert!(
+        matches!(*token.effect, Effect::Unimplemented { .. }),
+        "{:?}",
+        token.effect
+    );
+    assert_eq!(
+        token.repeat_for,
+        Some(QuantityExpr::Ref {
+            qty: QuantityRef::CountersOn {
+                scope: source,
+                counter_type: Some(CounterType::Plus1Plus1),
+            },
+        })
+    );
+    assert!(token.sub_ability.is_none());
 }
 
 #[test]

@@ -24538,23 +24538,9 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
                         TargetFilter::Any
                     })
             });
-        // CR 608.2c: the instruction has just named the source as the object it puts the
-        // counter on, so a pronoun in its count is the source, not the object the trigger is
-        // about (Treizeci, Sun of Serra). `previous_instruction_named_source` is the same rule
-        // between instructions.
-        let count = if target == TargetFilter::SelfRef {
-            let mut source_ctx = quantity_ctx;
-            source_ctx
-                .with_object_pronoun_ref(TargetFilter::SelfRef, |ctx| {
-                    parse_for_each_clause_expr_with_context(reference_clause, ctx)
-                })
-                .unwrap_or(quantity)
-        } else {
-            quantity
-        };
         return Some(parsed_clause(Effect::PutCounter {
             counter_type,
-            count,
+            count: quantity,
             target,
         }));
     }

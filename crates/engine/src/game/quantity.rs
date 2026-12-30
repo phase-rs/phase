@@ -9763,7 +9763,8 @@ fn read_counters_on_scope<T>(
     match scope {
         // CR 400.7 + CR 603.10a: On a battlefield departure, EventSource is
         // the event's prior incarnation, not a same-id object that has since
-        // returned. Other event kinds retain the ordinary scope lookup below.
+        // returned. Any other event that records an incarnation reads that
+        // incarnation, or its last known information (CR 608.2h).
         ObjectScope::EventSource => {
             let event = object_lookback_event(state, ability, ctx.stack_trigger_context);
             match event
@@ -9780,10 +9781,19 @@ fn read_counters_on_scope<T>(
                     .map(|lki| read(lki.counters.read(Reader::Ability))),
                 BattlefieldDepartureCounterContext::Malformed => None,
                 BattlefieldDepartureCounterContext::NotBattlefieldDeparture => {
-                    let object_id = event
-                        .as_ref()
-                        .and_then(crate::game::targeting::extract_source_from_event)?;
-                    read_counters_on_live_or_lki_object(state, object_id, read)
+                    let (object_id, pin) =
+                        trigger_event_source_identity(state, ability, ctx.stack_trigger_context)?;
+                    match pin {
+                        Some((incarnation, zone)) => read_object_characteristic_for_incarnation(
+                            state,
+                            object_id,
+                            Some(incarnation),
+                            zone,
+                            &|obj| Some(read(obj.counters(Reader::Ability))),
+                            &|lki| Some(read(lki.counters.read(Reader::Ability))),
+                        ),
+                        None => read_counters_on_live_or_lki_object(state, object_id, read),
+                    }
                 }
             }
         }
@@ -10098,7 +10108,7 @@ where
     )
 }
 
-/// CR 400.7 + CR 608.2h: read a characteristic (power, toughness, mana value)
+/// CR 400.7 + CR 608.2h: read a characteristic (power, toughness, mana value, counters)
 /// for one exact incarnation in its expected zone. Leaving and re-entering
 /// can reuse the same `ObjectId`, so the live object must match the pin before
 /// it can take precedence over the original entrant's LKI.

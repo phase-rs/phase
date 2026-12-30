@@ -7547,7 +7547,7 @@ fn parse_deferred_counter_pronoun(input: &str) -> OracleResult<'_, ObjectScope> 
 
 /// CR 122.1: The counter-kind head of a counter count — "<kind> counter[s]"
 /// names one kind (`Some`), bare "counter[s]" names every kind (`None`).
-fn parse_counter_kind_word(input: &str) -> OracleResult<'_, Option<CounterType>> {
+pub(crate) fn parse_counter_kind_word(input: &str) -> OracleResult<'_, Option<CounterType>> {
     // The qualifier and the noun are ONE unit, not an `opt` qualifier followed by
     // a separate noun: `parse_counter_type_typed`'s open fallback also accepts
     // the bare word "counters" as a kind, so an `opt` would succeed on the

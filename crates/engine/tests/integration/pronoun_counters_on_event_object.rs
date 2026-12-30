@@ -137,6 +137,65 @@ fn ichorplate_golem_adds_a_counter_to_the_creature_that_entered_with_oil() {
     assert_eq!(counters(&game.runner, game.golem, oil()), 0);
 }
 
+/// CR 603.3b: P0 orders the two triggers. Each puts one counter on the Strider either way.
+#[test]
+fn two_ichorplate_golems_each_add_a_counter_in_either_order() {
+    for second_golem_first in [false, true] {
+        let mut scenario = base();
+        let golems = [(); 2].map(|()| {
+            scenario
+                .add_creature_from_oracle(P0, "Ichorplate Golem", 2, 3, ICHORPLATE_GOLEM)
+                .id()
+        });
+        let strider = scenario
+            .add_creature_to_hand_from_oracle(P0, "Furnace Strider", 4, 5, FURNACE_STRIDER)
+            .with_mana_cost(ManaCost::zero())
+            .id();
+        let mut runner = scenario.build();
+
+        let _ = runner.cast(strider).commit();
+        resolve_top_object(&mut runner);
+
+        let WaitingFor::OrderTriggers { player, triggers } = runner.state().waiting_for.clone()
+        else {
+            panic!("expected an order, got {:?}", runner.state().waiting_for);
+        };
+        assert_eq!(player, P0);
+        assert_eq!(triggers.len(), 2);
+        let index_of = |golem: ObjectId| {
+            triggers
+                .iter()
+                .position(|trigger| trigger.source_id == golem)
+                .expect("each Golem triggered")
+        };
+        // The first one placed resolves last.
+        let [last, first] = if second_golem_first {
+            golems
+        } else {
+            [golems[1], golems[0]]
+        };
+        runner
+            .act(GameAction::OrderTriggers {
+                order: vec![index_of(last), index_of(first)],
+            })
+            .expect("order the triggers");
+        assert_eq!(runner.state().stack.len(), 2);
+        assert_eq!(runner.state().stack[0].source_id, last);
+        assert_eq!(runner.state().stack[1].source_id, first);
+        assert_eq!(counters(&runner, strider, oil()), 2);
+
+        resolve_top_object(&mut runner);
+        assert_eq!(counters(&runner, strider, oil()), 3);
+        resolve_until_choice(&mut runner);
+
+        assert_finished(&runner);
+        assert_eq!(counters(&runner, strider, oil()), 4);
+        for golem in golems {
+            assert_eq!(counters(&runner, golem, oil()), 0);
+        }
+    }
+}
+
 /// CR 603.4: the Golem's own oil counter doesn't satisfy the "if". Ruling: "If it doesn't, the
 /// ability won't trigger at all."
 #[test]
@@ -272,6 +331,54 @@ fn spider_man_noir_surveils_for_the_counters_on_the_attacker() {
     assert_eq!(counters(&runner, bears, CounterType::Plus1Plus1), 2);
     assert_eq!(counters(&runner, bears, charge()), 1);
     assert_eq!(counters(&runner, noir, CounterType::Plus1Plus1), 1);
+}
+
+/// CR 400.7 + CR 608.2h: the returned Strider is a new object, so X is the one counter the
+/// attacker last had, and the new Strider gets no counter.
+#[test]
+fn spider_man_noir_reads_the_last_counters_of_an_attacker_that_left_and_returned() {
+    let mut scenario = base();
+    scenario
+        .add_creature_from_oracle(P0, "Spider-Man Noir", 4, 4, SPIDER_MAN_NOIR)
+        .as_legendary();
+    let strider = scenario
+        .add_creature_from_oracle(P0, "Furnace Strider", 4, 5, FURNACE_STRIDER)
+        .id();
+    scenario.with_counter(strider, oil(), 1);
+    let cloudshift = scenario
+        .add_spell_to_hand_from_oracle(P0, "Cloudshift", true, CLOUDSHIFT)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    let mut runner = scenario.build();
+
+    runner.advance_to_combat();
+    assert_eq!(counters(&runner, strider, oil()), 1);
+    runner
+        .declare_attackers(&[(strider, AttackTarget::Player(P1))])
+        .expect("Furnace Strider can attack alone");
+    let attacked_as = runner.state().objects[&strider].incarnation;
+    let _ = runner.cast(cloudshift).target_object(strider).commit();
+    resolve_top_object(&mut runner);
+
+    assert_eq!(runner.state().objects[&strider].zone, Zone::Battlefield);
+    assert_ne!(runner.state().objects[&strider].incarnation, attacked_as);
+    assert_eq!(counters(&runner, strider, oil()), 2);
+    assert_eq!(runner.state().stack.len(), 1, "Noir's trigger still waits");
+    resolve_until_choice(&mut runner);
+
+    let WaitingFor::SurveilChoice { player, cards } = runner.state().waiting_for.clone() else {
+        panic!("expected surveil, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(player, P0);
+    assert_eq!(cards.len(), 1);
+    runner
+        .act(GameAction::SelectCards { cards })
+        .expect("the card can be kept");
+    resolve_until_choice(&mut runner);
+
+    assert_finished(&runner);
+    assert_eq!(counters(&runner, strider, oil()), 2);
+    assert_eq!(counters(&runner, strider, CounterType::Plus1Plus1), 0);
 }
 
 /// CR 603.10a: the count is the dead creature's last counters, of any kind. Ruling: "You lose
