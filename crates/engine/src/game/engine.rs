@@ -29185,9 +29185,6 @@ mod stage2_injector_tests {
     /// `game/derived_views.rs::graveyard_return` reads the filtered and the authoritative
     /// optional prompt, as `resolution_payment` does, to name the returning card. It only
     /// describes the prompt, so this adds two readers and no producer: `4 / 19 / 53`.
-    ///
-    /// In `game/replay.rs`, the test of a concession at an exact card choice checks that the
-    /// next seat gets its offer. This test-only read brings the partition to `4 / 19 / 54`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -29230,7 +29227,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            77,
+            76,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -29238,14 +29235,14 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 19, 54),
+            (4, 19, 53),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
              search's offer_acceptance), 19 PRODUCTION \
              readers (including choice_presentation and acceptance_offer, resolution_payment's \
              and graveyard_return's filtered and authoritative reads, the two optional-subject \
              projection reads, the two \
              source-display-name projection reads and the two optional-payment \
-             mana-resumption sites), and 54 \
+             mana-resumption sites), and 53 \
              `#[cfg(test)]` sites, including the ChooseOneOf, retained optional/outer, \
              retained repeat/choice restore fixtures, and the `phase_out` suspension fixture \
              that parks a typed prompt on a clone, and the legacy-placement predicate fixture that \
@@ -29254,8 +29251,7 @@ mod stage2_injector_tests {
              `types/game_state.rs`, the pending Ascension event fixture's prompt read, the \
              grouped-map gate test in `ai_support/mod.rs`, the prompt-owner gate test in \
              `types/resolution.rs`, the three source-display-name projection unit cases in \
-             `game/visibility.rs`, the Malcolm offer read in `game/casting_tests.rs`, and the \
-             next seat's offer in `game/replay.rs`.\n\
+             `game/visibility.rs`, and the Malcolm offer read in `game/casting_tests.rs`.\n\
              producers={producers:#?}\nreaders={readers:#?}"
         );
         // The one delta against the first pin, named rather than counted away: the `phase_out`
