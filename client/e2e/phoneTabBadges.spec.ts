@@ -457,8 +457,22 @@ test.describe("phone 390x844, 4 players", () => {
       await expect(map).toBeVisible();
       expect(cancellations()).toBe(0);
 
-      // The same key on the board (not on either overlay) really can cancel this cast.
-      await page.locator("[data-game-board-column]").focus();
+      // The global game shortcut stays suppressed while the list owns Escape, even on the board.
+      const board = page.locator("[data-game-board-column]");
+      await board.focus();
+      await expect(board).toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(list).toBeVisible();
+      expect(cancellations()).toBe(0);
+
+      await list.focus();
+      await page.keyboard.press("Escape");
+      await expect(list).toHaveCount(0);
+      await expect(map).toHaveCount(0);
+      expect(cancellations()).toBe(0);
+
+      // Once the list is closed, a fresh Escape on the board can cancel the cast.
+      await board.focus();
       await page.keyboard.press("Escape");
       await expect.poll(cancellations).toBe(1);
     });
@@ -671,6 +685,6 @@ test.describe("phone 390x844, 4 players", () => {
       }, await tab.getAttribute("data-player-hud"));
       await expect(tab).not.toBeInViewport();
       await expect(dialog, "moving the tab out of view closes the list").toHaveCount(0);
-      await expect(tab).toBeFocused();
+      await expect(tab, "automatic dismissal does not focus the offscreen tab").not.toBeFocused();
     });
 });
