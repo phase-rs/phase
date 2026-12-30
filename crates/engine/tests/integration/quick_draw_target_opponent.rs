@@ -172,7 +172,9 @@ fn cast_quick_draw(
                 .act(GameAction::SelectTargets { targets: answer })
                 .expect("targeting my creature + the opponent must succeed");
         }
-        other => panic!("expected TargetSelection, got {other:?}"),
+        // Two players: each slot has one legal choice, so the engine assigns both.
+        WaitingFor::Priority { .. } => {}
+        other => panic!("expected TargetSelection or Priority, got {other:?}"),
     }
 
     runner.advance_until_stack_empty();
