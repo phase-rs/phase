@@ -388,9 +388,32 @@ fn descendants_fury_compares_with_an_animated_land_as_it_was_sacrificed() {
         is_bear_on_battlefield(&runner),
         "Mutavault is still a Bear when the trigger is about to resolve"
     );
-    resolve_trigger(&mut runner, |_| unreachable!("single attacker fast-paths"));
+
+    match drive_until_sacrifice_prompt(&mut runner) {
+        Some(WaitingFor::OptionalEffectChoice { player, .. }) => assert_eq!(player, P0),
+        other => panic!("P0 must be offered the optional sacrifice, got {other:?}"),
+    }
+    assert_eq!(
+        runner.state().objects[&mutavault].zone,
+        Zone::Battlefield,
+        "nothing is sacrificed before P0 accepts"
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the optional sacrifice");
+    let further_prompt = drive_until_sacrifice_prompt(&mut runner);
+    assert!(
+        further_prompt.is_none(),
+        "one attacker leaves nothing more to choose, got {further_prompt:?}"
+    );
 
     let s = runner.state();
+    assert!(
+        matches!(s.waiting_for, WaitingFor::Priority { .. }),
+        "the trigger must finish resolving, got {:?}",
+        s.waiting_for
+    );
+    assert!(s.stack.is_empty());
     assert_eq!(s.objects[&mutavault].zone, Zone::Graveyard);
     assert!(
         s.objects[&mutavault].card_types.subtypes.is_empty(),
