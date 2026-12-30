@@ -1664,6 +1664,17 @@ fn damage_card_a_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `census_release_enduring.rs`.
+#[test]
+fn enduring_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("enduring courage", MisparseClass::TargetWrong),
+        ("enduring innocence", MisparseClass::WrongPlayer),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
 /// Runtime witnesses live in `census_release_energy_damage.rs`.
 #[test]
 fn energy_damage_card_census_rows_are_retired() {
