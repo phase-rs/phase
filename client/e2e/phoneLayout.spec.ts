@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { expectReach44 } from "./hitTargetReach";
-import { BOLT_SAVE, openSave, openScene, PLANAR_SAVE, savedGame } from "./phoneLayoutState";
+import { BOLT_SAVE, openEntersTargetScene, openSave, openScene, PLANAR_SAVE, savedGame } from "./phoneLayoutState";
 
 // Phone layout at the four phone gate sizes, touch, real WASM engine and real layout. Two things are checked:
 // - what a phone player must reach is on screen and is at least 44x44 to a finger (a control's hit area may reach past
@@ -649,6 +649,41 @@ for (const { width, height } of PHONES) {
     });
   });
 }
+
+test.describe("phone 390x844: triggered board choices", () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+
+  test("the phase button keeps keyboard focus when choice buttons appear", async ({ page }) => {
+    await openEntersTargetScene(page, "murderous redcap");
+    const chip = page.locator("[data-mobile-action-left] button[aria-label^='Current phase:']");
+    const resolve = page.getByRole("button", { name: "Resolve", exact: true });
+    await expect(resolve).toBeEnabled();
+    await page.keyboard.press("Tab");
+    await chip.focus();
+    await expect(chip.and(page.locator(":focus-visible"))).toBeFocused();
+
+    // Resolve through the action's click handler without a pointer press moving focus away from the chip.
+    await resolve.dispatchEvent("click");
+    await expect(page.locator("[data-board-choice-actions] > button")).toHaveCount(2);
+    await expect(chip).toBeFocused();
+    await expect(chip).toBeVisible();
+
+    await page.keyboard.press("Tab");
+    await expect(chip).toHaveCSS("visibility", "hidden");
+  });
+
+  test("the phase button opens phase stops when a creature target prompt has no choice buttons", async ({ page }) => {
+    await openEntersTargetScene(page, "ravenous chupacabra");
+    await page.getByRole("button", { name: "Resolve", exact: true }).tap();
+    const row = page.locator("[data-board-choice-actions]");
+    await expect(row).toBeAttached();
+    await expect(row.locator(":scope > button")).toHaveCount(0);
+    await expect.poll(async () => (await savedGame(page)).waiting_for.type).toBe("TriggerTargetSelection");
+
+    await page.getByRole("button", { name: /^Current phase:/ }).tap();
+    await expect(page.getByRole("dialog", { name: "Turn phases" })).toBeVisible();
+  });
+});
 
 // Below the gate sizes, the four top-right buttons (with an account) start 184px in from the right edge: the social
 // links stay left of them, and get no larger tap area that would reach over a neighbour 2px away.

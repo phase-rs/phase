@@ -5,7 +5,7 @@
 // The one exception is Courser of Kruphix, taken whole from the engine's committed card export.
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
-import { type GameState, type PersistedGameState, persistedGameStateView } from "../src/adapter/types";
+import { type CardType, type GameState, type ManaCost, type PersistedGameState, persistedGameStateView } from "../src/adapter/types";
 
 function readJson(path: string): Record<string, unknown> {
   const value: unknown = JSON.parse(readFileSync(new URL(path, import.meta.url), "utf8"));
@@ -45,6 +45,26 @@ const spell = (name: string, core: string, generic: number, shards: string[], or
   name, mana_cost: { type: "Cost", generic, shards }, card_type: { supertypes: [], core_types: [core], subtypes: [] },
   power: null, toughness: null, loyalty: null, defense: null, oracle_text, ...noAbilities,
 });
+
+type EntersTargetCard = "murderous redcap" | "ravenous chupacabra";
+interface TargetCreatureExport {
+  name: string;
+  mana_cost: ManaCost;
+  card_type: CardType;
+  power: { value: number };
+  toughness: { value: number };
+  triggers: object[];
+  keywords: string[];
+}
+
+function creatureWithTriggers(key: EntersTargetCard) {
+  // The committed export supplies fixed stats and parsed triggers for both cards.
+  const entry: { card: TargetCreatureExport } = JSON.parse(readFileSync(
+    new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8",
+  ).split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!);
+  return entry.card;
+}
+
 export const database = {
   island: land("Island", ["Island"], "({T}: Add {U}.)"),
   forest: land("Forest", ["Forest"], "({T}: Add {G}.)"),
@@ -61,6 +81,8 @@ export const database = {
   "cryptic command": spell("Cryptic Command", "Instant", 1, ["Blue", "Blue", "Blue"], "Choose two —\n• Counter target spell.\n• Return target permanent to its owner's hand.\n• Tap all creatures your opponents control.\n• Draw a card."),
   "sol ring": spell("Sol Ring", "Artifact", 1, [], "{T}: Add {C}{C}."),
   "courser of kruphix": courser,
+  "murderous redcap": creatureWithTriggers("murderous redcap"),
+  "ravenous chupacabra": creatureWithTriggers("ravenous chupacabra"),
 };
 type Key = keyof typeof database;
 const BOARD_CREATURES: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise"];
@@ -205,6 +227,21 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
 /** Load a scene through the shipped Load Game State UI and wait for the board. */
 export async function openScene(page: Page, scene: PhoneScene, seats: number, layout: "auto" | "split" = "auto", preferences: object = {}): Promise<void> {
   await openSave(page, JSON.stringify(sceneState(scene, seats)), layout, preferences);
+}
+
+/** One pass from resolving a real creature spell whose entrance asks for a target. */
+export async function openEntersTargetScene(page: Page, key: EntersTargetCard): Promise<void> {
+  const { state } = buildState(2);
+  const id = 940;
+  const { keywords, triggers } = database[key];
+  const source = objectFor(key, id, 0, "Stack", {
+    keywords, base_keywords: keywords, trigger_definitions: triggers, base_trigger_definitions: triggers,
+  });
+  const stack = [{ id, source_id: id, controller: 0, kind: { type: "Spell", data: { card_id: id, actual_mana_spent: 4, casting_variant: "Normal" } } }];
+  await openSave(page, JSON.stringify({
+    ...state, objects: { ...(state.objects as object), [id]: source }, stack, next_object_id: 1000,
+    priority_passes: [1], priority_pass_count: 1,
+  }));
 }
 
 /** Load a saved game through the same UI. */

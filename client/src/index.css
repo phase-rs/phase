@@ -1089,8 +1089,8 @@ select.select-dark option {
   }
 }
 
-/* Keep the chip's space, but hide it immediately while there are board choice buttons. */
-body:has([data-board-choice-actions] > button) [data-mobile-phase-chip] {
+/* Keep the chip's space while there are board choices, and don't hide it out from under keyboard focus. */
+body:has([data-board-choice-actions] > button) [data-mobile-phase-chip]:not(:focus-visible) {
   @variant touch-phone {
     visibility: hidden;
     transition-duration: 0s;
