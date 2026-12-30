@@ -1778,7 +1778,8 @@ fn graveyard_card_observation<'a>(
         }
         let types = &object.card_types;
         (
-            &types.core_types,
+            // CR 709.4c: a split card in a graveyard has both halves' types.
+            object.effective_core_types(),
             &types.subtypes,
             &types.supertypes,
             &object.keywords,
@@ -1799,7 +1800,7 @@ fn graveyard_card_observation<'a>(
             return None;
         }
         (
-            &departed.core_types,
+            Cow::Borrowed(departed.core_types.as_slice()),
             &departed.subtypes,
             &departed.supertypes,
             &departed.keywords,
@@ -1807,13 +1808,13 @@ fn graveyard_card_observation<'a>(
     };
     let mut observation = Cow::Borrowed(record);
     if record.is_token
-        || &record.core_types != core
+        || record.core_types.as_slice() != &*core
         || &record.subtypes != sub
         || &record.supertypes != supers
         || &record.keywords != keywords
     {
         let projected = observation.to_mut();
-        projected.core_types.clone_from(core);
+        projected.core_types = core.into_owned();
         projected.subtypes.clone_from(sub);
         projected.supertypes.clone_from(supers);
         projected.keywords.clone_from(keywords);

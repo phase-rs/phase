@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
@@ -3805,16 +3806,10 @@ impl GameObject {
         combine.then_some(bf)
     }
 
-    /// CR 709.4c: whether this object has card type `core`, on either half for
-    /// a split card. Once a half is elected for a cast, only that half is
-    /// evaluated (CR 709.3a). A face-down object keeps its own type line: its
-    /// real face is only stashed in `back_face`.
+    /// CR 709.4c: whether [`effective_core_types`](Self::effective_core_types)
+    /// holds `core`.
     pub(super) fn has_core_type(&self, core: CoreType) -> bool {
-        self.card_types.core_types.contains(&core)
-            || (!self.face_down && !self.cast_face_committed)
-                .then(|| self.split_half_to_combine(self.zone))
-                .flatten()
-                .is_some_and(|half| half.card_types.core_types.contains(&core))
+        self.effective_core_types().contains(&core)
     }
 
     /// CR 709.3a + CR 709.4b: An elected split half may lose the other
@@ -3868,6 +3863,34 @@ impl GameObject {
         match self.split_half_to_combine(self.zone) {
             Some(half) => self.combined_split_colors(half).collect(),
             None => self.color.clone(),
+        }
+    }
+
+    /// CR 709.4c + CR 709.4d: This object's card types accounting for the split
+    /// card rule. Off the stack, a split card has each card type on either half;
+    /// a non-fused split spell on the stack has only the chosen half's (a fused
+    /// spell's union is already in `card_types`, see
+    /// `restore_fused_split_characteristics`).
+    ///
+    /// CR 709.3a + CR 601.3e: once a half is elected (`cast_face_committed`),
+    /// only that half is evaluated, even while the card is still in the zone it
+    /// is being cast from.
+    pub fn effective_core_types(&self) -> Cow<'_, [CoreType]> {
+        let own = &self.card_types.core_types;
+        let half = self
+            .split_half_to_combine(self.zone)
+            .filter(|_| !self.face_down && !self.cast_face_committed);
+        match half {
+            Some(half) if half.card_types.core_types.iter().any(|t| !own.contains(t)) => {
+                let mut combined = own.clone();
+                for core_type in &half.card_types.core_types {
+                    if !combined.contains(core_type) {
+                        combined.push(*core_type);
+                    }
+                }
+                Cow::Owned(combined)
+            }
+            _ => Cow::Borrowed(own),
         }
     }
 
@@ -4062,7 +4085,7 @@ impl GameObject {
         crate::types::game_state::ZoneChangeRecord {
             object_id,
             name: self.name.clone(),
-            core_types: self.card_types.core_types.clone(),
+            core_types: self.effective_core_types().into_owned(),
             subtypes: self.card_types.subtypes.clone(),
             supertypes: self.card_types.supertypes.clone(),
             keywords: self.keywords.clone(),
@@ -4523,7 +4546,7 @@ impl GameObject {
             mana_value: self.effective_mana_value(),
             controller: self.controller,
             owner: self.owner,
-            card_types: self.card_types.core_types.clone(),
+            card_types: self.effective_core_types().into_owned(),
             subtypes: self.card_types.subtypes.clone(),
             supertypes: self.card_types.supertypes.clone(),
             keywords: self.keywords.clone(),

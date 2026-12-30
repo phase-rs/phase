@@ -14539,7 +14539,7 @@ fn matches_filter_prop(
         }
         // CR 205.2a: distinct card types of the candidate object.
         FilterProp::CardTypeCount { comparator, count } => comparator.evaluate(
-            distinct_core_type_count(&obj.card_types.core_types),
+            distinct_core_type_count(&obj.effective_core_types()),
             i32::from(*count),
         ),
         FilterProp::HasSupertype { value } => obj.card_types.supertypes.contains(value),
@@ -14639,11 +14639,11 @@ fn matches_filter_prop(
                 || crate::game::game_object::chosen_card_type_of(&source.chosen_attributes),
                 |binding| binding.answer,
             )
-            .is_some_and(|chosen| obj.card_types.core_types.contains(&chosen)),
+            .is_some_and(|chosen| obj.effective_core_types().contains(&chosen)),
         FilterProp::MatchesLastChosenCardPredicate => matches_last_chosen_card_predicate(
             &state.last_named_choice,
-            &obj.card_types.core_types,
-            &obj.color,
+            &obj.effective_core_types(),
+            &obj.effective_colors(),
         ),
         // CR 701.60b: Match creatures with the suspected designation.
         FilterProp::Suspected => obj.is_suspected,
@@ -16279,7 +16279,7 @@ fn object_shared_quality_values(
             // CR 202.3d + CR 202.3e: combined MV off the stack, chosen half (with
             // announced X) on the stack.
             mana_value: obj.effective_mana_value(),
-            core_types: &obj.card_types.core_types,
+            core_types: &obj.effective_core_types(),
             subtypes: &obj.card_types.subtypes,
             colors: &effective_colors,
             keywords: &obj.keywords,

@@ -88,7 +88,7 @@ pub fn object_has_core_type(state: &GameState, object_id: ObjectId, card_type: C
     let Some(obj) = state.objects.get(&object_id) else {
         return false;
     };
-    if obj.card_types.core_types.contains(&card_type) {
+    if obj.effective_core_types().contains(&card_type) {
         return true;
     }
     printed_core_types_for_name(state, &obj.name).is_some_and(|types| types.contains(&card_type))

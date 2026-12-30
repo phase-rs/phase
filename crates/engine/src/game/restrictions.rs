@@ -2416,7 +2416,7 @@ fn evaluate_condition_for_granter(
                     state
                         .objects
                         .get(object_id)
-                        .is_some_and(|obj| obj.card_types.core_types.contains(core_type))
+                        .is_some_and(|obj| obj.effective_core_types().contains(core_type))
                 })
                 .count()
                 >= *count
@@ -3435,9 +3435,8 @@ fn distinct_zone_card_type_count(
         let Some(obj) = state.objects.get(object_id) else {
             continue;
         };
-        for core_type in &obj.card_types.core_types {
-            card_types.insert(*core_type);
-        }
+        // CR 709.4c: a split card contributes both halves' types.
+        card_types.extend(obj.effective_core_types().iter().copied());
     }
     card_types.len()
 }

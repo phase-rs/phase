@@ -14675,7 +14675,8 @@ fn validate_occurrence_constraints(
                     ));
                 };
                 if !super::effects::choose_from_zone::objects_cover_distinct_card_types(
-                    core_types, categories,
+                    core_types.iter().map(AsRef::as_ref),
+                    categories,
                 ) {
                     return Err(EngineError::InvalidAction(
                         "Selected targets must have distinct card types".to_string(),

@@ -332,9 +332,9 @@ fn selection_has_distinct_quality(
         SharedQuality::CardType => {
             let mut seen = std::collections::HashSet::new();
             chosen.iter().all(|id| match state.objects.get(id) {
+                // CR 709.4c: both halves' types for a split card.
                 Some(obj) => obj
-                    .card_types
-                    .core_types
+                    .effective_core_types()
                     .iter()
                     .all(|card_type| seen.insert(*card_type)),
                 None => false,
@@ -346,8 +346,7 @@ fn selection_has_distinct_quality(
             let mut seen = std::collections::HashSet::new();
             chosen.iter().all(|id| match state.objects.get(id) {
                 Some(obj) => obj
-                    .card_types
-                    .core_types
+                    .effective_core_types()
                     .iter()
                     .filter(|card_type| card_type.is_permanent_type())
                     .all(|card_type| seen.insert(*card_type)),

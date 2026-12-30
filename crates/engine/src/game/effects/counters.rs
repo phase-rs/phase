@@ -1881,7 +1881,7 @@ pub fn apply_resolved_counter_edits(
                     counter_type: command.counter_type.clone(),
                     count: *count,
                     name: object.name.clone(),
-                    core_types: object.card_types.core_types.clone(),
+                    core_types: object.effective_core_types().into_owned(),
                     subtypes: object.card_types.subtypes.clone(),
                     supertypes: object.card_types.supertypes.clone(),
                     keywords: object.keywords.clone(),
