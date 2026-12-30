@@ -13,6 +13,7 @@ interface AimGesture {
   readonly accepts: (point: AimPoint, lift?: PointerEvent) => boolean;
   readonly drop: (point: AimPoint) => void | Promise<void>;
   readonly show: (line: AimLine | null) => void;
+  readonly resumeHover?: (point: AimPoint) => void;
   readonly scroll?: HTMLElement | null;
   /** A card owns its click and Escape until the press becomes an aim. */
   readonly sharesPress?: boolean;
@@ -120,10 +121,11 @@ export function startAimGesture(press: AimPress, gesture: AimGesture): (() => vo
     }
     if (end !== "dropped" || !sharesPress) gesture.show(null);
   };
-  const end = (how: "cancelled" | "lost" | "missed") => {
+  const end = (how: "cancelled" | "lost" | "missed", hover?: AimPoint) => {
     if (ended) return;
     detach(how);
     release();
+    if (hover && gesture.resumeHover && owner !== null && fresh()) gesture.resumeHover(hover);
   };
   const cancel = () => end("cancelled");
   const scrollAtEdge = () => {
@@ -170,7 +172,7 @@ export function startAimGesture(press: AimPress, gesture: AimGesture): (() => vo
   };
   const move = (e: PointerEvent) => {
     if (e.pointerId !== pointerId) return;
-    if (sharesPress && primaryLifted(e)) { end("missed"); return; }
+    if (sharesPress && primaryLifted(e)) { end("missed", e); return; }
     if (!fresh()) { cancel(); return; }
     pointer = { x: e.clientX, y: e.clientY };
     if (owner === null) {
@@ -192,9 +194,9 @@ export function startAimGesture(press: AimPress, gesture: AimGesture): (() => vo
     const to = { x: e.clientX, y: e.clientY };
     const submit = owner !== null && (!sharesPress || e.button === 0)
       && movedPastPanStart(offset(to)) && fresh() && gesture.accepts(to, e);
-    detach(submit ? "dropped" : "missed");
-    if (!submit || sharesPress) release();
-    if (!submit) return;
+    if (!submit) { end("missed", to); return; }
+    detach("dropped");
+    if (sharesPress) release();
     if (sharesPress) {
       try { void gesture.drop(to); } finally { gesture.show(null); }
     } else {
@@ -218,7 +220,7 @@ export function startAimGesture(press: AimPress, gesture: AimGesture): (() => vo
       if (e.key !== "Escape" || (sharesPress && owner === null)) return;
       claimed = code;
       window.addEventListener("keyup", keyUp, true);
-      cancel();
+      end("cancelled", pointer);
     }
     e.preventDefault();
     e.stopImmediatePropagation();

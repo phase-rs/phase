@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import type { InteractionId } from "../../../adapter/generated/interaction";
 import { useArrowDraftStore } from "../../../arrows/arrowEntries.ts";
 import { useBoardAimStore } from "../../../game/boardAim.ts";
 import { applyBlockClick } from "../../../game/choiceDraft.ts";
@@ -9,7 +10,7 @@ import { cardsInMotion } from "../../../hooks/useLiveElementRects.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { isCardGestureHeld, useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { declareBlockersWaitingForFactory, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { declareBlockersWaitingForFactory, gameStateFactory, recommendedPassView } from "../../../test/factories/gameStateFactory.ts";
 import { seedBlockRooms, setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { groupByName } from "../../../viewmodel/battlefieldProps.ts";
 import { ActionButton } from "../ActionButton.tsx";
@@ -139,19 +140,18 @@ describe("mouse blocks", () => {
     expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: [[100, 200]] } });
   });
 
-  it("adds while there is room and only moves a full blocker with a single edge", () => {
+  it("adds while there is room but offers no aim to a full blocker", () => {
     render(<Board />);
     dragTo(at(100), at(200));
-    dragTo(at(100), at(200));
-    expect(blocks()).toEqual({ 100: [200] });
-    dragTo(at(100), at(201));
-    expect(blocks()).toEqual({ 100: [201] });
-
     dragTo(at(101), at(200));
     dragTo(at(101), at(201));
-    expect(blocks()).toEqual({ 100: [201], 101: [200, 201] });
-    dragTo(at(101), at(204));
-    expect(blocks()).toEqual({ 100: [201], 101: [200, 201] });
+    for (const [blocker, attacker] of [[100, 201], [101, 204]]) {
+      press(at(blocker));
+      drag(at(blocker), at(attacker));
+      expect(useArrowDraftStore.getState().aim).toBeNull();
+      lift(at(blocker));
+    }
+    expect(blocks()).toEqual({ 100: [200], 101: [200, 201] });
   });
 
   it("goes free over the table, an ally, itself and an unoffered attachment", () => {
@@ -259,6 +259,26 @@ describe("mouse blocks", () => {
     act(() => useGameStore.setState({ pendingUndoId: 1 }));
     expect(useArrowDraftStore.getState().aim).toBeNull();
     lift(at(101));
+    expect(blocks()).toEqual({ 100: [200] });
+  });
+
+  it("ignores an old lift after the engine replaces a held decision with the same prompt", () => {
+    const viewer = { ...recommendedPassView("block"), autoPassRecommended: false, opportunities: [] };
+    const decision = (id: string) => act(() => useGameStore.setState({
+      viewerInteraction: { ...viewer, interactionIds: [id as InteractionId] },
+    }));
+    decision("s.1.1");
+    render(<><Board /><ActionButton /></>);
+    press(at(100));
+    drag(at(100), at(200));
+    expect(useArrowDraftStore.getState().aim?.state).toBe("legal");
+
+    decision("s.2.1");
+    expect(useArrowDraftStore.getState().aim).toBeNull();
+    lift(at(100));
+    expect(blocks()).toEqual({});
+    expect(clicked).not.toHaveBeenCalled();
+    dragTo(at(100), at(200));
     expect(blocks()).toEqual({ 100: [200] });
   });
 

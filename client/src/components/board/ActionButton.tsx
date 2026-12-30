@@ -3,7 +3,6 @@ import { useTranslation } from "react-i18next";
 
 import type { AttackTarget, ObjectId, WaitingFor } from "../../adapter/types.ts";
 import { resolveDeclareAttackersOwner, usePlayerId } from "../../hooks/usePlayerId.ts";
-import { useBoardAimStore } from "../../game/boardAim.ts";
 import { dispatchAction, dispatchResolveAll } from "../../game/dispatch.ts";
 import {
   applyBlockClick,
@@ -214,16 +213,6 @@ function BlockPrompt({ text }: { text: string }) {
   const ref = useRef<HTMLDivElement>(null);
   // Moving or resizing the rail re-renders this, and the line is placed again.
   usePreferencesStore((s) => s.flexLayout);
-  // A move and lift can arrive before React paints the first drag frame.
-  useLayoutEffect(() => {
-    const prompt = ref.current;
-    if (!prompt) return;
-    if (useBoardAimStore.getState().aim) prompt.style.pointerEvents = "auto";
-    const stop = useBoardAimStore.subscribe(({ aim }, previous) => {
-      if (!!aim !== !!previous.aim) prompt.style.pointerEvents = aim ? "auto" : "";
-    });
-    return () => { stop(); prompt.style.pointerEvents = ""; };
-  }, []);
   const place = useCallback(() => {
     const prompt = ref.current;
     const rail = prompt?.offsetParent;
@@ -260,7 +249,7 @@ function BlockPrompt({ text }: { text: string }) {
     return () => observer.disconnect();
   }, [place]);
   return (
-    <div ref={ref} data-block-prompt="" data-aim-drop-barrier="" className="pointer-events-none absolute bottom-full right-0 mb-3 w-max max-w-[calc(100vw-2rem)] rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg">
+    <div ref={ref} data-block-prompt="" className="pointer-events-none absolute bottom-full right-0 mb-3 w-max max-w-[calc(100vw-2rem)] rounded-[8px] border border-cyan-300/25 bg-cyan-950/95 px-4 py-2 text-sm font-medium text-cyan-100 shadow-lg">
       {text}
     </div>
   );

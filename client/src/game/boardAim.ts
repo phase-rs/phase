@@ -36,7 +36,7 @@ const CARD = "data-permanent-card";
 const CONTROL = `button, a, input, select, textarea, label, summary, [contenteditable]:not([contenteditable="false"]),
   [role="button"], [role="link"], [role="checkbox"], [role="radio"], [role="slider"], [role="switch"], [role="tab"],
   [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"]`;
-const DROP_BARRIER = `[data-seat-hold], [data-aim-drop-barrier], [data-battlefield-drawer], [role=dialog],
+const DROP_BARRIER = `[data-seat-hold], [data-battlefield-drawer], [role=dialog],
   [${OWNS_TAP_ATTRIBUTE}], [data-permanent-count], ${CONTROL}`;
 
 /** Unlike a collapse or fan control, these counts are on a face that stands for other cards. */
@@ -51,7 +51,10 @@ export function aimTargetAt(point: AimPoint, aim: BoardAim): ObjectId | null {
   const card = top.closest(`[${CARD}]`);
   if (!card || card.hasAttribute("data-grouped-ids") || isAimAggregate(card.getAttribute("data-permanent-count-anchor"))) return null;
   const id = Number(card.getAttribute(CARD));
-  return id !== aim.source && aim.objects.has(id) ? id : null;
+  if (id === aim.source || !aim.objects.has(id)) return null;
+  // The note blocks mouse drops without intercepting another pointer's press.
+  const note = document.querySelector("[data-block-prompt]")?.getBoundingClientRect();
+  return note && point.x >= note.left && point.x < note.right && point.y >= note.top && point.y < note.bottom ? null : id;
 }
 
 /** Return the exact immutable edit, not just a pair that a later click could recreate. */

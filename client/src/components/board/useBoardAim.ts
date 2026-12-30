@@ -4,6 +4,7 @@ import type { ObjectId } from "../../adapter/types.ts";
 import { useArrowDraftStore, type ArrowDraft } from "../../arrows/arrowEntries.ts";
 import { startAimGesture } from "../../game/aimGesture.ts";
 import { aimDecision, aimTargetAt, boardAimFrom, dropAim, isAimAggregate, useBoardAimStore, type BoardAim } from "../../game/boardAim.ts";
+import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { LONG_PRESS_DELAY_MS, MOVE_THRESHOLD, OWNS_TAP_ATTRIBUTE } from "../../hooks/useLongPress.ts";
 import { getPlayerId } from "../../hooks/usePlayerId.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
@@ -15,6 +16,7 @@ const OWN_PRESS = `button, a, input, [${OWNS_TAP_ATTRIBUTE}]`;
 /** One mouse handler for the whole board, after controls on individual cards have kept their presses. */
 export function useBoardAim(): (event: ReactPointerEvent<HTMLElement>) => void {
   const inputGated = useContext(BoardInputGatedContext);
+  const isMobile = useIsMobile();
   const gated = useRef(inputGated);
   const cancel = useRef<(() => void) | null>(null);
   const holds = useRef(new Set<string>());
@@ -67,10 +69,15 @@ export function useBoardAim(): (event: ReactPointerEvent<HTMLElement>) => void {
         && performance.now() - pressedAt < LONG_PRESS_DELAY_MS,
       accepts: (point, lift) => {
         if (lift && seatReplayOf(lift)) return false;
-        // The painted blocker note must own its pixels even before the first drag frame.
         if (useBoardAimStore.getState().aim !== live) useBoardAimStore.setState({ aim: live });
         target = live && aimTargetAt(point, live);
         return target !== null;
+      },
+      resumeHover: ({ x, y }) => {
+        if (isMobile || document.elementFromPoint(x, y)?.closest("[data-permanent-card]") !== card) return;
+        const ui = useUiStore.getState();
+        ui.hoverObject(source);
+        ui.inspectObject(source);
       },
       drop: (lift) => {
         const edit = fresh() && target !== null && live && dropAim(live, target);
@@ -92,5 +99,5 @@ export function useBoardAim(): (event: ReactPointerEvent<HTMLElement>) => void {
         });
       },
     });
-  }, []);
+  }, [isMobile]);
 }

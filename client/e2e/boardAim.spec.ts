@@ -22,13 +22,19 @@ const BEARS = 101; // can block one
 const LIONS = 200;
 const GUIDE = 201;
 const CONFIDANT = 202;
+const ANGEL = 203;
+const ELF = 204;
 const BOARD = { [BRIGADE]: "foriysian brigade", [BEARS]: "grizzly bears", [LIONS]: "savannah lions", [GUIDE]: "goblin guide", [CONFIDANT]: "dark confidant" };
+const SCENARIOS = {
+  flying: { [BEARS]: "grizzly bears", [LIONS]: "savannah lions", [ANGEL]: "serra angel" },
+  required: { [BEARS]: "grizzly bears", [LIONS]: "savannah lions", [ELF]: "taunting elf" },
+};
 
-function blockState() {
+function blockState(scenario?: keyof typeof SCENARIOS) {
   const database: Record<string, Json> = {};
   const stat = (value: unknown) => value && typeof value === "object" && "value" in value
     && typeof value.value === "number" ? value.value : null;
-  const objects = Object.entries(BOARD).map(([key, name]) => {
+  const objects = Object.entries(scenario ? SCENARIOS[scenario] : BOARD).map(([key, name]) => {
     const id = Number(key);
     const card = (database[name] ??= fixtureCard(name));
     const owner = id < 200 ? 0 : 1;
@@ -41,18 +47,19 @@ function blockState() {
       abilities: card.abilities ?? [], base_abilities: card.abilities ?? [], trigger_definitions: [], base_trigger_definitions: [],
       static_definitions: card.static_abilities ?? [], base_static_definitions: card.static_abilities ?? [],
       replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1, entered_battlefield_turn: 0,
-      tapped: owner === 1,
+      tapped: owner === 1 && id !== ANGEL,
     };
   });
-  const attackers = [LIONS, GUIDE, CONFIDANT];
+  const attackers = objects.filter(({ owner }) => owner === 1).map(({ id }) => id);
   const state = {
     ...nativeState,
-    rng_seed: 1, turn_number: 3, active_player: 1, phase: "DeclareBlockers",
+    rng_seed: 1, turn_number: 3, active_player: 1, phase: scenario ? "DeclareAttackers" : "DeclareBlockers",
     players: [0, 1].map((id) => ({ ...nativePlayer, id, library: [], hand: [], graveyard: [] })),
     seat_order: [0, 1], objects: Object.fromEntries(objects.map((object) => [object.id, object])),
     battlefield: objects.map(({ id }) => id), stack: [], exile: [], command_zone: [], next_object_id: 5000,
-    priority_player: 0, priority_passes: [], priority_passing_modes: { 0: "FullControl" },
-    waiting_for: { type: "DeclareBlockers", data: {
+    priority_player: 0, priority_passes: scenario ? [1] : [], priority_passing_modes: { 0: "FullControl" },
+    // One priority pass from the blockers step so WASM publishes the offer itself.
+    waiting_for: scenario ? { type: "Priority", data: { player: 0 } } : { type: "DeclareBlockers", data: {
       player: 0, valid_blocker_ids: [BRIGADE, BEARS], valid_block_targets: { [BRIGADE]: attackers, [BEARS]: attackers },
       block_capacities: { [BRIGADE]: 2, [BEARS]: 1 }, block_draft_rooms: { [BRIGADE]: [2, 1], [BEARS]: [1] },
     } },
@@ -71,10 +78,12 @@ interface BlockProbe { __blocks: number[][][] }
 class Table {
   private constructor(readonly page: Page) {}
 
-  static async open(browser: Browser, motion = false) {
-    const { state, database } = blockState();
+  static async open(browser: Browser, { motion = false, scenario, hasTouch = false }: {
+    motion?: boolean; scenario?: keyof typeof SCENARIOS; hasTouch?: boolean;
+  } = {}) {
+    const { state, database } = blockState(scenario);
     const context = await browser.newContext({
-      baseURL: test.info().project.use.baseURL, serviceWorkers: "block", viewport: { width: 1920, height: 1080 },
+      baseURL: test.info().project.use.baseURL, serviceWorkers: "block", viewport: { width: 1920, height: 1080 }, hasTouch,
       reducedMotion: motion ? "no-preference" : "reduce",
     });
     const page = await context.newPage();
@@ -120,7 +129,11 @@ class Table {
     await page.getByRole("button", { name: "Load Game State", exact: true }).click();
     await page.getByRole("textbox").fill(JSON.stringify(state));
     await page.getByRole("button", { name: "Load", exact: true }).click();
-    await expect(page.locator(`[data-permanent-card="${BRIGADE}"]`).first()).toBeVisible();
+    await expect(page.locator(`[data-permanent-card="${BEARS}"]`).first()).toBeVisible();
+    if (scenario) {
+      await page.getByRole("button", { name: /^(Pass Priority|Go to Blockers)$/ }).click();
+      await expect(page.getByRole("button", { name: "Block with None", exact: true })).toBeEnabled();
+    }
     return new Table(page);
   }
 
@@ -190,10 +203,8 @@ test("blocks made by mouse drags are the blocks made by clicks", async ({ browse
     await byDrag.click(BRIGADE);
     await byDrag.click(GUIDE);
     await expect(byDrag.confirm(2)).toBeVisible();
-    // Grizzly Bears can block one creature, so its second drag moves the block.
-    await byDrag.drag(BEARS, await byDrag.card(LIONS));
-    await expect(byDrag.confirm(3)).toBeVisible();
     await byDrag.drag(BEARS, await byDrag.card(CONFIDANT));
+    await expect(byDrag.confirm(3)).toBeVisible();
     await expect(byDrag.arrow(`${BEARS}:${CONFIDANT}`)).toBeVisible();
     expect(await byDrag.committedBlocks()).toEqual([]);
     await byDrag.confirm(3).click();
@@ -204,8 +215,49 @@ test("blocks made by mouse drags are the blocks made by clicks", async ({ browse
   }
 });
 
+test("a drag only adds blocks from the engine's offer", async ({ browser }) => {
+  const table = await Table.open(browser, { scenario: "flying" });
+  const { page } = table;
+  try {
+    const bears = await table.card(BEARS);
+    const lions = await table.card(LIONS);
+    const angel = await table.card(ANGEL);
+    const marked = (id: number) => page.locator(`[data-permanent-card="${id}"] > [data-card-affordance-highlight][class*="ring-lime-300"]`);
+    await table.aim(bears, angel);
+    await expect(marked(LIONS)).toHaveCount(1);
+    await expect(marked(ANGEL)).toHaveCount(0);
+    await table.lift();
+    await expect(table.arrow(`${BEARS}:${ANGEL}`)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Block with None", exact: true })).toBeVisible();
+    await table.drag(BEARS, lions);
+    await expect(table.confirm(1)).toBeVisible();
+    expect(await table.committedBlocks()).toEqual([]);
+    await table.confirm(1).click();
+    await expect.poll(() => table.committedBlocks()).toEqual([[[BEARS, LIONS]]]);
+  } finally {
+    await table.close();
+  }
+});
+
+test("dragging a full blocker keeps its required block", async ({ browser }) => {
+  const table = await Table.open(browser, { scenario: "required" });
+  try {
+    await table.drag(BEARS, await table.card(ELF));
+    await expect(table.confirm(1)).toBeVisible();
+    await table.aim(await table.card(BEARS), await table.card(LIONS));
+    await expect(table.arrow("aim")).toHaveCount(0);
+    await table.lift();
+    await expect(table.arrow(`${BEARS}:${LIONS}`)).toHaveCount(0);
+    await expect(table.arrow(`${BEARS}:${ELF}`)).toBeVisible();
+    await table.confirm(1).click();
+    await expect.poll(() => table.committedBlocks()).toEqual([[[BEARS, ELF]]]);
+  } finally {
+    await table.close();
+  }
+});
+
 test("a native corner control moving after a cached idle sample frees a stationary block aim before lift", async ({ browser }) => {
-  const table = await Table.open(browser, true);
+  const table = await Table.open(browser, { motion: true });
   const { page } = table;
   try {
     const control = page.getByRole("button", { name: "Block with None", exact: true });
@@ -292,8 +344,8 @@ test("a native corner control moving after a cached idle sample frees a stationa
   }
 });
 
-test("the painted blocker note owns its drop boundary only during a block aim", async ({ browser }) => {
-  const table = await Table.open(browser);
+test("the painted blocker note blocks a mouse drop but not a touch tap", async ({ browser }) => {
+  const table = await Table.open(browser, { hasTouch: true });
   const { page } = table;
   try {
     const prompt = page.locator("[data-block-prompt]");
@@ -404,15 +456,13 @@ test("the painted blocker note owns its drop boundary only during a block aim", 
     await expect(confirm).toHaveCount(0);
     await expect(staged).toHaveCount(0);
 
-    // No intermediate move: the first native hit at the painted note is already free.
+    // The painted note makes the mouse aim free even though hit-testing reaches the card.
     await page.mouse.move(bears.x, bears.y);
     await page.mouse.down();
     await page.mouse.move(placed.covered.x, placed.covered.y);
     await expect(line).toBeVisible();
     await expect(line).toHaveAttribute("stroke-dasharray", /\S/);
-    await expect(prompt).toHaveCSS("pointer-events", "auto");
-    expect(await page.evaluate(({ x, y }) =>
-      Boolean(document.elementFromPoint(x, y)?.closest("[data-block-prompt]")), placed.covered)).toBe(true);
+    expect(await hitCard(placed.covered)).toBe(String(LIONS));
     await page.mouse.up();
     await expect(confirm).toHaveCount(0);
     await expect(staged).toHaveCount(0);
@@ -427,18 +477,15 @@ test("the painted blocker note owns its drop boundary only during a block aim", 
     await expect(staged).toHaveCount(0);
     await expect(prompt).toHaveCSS("pointer-events", "none");
 
-    // Escape gives the pixels back to the card without leaking the late lift's click.
-    await page.mouse.move(bears.x, bears.y);
-    await page.mouse.down();
-    await page.mouse.move(placed.covered.x, placed.covered.y);
-    await expect(line).toHaveAttribute("stroke-dasharray", /\S/);
-    await expect(prompt).toHaveCSS("pointer-events", "auto");
-    await page.keyboard.press("Escape");
+    // A native tap goes to Lions even when it is the press that cancels the held mouse aim.
+    await table.aim(bears, placed.exposed);
+    await expect(line).toBeVisible();
+    await page.touchscreen.tap(placed.covered.x, placed.covered.y);
     await expect(table.arrow("aim")).toHaveCount(0);
-    await expect(prompt).toHaveCSS("pointer-events", "none");
-    expect(await hitCard(placed.covered)).toBe(String(LIONS));
+    await expect(table.confirm(1)).toBeVisible();
     await page.mouse.up();
-    await expect(confirm).toHaveCount(0);
+    await expect(staged).toHaveCount(1);
+    await page.mouse.click(placed.covered.x, placed.covered.y);
     await expect(staged).toHaveCount(0);
 
     await table.aim(bears, placed.exposed);
@@ -469,10 +516,19 @@ test("a miss, Escape or lost capture stages nothing, and resetting blocks holds 
     await expect(marked(LIONS)).toHaveCount(1);
     await table.lift();
     await expect(marked(LIONS)).toHaveCount(0);
+    const preview = page.locator("[data-card-preview]");
+    await page.mouse.move(bears.x, bears.y);
+    await page.keyboard.down("Shift");
+    await expect(preview).toBeVisible();
     await table.aim(bears, lions);
+    await page.mouse.move(bears.x, bears.y);
+    await expect(preview).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(marked(LIONS)).toHaveCount(0);
     await table.lift();
+    await expect(preview).toBeVisible();
+    await page.keyboard.up("Shift");
+    await expect(preview).toHaveCount(0);
     await expect(none).toBeVisible();
     // The cancelled lift did not pick the Bears: a click on Lions stages nothing.
     await table.click(LIONS);
@@ -481,11 +537,12 @@ test("a miss, Escape or lost capture stages nothing, and resetting blocks holds 
     await table.click(BEARS);
     await table.click(LIONS);
     await expect(table.confirm(1)).toBeVisible();
-    const from = await table.card(BEARS);
+    const from = await table.card(BRIGADE);
     const to = await table.card(GUIDE);
     const byClick = await bearsX();
     expect(Math.abs(byClick - initialX)).toBeGreaterThan(1);
-    const press = await bearsTile.evaluateHandle((tile) => {
+    const brigadeTile = page.locator(`[data-permanent-card="${BRIGADE}"]`);
+    const press = await brigadeTile.evaluateHandle((tile) => {
       const probe = { id: null as number | null, clicks: [] as string[] };
       tile.addEventListener("gotpointercapture", (e) => { probe.id = (e as PointerEvent).pointerId; }, { once: true });
       window.addEventListener("click", (e) => { if (e.detail > 0) probe.clicks.push("native"); }, true);
@@ -513,8 +570,8 @@ test("a miss, Escape or lost capture stages nothing, and resetting blocks holds 
     expect(await bearsX()).toBeCloseTo(byClick, 0);
 
     const { id } = await press.jsonValue();
-    await bearsTile.evaluate((tile, pointerId) => {
-      if (pointerId === null || !tile.hasPointerCapture(pointerId)) throw new Error("Bears did not capture the drag");
+    await brigadeTile.evaluate((tile, pointerId) => {
+      if (pointerId === null || !tile.hasPointerCapture(pointerId)) throw new Error("Brigade did not capture the drag");
       tile.releasePointerCapture(pointerId);
     }, id);
     // A real pointer move processes the pending capture loss with the button down.
@@ -524,7 +581,7 @@ test("a miss, Escape or lost capture stages nothing, and resetting blocks holds 
     await expect.poll(bearsX).toBeCloseTo(initialX, 0);
     await table.lift();
     await expect(none).toBeVisible();
-    await expect(table.arrow(`${BEARS}:${GUIDE}`)).toHaveCount(0);
+    await expect(table.arrow(`${BRIGADE}:${GUIDE}`)).toHaveCount(0);
     // The browser may send no click after a lost capture; if it does, the game must not see it.
     expect((await press.jsonValue()).clicks).not.toContain("delivered");
     await table.click(LIONS);

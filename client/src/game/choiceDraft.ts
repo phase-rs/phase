@@ -285,26 +285,17 @@ function editBlockGroup(offer: BlockOffer | null, blocker: ObjectId, members: re
   return assignments;
 }
 
-// A single held block can move when there's no room left. With several held
-// edges, never guess which one the player meant to give up.
-function movableTargets(offer: BlockOffer, blocker: ObjectId, count: number) {
-  return count === 1 || blockGroupLimit(offer.rooms, blocker, count, 1) > 0
-    ? offeredTargets(offer, blocker) : undefined;
-}
-
 export function blockAimTargets(offer: BlockOffer, assignments: BlockerAssignments, blocker: ObjectId) {
   const held = assignments.get(blocker);
-  const targets = movableTargets(offer, blocker, held?.size ?? 0);
+  if (!blockGroupLimit(offer.rooms, blocker, held?.size ?? 0, 1)) return [];
+  const targets = offeredTargets(offer, blocker);
   return (held ? targets?.filter((id) => !held.has(id)) : targets) ?? [];
 }
 
 export function aimBlock(offer: BlockOffer, blocker: ObjectId, attacker: ObjectId) {
-  const assignments = useUiStore.getState().blockerAssignments;
-  const held = assignments.get(blocker);
-  if (!blockAimTargets(offer, assignments, blocker).includes(attacker)) return false;
-  const selected = [attacker];
-  const members = held && !canToggleBlock(offer, assignments, blocker, attacker) ? [...held, attacker] : selected;
-  return editBlockGroup(offer, blocker, members, selected);
+  if (useUiStore.getState().blockerAssignments.get(blocker)?.has(attacker)) return false;
+  const edge = [attacker];
+  return editBlockGroup(offer, blocker, edge, edge);
 }
 
 /**
