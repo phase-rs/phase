@@ -35,7 +35,10 @@ impl DownsideAwarenessPolicy {
                         GiftToken::Treasure => ctx.penalties().gift_treasure_penalty,
                         GiftToken::Food => ctx.penalties().gift_food_penalty,
                         GiftToken::TappedFish => ctx.penalties().gift_fish_penalty,
-                        GiftToken::Octopus => ctx.penalties().gift_octopus_penalty,
+                        // CR 702.174b: only a permanent (Octomancer) promises an Octopus,
+                        // so its delivery is an enters trigger, never a spell ability read
+                        // here. This policy has no price for it.
+                        GiftToken::Octopus => 0.0,
                     },
                     // CR 702.174g: "The chosen player takes an extra turn after
                     // this one." The only promised gift that hands the opponent
@@ -389,26 +392,6 @@ mod tests {
             no_target > -crate::policies::registry::CRITICAL_MAX,
             "and it must not sit ON the clamp, or the next seed bump goes unnoticed: \
              no_target={no_target}"
-        );
-    }
-
-    /// CR 702.174i: an 8/8 body costs more than a card and less than a turn, and
-    /// its doubled pure-downside value stays distinct and off the clamp.
-    #[test]
-    fn gift_octopus_ranks_between_a_card_and_an_extra_turn() {
-        let octopus = GiftKind::Token(GiftToken::Octopus);
-        let with_target = gift_verdict(octopus.clone(), true);
-        let card = gift_verdict(GiftKind::Card, true);
-        let extra_turn = gift_verdict(GiftKind::ExtraTurn, true);
-        assert!(
-            extra_turn < with_target && with_target < card,
-            "extra_turn={extra_turn}, octopus={with_target}, card={card}"
-        );
-
-        let no_target = gift_verdict(octopus, false);
-        assert!(
-            no_target < with_target && no_target > -crate::policies::registry::CRITICAL_MAX,
-            "no_target={no_target}, with_target={with_target}"
         );
     }
 

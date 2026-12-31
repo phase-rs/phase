@@ -344,10 +344,6 @@ pub struct PolicyPenalties {
     pub gift_food_penalty: f64,
     /// Penalty for gifting opponent a tapped 1/1 Fish token.
     pub gift_fish_penalty: f64,
-    /// CR 702.174i: penalty for gifting an opponent an 8/8 Octopus token.
-    /// Untuned — see `UNTUNED_POLICY_PENALTY_FIELDS`.
-    #[serde(default = "default_gift_octopus_penalty")]
-    pub gift_octopus_penalty: f64,
     /// CR 702.174g: penalty for gifting an opponent an extra turn. Untuned — see
     /// `UNTUNED_POLICY_PENALTY_FIELDS`.
     #[serde(default = "default_gift_extra_turn_penalty")]
@@ -746,7 +742,6 @@ impl Default for PolicyPenalties {
             gift_treasure_penalty: -1.5,
             gift_food_penalty: -1.0,
             gift_fish_penalty: -0.5,
-            gift_octopus_penalty: default_gift_octopus_penalty(),
             gift_extra_turn_penalty: default_gift_extra_turn_penalty(),
             worthy_target_threshold: 3.0,
             overkill_base_penalty: -2.0,
@@ -927,12 +922,6 @@ fn default_self_cost_material_life() -> i32 {
 
 fn default_wasted_cast_penalty() -> f64 {
     -8.0
-}
-/// Between a card (-3.0) and an extra turn (-7.0). Doubled to -10.0 by the
-/// pure-downside branch, inside the policy's band. Shared by `Default` and
-/// `#[serde(default)]` so older `ai_tune` artifacts keep loading.
-fn default_gift_octopus_penalty() -> f64 {
-    -5.0
 }
 /// The worst gift in the family — a whole untapping, draw and attack step for
 /// the opponent — but bounded by the policy's own score band. The pure-downside
@@ -1208,12 +1197,6 @@ pub const UNTUNED_POLICY_PENALTY_FIELDS: &[(&str, &str)] = &[
         "momir_curve_x_on_schedule",
         "Momir's Madness schedule — same reason as momir_curve_activation: no \
          Momir matchup exists in the ai-gate suite to calibrate against.",
-    ),
-    (
-        "gift_octopus_penalty",
-        "CR 702.174i Octopus gift downside — one shipped card (Octomancer), a permanent \
-         whose gift the downside policy does not see at cast; seeded between the card and \
-         extra-turn penalties, and awaiting a paired-seed ai-gate calibration.",
     ),
     (
         "gift_extra_turn_penalty",
@@ -2274,30 +2257,6 @@ mod tests {
         assert_eq!(
             PolicyPenalties::default().poison_clock_pressure,
             default_poison_clock_pressure(),
-            "Default and serde must share one source of truth"
-        );
-    }
-
-    #[test]
-    fn policy_penalties_load_pre_gift_octopus_artifact() {
-        let mut artifact = serde_json::to_value(PolicyPenalties::default()).unwrap();
-        let object = artifact.as_object_mut().expect("serializes as object");
-        object
-            .remove("gift_octopus_penalty")
-            .expect("field must be present before removal");
-        object.insert("wasted_cast_penalty".into(), serde_json::json!(-3.5));
-
-        let loaded: PolicyPenalties = serde_json::from_value(artifact)
-            .expect("a pre-gift-octopus artifact must still deserialize");
-        assert_eq!(loaded.wasted_cast_penalty, -3.5, "tuned value preserved");
-        assert_eq!(
-            loaded.gift_octopus_penalty,
-            default_gift_octopus_penalty(),
-            "absent field must fall back to the shared default"
-        );
-        assert_eq!(
-            PolicyPenalties::default().gift_octopus_penalty,
-            default_gift_octopus_penalty(),
             "Default and serde must share one source of truth"
         );
     }

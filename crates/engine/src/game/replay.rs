@@ -35,7 +35,7 @@ use crate::types::game_state::{
     WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
-use crate::types::keywords::Keyword;
+use crate::types::keywords::{GiftKind, GiftToken, Keyword};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::ProposedEvent;
 use crate::types::replacements::ReplacementEvent;
@@ -44,7 +44,7 @@ use crate::types::replay::{
     CARD_IDENTITY_FORMAT_VERSION, CHOSEN_NUMBER_COUNT_FORMAT_VERSION,
     COMBAT_DAMAGE_WINDOW_FORMAT_VERSION, COPIED_CARD_DATA_FORMAT_VERSION,
     EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
-    EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
+    EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION, OCTOPUS_GIFT_FORMAT_VERSION,
     OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
     RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
     SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
@@ -568,6 +568,7 @@ impl ReplayPlayer {
                 &applied.events,
                 recorded.seq,
             )?;
+            reject_pre_octopus_gift_offer(self.log.format_version, &state, recorded.seq)?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -647,6 +648,7 @@ impl ReplayPlayer {
                     &fast_forward.events,
                     recorded.seq,
                 )?;
+                reject_pre_octopus_gift_offer(self.log.format_version, &state, recorded.seq)?;
             }
         }
         Ok(state)
@@ -1171,6 +1173,35 @@ fn reject_pre_resolution_loss_timing_choice(
                  {RESOLUTION_LOSS_TIMING_FORMAT_VERSION}: a player whose loss was due left the \
                  game when a resolving spell or ability asked them for a choice, and now makes \
                  that choice first (CR 704.3, CR 704.4)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// CR 702.174a + CR 702.174i: a recording made before `OCTOPUS_GIFT_FORMAT_VERSION` cast a
+/// spell with "Gift an Octopus" (Octomancer) without offering the gift. The current engine stops
+/// the cast at that offer, which the recording holds no answer to. It is refused there, so also
+/// when it ends at the cast.
+fn reject_pre_octopus_gift_offer(
+    format_version: Option<u32>,
+    state: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if format_version.is_some_and(|version| version < OCTOPUS_GIFT_FORMAT_VERSION)
+        && matches!(
+            state.waiting_for,
+            WaitingFor::OptionalCostChoice {
+                gift_kind: Some(GiftKind::Token(GiftToken::Octopus)),
+                ..
+            }
+        )
+    {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {OCTOPUS_GIFT_FORMAT_VERSION}: \
+                 \"Gift an Octopus\" was not offered while its spell was cast (CR 702.174a)"
             ),
         });
     }
