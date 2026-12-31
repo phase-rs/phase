@@ -118,40 +118,16 @@ pub fn resolve(
                     per_choice_effect.clone(),
                 )
             }
+            // CR 701.38b: seating the first voter below lists the permanents.
             VoteSubject::Objects {
-                candidate_filter,
-                outcome_template,
-            } => {
-                // CR 701.38b: enumerate the candidate objects relative to the
-                // vote's controller ("a permanent you don't control" is the
-                // controller's perspective). CR 608.2c: with no eligible
-                // objects there is nothing to vote for, so the effect does as
-                // much as possible — no vote occurs.
-                let candidates =
-                    vote_candidates(state, ability.source_id, controller, candidate_filter);
-                if candidates.is_empty() {
-                    events.push(GameEvent::EffectResolved {
-                        kind: EffectKind::Vote,
-                        source_id: ability.source_id,
-                        subject: None,
-                    });
-                    return Ok(());
-                }
-                let option_labels: Vec<String> = candidates
-                    .iter()
-                    .map(|id| candidate_label(state, *id))
-                    .collect();
-                let options: Vec<String> = option_labels.iter().map(|n| n.to_lowercase()).collect();
-                let candidate_objects: crate::im::Vector<ObjectId> =
-                    candidates.iter().copied().collect();
-                (
-                    options,
-                    option_labels,
-                    candidate_objects,
-                    Some(outcome_template.clone()),
-                    Vec::new(),
-                )
-            }
+                outcome_template, ..
+            } => (
+                Vec::new(),
+                Vec::new(),
+                Default::default(),
+                Some(outcome_template.clone()),
+                Vec::new(),
+            ),
         };
 
     // CR 701.38a: an open vote starts with the player it names. CR 101.4: secret
@@ -239,6 +215,8 @@ pub fn resolve(
         candidate_filter,
         withdrawn_candidates: Vec::new(),
     };
+    // CR 608.2c: with nobody or nothing to vote for, the effect does as much as
+    // possible, and no vote occurs.
     if !round.seat_voter(state) {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::Vote,
