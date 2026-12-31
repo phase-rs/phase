@@ -13713,7 +13713,11 @@ impl FreeCastWindowResume {
     }
 
     /// The window's offer over the candidates still eligible now, or `None`
-    /// when none remain.
+    /// when none remain over a public batch. CR 406.3: over a hidden batch
+    /// (a face-down member still in exile) the window re-opens with zero
+    /// candidates — closing it would disclose that no castable card remains —
+    /// and the chooser's decline closes it. Same `batch_hidden` shape as
+    /// `resolve_with_face_policy`, so a zone-scan window keeps the skip.
     fn reoffer(self, state: &GameState) -> Option<WaitingFor> {
         let candidates = effects::free_cast_from_zones::eligible_candidates(
             state,
@@ -13722,7 +13726,13 @@ impl FreeCastWindowResume {
             &self.member_pool,
             &self.resolution_request(),
         );
-        if candidates.is_empty() {
+        let batch_hidden = self.member_pool.iter().any(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|obj| obj.zone == Zone::Exile && obj.face_down)
+        });
+        if candidates.is_empty() && !batch_hidden {
             return None;
         }
         Some(WaitingFor::CastOffer {
@@ -17040,6 +17050,91 @@ mod tests {
                     && effect.modifications == rider)
             }),
             "an empty-rider window must apply no rider"
+        );
+    }
+
+    /// F1 (round 7): CR 406.3 — the cancelled-cast/land-play resume honors
+    /// the entry's private-offer rule. Over a hidden batch (a face-down
+    /// member still in exile) it re-opens with zero candidates instead of
+    /// closing, since closing would disclose that no castable card remains;
+    /// over a public batch it still closes.
+    #[test]
+    fn window_resume_reoffers_empty_over_hidden_batch() {
+        fn hidden_batch_resume(hidden: ObjectId, source: ObjectId) -> FreeCastWindowResume {
+            FreeCastWindowResume {
+                controller: PlayerId(0),
+                remaining_casts: None,
+                remaining_mv_budget: None,
+                face_policy: ResolutionCastFacePolicy::new(
+                    TargetFilter::Any,
+                    source,
+                    PlayerId(0),
+                    None,
+                ),
+                zones: vec![Zone::Exile],
+                graveyard_replacement: None,
+                enters_with_modifications: Default::default(),
+                member_pool: vec![hidden],
+            }
+        }
+
+        let mut state = GameState::new_two_player(44);
+        let source = create_object(
+            &mut state,
+            CardId(91_100),
+            PlayerId(0),
+            "Window source".to_string(),
+            Zone::Battlefield,
+        );
+        let hidden = create_object(
+            &mut state,
+            CardId(91_101),
+            PlayerId(0),
+            "Hidden land".to_string(),
+            Zone::Exile,
+        );
+        let object = state.objects.get_mut(&hidden).expect("created card exists");
+        object.card_types.core_types.push(CoreType::Land);
+        object.base_card_types = object.card_types.clone();
+        object.mana_cost = crate::types::mana::ManaCost::zero();
+        object.face_down = true;
+
+        let WaitingFor::CastOffer {
+            kind:
+                CastOfferKind::FreeCastWindow {
+                    candidates,
+                    member_pool,
+                    ..
+                },
+            ..
+        } = hidden_batch_resume(hidden, source)
+            .reoffer(&state)
+            .expect("the hidden batch re-opens")
+        else {
+            panic!("the resume must re-offer a free-cast window");
+        };
+        assert!(
+            candidates.is_empty(),
+            "the land is no candidate, got {candidates:?}"
+        );
+        assert_eq!(
+            member_pool,
+            vec![hidden],
+            "the hidden batch member is retained"
+        );
+
+        // Paired negative: the same batch face up is a public empty verdict,
+        // so the resume closes.
+        state
+            .objects
+            .get_mut(&hidden)
+            .expect("created card exists")
+            .face_down = false;
+        assert!(
+            hidden_batch_resume(hidden, source)
+                .reoffer(&state)
+                .is_none(),
+            "a public empty batch still closes the window"
         );
     }
 

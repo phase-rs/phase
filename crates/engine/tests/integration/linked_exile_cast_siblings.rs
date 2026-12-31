@@ -37,6 +37,12 @@
 //!      window over two face-down exiles shows the chooser both cards
 //!      while an unauthorized viewer sees neither ids nor count in
 //!      either vector.
+//! (F1r7) Smuggler's Buggy hidden-batch lifecycle: paired three-card
+//!      face-down piles ({Bolt, Shock, Shock} vs {Bolt, Shock, Island})
+//!      project identically to unauthorized viewers at the optional offer,
+//!      the initial window, and every re-offer — including the
+//!      zero-candidate re-offer over the hidden batch — while the chooser
+//!      keeps full legal options.
 
 use std::collections::BTreeSet;
 
@@ -3719,4 +3725,461 @@ fn grell_philosopher_same_grant_casts_bolt_but_separate_grant_excludes_it() {
     assert_eq!(runner.state().objects[&grell].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&bolt].zone, Zone::Exile);
     assert!(runner.state().objects[&bolt].casting_permissions.is_empty());
+}
+
+/// Assert two paired histories project identically to unauthorized viewers:
+/// the seated opponent's and the unseated observer's `waiting_for`, through
+/// both the direct filters and `ClientGameStateRef::wrap`, plus the public
+/// face-up surface (life, battlefield, exile membership and concealment,
+/// stack depth, cancel affordance). File-local copy of the scarlet shard's
+/// helper (B33: no cross-file import); the stack message reflects that
+/// window casts are announced publicly mid-lifecycle here.
+fn assert_unauthorized_projections_match(a: &GameState, b: &GameState) {
+    use engine::game::derived_views::ClientGameStateRef;
+    use engine::game::visibility::filter_state_for_unseated_viewer;
+
+    let foe_a = filter_state_for_viewer(a, P1);
+    let foe_b = filter_state_for_viewer(b, P1);
+    assert_eq!(
+        foe_a.waiting_for, foe_b.waiting_for,
+        "seated opponents see the same prompt"
+    );
+    let obs_a = filter_state_for_unseated_viewer(a);
+    let obs_b = filter_state_for_unseated_viewer(b);
+    assert_eq!(
+        obs_a.waiting_for, obs_b.waiting_for,
+        "unseated observers see the same prompt"
+    );
+    let wrap_foe_a = ClientGameStateRef::wrap(a, Some(P1)).state().clone();
+    let wrap_foe_b = ClientGameStateRef::wrap(b, Some(P1)).state().clone();
+    assert_eq!(
+        wrap_foe_a.waiting_for, wrap_foe_b.waiting_for,
+        "the seated wire sees the same prompt"
+    );
+    let wrap_obs_a = ClientGameStateRef::wrap(a, None).state().clone();
+    let wrap_obs_b = ClientGameStateRef::wrap(b, None).state().clone();
+    assert_eq!(
+        wrap_obs_a.waiting_for, wrap_obs_b.waiting_for,
+        "the unseated wire sees the same prompt"
+    );
+
+    let life_a: Vec<(PlayerId, i32)> = foe_a.players.iter().map(|p| (p.id, p.life)).collect();
+    let life_b: Vec<(PlayerId, i32)> = foe_b.players.iter().map(|p| (p.id, p.life)).collect();
+    assert_eq!(life_a, life_b, "life totals stay public and equal");
+    assert_eq!(
+        foe_a.battlefield, foe_b.battlefield,
+        "the battlefield stays public and equal"
+    );
+    assert_eq!(
+        foe_a.exile, foe_b.exile,
+        "exile membership stays public and equal"
+    );
+    for id in foe_a.exile.iter() {
+        assert_eq!(
+            foe_a.objects[id].face_down, foe_b.objects[id].face_down,
+            "exile concealment stays public and equal"
+        );
+    }
+    assert_eq!(
+        foe_a.stack.len(),
+        foe_b.stack.len(),
+        "the announced stack stays public and equal"
+    );
+    assert_eq!(
+        foe_a.allows_cancel_cast, obs_a.allows_cancel_cast,
+        "the cancel affordance agrees across unauthorized views"
+    );
+    assert_eq!(
+        foe_a.allows_cancel_cast, foe_b.allows_cancel_cast,
+        "the cancel affordance stays equal"
+    );
+}
+
+/// Seed `card` (already in exile) as linked to `source` via a face-down
+/// `HideawayLookable` link admitting P0. N9c shape mirroring
+/// `HideawayConceal`'s production outcome (face-down flip + look link).
+fn link_exiled_card_face_down(runner: &mut GameRunner, source: ObjectId, card: ObjectId) {
+    let incarnation = runner.state().objects[&source].incarnation;
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&card)
+        .expect("the pile card exists")
+        .face_down = true;
+    runner.state_mut().exile_links.push(ExileLink {
+        exiled_id: card,
+        source_id: source,
+        kind: ExileLinkKind::HideawayLookable {
+            grant: LookGrant::SourceController,
+            lookers: BTreeSet::from([P0]),
+            source_incarnation: incarnation,
+        },
+        supplier: None,
+    });
+}
+
+/// Build a Buggy board whose three-card pile ({Bolt, Shock, `third`}) sits
+/// exiled face down, linked to the Buggy and lookable to P0. Creation order
+/// is fixed so paired histories align object ids. The Buggy rides as a 5/5
+/// creature (N9a pattern), so no crew step is needed.
+fn hidden_buggy_board(
+    db: &engine::database::card_db::CardDatabase,
+    third: &str,
+) -> (GameRunner, ObjectId, [ObjectId; 3]) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Exile, db);
+    let second = scenario.add_real_card(P0, "Shock", Zone::Exile, db);
+    let third = scenario.add_real_card(P0, third, Zone::Exile, db);
+    let buggy = scenario
+        .add_creature_from_oracle(P0, "Smuggler's Buggy", 5, 5, BUGGY_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
+    for card in [bolt, second, third] {
+        link_exiled_card_face_down(&mut runner, buggy, card);
+    }
+    assert_eq!(
+        live_linked_exile_count(runner.state(), buggy),
+        3,
+        "the three pile cards link to the Buggy"
+    );
+    (runner, buggy, [bolt, second, third])
+}
+
+/// Drive the Buggy's damage trigger from wherever `run_combat` left it to
+/// the `OptionalEffectChoice` WITHOUT deciding it, so paired histories can
+/// snapshot the pending offer. Panics on any other prompt — no silent
+/// prompt is ever skipped.
+fn drive_to_buggy_offer(runner: &mut GameRunner, player: PlayerId, buggy: ObjectId) {
+    for _ in 0..96 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    panic!("the trigger never reached its cast offer");
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice {
+                player: offer_player,
+                source_id,
+                ..
+            } => {
+                assert_eq!(offer_player, player, "the offer goes to the attacker");
+                assert_eq!(source_id, buggy, "the offer comes from the Buggy");
+                return;
+            }
+            other => panic!("unexpected prompt while driving the Buggy: {other:?}"),
+        }
+    }
+    panic!("the trigger never reached its cast offer");
+}
+
+/// Cast `card` from the current window at P1 through the public actions
+/// (V9 pattern). Panics unless the window re-offers afterwards — `label`
+/// names the history and re-offer number for the failure message.
+fn cast_window_spell_at_p1(runner: &mut GameRunner, card: ObjectId, label: &str) {
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(card),
+        })
+        .expect("cast the window spell");
+    let WaitingFor::TargetSelection { .. } = runner.state().waiting_for.clone() else {
+        panic!(
+            "{label}: the window spell needs a target, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    runner
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    assert!(
+        runner.state().stack.iter().any(|entry| entry.id == card),
+        "{label}: the cast spell sits on the stack"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::CastOffer {
+                kind: CastOfferKind::FreeCastWindow { .. },
+                ..
+            }
+        ),
+        "{label}: the window re-offers, got {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// The current free-cast window's candidates from `viewer`'s filtered view.
+/// Panics unless a window prompt is current.
+fn window_candidates_for_viewer(state: &GameState, viewer: PlayerId) -> Vec<ObjectId> {
+    let view = filter_state_for_viewer(state, viewer);
+    let WaitingFor::CastOffer { kind, .. } = view.waiting_for.clone() else {
+        panic!(
+            "a window prompt is current for the viewer, got {:?}",
+            view.waiting_for
+        );
+    };
+    let CastOfferKind::FreeCastWindow { candidates, .. } = kind else {
+        panic!("the prompt is a free-cast window, got {kind:?}");
+    };
+    candidates
+}
+
+/// F1 (round 7): CR 406.3 — the private-offer rule holds across the FULL
+/// cast-offer lifecycle: the optional offer, the initial window, AND every
+/// re-offer. History A hides {Bolt, Shock, Shock} (one castable card remains
+/// at re-offer 2); history B hides {Bolt, Shock, Island} (zero castable
+/// remain — the Island fails the Cast request but stays in the batch). Both
+/// histories accept the optional, then cast Bolt, then Shock; at every
+/// prompt along the way, seated opponents and unseated observers project
+/// identically through both the direct filters and
+/// `ClientGameStateRef::wrap`, while the chooser keeps full legal options.
+/// History B's re-offer 2 opens with zero candidates over the hidden batch
+/// (at REVIEWED_HEAD the window closed instead, disclosing that no castable
+/// card remained). Afterwards history A casts its last Shock and the window
+/// closes — nothing hidden remains, so no empty prompt opens
+/// (anti-overcorrection pin) — while history B's decline closes cleanly
+/// with the Island still exiled, face down, and linked.
+#[test]
+fn smugglers_buggy_hidden_batch_full_lifecycle_projects_identically() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    let (mut runner_a, buggy_a, [bolt_a, shock_a0, shock_a1]) = hidden_buggy_board(db, "Shock");
+    let (mut runner_b, buggy_b, [bolt_b, shock_b, island_b]) = hidden_buggy_board(db, "Island");
+
+    // Setup guards: both piles sit exiled face down.
+    for (runner, pile) in [
+        (&runner_a, [bolt_a, shock_a0, shock_a1]),
+        (&runner_b, [bolt_b, shock_b, island_b]),
+    ] {
+        for id in pile {
+            assert_eq!(
+                runner.state().objects[&id].zone,
+                Zone::Exile,
+                "the pile card sits in exile"
+            );
+            assert!(
+                runner.state().objects[&id].face_down,
+                "the pile card sits face down"
+            );
+        }
+    }
+
+    run_combat(&mut runner_a, vec![buggy_a], vec![]);
+    run_combat(&mut runner_b, vec![buggy_b], vec![]);
+    drive_to_buggy_offer(&mut runner_a, P0, buggy_a);
+    drive_to_buggy_offer(&mut runner_b, P0, buggy_b);
+
+    // The pending optional offers project identically.
+    assert_unauthorized_projections_match(runner_a.state(), runner_b.state());
+
+    // Accept both optionals: the initial windows open in both histories.
+    for runner in [&mut runner_a, &mut runner_b] {
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("accept the cast");
+    }
+    for (runner, label) in [(&runner_a, "history A"), (&runner_b, "history B")] {
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::CastOffer {
+                    kind: CastOfferKind::FreeCastWindow { .. },
+                    ..
+                }
+            ),
+            "{label}: the initial window opens, got {:?}",
+            runner.state().waiting_for
+        );
+    }
+
+    // The hidden batch member is retained even though no face admits it.
+    for (runner, pool) in [
+        (&runner_a, vec![bolt_a, shock_a0, shock_a1]),
+        (&runner_b, vec![bolt_b, shock_b, island_b]),
+    ] {
+        let WaitingFor::CastOffer { kind, .. } = runner.state().waiting_for.clone() else {
+            panic!("the initial window is current");
+        };
+        let CastOfferKind::FreeCastWindow { member_pool, .. } = kind else {
+            panic!("the prompt is a free-cast window");
+        };
+        assert_eq!(member_pool.len(), 3, "the batch retains all three");
+        for id in pool {
+            assert!(
+                member_pool.contains(&id),
+                "the batch retains {id:?}, got {member_pool:?}"
+            );
+        }
+    }
+
+    // Initial offer: identical unauthorized projections; the chooser keeps
+    // {Bolt, Shock, Shock} vs {Bolt, Shock}.
+    assert_unauthorized_projections_match(runner_a.state(), runner_b.state());
+    assert_eq!(
+        window_candidates_for_viewer(runner_a.state(), P0).len(),
+        3,
+        "history A offers all three pile cards"
+    );
+    for id in [bolt_a, shock_a0, shock_a1] {
+        assert!(
+            window_candidates_for_viewer(runner_a.state(), P0).contains(&id),
+            "history A offers {id:?}"
+        );
+    }
+    assert_eq!(
+        window_candidates_for_viewer(runner_b.state(), P0).len(),
+        2,
+        "history B offers Bolt + Shock, not the Island"
+    );
+    for id in [bolt_b, shock_b] {
+        assert!(
+            window_candidates_for_viewer(runner_b.state(), P0).contains(&id),
+            "history B offers {id:?}"
+        );
+    }
+
+    // Both histories cast Bolt: re-offer 1 opens over {Shock, Shock} vs
+    // {Shock} and projects identically.
+    cast_window_spell_at_p1(&mut runner_a, bolt_a, "history A re-offer 1");
+    cast_window_spell_at_p1(&mut runner_b, bolt_b, "history B re-offer 1");
+    assert_unauthorized_projections_match(runner_a.state(), runner_b.state());
+    for (runner, pool) in [
+        (&runner_a, vec![shock_a0, shock_a1]),
+        (&runner_b, vec![shock_b]),
+    ] {
+        let got = window_candidates_for_viewer(runner.state(), P0);
+        assert_eq!(got.len(), pool.len(), "the re-offer keeps the remainder");
+        for id in pool {
+            assert!(got.contains(&id), "the re-offer keeps {id:?}");
+        }
+    }
+
+    // Both histories cast Shock: re-offer 2 opens over {Shock} vs {} — the
+    // empty side stays open because the Island hides the batch — and still
+    // projects identically.
+    cast_window_spell_at_p1(&mut runner_a, shock_a0, "history A re-offer 2");
+    cast_window_spell_at_p1(&mut runner_b, shock_b, "history B re-offer 2");
+    assert_unauthorized_projections_match(runner_a.state(), runner_b.state());
+    assert_eq!(
+        window_candidates_for_viewer(runner_a.state(), P0),
+        vec![shock_a1],
+        "history A offers exactly its last Shock"
+    );
+    assert!(
+        window_candidates_for_viewer(runner_b.state(), P0).is_empty(),
+        "history B offers nothing over the hidden batch"
+    );
+    let WaitingFor::CastOffer { kind, .. } = runner_b.state().waiting_for.clone() else {
+        panic!("history B still holds a window prompt");
+    };
+    let CastOfferKind::FreeCastWindow {
+        candidates,
+        member_pool,
+        ..
+    } = kind
+    else {
+        panic!("history B still holds a free-cast window");
+    };
+    assert!(candidates.is_empty(), "history B offers zero candidates");
+    assert!(
+        member_pool.contains(&island_b),
+        "the hidden Island keeps the batch open, got {member_pool:?}"
+    );
+
+    // History A casts its last Shock: every batch member sits on the stack,
+    // so nothing hidden remains and the window closes with no empty prompt.
+    runner_a
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(shock_a1),
+        })
+        .expect("cast the last Shock");
+    runner_a
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    assert_eq!(
+        runner_a.state().stack.len(),
+        3,
+        "all three pile spells sit on the stack"
+    );
+    assert!(
+        matches!(runner_a.state().waiting_for, WaitingFor::Priority { .. }),
+        "the window closes over the fully public batch, got {:?}",
+        runner_a.state().waiting_for
+    );
+
+    // History B declines the empty re-offer: the window closes cleanly.
+    runner_b
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("decline the empty re-offer");
+    assert!(
+        matches!(runner_b.state().waiting_for, WaitingFor::Priority { .. }),
+        "priority is current after the decline, got {:?}",
+        runner_b.state().waiting_for
+    );
+    assert_eq!(
+        runner_b.state().stack.len(),
+        2,
+        "Bolt + Shock sit on the stack"
+    );
+
+    // Each history settles separately: the announced casts resolve publicly.
+    runner_a.advance_until_stack_empty();
+    runner_b.advance_until_stack_empty();
+    assert!(
+        runner_a.state().stack.is_empty() && runner_b.state().stack.is_empty(),
+        "both histories resolve to an empty stack"
+    );
+    assert_eq!(
+        runner_a.life(P1),
+        8,
+        "5 combat + Bolt + Shock + Shock resolved"
+    );
+    assert_eq!(runner_b.life(P1), 10, "5 combat + Bolt + Shock resolved");
+    assert_eq!(
+        runner_a.state().objects[&buggy_a].zone,
+        Zone::Hand,
+        "history A's Buggy bounced (a cast happened)"
+    );
+    assert_eq!(
+        runner_b.state().objects[&buggy_b].zone,
+        Zone::Hand,
+        "history B's Buggy bounced (a cast happened)"
+    );
+    for id in [bolt_a, shock_a0, shock_a1, bolt_b, shock_b] {
+        let runner = if [bolt_a, shock_a0, shock_a1].contains(&id) {
+            &runner_a
+        } else {
+            &runner_b
+        };
+        assert_eq!(
+            runner.state().objects[&id].zone,
+            Zone::Graveyard,
+            "the cast spell resolves to the graveyard"
+        );
+    }
+    assert_eq!(
+        runner_b.state().objects[&island_b].zone,
+        Zone::Exile,
+        "the uncastable Island stays exiled"
+    );
+    assert!(
+        runner_b.state().objects[&island_b].face_down,
+        "the uncastable Island stays face down"
+    );
+    assert_eq!(
+        live_linked_exile_count(runner_b.state(), buggy_b),
+        1,
+        "the uncastable Island stays linked"
+    );
 }
