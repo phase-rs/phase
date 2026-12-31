@@ -29,9 +29,9 @@ use super::effects::deal_damage::{
     self, pre_replacement_damage_gate, DamageContext, DamageGateOutcome,
 };
 use super::filter::{
-    matches_target_filter, matches_target_filter_on_battlefield_entry,
-    matches_target_filter_on_damage_record_source, matches_target_filter_on_event_snapshot,
-    EntryScan, FilterContext,
+    damage_source_matches_filter, matches_target_filter,
+    matches_target_filter_on_battlefield_entry, matches_target_filter_on_damage_record_source,
+    matches_target_filter_on_event_snapshot, EntryScan, FilterContext,
 };
 use crate::types::ability::{
     DamageConsult, DamageDecision, DamageOccurrence, DamageOperation, DeferredDamageChoice,
@@ -14528,10 +14528,16 @@ fn object_replacement_candidate_applies_on_entry_board(
     }
     if let Some(ref sf) = repl_def.damage_source_filter {
         // CR 614.1a: damage-source filters match the damage source object.
-        if let ProposedEvent::Damage { source_id, .. } = event {
-            if !matches_target_filter(
+        if let ProposedEvent::Damage {
+            source_id,
+            source_incarnation,
+            ..
+        } = event
+        {
+            if !damage_source_matches_filter(
                 state,
                 *source_id,
+                *source_incarnation,
                 sf,
                 &FilterContext::from_source_with_controller(obj.id, replacement_player),
             ) {
@@ -16380,7 +16386,12 @@ fn find_applicable_replacements_for_batch(
                     let source_controller =
                         repl_def.source_controller.unwrap_or(state.active_player);
                     if let Some(ref sf) = repl_def.damage_source_filter {
-                        if let ProposedEvent::Damage { source_id, .. } = event {
+                        if let ProposedEvent::Damage {
+                            source_id,
+                            source_incarnation,
+                            ..
+                        } = event
+                        {
                             // CR 109.4 + CR 614.1a: The pending replacement lives under
                             // the sentinel `ObjectId(0)`, which has no entry in
                             // `state.objects`, so `from_source` cannot derive a
@@ -16394,7 +16405,13 @@ fn find_applicable_replacements_for_batch(
                                 }
                                 None => FilterContext::from_source(state, source_host),
                             };
-                            if !matches_target_filter(state, *source_id, sf, &ctx) {
+                            if !damage_source_matches_filter(
+                                state,
+                                *source_id,
+                                *source_incarnation,
+                                sf,
+                                &ctx,
+                            ) {
                                 continue;
                             }
                         }

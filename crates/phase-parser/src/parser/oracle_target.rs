@@ -6094,7 +6094,7 @@ fn parse_type_phrase_folding_unbound<'a>(
 }
 
 /// Result of classifying a negated word — routes to `type_filters` or `properties`.
-enum NegationResult {
+pub(super) enum NegationResult {
     /// Core type/subtype negation → goes into `type_filters`
     Type(TypeFilter),
     /// Color/supertype negation → stays in `properties`
@@ -6105,7 +6105,7 @@ enum NegationResult {
 /// supertype, and color are distinct characteristics, so each negation must be
 /// routed to the one it belongs to.
 /// `parse_non_prefix` strips "non"/"non-" and lowercases, so `negated` is e.g. "black", "basic", "creature".
-fn classify_negation(negated: &str) -> NegationResult {
+pub(super) fn classify_negation(negated: &str) -> NegationResult {
     if tag::<_, _, OracleError<'_>>("token")
         .parse(negated)
         .is_ok_and(|(rest, _)| rest.is_empty())

@@ -2349,39 +2349,8 @@ fn emit_damage_dealt_at_recipient(
             // Battlefield for a permanent) so a zone-discriminating look-back
             // source filter evaluates against the zone as it was at damage time.
             record.source_zone = obj.zone;
-        } else if let Some(inc) = source_incarnation {
-            if let Some(lki) = crate::game::filter::exit_lki_for_incarnation(state, source_id, inc)
-            {
-                record.source_name = lki.name.clone();
-                record.source_core_types = lki.card_types.clone();
-                record.source_subtypes = lki.subtypes.clone();
-                record.source_supertypes = lki.supertypes.clone();
-                record.source_keywords = lki.keywords.clone();
-                record.source_power = lki.power.read(Reader::Bookkeeping).into();
-                record.source_toughness = lki.toughness.read(Reader::Bookkeeping).into();
-                record.source_colors = lki.colors.clone();
-                record.source_mana_value = lki.mana_value;
-                record.source_controller_snapshot = lki.controller;
-                record.source_owner = lki.owner;
-                // CR 608.2i + CR 400.7: recover the exact zone this incarnation
-                // exited from (e.g., `Zone::Stack` for a countered spell like
-                // Stomp, `Zone::Battlefield` for a departed permanent).
-                if let Some(zone) = state.zone_changes_this_turn.iter().rev().find_map(|zc| {
-                    let matches_inc = zc.trigger_source_context.as_ref().is_some_and(|ctx| {
-                        ctx.identity.reference.object_id == source_id
-                            && ctx.identity.reference.incarnation == inc
-                    });
-                    matches_inc.then_some(zc.from_zone).flatten()
-                }) {
-                    record.source_zone = zone;
-                } else if lki
-                    .card_types
-                    .iter()
-                    .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
-                {
-                    record.source_zone = crate::types::zones::Zone::Stack;
-                }
-            }
+        } else {
+            snapshot_departed_damage_source(state, &mut record);
         }
         // CR 120.3 + CR 120.6: gated on damage actually dealt (`dealt_amount > 0`),
         // not CR 120.1a's would-be amount.
@@ -7968,6 +7937,51 @@ pub fn resolve_post_replacement(
     Ok(())
 }
 
+/// CR 608.2h + CR 400.7: fills the source fields of `record` from the exit
+/// last-known information of the exact incarnation it names. Returns whether that
+/// incarnation left any.
+pub(crate) fn snapshot_departed_damage_source(
+    state: &GameState,
+    record: &mut DamageRecord,
+) -> bool {
+    let source_id = record.source_id;
+    let Some((inc, lki)) = record.source_incarnation.and_then(|inc| {
+        crate::game::filter::exit_lki_for_incarnation(state, source_id, inc).map(|lki| (inc, lki))
+    }) else {
+        return false;
+    };
+    record.source_name = lki.name.clone();
+    record.source_core_types = lki.card_types.clone();
+    record.source_subtypes = lki.subtypes.clone();
+    record.source_supertypes = lki.supertypes.clone();
+    record.source_keywords = lki.keywords.clone();
+    record.source_power = lki.power.read(Reader::Bookkeeping).into();
+    record.source_toughness = lki.toughness.read(Reader::Bookkeeping).into();
+    record.source_colors = lki.colors.clone();
+    record.source_mana_value = lki.mana_value;
+    record.source_controller_snapshot = lki.controller;
+    record.source_owner = lki.owner;
+    // CR 608.2i + CR 400.7: recover the exact zone this incarnation
+    // exited from (e.g., `Zone::Stack` for a countered spell like
+    // Stomp, `Zone::Battlefield` for a departed permanent).
+    if let Some(zone) = state.zone_changes_this_turn.iter().rev().find_map(|zc| {
+        let matches_inc = zc.trigger_source_context.as_ref().is_some_and(|ctx| {
+            ctx.identity.reference.object_id == source_id
+                && ctx.identity.reference.incarnation == inc
+        });
+        matches_inc.then_some(zc.from_zone).flatten()
+    }) {
+        record.source_zone = zone;
+    } else if lki
+        .card_types
+        .iter()
+        .any(|t| matches!(t, CoreType::Instant | CoreType::Sorcery))
+    {
+        record.source_zone = crate::types::zones::Zone::Stack;
+    }
+    true
+}
+
 /// CR 608.2h + CR 702.16 + CR 113.7a: Single authority for resolving the
 /// `DamageContext` of an ability's damage source.
 ///
@@ -7984,18 +7998,28 @@ pub(crate) fn damage_context_from_ability(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> DamageContext {
+    // CR 608.2h + CR 400.7: the pinned announcement epoch first (pre-cost,
+    // the epoch the damage source had as the ability was announced), the
+    // post-cost stack-push epoch second. Plot never stack-pushes, so a
+    // plotted grant carries only the announcement epoch.
+    //
+    // CR 400.7j: a card its own cost moved from a hidden zone to a public one
+    // (channel) left no record of the announced incarnation, and the ability finds
+    // the object it became.
+    let announced = ability.announced_source_incarnation;
+    let recorded = announced.filter(|incarnation| {
+        state
+            .objects
+            .get(&ability.source_id)
+            .is_some_and(|object| object.incarnation == *incarnation)
+            || filter::exit_lki_for_incarnation(state, ability.source_id, *incarnation).is_some()
+    });
     damage_context_for_subject(
         state,
         ability.source_id,
         ability.controller,
         ability.trigger_source.as_ref(),
-        // CR 608.2h + CR 400.7: the pinned announcement epoch first (pre-cost,
-        // the epoch the damage source had as the ability was announced), the
-        // post-cost stack-push epoch second. Plot never stack-pushes, so a
-        // plotted grant carries only the announcement epoch.
-        ability
-            .announced_source_incarnation
-            .or(ability.source_incarnation),
+        recorded.or(ability.source_incarnation).or(announced),
     )
 }
 

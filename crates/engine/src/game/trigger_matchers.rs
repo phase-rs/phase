@@ -829,7 +829,9 @@ pub(super) fn combat_source_incarnation(
 /// as it was when it dealt the damage. While the source is still that object
 /// (same incarnation, same zone) the live object is that source, and the live
 /// read keeps every relation a damage snapshot does not carry (attachments,
-/// token and commander status, counters). Once the source has become a new
+/// token and commander status, counters). A card dealing damage from a graveyard
+/// is its owner's (CR 108.4a), whoever controlled the permanent it was before.
+/// Once the source has become a new
 /// object (CR 400.7) — a resolved spell put into its owner's graveyard or
 /// exile, an Adventure back to its creature characteristics once off the
 /// stack (CR 716.3b + CR 716.4), a permanent moved by the same resolution —
@@ -851,15 +853,21 @@ fn damage_event_source_matches(
             damage.target,
             damage.amount,
             damage.is_combat,
-        )
-        .filter(|record| !damage_source_is_still_recorded_object(state, record))
-        {
-            return super::filter::matches_target_filter_on_damage_record_source(
-                state,
-                record,
-                filter,
-                &super::filter::FilterContext::from_trigger_source(source_context),
-            );
+        ) {
+            let ctx = super::filter::FilterContext::from_trigger_source(source_context);
+            return if damage_source_is_still_recorded_object(state, record) {
+                super::filter::damage_source_matches_filter(
+                    state,
+                    damage.source_id,
+                    damage.source_incarnation,
+                    filter,
+                    &ctx,
+                )
+            } else {
+                super::filter::matches_target_filter_on_damage_record_source(
+                    state, record, filter, &ctx,
+                )
+            };
         }
     }
     target_filter_matches_object(state, damage.source_id, filter, source_context)

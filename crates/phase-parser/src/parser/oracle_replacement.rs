@@ -43,19 +43,20 @@ use super::oracle_nom::prevention::{
 use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::quantity as nom_quantity;
 use super::oracle_nom::target::{
-    controller_phrase_among, parse_controller_suffix, parse_self_reference, parse_type_filter_word,
-    parse_type_phrase, ControllerPhrase,
+    controller_phrase_among, parse_controller_suffix, parse_non_prefix, parse_self_reference,
+    parse_type_filter_word, parse_type_phrase, ControllerPhrase,
 };
 use super::oracle_quantity::capitalize_first;
 use super::oracle_target::{
-    parse_color_disjunction, parse_declared_damage_source_target, parse_target,
+    classify_negation, parse_color_disjunction, parse_declared_damage_source_target, parse_target,
     parse_target_with_ctx, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
-    parse_type_phrase_union, scope_target_spell_phrase,
+    parse_type_phrase_union, scope_target_spell_phrase, NegationResult,
 };
 use super::oracle_trigger::self_recursion_trigger_zone;
 use super::oracle_util::{
-    first_sentence, merge_or_filters, normalize_card_name_refs, parse_count_expr, parse_number,
-    parse_ordinal, rewrite_quantity_expr_rounding, strip_after, strip_reminder_text, TextPair,
+    first_sentence, merge_or_filters, normalize_card_name_refs, not_controlled_by,
+    parse_count_expr, parse_number, parse_ordinal, rewrite_quantity_expr_rounding, strip_after,
+    strip_reminder_text, TextPair,
 };
 use crate::types::ability::filter_contains_filter_prop;
 use crate::types::ability::TurnWindow;
@@ -3046,8 +3047,7 @@ fn synthesize_mode_label(spec: &crate::parser::oracle_ir::ast::AnimationSpec) ->
 /// Stable human-readable word for a mode color axis (CR 105.1). `ManaColor` has
 /// no `Display` impl; this maps each color to its Title-Case name so the label
 /// styling matches the rest of `synthesize_mode_label` (keywords/types).
-fn color_label_word(color: crate::types::mana::ManaColor) -> &'static str {
-    use crate::types::mana::ManaColor;
+fn color_label_word(color: ManaColor) -> &'static str {
     match color {
         ManaColor::White => "White",
         ManaColor::Blue => "Blue",
@@ -11879,7 +11879,7 @@ pub(crate) fn parse_choose_damage_source_candidate(input: &str) -> Option<Target
 /// ("<subject> would deal..."), passive-voice ("...dealt by <subject>"), and
 /// bidirectional-ellipsis ("...dealt to and dealt by <subject>") extraction
 /// sites all share one postprocessing authority instead of duplicating it.
-/// Handles ability-word "if " unwrapping, self-reference resolution, article
+/// Handles ability-word "if " unwrapping, self-reference resolution, determiner
 /// stripping, and the untyped "a spell"/"a source" no-filter cases before
 /// delegating to `parse_damage_source_subject_filter`.
 fn finish_damage_source_subject(subject: &str) -> Option<TargetFilter> {
@@ -11991,11 +11991,14 @@ fn damage_source_subject_scope_with_ctx(
         }
     }
 
-    // Strip leading "a " or "an "
-    let subject = nom_primitives::parse_article
-        .parse(subject)
-        .map_or(subject, |(rest, _)| rest)
-        .trim();
+    // Strip the determiner: "a", "an", or "any" ("any source you control", Quest for Pure Flame).
+    let subject = alt((
+        nom_primitives::parse_article,
+        value((), tag::<_, _, OracleError<'_>>("any ")),
+    ))
+    .parse(subject)
+    .map_or(subject, |(rest, _)| rest)
+    .trim();
 
     // "a spell" is a source-category restriction, not an untyped source. Must
     // precede `parse_type_phrase_folding`, which maps bare "spell" to Card.
@@ -12293,14 +12296,11 @@ fn parse_damage_source_subject(subject: &str) -> Option<TargetFilter> {
     let mut props = Vec::new();
 
     let mut tail = tail.trim();
-    // CR 609.7b: controller-axis restriction on the damage source.
-    // "you don't control" and "an opponent controls" both mean the source's
-    // controller is not the shield controller — for a single-controller object
-    // these are equivalent to `ControllerRef::Opponent` (Comeuppance: "by
-    // sources you don't control"). "you control" is `ControllerRef::You`
-    // (a self-source restriction). Most specific ("don't") first.
+    // CR 609.7b: controller-axis restriction on the damage source. "you don't
+    // control" (Energy Field, Comeuppance) takes in a teammate's sources, "an
+    // opponent controls" does not (CR 102.3).
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("you don't control").parse(tail) {
-        filter = filter.controller(ControllerRef::Opponent);
+        props.push(not_controlled_by());
         tail = rest.trim();
     } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("you control").parse(tail) {
         filter = filter.controller(ControllerRef::You);
@@ -12394,6 +12394,9 @@ fn split_damage_source_noun(subject: &str) -> Option<(&str, &str)> {
     None
 }
 
+/// CR 609.7b: reads the words before "source(s)" as the property a source must have: a color or
+/// number of colors ("red", "colorless"), a negated quality ("non-Human", "noncreature"), or a
+/// type or subtype ("artifact", "Giant").
 fn apply_damage_source_qualifier(
     filter: &mut TypedFilter,
     props: &mut Vec<FilterProp>,
@@ -12413,58 +12416,25 @@ fn apply_damage_source_qualifier(
         qualifier
     };
 
-    if let Some(color) = parse_color_word(qualifier) {
-        props.push(FilterProp::HasColor { color });
-    } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("non").parse(qualifier) {
-        // CR 205.2a: "noncreature" qualifier — card-type negation via TypeFilter::Non.
-        if tag::<_, _, OracleError<'_>>("token")
-            .parse(rest)
-            .is_ok_and(|(after, _)| after.is_empty())
-        {
-            props.push(FilterProp::NonToken);
-        } else {
-            let inner = damage_source_qualifier_type(rest);
-            *filter = filter.clone().with_type(TypeFilter::Non(Box::new(inner)));
+    if let Ok((_, prop)) = all_consuming(nom_filter::parse_color_property).parse(qualifier) {
+        props.push(prop);
+    } else if let Ok((negated, _)) = parse_non_prefix(qualifier) {
+        match classify_negation(negated) {
+            NegationResult::Type(type_filter) => *filter = filter.clone().with_type(type_filter),
+            NegationResult::Prop(prop) => props.push(prop),
         }
     } else if !qualifier.is_empty() {
-        // CR 205.2a: a card-type qualifier ("artifact sources") is a type, not a
-        // subtype; any other word ("Giant source") is a subtype.
-        *filter = filter
-            .clone()
-            .with_type(damage_source_qualifier_type(qualifier));
+        // CR 205.2a + CR 205.3: a card type or a subtype. A word that is neither ("hot", Don't
+        // Try This at Home) stays a subtype no object has, so the effect applies to no source.
+        // Without a filter it would apply to every source.
+        let type_filter = all_consuming(parse_type_filter_word)
+            .parse(qualifier)
+            .map_or_else(
+                |_| TypeFilter::Subtype(capitalize_first(qualifier)),
+                |(_, type_filter)| type_filter,
+            );
+        *filter = filter.clone().with_type(type_filter);
     }
-}
-
-/// CR 205.2a + CR 205.3: the type a damage-source qualifier word names — a card
-/// type ("artifact", "creature", …) when the whole word is one, else a subtype
-/// ("Giant", "Goblin").
-fn damage_source_qualifier_type(word: &str) -> TypeFilter {
-    alt((
-        value(
-            TypeFilter::Creature,
-            tag::<_, _, OracleError<'_>>("creature"),
-        ),
-        value(TypeFilter::Land, tag::<_, _, OracleError<'_>>("land")),
-        value(
-            TypeFilter::Artifact,
-            tag::<_, _, OracleError<'_>>("artifact"),
-        ),
-        value(
-            TypeFilter::Enchantment,
-            tag::<_, _, OracleError<'_>>("enchantment"),
-        ),
-        value(
-            TypeFilter::Planeswalker,
-            tag::<_, _, OracleError<'_>>("planeswalker"),
-        ),
-    ))
-    .parse(word)
-    .ok()
-    .filter(|(after, _)| after.is_empty())
-    .map_or_else(
-        || TypeFilter::Subtype(capitalize_first(word)),
-        |(_, filter)| filter,
-    )
 }
 
 /// Parse the damage target filter from the clause after "damage".
@@ -13155,17 +13125,6 @@ fn with_event_amount_threshold(
         None => threshold,
     });
     Some(def)
-}
-
-fn parse_color_word(word: &str) -> Option<ManaColor> {
-    match word {
-        "white" => Some(ManaColor::White),
-        "blue" => Some(ManaColor::Blue),
-        "black" => Some(ManaColor::Black),
-        "red" => Some(ManaColor::Red),
-        "green" => Some(ManaColor::Green),
-        _ => None,
-    }
 }
 
 fn extract_replacement_effect(text: &str) -> Option<String> {
@@ -18706,9 +18665,7 @@ mod tests {
                 ..TypedFilter::default()
             }))
         };
-        let opponents_sources = DamageSourceScope::Scoped(TargetFilter::Typed(
-            TypedFilter::default().controller(ControllerRef::Opponent),
-        ));
+        let others_sources = typed(vec![], vec![not_controlled_by()]);
         for (text, expected) in [
             // Type-phrase subjects.
             (
@@ -18744,12 +18701,12 @@ mod tests {
             ),
             (
                 "prevent all damage that would be dealt to you by sources you don't control.",
-                opponents_sources.clone(),
+                others_sources.clone(),
             ),
             // A duration between the recipient and "by".
             (
                 "prevent all damage that would be dealt to you and permanents you control this turn by sources you don't control.",
-                opponents_sources,
+                others_sources,
             ),
             // An unqualified "by sources" is every source.
             (
@@ -22290,7 +22247,8 @@ mod tests {
         );
         assert!(matches!(
             damage_source_filter,
-            Some(TargetFilter::Typed(tf)) if tf.controller == Some(ControllerRef::Opponent)
+            Some(TargetFilter::Typed(tf))
+                if tf.controller.is_none() && tf.properties == [not_controlled_by()]
         ));
 
         // Rider 1 (creature source): gated on Creature, reflects to the source.
@@ -22369,7 +22327,8 @@ mod tests {
         assert!(
             matches!(
                 damage_source_filter,
-                Some(TargetFilter::Typed(tf)) if tf.controller == Some(ControllerRef::Opponent)
+                Some(TargetFilter::Typed(tf))
+                    if tf.controller.is_none() && tf.properties == [not_controlled_by()]
             ),
             "Channel Harm's \"by sources you don't control\" filter must not be dropped"
         );
@@ -41831,6 +41790,25 @@ mod damage_source_union {
             vec![TypeFilter::Subtype("Giant".to_string())]
         );
         assert_eq!(typed.controller, Some(ControllerRef::You));
+    }
+
+    /// "Any source" is every source, and "hot" (Don't Try This at Home), which names nothing
+    /// the engine knows, is not. This covers the subject reader only: Equal Treatment, which
+    /// prints "any source", stays unsupported in `parse_fixed_damage_threshold_replacement`.
+    #[test]
+    fn any_source_is_unscoped_and_an_unknown_quality_is_not() {
+        assert_eq!(
+            damage_source_subject_scope("if any source "),
+            DamageSourceScope::AnySource
+        );
+        assert_eq!(
+            damage_source_subject_scope("if a hot source you control "),
+            DamageSourceScope::Scoped(TargetFilter::Typed(
+                TypedFilter::default()
+                    .with_type(TypeFilter::Subtype("Hot".to_string()))
+                    .controller(ControllerRef::You)
+            ))
+        );
     }
 
     /// CR 608.2c + CR 615.2: source deictics bind to the object hosting the

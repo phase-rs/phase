@@ -570,6 +570,7 @@ mod damage_each_player_source;
 mod damage_prevention_formula;
 mod damage_record_source_pt_look_back;
 mod damage_redirect_target_constraints;
+mod damage_source_qualifiers;
 mod damaged_player_counter_branch;
 mod dandan_analysis_ai_support_reads;
 mod dandan_declare_round;
