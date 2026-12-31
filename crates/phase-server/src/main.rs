@@ -49327,7 +49327,14 @@ mod issue_4548_full_create_tests {
                 let frames_a = read_frames(
                     "pod A's match refusal while its commit is parked",
                     &mut pod_a.seats[seat_a].sock,
-                    &[FrameKind::DraftCommandAccepted],
+                    &[
+                        FrameKind::LobbyGameAdded,
+                        FrameKind::LobbyGameUpdated,
+                        FrameKind::LobbyGameRemoved,
+                        FrameKind::PlayerCount,
+                        FrameKind::TournamentListUpdate,
+                        FrameKind::DraftCommandAccepted,
+                    ],
                     |message| matches!(message, ServerMessage::RequestRejected { .. }),
                 )
                 .await;
@@ -49346,7 +49353,15 @@ mod issue_4548_full_create_tests {
                 let frames_b = draft_exchange(
                     "pod B's draft reconnect answer while pod A's commit is parked",
                     &mut pod_b.seats[seat_b].sock,
-                    &[FrameKind::DraftMatchStart, FrameKind::GameStarted],
+                    &[
+                        FrameKind::LobbyGameAdded,
+                        FrameKind::LobbyGameUpdated,
+                        FrameKind::LobbyGameRemoved,
+                        FrameKind::PlayerCount,
+                        FrameKind::TournamentListUpdate,
+                        FrameKind::DraftMatchStart,
+                        FrameKind::GameStarted,
+                    ],
                     &frame_b,
                 )
                 .await;
@@ -49833,6 +49848,7 @@ mod issue_4548_full_create_tests {
                     FrameKind::LobbyGameUpdated,
                     FrameKind::LobbyGameRemoved,
                     FrameKind::PlayerCount,
+                    FrameKind::TournamentListUpdate,
                 ],
                 |message| matches!(message, ServerMessage::GameStarted { .. }),
             )
@@ -50005,6 +50021,7 @@ mod issue_4548_full_create_tests {
                         FrameKind::LobbyGameUpdated,
                         FrameKind::LobbyGameRemoved,
                         FrameKind::PlayerCount,
+                        FrameKind::TournamentListUpdate,
                         FrameKind::AwaitedSeats,
                         FrameKind::OpponentDisconnected,
                     ],
@@ -50030,6 +50047,7 @@ mod issue_4548_full_create_tests {
                         FrameKind::LobbyGameUpdated,
                         FrameKind::LobbyGameRemoved,
                         FrameKind::PlayerCount,
+                        FrameKind::TournamentListUpdate,
                         FrameKind::DraftMatchStart,
                         FrameKind::GameStarted,
                     ],
@@ -50081,6 +50099,7 @@ mod issue_4548_full_create_tests {
                         FrameKind::LobbyGameUpdated,
                         FrameKind::LobbyGameRemoved,
                         FrameKind::PlayerCount,
+                        FrameKind::TournamentListUpdate,
                         FrameKind::AwaitedSeats,
                         FrameKind::OpponentDisconnected,
                         FrameKind::DraftMatchStart,
@@ -50152,6 +50171,7 @@ mod issue_4548_full_create_tests {
                     FrameKind::LobbyGameUpdated,
                     FrameKind::LobbyGameRemoved,
                     FrameKind::PlayerCount,
+                    FrameKind::TournamentListUpdate,
                     FrameKind::DraftMatchStart,
                     FrameKind::GameStarted,
                 ],
