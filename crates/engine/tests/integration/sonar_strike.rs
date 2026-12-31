@@ -143,7 +143,13 @@ fn attacking_blocking_and_tapped_creatures_share_one_slot() {
             (attacker, AttackTarget::Player(P1)),
         ])
         .unwrap();
-    runner.advance_to_phase(Phase::DeclareBlockers);
+    // CR 508.2 + CR 117.4 + CR 509.1: both players pass after attacks, then P1 declares blockers.
+    runner.pass_both_players();
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::DeclareBlockers { player: P1, valid_blocker_ids, .. }
+            if valid_blocker_ids.contains(&blocker)
+    ));
     runner.declare_blockers(&[(blocker, vigilant)]).unwrap();
 
     // CR 508.1k + CR 509.1g + CR 509.1h: a blocked attacker is still attacking.
