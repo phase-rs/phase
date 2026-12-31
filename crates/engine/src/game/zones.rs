@@ -464,7 +464,7 @@ fn apply_zone_exit_cleanup(
             .find(|entry| entry.id == object_id)
             .cloned();
         if let Some(entry) = departed_entry {
-            super::stack::record_departed_stack_spell(state, &entry);
+            super::stack::record_departed_stack_spell(state, &entry, None);
         }
     }
     let occurrence = state
@@ -1860,6 +1860,31 @@ pub fn apply_resolved_zone_change(
     Ok(())
 }
 
+/// The Horde has no hand, so ANY move that would put a Horde-owned card into a
+/// hand redirects by product rule. This is where such a card really goes:
+/// - Classic mill-race Horde (hordemagic.com): "If a permanent is returned to
+///   the Horde's 'hand' and is owned by the Horde, it goes on top of the
+///   library" (generalizing "permanent" to any card, since the Horde can never
+///   hold a card in hand).
+/// - Boss-stage Horde: its graveyard (see [`boss_hand_redirect_destination`]).
+///
+/// Owner-scoped, so a survivor's bounced card is unaffected, and a no-op
+/// outside Horde games.
+pub(crate) fn horde_hand_redirect_destination(
+    state: &GameState,
+    owner: PlayerId,
+    dest: Zone,
+) -> Zone {
+    if dest == Zone::Hand
+        && super::horde::is_horde_seat(state, owner)
+        && !super::horde::has_boss_stages(state)
+    {
+        Zone::Library
+    } else {
+        boss_hand_redirect_destination(state, owner, dest)
+    }
+}
+
 /// Boss-stage Horde (Turtle Team-Up product booklet, printed p. 7):
 /// Boss-owned cards bound for hand are "put into their graveyard instead".
 ///
@@ -2058,31 +2083,14 @@ pub(crate) fn move_to_zone_with_entry_flags(
         // than battlefield, exile, or command move to command instead.
         to = Zone::Command;
     }
-    // The Horde has no hand, so ANY move that would put a Horde-owned card
-    // into a hand redirects by product rule (owner-scoped, so a survivor's
-    // bounced card is unaffected; `is_horde_seat` is a no-op outside Horde
-    // games):
-    // - Classic mill-race Horde (hordemagic.com): "If a permanent is returned
-    //   to the Horde's 'hand' and is owned by the Horde, it goes on top of
-    //   the library" — redirect to the TOP of that Horde's library
-    //   (generalizing "permanent" to any card, since the Horde can never
-    //   hold a card in hand). The move itself takes the top slot.
-    // - Boss-stage Horde (Turtle Team-Up product booklet, printed p. 7):
-    //   Boss-owned cards bound for hand are "put into their graveyard
-    //   instead" (Villain Scheme! reshuffles Boss Ninjas from there; the
-    //   library redirect would wrongly recycle them into the event deck).
-    //   Consulted moves already normalized through
-    //   `boss_hand_redirect_destination` at the proposal seam; this arm is
-    //   the backstop for consult-bypassing paths (exempt causes,
-    //   DebugCommand).
-    let horde_hand_to_top = to == Zone::Hand
-        && super::horde::is_horde_seat(state, owner)
-        && !super::horde::has_boss_stages(state);
-    if horde_hand_to_top {
-        to = Zone::Library;
-    } else {
-        to = boss_hand_redirect_destination(state, owner, to);
-    }
+    // The classic Horde redirect takes the TOP slot of the library. Consulted
+    // moves already went through `boss_hand_redirect_destination` at the
+    // proposal seam; here that mapping is the backstop for consult-bypassing
+    // paths (exempt causes, DebugCommand). Villain Scheme! reshuffles Boss
+    // Ninjas from the graveyard, so they must not go to the event deck.
+    let delivered = horde_hand_redirect_destination(state, owner, to);
+    let horde_hand_to_top = to == Zone::Hand && delivered == Zone::Library;
+    to = delivered;
     if from != to && exit_layers.flushes_before_exit() {
         crate::game::layers::flush_remote_ability_recipients_before_zone_exit(state, [object_id]);
     }

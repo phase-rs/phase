@@ -87,13 +87,13 @@ pub use land_development::{
 };
 pub use land_return::{mandatory_land_return_prompt, LandReturnOption, LandReturnPrompt};
 pub use payment_continuation::{
-    classify_payment_continuation, finalizes_in_one_step, witness_payment_continuation,
-    witness_payment_continuations, witness_targeted_cast_offer, AcceptedPaymentSuccessor,
-    PaymentContinuationBatch, PaymentContinuationBatchStatus, PaymentContinuationIndeterminate,
-    PaymentContinuationRoot, PaymentContinuationState, PaymentContinuationStep,
-    PaymentContinuationUnsupported, TargetedCastVerdict, TargetedCastWitness, WitnessedStepTrace,
-    PAYMENT_CONTINUATION_MAX_REDUCER_ATTEMPTS, PAYMENT_CONTINUATION_MAX_ROOTS,
-    TARGETED_CAST_OFFER_MAX_REDUCER_ATTEMPTS,
+    classify_payment_continuation, finalizes_in_one_step, settling_spell_costs,
+    witness_payment_continuation, witness_payment_continuations, witness_targeted_cast_offer,
+    AcceptedPaymentSuccessor, PaymentContinuationBatch, PaymentContinuationBatchStatus,
+    PaymentContinuationIndeterminate, PaymentContinuationRoot, PaymentContinuationState,
+    PaymentContinuationStep, PaymentContinuationUnsupported, TargetedCastVerdict,
+    TargetedCastWitness, WitnessedStepTrace, PAYMENT_CONTINUATION_MAX_REDUCER_ATTEMPTS,
+    PAYMENT_CONTINUATION_MAX_ROOTS, TARGETED_CAST_OFFER_MAX_REDUCER_ATTEMPTS,
 };
 #[cfg(feature = "test-support")]
 pub use payment_continuation::{
@@ -1418,6 +1418,7 @@ fn activate_mana_action_would_queue_non_mana_trigger(
         if !matching_options.is_empty() {
             return matching_options.iter().any(|option| {
                 let mut probe = state.clone();
+                mana_abilities::follow_mana_tails_on_copy(&mut probe);
                 resolve_mana_option_for_trigger_probe(&mut probe, player, option)
             });
         }
@@ -1427,6 +1428,7 @@ fn activate_mana_action_would_queue_non_mana_trigger(
         return false;
     };
     let mut probe = state.clone();
+    mana_abilities::follow_mana_tails_on_copy(&mut probe);
     let deferred_before = probe.deferred_triggers.len();
     let mut events = Vec::new();
     if mana_abilities::resolve_mana_ability(
@@ -1462,6 +1464,7 @@ fn tap_land_action_would_queue_non_mana_trigger(
     .any(|option| {
         option.penalty.is_meaningful_priority_activation() || {
             let mut probe = state.clone();
+            mana_abilities::follow_mana_tails_on_copy(&mut probe);
             resolve_mana_option_for_trigger_probe(&mut probe, player, option)
         }
     })
@@ -7605,6 +7608,7 @@ mod tests {
             .execute(AbilityDefinition::new(
                 AbilityKind::Database,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Spirit".to_string(),
                     power: PtValue::Fixed(1),

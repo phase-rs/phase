@@ -2,7 +2,7 @@ use crate::parser::oracle_nom::error::OracleError;
 use crate::parser::oracle_nom::target::PlayerAnaphor;
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till, take_till1, take_until};
-use nom::character::complete::{anychar, multispace0};
+use nom::character::complete::{anychar, multispace0, one_of};
 use nom::combinator::{all_consuming, eof, map, not, opt, peek, recognize, rest, value, verify};
 use nom::multi::{many_till, separated_list1};
 use nom::sequence::{delimited, pair, preceded, terminated};
@@ -20,7 +20,9 @@ use super::{
     SourceRefRebind,
 };
 use crate::parser::oracle_ir::ast::*;
-use crate::parser::oracle_ir::context::{DamageRecipientBinding, DeclaredSlotRegistry};
+use crate::parser::oracle_ir::context::{
+    bind_player_anaphor, DamageRecipientBinding, DeclaredSlotRegistry, PluralDamageSourceAntecedent,
+};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     filter_references_target_player, AbilityDefinition, AbilityKind, ChooseOneOfKind,
@@ -378,7 +380,7 @@ pub(super) fn try_parse_subject_predicate_ast(
 
     // Runs before the continuous arm, which would otherwise take "your life total"
     // as a subject and harvest a later conjunct's keywords onto it.
-    if let Some(clause) = try_parse_life_lock_clause(text) {
+    if let Some(clause) = try_parse_life_lock_clause(text, ctx) {
         return Some(subject_predicate_ast_from_clause(
             text,
             clause,
@@ -2170,6 +2172,7 @@ pub(super) fn try_parse_source_and_target_phase_out(
             target: TargetFilter::Or {
                 filters: vec![TargetFilter::SelfRef, TargetFilter::TriggeringSource],
             },
+            scope: EffectScope::Single,
         });
         *ctx = contextual;
         return Some(clause);
@@ -2194,6 +2197,7 @@ pub(super) fn try_parse_source_and_target_phase_out(
             target: TargetFilter::Or {
                 filters: vec![TargetFilter::SelfRef, TargetFilter::ParentTarget],
             },
+            scope: EffectScope::Single,
         },
     )));
     *ctx = tentative;
@@ -4515,7 +4519,14 @@ fn parse_subject_application_for(
                             _ => ctx_filter,
                         }
                     }
-                    PlayerSubjectAnaphor::AttackingPlayer => ctx_filter,
+                    // CR 506.2 + CR 508.3d: after an attack head, "the
+                    // attacking player" is the player who declared the
+                    // attack, read from the declaration record — not a
+                    // stolen attacker's live controller (Norn's Decree).
+                    // Other heads keep the event-context reading.
+                    PlayerSubjectAnaphor::AttackingPlayer => {
+                        ctx.attacking_player_ref.clone().unwrap_or(ctx_filter)
+                    }
                 }
             } else if let Some(filter) =
                 enchanted_player_anaphor_filter(ctx.relative_player_scope.as_ref())
@@ -5608,15 +5619,14 @@ fn declared_player_slot_indexes(ctx: &ParseContext) -> Vec<usize> {
         .collect()
 }
 
-/// CR 608.2c + CR 109.4: Share the existing bare-player pronoun grammar's
-/// supported scope bindings with possessive life-total subjects.
-///
-/// `None` when no relative-player scope is present or its binding is not
-/// handled here; callers retain their established fallback. `ScopedPlayer` is
-/// the each-player / iterated frame; its continuous-modification escape
-/// (`resolve_they_pronoun`'s object-set rule) remains owned by that caller.
-fn relative_player_scope_anaphor_filter(ctx: &ParseContext) -> Option<TargetFilter> {
-    match ctx.relative_player_scope.as_ref()? {
+/// CR 608.2c + CR 109.4: the single exhaustive mapper from a contextual
+/// `ControllerRef` to the player-scoped `TargetFilter` it names. Shared by the
+/// relative-player scope readers (`relative_player_scope_anaphor_filter`) and
+/// the possessive life-lock possessor resolver so every player anaphor maps
+/// identically. `None` when the ref has no player-filter form (fail closed); no
+/// wildcard arm over `ControllerRef`.
+fn controller_ref_player_filter(scope: &ControllerRef) -> Option<TargetFilter> {
+    match scope {
         // CR 506.2 + CR 508.5: an attack trigger's player is the DEFENDING player
         // — the player (or the attacked planeswalker's controller) the source is
         // attacking — not the attacking player carried by the attack event.
@@ -5640,16 +5650,30 @@ fn relative_player_scope_anaphor_filter(ctx: &ParseContext) -> Option<TargetFilt
         // refers to the chosen player — a player-only `Typed` filter carrying the
         // chosen scope (Gluntch's "choose a player. They put two +1/+1 counters …").
         scope @ ControllerRef::ChosenPlayer { .. } => chosen_player_anaphor_filter(Some(scope)),
+        // CR 608.2c + CR 115.1a: a chain-declared player target names its group.
+        ControllerRef::DeclaredPlayer { group } => {
+            Some(TargetFilter::DeclaredPlayer { group: *group })
+        }
         ControllerRef::You
         | ControllerRef::Opponent
         | ControllerRef::TargetOpponent
         | ControllerRef::EventTargetController
-        | ControllerRef::DeclaredPlayer { .. }
         | ControllerRef::SourceChosenPlayer
         | ControllerRef::EnchantedPlayer
         | ControllerRef::ActivePlayer
         | ControllerRef::SpecificPlayer { .. } => None,
     }
+}
+
+/// CR 608.2c + CR 109.4: Share the existing bare-player pronoun grammar's
+/// supported scope bindings with possessive life-total subjects.
+///
+/// `None` when no relative-player scope is present or its binding is not
+/// handled here; callers retain their established fallback. `ScopedPlayer` is
+/// the each-player / iterated frame; its continuous-modification escape
+/// (`resolve_they_pronoun`'s object-set rule) remains owned by that caller.
+fn relative_player_scope_anaphor_filter(ctx: &ParseContext) -> Option<TargetFilter> {
+    controller_ref_player_filter(ctx.relative_player_scope.as_ref()?)
 }
 
 /// CR 608.2c: True when the trigger subject names a player rather than an
@@ -8711,41 +8735,237 @@ fn try_parse_become_choice(
     )
 }
 
-/// CR 119.7 + CR 119.8: "[possessor] life total(s) can't change" — bidirectional
-/// life-lock for the named player (Teferi's Protection: "your life total can't
-/// change"). The subject is a possessive noun phrase rather than a player subject.
-fn try_parse_life_lock_clause(text: &str) -> Option<ParsedEffectClause> {
-    let lower = text.to_lowercase();
-    let (_, (possessor, _, _)) = (
-        take_until::<_, _, OracleError<'_>>(" life total"),
-        alt((tag(" life totals"), tag(" life total"))),
-        alt((tag(" can't change"), tag(" cannot change"))),
-    )
-        .parse(lower.as_str())
-        .ok()?;
-    let scope_filter = life_lock_scope_from_possessor(possessor.trim());
-    Some(build_life_lock_clause(scope_filter))
+/// CR 608.2c: the typed possessor of a "[possessor] life total(s) can't/cannot
+/// change" clause, AS WRITTEN. A syntax type only: the resolver binds it to a
+/// player scope from the parse context (or the legacy class scope).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LifeLockPossessor {
+    Your,
+    Their,
+    ThatPlayer,
+    ThatOpponent,
+    TargetPlayer,
+    TargetOpponent,
+    AnOpponent,
+    EachOpponent,
+    Opponent,
+    YourOpponent,
+    EachPlayer,
+    YourOpponents,
+    Opponents,
+    Players,
 }
 
-/// CR 119.7 + CR 119.8: Map the possessive subject of a "life total can't change"
-/// clause to the player-scope filter for the resulting CantGainLife/CantLoseLife
-/// statics. Recognizes opponent possessives ("an opponent's", "your opponents'",
-/// "each opponent's"), the self possessive ("your"), and falls back to all
-/// players for plural-player possessives ("players'", "each player's").
-///
-/// Opponent forms are checked first so "your opponents'" is not misclassified as
-/// "your" (self-scope).
-fn life_lock_scope_from_possessor(possessor_lower: &str) -> TargetFilter {
-    if nom_primitives::scan_contains(possessor_lower, "opponent's")
-        || nom_primitives::scan_contains(possessor_lower, "opponents'")
-    {
-        return TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent));
+/// CR 608.2c: possessive life-lock subject grammar. Marked stems (`'s`/`’s`
+/// singular, `'`/`’` plural) run longest-first so a longer possessive subject
+/// is never short-matched by a prefix arm (`your opponents'` before `your
+/// opponent's` before unmarked `your`; `opponents'` before `opponent's`) —
+/// nom's `alt` does not re-enter once the outer `terminated` commits on a
+/// prefix match. Bare-apostrophe arms use the strict plural view and can never
+/// match `'s`/`’s`.
+fn parse_life_lock_possessor(input: &str) -> OracleResult<'_, LifeLockPossessor> {
+    use LifeLockPossessor::*;
+    alt((
+        value(
+            YourOpponents,
+            terminated(
+                tag::<_, _, OracleError<'_>>("your opponents"),
+                nom_primitives::parse_plural_possessive_mark,
+            ),
+        ),
+        value(
+            YourOpponent,
+            terminated(
+                tag("your opponent"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            ThatPlayer,
+            terminated(
+                tag("that player"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            ThatOpponent,
+            terminated(
+                tag("that opponent"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            TargetPlayer,
+            terminated(
+                tag("target player"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            TargetOpponent,
+            terminated(
+                tag("target opponent"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            EachOpponent,
+            terminated(
+                tag("each opponent"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            EachPlayer,
+            terminated(
+                tag("each player"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            AnOpponent,
+            terminated(
+                tag("an opponent"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            Opponents,
+            terminated(
+                tag("opponents"),
+                nom_primitives::parse_plural_possessive_mark,
+            ),
+        ),
+        value(
+            Opponent,
+            terminated(
+                tag("opponent"),
+                nom_primitives::parse_singular_possessive_mark,
+            ),
+        ),
+        value(
+            Players,
+            terminated(tag("players"), nom_primitives::parse_plural_possessive_mark),
+        ),
+        value(Your, tag("your")),
+        value(Their, tag("their")),
+    ))
+    .parse(input)
+}
+
+/// CR 119.7 + CR 119.8 + CR 608.2c: the single life-lock clause head
+/// recognizer shared by `starts_life_lock_clause` (splitter boundary) and
+/// `try_parse_life_lock_clause` (whole-clause parse). Consumes through
+/// `can't/cannot change` and peeks a clause boundary (`eof` or `.;,`) without
+/// consuming the punctuation.
+fn parse_life_lock_clause_head(input: &str) -> OracleResult<'_, LifeLockPossessor> {
+    terminated(
+        parse_life_lock_possessor,
+        (
+            tag(" life total"),
+            opt(tag("s")),
+            tag(" "),
+            alt((
+                tag::<_, _, OracleError<'_>>("can't change"),
+                tag("cannot change"),
+            )),
+            peek(alt((value((), eof), value((), one_of(".;,"))))),
+        ),
+    )
+    .parse(input)
+}
+
+/// CR 119.7 + CR 119.8 + CR 608.2c: true when already-lowercase `input` opens
+/// with a complete "<possessor> life total(s) can't/cannot change" clause head.
+/// Backed by the same combinator as `try_parse_life_lock_clause` so the
+/// bare-`and` splitter and the clause parser cannot drift.
+pub(super) fn starts_life_lock_clause(input: &str) -> bool {
+    parse_life_lock_clause_head(input).is_ok()
+}
+
+/// CR 119.7 + CR 119.8 + CR 608.2c: True when `text` is exactly one complete
+/// "<possessor> life total(s) can't/cannot change" clause (optional trailing
+/// `.`). Backed by the same all-consuming parser as the clause path so a
+/// leading-duration body whose head is a complete life lock can be split
+/// without weakening the direct clause rejection of trailing instructions.
+pub(super) fn is_complete_life_lock_clause(text: &str, ctx: &ParseContext) -> bool {
+    try_parse_life_lock_clause(text, ctx).is_some()
+}
+
+/// CR 119.7 + CR 119.8 + CR 608.2c: "[possessor] life total(s) can't change" —
+/// bidirectional life-lock for the named player (Teferi's Protection: "your
+/// life total can't change"). The whole clause must be consumed (optional
+/// trailing `.`), so trailing instructions or tokens are never swallowed into
+/// the lock. An anaphoric possessor with no antecedent fails closed (CR 608.2c).
+fn try_parse_life_lock_clause(text: &str, ctx: &ParseContext) -> Option<ParsedEffectClause> {
+    let lower = text.to_lowercase();
+    let (_, possessor) = all_consuming(terminated(parse_life_lock_clause_head, opt(tag("."))))
+        .parse(lower.as_str())
+        .ok()?;
+    let (scope_filter, target) = resolve_life_lock_possessor(possessor, ctx)?;
+    Some(build_life_lock_clause(scope_filter, target))
+}
+
+/// CR 608.2c: bind a parsed life-lock possessor to the `TargetFilter` on its
+/// statics and the optional effect target. CR 115.1 + CR 115.1a:
+/// `target player's` / `target opponent's` announce a player target and affect
+/// the parent target; the other possessors are class-wide or resolve through
+/// the declared/relative antecedent. Exhaustive over `LifeLockPossessor`;
+/// `None` means fail closed (an anaphor with no antecedent, or a controller ref
+/// with no player filter).
+fn resolve_life_lock_possessor(
+    possessor: LifeLockPossessor,
+    ctx: &ParseContext,
+) -> Option<(TargetFilter, Option<TargetFilter>)> {
+    match possessor {
+        // CR 109.5: "your" names the resolving player.
+        LifeLockPossessor::Your => Some((
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+            None,
+        )),
+        // CR 608.2c: third-person possessors read the declared/relative
+        // antecedent through the shared player-anaphor binder; no antecedent
+        // fails closed instead of falling back to an all-player lock.
+        LifeLockPossessor::Their => {
+            let controller = bind_player_anaphor(PlayerAnaphor::They, &ctx.player_antecedents())?;
+            Some((controller_ref_player_filter(&controller)?, None))
+        }
+        LifeLockPossessor::ThatPlayer => {
+            let controller =
+                bind_player_anaphor(PlayerAnaphor::ThatPlayer, &ctx.player_antecedents())?;
+            Some((controller_ref_player_filter(&controller)?, None))
+        }
+        LifeLockPossessor::ThatOpponent => {
+            let controller =
+                bind_player_anaphor(PlayerAnaphor::ThatOpponent, &ctx.player_antecedents())?;
+            Some((controller_ref_player_filter(&controller)?, None))
+        }
+        // CR 115.1 + CR 115.1a: "target player's"/"target opponent's" announce
+        // a player target; the life-lock statics affect that parent target.
+        LifeLockPossessor::TargetPlayer => {
+            Some((TargetFilter::ParentTarget, Some(TargetFilter::Player)))
+        }
+        LifeLockPossessor::TargetOpponent => Some((
+            TargetFilter::ParentTarget,
+            Some(TargetFilter::Typed(
+                TypedFilter::default().controller(ControllerRef::Opponent),
+            )),
+        )),
+        // CR 102.2 + CR 102.3: class-wide opponent possessors lock every opponent.
+        LifeLockPossessor::AnOpponent
+        | LifeLockPossessor::EachOpponent
+        | LifeLockPossessor::Opponent
+        | LifeLockPossessor::YourOpponent
+        | LifeLockPossessor::YourOpponents
+        | LifeLockPossessor::Opponents => Some((
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent)),
+            None,
+        )),
+        // CR 102.1: class-wide player possessors lock every player.
+        LifeLockPossessor::EachPlayer | LifeLockPossessor::Players => {
+            Some((TargetFilter::Typed(TypedFilter::default()), None))
+        }
     }
-    if nom_primitives::scan_contains(possessor_lower, "your") {
-        return TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You));
-    }
-    // "Players'" / "each player's" / unrecognized → all players.
-    TargetFilter::Typed(TypedFilter::default())
 }
 
 /// CR 119.7 + CR 119.8: Build a `GenericEffect` carrying both `CantGainLife`
@@ -8754,7 +8974,15 @@ fn life_lock_scope_from_possessor(possessor_lower: &str) -> TargetFilter {
 /// in `build_restriction_clause` so duration-scoped life-lock propagates
 /// through transient continuous effects (essential for Teferi's Protection,
 /// which is an instant rather than a permanent).
-fn build_life_lock_clause(scope_filter: TargetFilter) -> ParsedEffectClause {
+///
+/// CR 611.2a: `duration: None` on both the clause and the `GenericEffect` is
+/// deliberate — the sentence/leading duration is stamped by the enclosing chain
+/// / assembly path. CR 115.1 + CR 115.1a: `target` is `Some(..)` only for the
+/// targeted possessive forms (`target player's` / `target opponent's`).
+fn build_life_lock_clause(
+    scope_filter: TargetFilter,
+    target: Option<TargetFilter>,
+) -> ParsedEffectClause {
     let make_static = |mode: StaticMode| -> StaticDefinition {
         StaticDefinition::new(mode.clone())
             .affected(scope_filter.clone())
@@ -8772,13 +9000,13 @@ fn build_life_lock_clause(scope_filter: TargetFilter) -> ParsedEffectClause {
                 make_static(StaticMode::CantGainLife),
                 make_static(StaticMode::CantLoseLife),
             ],
-            // Duration left unset — the parent chain parser injects the shared
+            // CR 611.2a: left unset — the parent chain parser injects the shared
             // "Until your next turn" duration when the clause appears under a
             // leading "Until X, A, B, and C." sentence. Permanents (Platinum
             // Emperion-style) take the bare-static path in `oracle_static.rs`
             // instead and don't reach this function.
             duration: None,
-            target: None,
+            target,
             end_cost: None,
         },
         distribute: None,
@@ -10392,7 +10620,7 @@ pub(super) fn try_parse_each_source_deals_damage(
             // other" reads the previously announced object pair through ParentTarget.
             // Only `TwoTargets` publishes this two-slot registry; a single multi-target
             // producer therefore fails closed without typed per-member provenance.
-            let sources = parse_subject_application(subject, ctx)?.affected;
+            let mut sources = parse_subject_application(subject, ctx)?.affected;
             let pairwise_filters = match (&sources, ctx.declared_target_slots.as_slice()) {
                 (TargetFilter::ParentTarget, [first, second])
                     if has_pairwise_other_recipient(&predicate_lower)
@@ -10405,7 +10633,20 @@ pub(super) fn try_parse_each_source_deals_damage(
                 }
                 _ => None,
             };
-            if !is_object_class_source(&sources) && pairwise_filters.is_none() {
+            if pairwise_filters.is_none() && sources == TargetFilter::ParentTarget {
+                if !is_anaphoric_object_group_subject(&subject_lower) {
+                    return None;
+                }
+                match ctx.chain_plural_damage_source {
+                    Some(PluralDamageSourceAntecedent::MassDamageTrackedSet) => {
+                        sources = TargetFilter::TrackedSet {
+                            id: TrackedSetId(0),
+                        };
+                    }
+                    Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets) => {}
+                    None => return None,
+                }
+            } else if !is_object_class_source(&sources) && pairwise_filters.is_none() {
                 return None;
             }
             (sources, pairwise_filters)
@@ -10469,6 +10710,30 @@ pub(super) fn try_parse_each_source_deals_damage(
         return None;
     }
 
+    // CR 608.2c + CR 115.1: when the source group is `ParentTarget` (announced
+    // multi-target creatures), a shared recipient must resolve independently of
+    // `ability.targets` in `deal_damage::resolve_effect_recipients` (ahead of its
+    // `if !ability.targets.is_empty()` fallback and without reading
+    // `ability.targets[0]`):
+    // - bare `ParentTarget` or context refs not handled ahead of
+    //   `ability.targets` (`TriggeringSource`, `AttachedTo`, `EventTarget`,
+    //   `LastCreated`, `SourceController`, `Owner`, `TriggeringSourceController`,
+    //   `TrackedSet`, ...) would fall through to `ability.targets` and alias the
+    //   source set itself;
+    // - `ParentTargetController` / `ParentTargetOwner` read `ability.targets[0]`;
+    // - a target-declaring recipient (`Typed`, `Any`, ...) would overwrite
+    //   `sub.targets` with the recipient's target, making `sources: ParentTarget`
+    //   resolve to the recipient instead of the parent's targets.
+    // Fail closed rather than misbind.
+    if pairwise_filters.is_none()
+        && sources == TargetFilter::ParentTarget
+        && !is_self_recipient
+        && !recipient_phrase.is_some_and(is_its_controller_recipient)
+        && !shared_recipient_is_independent_of_parent_targets(&target)
+    {
+        return None;
+    }
+
     // CR 109.4 + CR 120.3a: "its controller" is a per-source recipient. Every other
     // recipient is the shared announced/context target produced above.
     let recipient = if let Some(source_filters) = pairwise_filters {
@@ -10486,6 +10751,70 @@ pub(super) fn try_parse_each_source_deals_damage(
         amount,
         recipient,
     }))
+}
+
+/// CR 608.2c + CR 120.1: Returns `true` iff `deal_damage::resolve_effect_recipients`
+/// unconditionally returns for `target` ahead of its `if !ability.targets.is_empty()`
+/// fallback without reading `ability.targets[0]` (and never returns `None` from
+/// `player_context_target`).
+///
+/// Mirrors `resolve_effect_recipients` + `player_context_target` 1:1 for
+/// guaranteed non-fallthrough variants — excluding `ParentTargetController` and
+/// `ParentTargetOwner` (which read `ability.targets[0]`) as well as
+/// `SourceChosenPlayer`, `EventTargetController`, `TriggeringPlayer`, and
+/// `DefendingPlayer { reading: AttackRelationReading::Current }` (which can
+/// return `None` from `player_context_target` when absent/eliminated and fall
+/// through to `ability.targets`). Used when `EachSourceDealsDamage` reads its
+/// source batch from `ParentTarget` (`AnnouncedObjectTargets`) so any aliasing,
+/// target-declaring, or fallthrough `Shared` recipient fails closed instead of
+/// misbinding.
+fn shared_recipient_is_independent_of_parent_targets(target: &TargetFilter) -> bool {
+    matches!(
+        target,
+        TargetFilter::SelfRef
+            | TargetFilter::PostReplacementDamageSource
+            | TargetFilter::ParentTargetSlot { .. }
+            | TargetFilter::DeclaredPlayer { .. }
+            | TargetFilter::SpecificPlayer { .. }
+            | TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared
+            }
+            | TargetFilter::AttackedPlayerOrPlaneswalker
+            | TargetFilter::Controller
+            | TargetFilter::OriginalController
+            | TargetFilter::ScopedPlayer
+            | TargetFilter::TriggeringSpellController
+            | TargetFilter::TriggeringSpellOwner
+            | TargetFilter::PostReplacementSourceController
+            | TargetFilter::PostReplacementDamageTargetOwner
+    )
+}
+
+/// CR 608.2c: recognizes bare, unnarrowed plural anaphoric object-group
+/// subjects (`"each of them"`, `"each of those creatures"`, `"each of those
+/// permanents"`, `"each of those cards"` — mirroring `oracle_target.rs`'s bare
+/// anaphoric tracked-set nouns). Qualified or narrowed subjects (`"each of
+/// those creatures you control"`, `"each of those tapped creatures"`, `"each
+/// of those creatures with flying"`, `"each of those Vampires"`) and player
+/// subjects (`"each of those players"`) return `false` so controller,
+/// property, and subtype restrictions are never silently dropped. Pure nom
+/// combinators.
+fn is_anaphoric_object_group_subject(subject_lower: &str) -> bool {
+    all_consuming(preceded(
+        tag::<_, _, OracleError<'_>>("each of "),
+        alt((
+            value((), tag("them")),
+            value(
+                (),
+                preceded(
+                    tag("those "),
+                    alt((tag("creatures"), tag("permanents"), tag("cards"))),
+                ),
+            ),
+        )),
+    ))
+    .parse(subject_lower)
+    .is_ok()
 }
 
 /// Return the recipient phrase of a "deals N damage to <recipient>" predicate —
@@ -11472,7 +11801,8 @@ mod tests {
             Effect::PhaseOut {
                 target: TargetFilter::Or {
                     filters: vec![TargetFilter::SelfRef, TargetFilter::ParentTarget]
-                }
+                },
+                scope: EffectScope::Single,
             }
         );
         assert!(child.multi_target.is_none() && child.sub_ability.is_none());
@@ -11526,6 +11856,7 @@ mod tests {
                 target: TargetFilter::Or {
                     filters: vec![TargetFilter::SelfRef, TargetFilter::TriggeringSource],
                 },
+                scope: EffectScope::Single,
             },
             "declining the declared-target route must retain both contextual subjects"
         );
@@ -18602,5 +18933,924 @@ mod entry_onset_tests {
                 .collect();
             assert_stamps_admit(name, &roots);
         }
+    }
+    /// VM-9 & VM-10 (CR 608.2c + CR 120.1): Verbatim printed cards for the
+    /// `"each of those creatures deals damage ..."` class lower to
+    /// `Effect::EachSourceDealsDamage` with exact source/amount/recipient shapes:
+    /// - Alpha Brawl -> `TrackedSet(0)` + `Power { BatchSource }` + `Shared(ParentTargetSlot { index: 0 })`
+    /// - Living Inferno / Polukranos, World Eater / Ravenous Gigantotherium ->
+    ///   `ParentTarget` + `Power { BatchSource }` + `Shared(SelfRef)`
+    /// - Grim Contest / The Great Aerie -> pairwise `OtherBatchSource` preserved
+    #[test]
+    fn plural_anaphoric_each_source_deals_damage_printed_cards_and_negatives() {
+        use crate::parser::oracle::parse_oracle_text;
+        use crate::types::ability::{AbilityDefinition, ObjectScope, QuantityExpr, QuantityRef};
+        use crate::types::identifiers::TrackedSetId;
+
+        fn parse_card(
+            text: &str,
+            name: &str,
+            keywords: &[&str],
+            types: &[&str],
+            subtypes: &[&str],
+        ) -> crate::parser::oracle::ParsedAbilities {
+            let kw: Vec<String> = keywords.iter().map(|s| s.to_string()).collect();
+            let ty: Vec<String> = types.iter().map(|s| s.to_string()).collect();
+            let sub: Vec<String> = subtypes.iter().map(|s| s.to_string()).collect();
+            parse_oracle_text(text, name, &kw, &ty, &sub)
+        }
+
+        fn collect_chain_effects<'a>(root: &'a AbilityDefinition) -> Vec<&'a Effect> {
+            let mut out: Vec<&'a Effect> = Vec::new();
+            let mut cursor = Some(root);
+            while let Some(node) = cursor {
+                out.push(node.effect.as_ref());
+                cursor = node.sub_ability.as_deref();
+            }
+            out
+        }
+
+        // 1. Alpha Brawl (mass-damage antecedent -> TrackedSet(0), recipient ParentTargetSlot(0))
+        let alpha_brawl = parse_card(
+            "Target creature an opponent controls deals damage equal to its power to each other creature that player controls, then each of those creatures deals damage equal to its power to that creature.",
+            "Alpha Brawl",
+            &[],
+            &["Sorcery"],
+            &[],
+        );
+        let ab_effects = collect_chain_effects(&alpha_brawl.abilities[0]);
+        assert!(
+            !ab_effects
+                .iter()
+                .any(|e| matches!(e, Effect::Unimplemented { .. })),
+            "Alpha Brawl must not contain Unimplemented: {ab_effects:?}"
+        );
+        assert!(
+            ab_effects.iter().any(|e| matches!(
+                e,
+                Effect::EachSourceDealsDamage {
+                    sources: TargetFilter::TrackedSet { id },
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Power {
+                            scope: ObjectScope::BatchSource,
+                            ..
+                        },
+                    },
+                    recipient: EachDamageRecipient::Shared(TargetFilter::ParentTargetSlot {
+                        index: 0,
+                    }),
+                } if *id == TrackedSetId(0)
+            )),
+            "Alpha Brawl Clause 2 must lower to TrackedSet(0) -> ParentTargetSlot(0): {ab_effects:?}"
+        );
+
+        // 2. Living Inferno (activated divided multi-target -> ParentTarget, Shared(SelfRef))
+        let living_inferno = parse_card(
+            "{T}: This creature deals damage equal to its power divided as you choose among any number of target creatures. Each of those creatures deals damage equal to its power to this creature.",
+            "Living Inferno",
+            &[],
+            &["Creature"],
+            &["Elemental"],
+        );
+        let li_effects = collect_chain_effects(&living_inferno.abilities[0]);
+        assert!(
+            !li_effects
+                .iter()
+                .any(|e| matches!(e, Effect::Unimplemented { .. })),
+            "Living Inferno must not contain Unimplemented: {li_effects:?}"
+        );
+        assert!(
+            li_effects.iter().any(|e| matches!(
+                e,
+                Effect::EachSourceDealsDamage {
+                    sources: TargetFilter::ParentTarget,
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Power {
+                            scope: ObjectScope::BatchSource,
+                            ..
+                        },
+                    },
+                    recipient: EachDamageRecipient::Shared(TargetFilter::SelfRef),
+                }
+            )),
+            "Living Inferno Clause 2 must lower to ParentTarget -> SelfRef: {li_effects:?}"
+        );
+
+        // 3. Polukranos, World Eater (monstrosity trigger divided multi-target -> ParentTarget, Shared(SelfRef))
+        let polukranos = parse_card(
+            "{X}{X}{G}: Monstrosity X. (If this creature isn't monstrous, put X +1/+1 counters on it and it becomes monstrous.)\nWhen Polukranos becomes monstrous, it deals X damage divided as you choose among any number of target creatures your opponents control. Each of those creatures deals damage equal to its power to Polukranos.",
+            "Polukranos, World Eater",
+            &[],
+            &["Legendary", "Creature"],
+            &["Hydra"],
+        );
+        let pol_exec = polukranos.triggers[0]
+            .execute
+            .as_deref()
+            .expect("Polukranos monstrosity trigger execute");
+        let pol_effects = collect_chain_effects(pol_exec);
+        assert!(
+            !pol_effects
+                .iter()
+                .any(|e| matches!(e, Effect::Unimplemented { .. })),
+            "Polukranos must not contain Unimplemented: {pol_effects:?}"
+        );
+        assert!(
+            pol_effects.iter().any(|e| matches!(
+                e,
+                Effect::EachSourceDealsDamage {
+                    sources: TargetFilter::ParentTarget,
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Power {
+                            scope: ObjectScope::BatchSource,
+                            ..
+                        },
+                    },
+                    recipient: EachDamageRecipient::Shared(TargetFilter::SelfRef),
+                }
+            )),
+            "Polukranos Clause 2 must lower to ParentTarget -> SelfRef: {pol_effects:?}"
+        );
+
+        // 4. Ravenous Gigantotherium (ETB trigger divided multi-target -> ParentTarget, Shared(SelfRef))
+        let giga = parse_card(
+            "Devour 3 (As this creature enters, you may sacrifice any number of creatures. It enters with three times that many +1/+1 counters on it.)\nWhen this creature enters, it deals X damage divided as you choose among up to X target creatures, where X is its power. Each of those creatures deals damage equal to its power to this creature.",
+            "Ravenous Gigantotherium",
+            &["Devour"],
+            &["Creature"],
+            &["Beast"],
+        );
+        let giga_exec = giga.triggers[0]
+            .execute
+            .as_deref()
+            .expect("Ravenous Gigantotherium ETB trigger execute");
+        let giga_effects = collect_chain_effects(giga_exec);
+        assert!(
+            !giga_effects
+                .iter()
+                .any(|e| matches!(e, Effect::Unimplemented { .. })),
+            "Ravenous Gigantotherium must not contain Unimplemented: {giga_effects:?}"
+        );
+        assert!(
+            giga_effects.iter().any(|e| matches!(
+                e,
+                Effect::EachSourceDealsDamage {
+                    sources: TargetFilter::ParentTarget,
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Power {
+                            scope: ObjectScope::BatchSource,
+                            ..
+                        },
+                    },
+                    recipient: EachDamageRecipient::Shared(TargetFilter::SelfRef),
+                }
+            )),
+            "Ravenous Gigantotherium Clause 2 must lower to ParentTarget -> SelfRef: {giga_effects:?}"
+        );
+
+        // 5. VM-10 Pairwise preservation: Grim Contest & The Great Aerie stay OtherBatchSource.
+        let grim_contest = parse_card(
+            "Choose target creature you control and target creature an opponent controls. Each of those creatures deals damage equal to its toughness to the other.",
+            "Grim Contest",
+            &[],
+            &["Instant"],
+            &[],
+        );
+        let gc_effects = collect_chain_effects(&grim_contest.abilities[0]);
+        assert!(
+            gc_effects.iter().any(|e| matches!(
+                e,
+                Effect::EachSourceDealsDamage {
+                    sources: TargetFilter::ParentTarget,
+                    amount: QuantityExpr::Ref {
+                        qty: QuantityRef::Toughness {
+                            scope: ObjectScope::BatchSource,
+                            ..
+                        },
+                    },
+                    recipient: EachDamageRecipient::OtherBatchSource { .. },
+                }
+            )),
+            "Grim Contest must preserve OtherBatchSource: {gc_effects:?}"
+        );
+
+        let great_aerie = parse_card(
+            "When you planeswalk to The Great Aerie and at the beginning of your upkeep, bolster 3. (Choose a creature with the least toughness among creatures you control and put three +1/+1 counters on it.)\nWhenever chaos ensues, choose up to one target creature you control and up to one target creature an opponent controls. Each of those creatures deals damage equal to its toughness to the other.",
+            "The Great Aerie",
+            &[],
+            &["Plane"],
+            &["Tarkir"],
+        );
+        let ga_exec = great_aerie
+            .triggers
+            .iter()
+            .filter_map(|t| t.execute.as_deref())
+            .find(|exec| {
+                collect_chain_effects(exec).iter().any(|e| {
+                    matches!(
+                        e,
+                        Effect::EachSourceDealsDamage {
+                            sources: TargetFilter::ParentTarget,
+                            amount: QuantityExpr::Ref {
+                                qty: QuantityRef::Toughness {
+                                    scope: ObjectScope::BatchSource,
+                                    ..
+                                },
+                            },
+                            recipient: EachDamageRecipient::OtherBatchSource { .. },
+                        }
+                    )
+                })
+            });
+        assert!(
+            ga_exec.is_some(),
+            "The Great Aerie chaos trigger must preserve OtherBatchSource"
+        );
+
+        // 6. VM-9 Hostile negatives (paired with positive control on identical context).
+        let mut positive_ctx = ParseContext {
+            chain_plural_damage_source: Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets),
+            ..Default::default()
+        };
+        assert!(
+            try_parse_each_source_deals_damage(
+                "each of those creatures deals damage equal to its power to this creature",
+                &mut positive_ctx,
+            )
+            .is_some(),
+            "positive reach-guard: creature subject under AnnouncedObjectTargets must parse"
+        );
+        assert!(is_anaphoric_object_group_subject("each of those creatures"));
+        assert!(is_anaphoric_object_group_subject(
+            "each of those permanents"
+        ));
+        assert!(is_anaphoric_object_group_subject("each of those cards"));
+        assert!(is_anaphoric_object_group_subject("each of them"));
+
+        // Negative 1: player and narrowed/qualified subjects rejected by
+        // is_anaphoric_object_group_subject so restrictions are never dropped.
+        assert!(!is_anaphoric_object_group_subject("each of those players"));
+        assert!(!is_anaphoric_object_group_subject(
+            "each of those creatures you control"
+        ));
+        assert!(!is_anaphoric_object_group_subject(
+            "each of those tapped creatures"
+        ));
+        assert!(!is_anaphoric_object_group_subject(
+            "each of those creatures with flying"
+        ));
+        assert!(!is_anaphoric_object_group_subject("each of those Vampires"));
+        assert!(!is_anaphoric_object_group_subject("each of those vampires"));
+        let mut player_ctx = ParseContext {
+            chain_plural_damage_source: Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets),
+            ..Default::default()
+        };
+        assert!(
+            try_parse_each_source_deals_damage(
+                "each of those players deals 1 damage to this creature",
+                &mut player_ctx,
+            )
+            .is_none(),
+            "player subject must fail closed"
+        );
+
+        // Negative 2: singular target antecedent (no multi_target) does NOT seed plural antecedent
+        let singular_chain = parse_effect_chain(
+            "Target creature gets +1/+1 until end of turn. Each of those creatures deals damage equal to its power to this creature.",
+            AbilityKind::Spell,
+        );
+        let singular_effects = collect_chain_effects(&singular_chain);
+        assert!(
+            !singular_effects
+                .iter()
+                .any(|e| matches!(e, Effect::EachSourceDealsDamage { .. })),
+            "singular target antecedent must not lower to EachSourceDealsDamage: {singular_effects:?}"
+        );
+
+        // Negative 3: self-aliasing recipient ("to it" with parent_target_available
+        // after multi-target creature antecedent -> target == ParentTarget) fails closed.
+        let mut alias_ctx = ParseContext {
+            chain_plural_damage_source: Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets),
+            parent_target_available: true,
+            ..Default::default()
+        };
+        assert!(
+            try_parse_each_source_deals_damage(
+                "each of those creatures deals damage equal to its power to it",
+                &mut alias_ctx,
+            )
+            .is_none(),
+            "self-aliasing ParentTarget recipient must fail closed"
+        );
+
+        // Negative 4: qualified/narrowed "each of those <filter>" subjects must
+        // NOT silently drop their property/controller qualifiers and lower to
+        // unqualified TrackedSet or ParentTarget EachSourceDealsDamage.
+        for antecedent in [
+            PluralDamageSourceAntecedent::MassDamageTrackedSet,
+            PluralDamageSourceAntecedent::AnnouncedObjectTargets,
+        ] {
+            for clause in [
+                "each of those tapped creatures deals damage equal to its power to this creature",
+                "each of those creatures you control deals damage equal to its power to this creature",
+                "each of those creatures with flying deals damage equal to its power to this creature",
+                "each of those Vampires deals damage equal to its power to this creature",
+            ] {
+                let mut qualified_ctx = ParseContext {
+                    chain_plural_damage_source: Some(antecedent),
+                    ..Default::default()
+                };
+                assert!(
+                    try_parse_each_source_deals_damage(clause, &mut qualified_ctx).is_none(),
+                    "qualified subject `{clause}` under {antecedent:?} must fail closed"
+                );
+            }
+        }
+        let qualified_mass_chain = parse_effect_chain(
+            "Target creature an opponent controls deals damage equal to its power to each other creature that player controls, then each of those tapped creatures deals damage equal to its power to that creature.",
+            AbilityKind::Spell,
+        );
+        let qualified_mass_effects = collect_chain_effects(&qualified_mass_chain);
+        assert!(
+            !qualified_mass_effects
+                .iter()
+                .any(|e| matches!(e, Effect::EachSourceDealsDamage { .. })),
+            "qualified subject after DamageAll must not lower to unqualified EachSourceDealsDamage: {qualified_mass_effects:?}"
+        );
+        let qualified_multi_chain = parse_effect_chain(
+            "This creature deals 3 damage divided as you choose among any number of target creatures. Each of those creatures you control deals damage equal to its power to this creature.",
+            AbilityKind::Activated,
+        );
+        let qualified_multi_effects = collect_chain_effects(&qualified_multi_chain);
+        assert!(
+            !qualified_multi_effects
+                .iter()
+                .any(|e| matches!(e, Effect::EachSourceDealsDamage { .. })),
+            "qualified subject after multi-target antecedent must not lower to unqualified EachSourceDealsDamage: {qualified_multi_effects:?}"
+        );
+
+        // Negative 5: under AnnouncedObjectTargets, target-declaring Shared
+        // recipients (`!target.is_context_ref()`, e.g. "to target creature" ->
+        // Typed or "to any target" -> Any) would overwrite `sub.targets` and
+        // make `sources: ParentTarget` resolve to the recipient. Must fail closed.
+        for clause in [
+            "each of those creatures deals damage equal to its power to target creature",
+            "each of those creatures deals damage equal to its power to any target",
+        ] {
+            let mut target_recip_ctx = ParseContext {
+                chain_plural_damage_source: Some(
+                    PluralDamageSourceAntecedent::AnnouncedObjectTargets,
+                ),
+                ..Default::default()
+            };
+            assert!(
+                try_parse_each_source_deals_damage(clause, &mut target_recip_ctx).is_none(),
+                "target-declaring recipient in `{clause}` under AnnouncedObjectTargets must fail closed"
+            );
+        }
+        for chain_text in [
+            "This creature deals 3 damage divided as you choose among any number of target creatures. Each of those creatures deals damage equal to its power to target creature.",
+            "This creature deals 3 damage divided as you choose among any number of target creatures. Each of those creatures deals damage equal to its power to any target.",
+        ] {
+            let target_recip_chain = parse_effect_chain(chain_text, AbilityKind::Activated);
+            let target_recip_effects = collect_chain_effects(&target_recip_chain);
+            assert!(
+                !target_recip_effects.iter().any(|e| matches!(
+                    e,
+                    Effect::EachSourceDealsDamage {
+                        sources: TargetFilter::ParentTarget,
+                        recipient: EachDamageRecipient::Shared(_),
+                        ..
+                    }
+                )),
+                "target-declaring Shared recipient under AnnouncedObjectTargets must not lower to ParentTarget EachSourceDealsDamage: {target_recip_effects:?}"
+            );
+        }
+
+        // Negative 6: under AnnouncedObjectTargets, context-ref Shared recipients
+        // that `deal_damage::resolve_effect_recipients` does NOT resolve ahead of
+        // `if !ability.targets.is_empty()` (`TriggeringSource`, `AttachedTo`, ...)
+        // or that read `ability.targets[0]` (`ParentTargetOwner`,
+        // `ParentTargetController`) must fail closed.
+        for (label, clause, predicate, in_trigger, object_pronoun_ref, expected_target) in [
+            (
+                "TriggeringSource",
+                "Each of those creatures deals damage equal to its power to that creature.",
+                "deals damage equal to its power to that creature.",
+                true,
+                None,
+                TargetFilter::TriggeringSource,
+            ),
+            (
+                "AttachedTo",
+                "Each of those creatures deals damage equal to its power to it.",
+                "deals damage equal to its power to it.",
+                false,
+                Some(TargetFilter::AttachedTo),
+                TargetFilter::AttachedTo,
+            ),
+            (
+                "ParentTargetOwner",
+                "Each of those creatures deals damage equal to its power to its owner.",
+                "deals damage equal to its power to its owner.",
+                false,
+                None,
+                TargetFilter::ParentTargetOwner,
+            ),
+        ] {
+            let mut probe_ctx = ParseContext {
+                in_trigger,
+                object_pronoun_ref: object_pronoun_ref.clone(),
+                chain_plural_damage_source: Some(
+                    PluralDamageSourceAntecedent::AnnouncedObjectTargets,
+                ),
+                damage_recipient_binding: DamageRecipientBinding::PreferDeclaredSlot,
+                ..Default::default()
+            };
+            let probed = super::super::lower::try_parse_damage(
+                &predicate.to_lowercase(),
+                predicate,
+                &mut probe_ctx,
+            );
+            assert!(
+                matches!(
+                    probed,
+                    Some(Effect::DealDamage { ref target, .. }) if *target == expected_target
+                ),
+                "{label} reach-guard: predicate must parse to {expected_target:?}, got {probed:?}"
+            );
+
+            let mut recip_ctx = ParseContext {
+                in_trigger,
+                object_pronoun_ref,
+                chain_plural_damage_source: Some(
+                    PluralDamageSourceAntecedent::AnnouncedObjectTargets,
+                ),
+                ..Default::default()
+            };
+            assert!(
+                try_parse_each_source_deals_damage(clause, &mut recip_ctx).is_none(),
+                "{label} recipient under AnnouncedObjectTargets must fail closed"
+            );
+        }
+
+        // Enchanted-creature recipient ("to enchanted creature.") also fails closed
+        // under AnnouncedObjectTargets.
+        let mut enchanted_ctx = ParseContext {
+            chain_plural_damage_source: Some(PluralDamageSourceAntecedent::AnnouncedObjectTargets),
+            ..Default::default()
+        };
+        assert!(
+            try_parse_each_source_deals_damage(
+                "Each of those creatures deals damage equal to its power to enchanted creature.",
+                &mut enchanted_ctx,
+            )
+            .is_none(),
+            "enchanted creature recipient under AnnouncedObjectTargets must fail closed"
+        );
+
+        // Whitelist contract check: non-whitelisted or fallthrough context refs
+        // are rejected, and every unconditionally independent recipient variant
+        // is accepted.
+        for rejected in [
+            TargetFilter::ParentTarget,
+            TargetFilter::ParentTargetController,
+            TargetFilter::ParentTargetOwner,
+            TargetFilter::TriggeringSource,
+            TargetFilter::AttachedTo,
+            TargetFilter::EventTarget,
+            TargetFilter::LastCreated,
+            TargetFilter::SourceController,
+            TargetFilter::Owner,
+            TargetFilter::TriggeringSourceController,
+            TargetFilter::SourceChosenPlayer,
+            TargetFilter::EventTargetController,
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            TargetFilter::TriggeringPlayer,
+            TargetFilter::TrackedSet {
+                id: TrackedSetId(0),
+            },
+            TargetFilter::Any,
+            TargetFilter::None,
+        ] {
+            assert!(
+                !shared_recipient_is_independent_of_parent_targets(&rejected),
+                "{rejected:?} must NOT be whitelisted as independent of parent targets"
+            );
+        }
+        for accepted in [
+            TargetFilter::SelfRef,
+            TargetFilter::PostReplacementDamageSource,
+            TargetFilter::ParentTargetSlot { index: 0 },
+            TargetFilter::DeclaredPlayer {
+                group: crate::types::ability::ChosenGroupId(0),
+            },
+            TargetFilter::SpecificPlayer {
+                id: crate::types::player::PlayerId(0),
+            },
+            TargetFilter::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
+            TargetFilter::AttackedPlayerOrPlaneswalker,
+            TargetFilter::Controller,
+            TargetFilter::OriginalController,
+            TargetFilter::ScopedPlayer,
+            TargetFilter::TriggeringSpellController,
+            TargetFilter::TriggeringSpellOwner,
+            TargetFilter::PostReplacementSourceController,
+            TargetFilter::PostReplacementDamageTargetOwner,
+        ] {
+            assert!(
+                shared_recipient_is_independent_of_parent_targets(&accepted),
+                "{accepted:?} must be whitelisted as independent of parent targets"
+            );
+        }
+    }
+
+    fn life_lock_affected(clause: &ParsedEffectClause) -> Vec<Option<TargetFilter>> {
+        let Effect::GenericEffect {
+            static_abilities, ..
+        } = &clause.effect
+        else {
+            panic!("expected life-lock GenericEffect, got {:?}", clause.effect);
+        };
+        assert_eq!(static_abilities.len(), 2, "{static_abilities:#?}");
+        assert!(
+            static_abilities
+                .iter()
+                .any(|static_def| static_def.mode == StaticMode::CantGainLife),
+            "{static_abilities:#?}"
+        );
+        assert!(
+            static_abilities
+                .iter()
+                .any(|static_def| static_def.mode == StaticMode::CantLoseLife),
+            "{static_abilities:#?}"
+        );
+        static_abilities
+            .iter()
+            .map(|static_def| static_def.affected.clone())
+            .collect()
+    }
+
+    fn declared_life_lock_ctx(group: crate::types::ability::ChosenGroupId) -> ParseContext {
+        ParseContext {
+            declared_player_scope: Some(ControllerRef::DeclaredPlayer { group }),
+            prior_player_declaration: true,
+            ..ParseContext::default()
+        }
+    }
+
+    #[test]
+    fn life_lock_clause_head_accepts_every_typed_possessor() {
+        let forms: [(&str, &str, LifeLockPossessor); 26] = [
+            ("your", "", LifeLockPossessor::Your),
+            ("their", "", LifeLockPossessor::Their),
+            ("that player", "'s", LifeLockPossessor::ThatPlayer),
+            ("that player", "\u{2019}s", LifeLockPossessor::ThatPlayer),
+            ("that opponent", "'s", LifeLockPossessor::ThatOpponent),
+            (
+                "that opponent",
+                "\u{2019}s",
+                LifeLockPossessor::ThatOpponent,
+            ),
+            ("target player", "'s", LifeLockPossessor::TargetPlayer),
+            (
+                "target player",
+                "\u{2019}s",
+                LifeLockPossessor::TargetPlayer,
+            ),
+            ("target opponent", "'s", LifeLockPossessor::TargetOpponent),
+            (
+                "target opponent",
+                "\u{2019}s",
+                LifeLockPossessor::TargetOpponent,
+            ),
+            ("each opponent", "'s", LifeLockPossessor::EachOpponent),
+            (
+                "each opponent",
+                "\u{2019}s",
+                LifeLockPossessor::EachOpponent,
+            ),
+            ("each player", "'s", LifeLockPossessor::EachPlayer),
+            ("each player", "\u{2019}s", LifeLockPossessor::EachPlayer),
+            ("an opponent", "'s", LifeLockPossessor::AnOpponent),
+            ("an opponent", "\u{2019}s", LifeLockPossessor::AnOpponent),
+            ("opponents", "'", LifeLockPossessor::Opponents),
+            ("opponents", "\u{2019}", LifeLockPossessor::Opponents),
+            ("opponent", "'s", LifeLockPossessor::Opponent),
+            ("opponent", "\u{2019}s", LifeLockPossessor::Opponent),
+            ("players", "'", LifeLockPossessor::Players),
+            ("players", "\u{2019}", LifeLockPossessor::Players),
+            ("your opponent", "'s", LifeLockPossessor::YourOpponent),
+            (
+                "your opponent",
+                "\u{2019}s",
+                LifeLockPossessor::YourOpponent,
+            ),
+            ("your opponents", "'", LifeLockPossessor::YourOpponents),
+            (
+                "your opponents",
+                "\u{2019}",
+                LifeLockPossessor::YourOpponents,
+            ),
+        ];
+        for expected in [
+            LifeLockPossessor::Your,
+            LifeLockPossessor::Their,
+            LifeLockPossessor::ThatPlayer,
+            LifeLockPossessor::ThatOpponent,
+            LifeLockPossessor::TargetPlayer,
+            LifeLockPossessor::TargetOpponent,
+            LifeLockPossessor::AnOpponent,
+            LifeLockPossessor::EachOpponent,
+            LifeLockPossessor::Opponent,
+            LifeLockPossessor::YourOpponent,
+            LifeLockPossessor::EachPlayer,
+            LifeLockPossessor::YourOpponents,
+            LifeLockPossessor::Opponents,
+            LifeLockPossessor::Players,
+        ] {
+            assert!(
+                forms.iter().any(|(_, _, possessor)| *possessor == expected),
+                "table must cover {expected:?}"
+            );
+        }
+        for (stem, mark, expected) in forms {
+            for suffix in [" life total can't change", " life totals cannot change"] {
+                for ending in ["", ".", ",", ";"] {
+                    let input = format!("{stem}{mark}{suffix}{ending}");
+                    let (rest, possessor) = parse_life_lock_clause_head(&input)
+                        .unwrap_or_else(|_| panic!("head must accept {input:?}"));
+                    assert_eq!(possessor, expected, "{input:?}");
+                    assert_eq!(rest, ending, "{input:?}");
+                    assert!(starts_life_lock_clause(&input), "{input:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn life_lock_head_rejects_malformed_markers_and_trailing_tokens() {
+        // Positive reach guard: the corrected forms parse and are recognized.
+        for accepted in [
+            "your opponents' life totals can't change",
+            "your opponents\u{2019} life totals can't change",
+            "opponents' life total can't change",
+            "players' life total can't change",
+            "their life total can't change",
+            "that player's life total cannot change",
+        ] {
+            assert!(
+                starts_life_lock_clause(accepted),
+                "reach guard: {accepted:?} must parse"
+            );
+        }
+        for rejected in [
+            "your opponents's life totals can't change",
+            "opponents's life total can't change",
+            "players's life totals can't change",
+            "their life total can't be changed",
+            "their life total can't change and draw a card",
+            "their life total can't change this turn",
+        ] {
+            assert!(
+                parse_life_lock_clause_head(rejected).is_err(),
+                "{rejected:?} must not parse as a life-lock head"
+            );
+            assert!(!starts_life_lock_clause(rejected), "{rejected:?}");
+        }
+    }
+
+    #[test]
+    fn try_parse_life_lock_clause_resolves_declared_and_relative_antecedents() {
+        let group = crate::types::ability::ChosenGroupId(7);
+        let declared = TargetFilter::DeclaredPlayer { group };
+        let ctx = declared_life_lock_ctx(group);
+        for text in [
+            "their life total can't change",
+            "that player's life total can't change",
+            "that opponent's life total can't change",
+        ] {
+            let clause = try_parse_life_lock_clause(text, &ctx)
+                .unwrap_or_else(|| panic!("{text:?} must bind the declared group"));
+            assert_eq!(
+                life_lock_affected(&clause),
+                vec![Some(declared.clone()), Some(declared.clone())],
+                "{text:?}"
+            );
+        }
+
+        // The declared antecedent is nearer than a relative trigger scope.
+        let both = ParseContext {
+            relative_player_scope: Some(ControllerRef::TriggeringPlayer),
+            ..declared_life_lock_ctx(group)
+        };
+        let clause = try_parse_life_lock_clause("their life total can't change", &both)
+            .expect("reach guard: declared antecedent wins over the relative scope");
+        assert_eq!(
+            life_lock_affected(&clause),
+            vec![Some(declared.clone()), Some(declared.clone())]
+        );
+
+        // A relative trigger scope binds the demonstrative when no declaration exists.
+        let relative = ParseContext {
+            relative_player_scope: Some(ControllerRef::TriggeringPlayer),
+            ..ParseContext::default()
+        };
+        let clause = try_parse_life_lock_clause("that player's life total can't change", &relative)
+            .expect("reach guard: relative trigger scope binds that player");
+        assert_eq!(
+            life_lock_affected(&clause),
+            vec![
+                Some(TargetFilter::TriggeringPlayer),
+                Some(TargetFilter::TriggeringPlayer)
+            ]
+        );
+
+        // No antecedent fails closed for every anaphoric possessor.
+        for text in [
+            "their life total can't change",
+            "that player's life total can't change",
+            "that opponent's life total can't change",
+        ] {
+            assert!(
+                try_parse_life_lock_clause(text, &ParseContext::default()).is_none(),
+                "{text:?} has no antecedent and must fail closed"
+            );
+        }
+
+        // `declared_player_scope` without `prior_player_declaration`: "their"
+        // fails closed while the demonstrative "that player's" still binds.
+        let undeclared_prior = ParseContext {
+            prior_player_declaration: false,
+            ..declared_life_lock_ctx(group)
+        };
+        assert!(
+            try_parse_life_lock_clause("their life total can't change", &undeclared_prior)
+                .is_none()
+        );
+        let clause =
+            try_parse_life_lock_clause("that player's life total can't change", &undeclared_prior)
+                .expect("the demonstrative reads declared_that_player");
+        assert_eq!(life_lock_affected(&clause), vec![Some(declared); 2]);
+    }
+
+    #[test]
+    fn life_lock_whole_clause_consumption_rejects_trailing_text() {
+        let group = crate::types::ability::ChosenGroupId(7);
+        let ctx = declared_life_lock_ctx(group);
+        let expected = vec![
+            Some(TargetFilter::DeclaredPlayer { group }),
+            Some(TargetFilter::DeclaredPlayer { group }),
+        ];
+        for accepted in [
+            "their life total can't change.",
+            "their life total can't change",
+        ] {
+            let clause = try_parse_life_lock_clause(accepted, &ctx)
+                .unwrap_or_else(|| panic!("{accepted:?} must parse"));
+            assert_eq!(life_lock_affected(&clause), expected, "{accepted:?}");
+        }
+        for rejected in [
+            "their life total can't change, and draw a card",
+            "their life total can't change, draw a card",
+            "their life total can't change and draw a card",
+            "their life total can't change this turn",
+        ] {
+            assert!(
+                try_parse_life_lock_clause(rejected, &ctx).is_none(),
+                "{rejected:?} must not be partially swallowed"
+            );
+        }
+    }
+
+    #[test]
+    fn controller_ref_player_filter_is_the_single_player_ref_mapper() {
+        let group = crate::types::ability::ChosenGroupId(7);
+        let mapped: Vec<(ControllerRef, TargetFilter)> = vec![
+            (
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
+                TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::Current,
+                },
+            ),
+            (
+                ControllerRef::DefendingPlayer {
+                    reading: AttackRelationReading::AsDeclared,
+                },
+                TargetFilter::DefendingPlayer {
+                    reading: AttackRelationReading::AsDeclared,
+                },
+            ),
+            (ControllerRef::TargetPlayer, TargetFilter::TriggeringPlayer),
+            (
+                ControllerRef::TriggeringPlayer,
+                TargetFilter::TriggeringPlayer,
+            ),
+            (ControllerRef::ScopedPlayer, TargetFilter::ScopedPlayer),
+            (
+                ControllerRef::ParentTargetController,
+                TargetFilter::ParentTargetController,
+            ),
+            (
+                ControllerRef::ParentTargetOwner,
+                TargetFilter::ParentTargetOwner,
+            ),
+            (
+                ControllerRef::ChosenPlayer { index: 2 },
+                TargetFilter::Typed(
+                    TypedFilter::default().controller(ControllerRef::ChosenPlayer { index: 2 }),
+                ),
+            ),
+            (
+                ControllerRef::DeclaredPlayer { group },
+                TargetFilter::DeclaredPlayer { group },
+            ),
+        ];
+        for (input, expected) in &mapped {
+            assert_eq!(
+                controller_ref_player_filter(input),
+                Some(expected.clone()),
+                "{input:?}"
+            );
+            let ctx = ParseContext {
+                relative_player_scope: Some(input.clone()),
+                ..ParseContext::default()
+            };
+            assert_eq!(
+                relative_player_scope_anaphor_filter(&ctx),
+                Some(expected.clone()),
+                "relative_player_scope_anaphor_filter delegates for {input:?}"
+            );
+        }
+        let unmapped = [
+            ControllerRef::You,
+            ControllerRef::Opponent,
+            ControllerRef::TargetOpponent,
+            ControllerRef::EventTargetController,
+            ControllerRef::SourceChosenPlayer,
+            ControllerRef::EnchantedPlayer,
+            ControllerRef::ActivePlayer,
+            ControllerRef::SpecificPlayer {
+                id: crate::types::player::PlayerId(1),
+            },
+        ];
+        for input in &unmapped {
+            assert_eq!(controller_ref_player_filter(input), None, "{input:?}");
+            let ctx = ParseContext {
+                relative_player_scope: Some(input.clone()),
+                ..ParseContext::default()
+            };
+            assert_eq!(
+                relative_player_scope_anaphor_filter(&ctx),
+                None,
+                "{input:?}"
+            );
+        }
+        assert_eq!(
+            relative_player_scope_anaphor_filter(&ParseContext::default()),
+            None
+        );
+        let chosen = ControllerRef::ChosenPlayer { index: 2 };
+        assert_eq!(
+            controller_ref_player_filter(&chosen),
+            chosen_player_anaphor_filter(Some(&chosen))
+        );
+    }
+
+    #[test]
+    fn relative_player_scope_anaphor_filter_delegates_to_the_shared_mapper() {
+        let group = crate::types::ability::ChosenGroupId(7);
+        for scope in [
+            ControllerRef::ScopedPlayer,
+            ControllerRef::TriggeringPlayer,
+            ControllerRef::ParentTargetController,
+            ControllerRef::ParentTargetOwner,
+            ControllerRef::ChosenPlayer { index: 1 },
+            ControllerRef::DeclaredPlayer { group },
+            ControllerRef::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
+            ControllerRef::Opponent,
+        ] {
+            let ctx = ParseContext {
+                relative_player_scope: Some(scope.clone()),
+                ..ParseContext::default()
+            };
+            assert_eq!(
+                relative_player_scope_anaphor_filter(&ctx),
+                controller_ref_player_filter(&scope),
+                "{scope:?}"
+            );
+        }
+        assert_eq!(
+            relative_player_scope_anaphor_filter(&ParseContext::default()),
+            None
+        );
     }
 }

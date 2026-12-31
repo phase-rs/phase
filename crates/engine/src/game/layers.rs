@@ -782,7 +782,7 @@ fn permission_duration_expires_at(
         Duration::UntilEndOfNextTurnOf { .. } => false,
         // CR 611.2a: the granted-turn window is never a seam expiry; the
         // bound turn's end and both skip sites retire it (`turns.rs`).
-        Duration::UntilEndOfGrantedTurn { .. } => false,
+        Duration::UntilEndOfGrantedTurn { .. } | Duration::UntilEndOfAddedCombat { .. } => false,
         Duration::UntilNextStepOf { step, player } => {
             PermissionSeam::for_step(*step) == Some(seam)
                 && permission_scope_selects(player, keyed, active_player)
@@ -878,7 +878,7 @@ pub(crate) fn casting_permission_duration_is_enforceable(
         Duration::UntilEvent { .. } => false,
         // CR 611.2a: the granted-turn window is unrepresentable on a casting
         // permission — refused, fail-closed.
-        Duration::UntilEndOfGrantedTurn { .. } => false,
+        Duration::UntilEndOfGrantedTurn { .. } | Duration::UntilEndOfAddedCombat { .. } => false,
     }
 }
 
@@ -1028,12 +1028,19 @@ pub fn prune_upkeep_step_casting_permissions(state: &mut GameState, active_playe
     prune_casting_permissions_at(state, PermissionSeam::UpkeepStep, Some(active_player));
 }
 
-/// Remove transient `UntilNextTurnOf { Controller }` effects whose controller's
-/// turn is starting. Called at the start of the active player's turn — the
-/// untap step that begins it, never one an effect adds — per CR 611.2a.
+/// CR 611.2a: Remove transient `UntilNextTurnOf` effects whose deadline is
+/// the start of the upcoming turn — `Controller` when the effect's controller's
+/// turn is starting, and the resolution-time `SpecificPlayer { id }` snapshot
+/// when that player's turn is starting. Called from
+/// `turns.rs::finish_enter_phase` at natural entry to the Untap phase, after
+/// the outgoing cleanup step's unspent mana has emptied (CR 500.5) and
+/// including after a paused drain, so a skipped untap step still ends them
+/// (CR 500.11). A step an effect adds (CR 500.8–500.10) begins no turn.
 ///
-/// Also clears `goaded_by` entries for the active player on all battlefield objects,
-/// per CR 701.15a: goad expires at the beginning of the goading player's next turn.
+/// CR 514.2 + CR 611.2a: also arms `UntilEndOfNextTurnOf` effects when their
+/// player's turn begins (rewriting to `UntilEndOfTurn`) and clears
+/// `goaded_by`/`detained_by` entries for the active player, per CR 701.15a /
+/// CR 701.35a (goad/detain expire at the beginning of that player's next turn).
 pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: PlayerId) {
     // CR 805.4: on shared team turns the whole team takes the turn that begins,
     // so it is every member's "your next turn", not only `active_player`'s.
@@ -1075,13 +1082,18 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
         }
     });
 
-    state.retire_and_journal_continuous_effects(|state, e| {
-        matches!(
-            e.duration,
-            Duration::UntilNextTurnOf {
-                player: PlayerScope::Controller
-            }
-        ) && is_their_turn(state, e.controller)
+    state.retire_and_journal_continuous_effects(|state, e| match e.duration {
+        // CR 611.2a: "until your next turn" reads the effect's own controller.
+        Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        } => is_their_turn(state, e.controller),
+        // CR 611.2a + CR 109.4 + CR 805.4: a target-scoped deadline snapshot
+        // installed by `lower_target_scoped_duration` names the player (or the
+        // shared team on their turn) whose turn start ends it.
+        Duration::UntilNextTurnOf {
+            player: PlayerScope::SpecificPlayer { id },
+        } => is_their_turn(state, id),
+        _ => false,
     });
 
     // CR 701.15a: Goad expires at the goading player's next turn. Clear goaded_by entries
@@ -1100,16 +1112,29 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
 /// turn they would have taken begins, and so does "until the end of your next
 /// turn", which has no turn to run through. Called as turn order passes that
 /// player's seat or, on shared team turns, as their team's next turn begins.
+///
+/// CR 800.4m: both the `Controller` shape (keyed on the effect's own
+/// controller) and the `SpecificPlayer { id }` snapshot (keyed on the named
+/// player regardless of who controls the effect) are retired for both
+/// `UntilNextTurnOf` and `UntilEndOfNextTurnOf` when that player departs.
 pub fn prune_departed_player_turn_durations(state: &mut GameState, departed: PlayerId) {
-    state.retire_and_journal_continuous_effects(|_, e| {
-        matches!(
-            e.duration,
-            Duration::UntilNextTurnOf {
-                player: PlayerScope::Controller
-            } | Duration::UntilEndOfNextTurnOf {
-                player: PlayerScope::Controller
-            }
-        ) && e.controller == departed
+    state.retire_and_journal_continuous_effects(|_, e| match e.duration {
+        Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        }
+        | Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::Controller,
+        } => e.controller == departed,
+        // CR 800.4m: a duration that names the departed player as "that
+        // player's next turn" ends when their turn would have begun, even
+        // though another player controls the effect.
+        Duration::UntilNextTurnOf {
+            player: PlayerScope::SpecificPlayer { id },
+        }
+        | Duration::UntilEndOfNextTurnOf {
+            player: PlayerScope::SpecificPlayer { id },
+        } => id == departed,
+        _ => false,
     });
 }
 
@@ -1318,6 +1343,7 @@ pub(crate) fn prune_lapsed_host_bound_casting_permissions(state: &mut GameState)
                 | Duration::UntilEndOfCombat
                 | Duration::UntilNextTurnOf { .. }
                 | Duration::UntilEndOfNextTurnOf { .. }
+                | Duration::UntilEndOfAddedCombat { .. }
                 | Duration::UntilEndOfGrantedTurn { .. }
                 | Duration::UntilNextStepOf { .. }
                 | Duration::ForAsLongAs { .. }
@@ -5175,6 +5201,7 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             PlayerFilter::OpponentDealtDamage { .. }
             | PlayerFilter::AllExcept { .. }
             | PlayerFilter::AnyOf { .. }
+            | PlayerFilter::AllOf { .. }
             | PlayerFilter::TrackedSetPossessor { .. }
             | PlayerFilter::Controller
             | PlayerFilter::Opponent
@@ -5184,6 +5211,7 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             | PlayerFilter::HasLostTheGame
             | PlayerFilter::OpponentAttacked { .. }
             | PlayerFilter::OpponentAttackingEnchantedPlayer
+            | PlayerFilter::BeingAttacked
             | PlayerFilter::All
             | PlayerFilter::HighestSpeed
             | PlayerFilter::ZoneChangedThisWay
@@ -5976,8 +6004,8 @@ fn player_filter_reads_player_state(
         PlayerFilter::AllExcept { exclude, .. } => {
             player_filter_reads_player_state(exclude, dimension)
         }
-        // CR 102.1 + CR 608.2c: the union reads what any member reads.
-        PlayerFilter::AnyOf { filters } => filters
+        // CR 102.1 + CR 608.2c: a union or intersection reads what any member reads.
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .any(|pf| player_filter_reads_player_state(pf, dimension)),
         // CR 109.4 + CR 109.5: controls-count routes its object `filter` and its
@@ -6006,6 +6034,7 @@ fn player_filter_reads_player_state(
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::PerformedActionThisWay { .. }
@@ -10706,10 +10735,14 @@ pub(crate) fn transient_effect_is_live(state: &GameState, tce: &TransientContinu
     transient_effect_passes_other_gates(state, tce)
         && transient_duration_holds(state, tce)
         && host_bound_duration_holds(state, &tce.duration, tce.source_id, tce.controller)
-        && granted_turn_duration_window_holds(state, &tce.duration)
 }
 
 fn transient_effect_passes_other_gates(state: &GameState, tce: &TransientContinuousEffect) -> bool {
+    // CR 611.2a: schedule identity is independent of derived characteristics,
+    // so it can gate the layer pass itself as well as settled-board reads.
+    if !identity_window_holds(state, &tce.duration) {
+        return false;
+    }
     // CR 400.7: a recipient that has changed zones is a new object, so a
     // continuous effect tied to its prior incarnation cannot keep applying.
     if let Some(recipient) = tce.affected_recipient {
@@ -10938,13 +10971,14 @@ fn transient_duration_condition(tce: &TransientContinuousEffect) -> Option<&Stat
 ///   own CR 611.3a gate riding along on the transient
 ///   (`effects/counter.rs::apply_source_static`).
 ///
-/// [`transient_effect_is_live`] consults this pair plus four gates that sit
-/// outside this iterator and outside [`live_characteristic_reads`]. Three read
-/// no layer-writable characteristic at all — the CR 400.7
+/// [`transient_effect_is_live`] consults this pair plus five gates that sit
+/// outside this iterator and outside [`live_characteristic_reads`]. Four read
+/// no layer-writable characteristic at all — the CR 611.2a named turn or
+/// combat ([`identity_window_holds`]), the CR 400.7
 /// recipient-incarnation check, the host source-zone check
 /// (`ends_when_host_leaves_play`) and the CR 702.26f `WhileHostOnBattlefield`
-/// phased-in check — because a zone, identity or phasing change is not
-/// something layers 1-7 can write. The fourth, the CR 611.2b
+/// phased-in check — because a schedule, zone, identity or phasing change is
+/// not something layers 1-7 can write. The fifth, the CR 611.2b
 /// `WhileControllingHost` control gate, does read one (the source's
 /// controller, layer 2) and is still not registered here: it is answered only
 /// on the settled board, where `prune_lapsed_host_bound_effects` REMOVES the
@@ -11015,12 +11049,13 @@ pub(crate) fn granted_turn_window_holds(state: &GameState, turn: Option<ExtraTur
     turn.is_some_and(|bound| state.current_extra_turn == Some(bound))
 }
 
-/// CR 611.2a + CR 500.7: whether a transient effect's granted-turn duration
-/// still holds. Every other duration holds here — this predicate answers only
-/// the granted-turn window.
-pub(crate) fn granted_turn_duration_window_holds(state: &GameState, duration: &Duration) -> bool {
+/// CR 611.2a + CR 500.7 + CR 500.8: a named turn or phase must be in progress.
+pub(crate) fn identity_window_holds(state: &GameState, duration: &Duration) -> bool {
     match duration {
         Duration::UntilEndOfGrantedTurn { turn } => granted_turn_window_holds(state, *turn),
+        Duration::UntilEndOfAddedCombat { entry } => {
+            entry.is_some() && state.current_added_combat == *entry
+        }
         _ => true,
     }
 }
@@ -11064,6 +11099,7 @@ fn host_bound_duration_holds(
         | Duration::UntilEndOfCombat
         | Duration::UntilNextTurnOf { .. }
         | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::UntilNextStepOf { .. }
         // CR 611.2b: `transient_duration_holds` owns this reading.
@@ -13764,7 +13800,7 @@ pub(crate) fn order_by_timestamp(
 /// carries a `FilterProp::IsChosenColor` reference somewhere in its filter,
 /// requiring the granting source's chosen color to be resolved at
 /// apply-time. See `resolve_static_mode_chosen_color`.
-fn static_mode_uses_chosen_color(mode: &crate::types::statics::StaticMode) -> bool {
+pub(crate) fn static_mode_uses_chosen_color(mode: &crate::types::statics::StaticMode) -> bool {
     use crate::types::statics::StaticMode;
     match mode {
         StaticMode::CantBeBlockedBy { filter } => target_filter_uses_chosen_color(filter),
@@ -14037,9 +14073,11 @@ fn target_filter_uses_chosen_color(filter: &TargetFilter) -> bool {
 /// `FilterProp::IsChosenColor` inside the static mode's filter to a concrete
 /// `FilterProp::HasColor { color }`, using the granting source's chosen
 /// color. When no chosen color is available, the IsChosenColor prop is
-/// stripped — leaving an unresolvable predicate on the recipient would make
-/// the restriction match every creature.
-fn resolve_static_mode_chosen_color(
+/// stripped, which leaves a restriction that matches EVERY creature. That is
+/// reached only when no color was ever chosen: a mode created by a resolution
+/// arrives with its color already latched
+/// (`effect::snapshot_transient_modifications`).
+pub(crate) fn resolve_static_mode_chosen_color(
     mode: &crate::types::statics::StaticMode,
     chosen_color: Option<crate::types::mana::ManaColor>,
 ) -> crate::types::statics::StaticMode {
@@ -15211,12 +15249,15 @@ fn apply_continuous_effect_filtered(
     //     is baked live, every evaluation, right here);
     // (b) a resolution-generated `AddKeyword { HexproofFrom(ChosenColor) }` grant whose
     //     source announced no colour at all (the `None` fallback arm of
-    //     `snapshot_transient_modifications`, CR 609.3 + follow-up F1) — the
+    //     `snapshot_transient_modifications`, CR 609.3) — the
     //     modification is left unresolved and still needs this live read;
     // (c) `ContinuousModification::AddChosenColor` (CR 105.3) — Mondo Gecko,
     //     Foraging Wickermaw;
     // (d) `ContinuousModification::AddStaticMode` carrying an `IsChosenColor`
-    //     filter prop — Skrelv, Defector Mite; Sungold Sentinel.
+    //     filter prop, granted by a printed static ability (CR 611.3a) or by a
+    //     resolution for which no colour was chosen. A grant whose resolution
+    //     announced a colour (Skrelv, Defector Mite; Sungold Sentinel) arrives
+    //     latched.
     // Cross-reference the sibling `chosen_keyword` pre-read immediately below.
     let chosen_color = if matches!(
         effect.modification,
@@ -17274,6 +17315,285 @@ mod tests {
             armed_after_pruning(P1),
             Duration::UntilEndOfTurn,
             "the snapshotted player's untap step arms the window"
+        );
+    }
+
+    /// Installs `controller`/`duration` transient effects on a shared source
+    /// object and returns the state.
+    fn install_turn_deadlines(
+        controller: PlayerId,
+        durations: &[(PlayerId, Duration)],
+    ) -> (GameState, ObjectId) {
+        let mut state = GameState::new(FormatConfig::free_for_all(), 3, 42);
+        let source = create_object(
+            &mut state,
+            CardId(1),
+            controller,
+            "Deadline Source".to_string(),
+            Zone::Battlefield,
+        );
+        for (effect_controller, duration) in durations {
+            state.add_transient_continuous_effect(
+                source,
+                *effect_controller,
+                duration.clone(),
+                TargetFilter::SpecificObject { id: source },
+                vec![ContinuousModification::AddPower { value: 1 }],
+                None,
+            );
+        }
+        (state, source)
+    }
+
+    fn remaining_turn_deadlines(state: &GameState) -> Vec<(PlayerId, Duration)> {
+        state
+            .transient_continuous_effects
+            .iter()
+            .map(|e| (e.controller, e.duration.clone()))
+            .collect()
+    }
+
+    /// CR 611.2a: `prune_until_next_turn_effects` retires an
+    /// `UntilNextTurnOf { SpecificPlayer { id } }` deadline on `id`'s turn — not
+    /// its controller's or a third player's — while the `Controller` arm keeps
+    /// reading the effect's own controller.
+    #[test]
+    fn until_next_turn_of_specific_player_retires_on_that_players_turn() {
+        let controller_deadline = Duration::UntilNextTurnOf {
+            player: PlayerScope::Controller,
+        };
+        let p1_snapshot = Duration::UntilNextTurnOf {
+            player: PlayerScope::SpecificPlayer { id: P1 },
+        };
+        let remaining_after_pruning = |active: PlayerId| {
+            // Controller P0 `Controller` (A), controller P0 `SpecificPlayer { P1 }` (B),
+            // controller P2 `Controller` (C).
+            let (mut state, _) = install_turn_deadlines(
+                P0,
+                &[
+                    (P0, controller_deadline.clone()),
+                    (P0, p1_snapshot.clone()),
+                    (PlayerId(2), controller_deadline.clone()),
+                ],
+            );
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                3,
+                "reach guard: all three deadlines installed"
+            );
+            prune_until_next_turn_effects(&mut state, active);
+            remaining_turn_deadlines(&state)
+        };
+
+        assert_eq!(
+            remaining_after_pruning(P0),
+            vec![
+                (P0, p1_snapshot.clone()),
+                (PlayerId(2), controller_deadline.clone()),
+            ],
+            "controller P0's turn retires A (Controller) only; B and C survive"
+        );
+        assert_eq!(
+            remaining_after_pruning(PlayerId(2)),
+            vec![(P0, controller_deadline.clone()), (P0, p1_snapshot.clone())],
+            "third player P2's turn retires C (Controller) only; A and B survive"
+        );
+        assert_eq!(
+            remaining_after_pruning(P1),
+            vec![
+                (P0, controller_deadline.clone()),
+                (PlayerId(2), controller_deadline),
+            ],
+            "P1's turn retires B (SpecificPlayer {{ P1 }}) only; A and C survive"
+        );
+    }
+
+    /// CR 611.2a + CR 805.4: on shared team turns the whole team takes the turn,
+    /// so a `SpecificPlayer { id }` snapshot retires when a teammate is the
+    /// representative, while the opposing team's deadlines survive.
+    #[test]
+    fn until_next_turn_of_specific_player_retires_on_shared_team_turn() {
+        let p3 = PlayerId(3);
+        let remaining_after_pruning = |active: PlayerId| {
+            let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+            let source = create_object(
+                &mut state,
+                CardId(1),
+                P0,
+                "Deadline Source".to_string(),
+                Zone::Battlefield,
+            );
+            let durations = [
+                // A: team A's P1 snapshot held by P2, retired on team A's turn.
+                (
+                    PlayerId(2),
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: P1 },
+                    },
+                ),
+                // B: team A's P3 snapshot held by P0, survives team A's turn.
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: p3 },
+                    },
+                ),
+                // C: team A's controller deadline held by P0, retired on team A's turn.
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller,
+                    },
+                ),
+                // D: team B's controller deadline held by P2, survives team A's turn.
+                (
+                    PlayerId(2),
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller,
+                    },
+                ),
+            ];
+            for (controller, duration) in &durations {
+                state.add_transient_continuous_effect(
+                    source,
+                    *controller,
+                    duration.clone(),
+                    TargetFilter::SpecificObject { id: source },
+                    vec![ContinuousModification::AddPower { value: 1 }],
+                    None,
+                );
+            }
+            assert_eq!(
+                state.transient_continuous_effects.len(),
+                4,
+                "reach guard: all four deadlines installed"
+            );
+            prune_until_next_turn_effects(&mut state, active);
+            remaining_turn_deadlines(&state)
+        };
+
+        assert_eq!(
+            remaining_after_pruning(P0),
+            vec![
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: p3 }
+                    }
+                ),
+                (
+                    PlayerId(2),
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller
+                    }
+                ),
+            ],
+            "team A's turn retires A (P1 snapshot on the shared team) and C (team A controller)"
+        );
+        assert_eq!(
+            remaining_after_pruning(PlayerId(2)),
+            vec![
+                (
+                    PlayerId(2),
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: P1 }
+                    }
+                ),
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller
+                    }
+                ),
+            ],
+            "team B's turn retires B (P3 snapshot on the shared team) and D (team B controller)"
+        );
+    }
+
+    /// CR 800.4m: `prune_departed_player_turn_durations` retires both duration
+    /// variants with `SpecificPlayer { id }` when `id` departs, independently of
+    /// who controls the effect, and controller-keyed deadlines of the departed
+    /// player; a departed controller's deadline for a living named player
+    /// survives.
+    #[test]
+    fn prune_departed_player_turn_durations_retires_specific_player_deadlines() {
+        let (mut state, _) = install_turn_deadlines(
+            P0,
+            &[
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: P1 },
+                    },
+                ),
+                (
+                    P0,
+                    Duration::UntilEndOfNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: P1 },
+                    },
+                ),
+                (
+                    P1,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller,
+                    },
+                ),
+                (
+                    P1,
+                    Duration::UntilEndOfNextTurnOf {
+                        player: PlayerScope::Controller,
+                    },
+                ),
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: PlayerId(2) },
+                    },
+                ),
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller,
+                    },
+                ),
+                (
+                    P1,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: PlayerId(2) },
+                    },
+                ),
+            ],
+        );
+        assert_eq!(
+            state.transient_continuous_effects.len(),
+            7,
+            "reach guard: all seven deadlines installed"
+        );
+        prune_departed_player_turn_durations(&mut state, P1);
+        assert_eq!(
+            remaining_turn_deadlines(&state),
+            vec![
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: PlayerId(2) }
+                    }
+                ),
+                (
+                    P0,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::Controller
+                    }
+                ),
+                (
+                    P1,
+                    Duration::UntilNextTurnOf {
+                        player: PlayerScope::SpecificPlayer { id: PlayerId(2) }
+                    }
+                ),
+            ],
+            "departed P1 retires both P1-named snapshots and P1's controller deadlines; \
+             P2 snapshots and P0's controller deadline survive"
         );
     }
     use super::*;

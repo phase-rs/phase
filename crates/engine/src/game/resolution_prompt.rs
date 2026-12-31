@@ -254,12 +254,12 @@ pub(crate) fn effect_offers_choice(e: &Effect) -> bool {
             count,
         }
         => quantity_offers_up_to_choice(count),
-        Effect::Token { count, additional_members, .. } => {
-            quantity_offers_up_to_choice(count)
+        Effect::Token { count, attack_requirement, additional_members, .. } => {
+            attack_requirement.is_some() || quantity_offers_up_to_choice(count)
                 || additional_members.iter().any(|member| {
                     matches!(
                         member.effect(),
-                        Effect::Token { count, .. } if quantity_offers_up_to_choice(count)
+                        Effect::Token { count, attack_requirement, .. } if attack_requirement.is_some() || quantity_offers_up_to_choice(count)
                     )
                 })
         }
@@ -881,6 +881,7 @@ pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
         cost_paid_objects: _, // concrete cost-paid membership records (issue #4948)
         effect_context_object: _, // concrete captured-object snapshot
         amassed_army_object: _, // concrete captured-object snapshot
+        sacrificed_object: _, // concrete captured-object snapshot
         ability_index: _, // usize provenance
         may_trigger_origin: _, // provenance tag
         target_selection_mode, // CR 115.1: the controller chooses, or the game at random
@@ -1310,6 +1311,7 @@ mod tests {
 
     fn token_effect(count: QuantityExpr) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Servo".to_string(),
             power: PtValue::Fixed(1),

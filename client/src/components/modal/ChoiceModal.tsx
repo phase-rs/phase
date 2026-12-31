@@ -95,7 +95,7 @@ interface ChoiceModalProps {
   /** Focus this enabled row on open and peek restore, falling back to the first enabled row. */
   defaultOptionId?: string;
   title: ReactNode;
-  subtitle?: string;
+  subtitle?: ReactNode;
   options: ChoiceOption[];
   onChoose: (id: string) => void;
   onClose?: () => void;
@@ -391,7 +391,7 @@ export function ChoiceModal({
   return (
     <DialogShell
       title={typeof title === "string" ? <RichLabel text={title} size="md" /> : title}
-      subtitle={subtitle ? <RichLabel text={subtitle} size="xs" /> : undefined}
+      subtitle={typeof subtitle === "string" ? <RichLabel text={subtitle} size="xs" /> : subtitle}
       size={styles.dialogSize}
       onClose={onClose}
       previewObjectId={previewObjectId}
@@ -401,7 +401,7 @@ export function ChoiceModal({
     >
       {header && (
         <div className="space-y-1 px-3 pt-2 lg:px-5">
-          {header.sourceName && <p className="text-sm font-semibold text-slate-300">{header.sourceName}</p>}
+          {header.sourceName && <p className="text-sm font-semibold text-slate-300"><bdi>{header.sourceName}</bdi></p>}
           <ol className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
             {header.steps?.map(({ label, state }, index) => (
               <li

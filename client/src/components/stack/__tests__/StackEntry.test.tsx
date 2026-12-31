@@ -1688,6 +1688,33 @@ describe("StackEntry", () => {
       render(<StackEntry entry={entry} index={0} isTop cardSize={cardSize} />);
     };
 
+    it("shows only the first context without targets and skips obsolete rows", () => {
+      const entry = controllerEntry();
+      const gameState = createGameState({ objects: buildObjectMap(bolt), stack: [entry] });
+      useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, gameMode: "spectate" });
+      useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"]]) });
+      const details: StackEntryDisplay = {
+        source_name: bolt.name, kind_label: "Spell", trigger_context: [
+          { event: { type: "SpellCast", data: { spell: "Opt" } }, player: 0 },
+          { event: { type: "SpellCast", data: { spell: "Consider" } }, player: 0 },
+        ],
+      };
+      const row = (data: StackEntryDisplay) =>
+        <StackEntry entry={entry} index={0} isTop cardSize={cardSize} details={data} />;
+      const view = render(row(details));
+      expect(screen.getByTitle("\u2068Ada\u2069 cast Opt")).toBeInTheDocument();
+      expect(screen.queryByTitle("\u2068Ada\u2069 cast Consider")).toBeNull();
+      view.rerender(row({ ...details, targets: [{ target: { Player: 0 }, label: "Ada" }] }));
+      expect(screen.queryByTitle("\u2068Ada\u2069 cast Opt")).toBeNull();
+      const future = { event: { type: "Future" }, player: 0 } as never;
+      view.rerender(row({ ...details, trigger_context: [future] }));
+      expect(view.container.querySelector("span[title]")).toBeNull();
+      view.rerender(row({ ...details, trigger_context: [future, ...details.trigger_context!] }));
+      expect(screen.getByTitle("\u2068Ada\u2069 cast Opt").textContent).toBe("\u2068Ada\u2069 cast Opt");
+      view.rerender(row({ ...details, trigger_context: [{ label: "legacy" } as never] }));
+      expect(view.container.querySelector("span[title]")).toBeNull();
+    });
+
     it("names the controller to a watcher instead of calling seat 0 You", () => {
       useMultiplayerStore.setState({ playerNames: new Map([[0, "Ada"], [1, "Grace"]]) });
       mountController("spectate");

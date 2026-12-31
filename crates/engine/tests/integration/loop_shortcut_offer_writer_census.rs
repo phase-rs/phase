@@ -79,15 +79,15 @@
 // resource, locally, on engine-source edits. It is NOT checked in GitHub CI, and CI
 // enrollment is policy-blocked (`.agents/pr-review-policy.toml` `[hard_stops]` lists
 // `.github/workflows/**`). A green block in a merged commit is not a CI-verified block.
-// PROBE-PIN:BEGIN manifest=probe-pin/engine-census.toml digest=sha256:861e65ca0e16a963
+// PROBE-PIN:BEGIN manifest=probe-pin/engine-census.toml digest=sha256:98bd00047180d5c6
 // instrument rustc = rustc 1.102.0-nightly (65ce8611f 2026-11-18)
 // | probe | mutation | expect | verdict | firing assertion (anchor) | provenance |
 // |---|---|---|---|---|---|
 // | P0_control | (none) | pass | pass | (control; no mounts) | — |
-// | P1_production_site_removed | scenario.rs ×1 | fail | fail | left: (37, 28) / right: (38, 28) / THE TEST HALF HAS BEEN ADJUDICATED TEN TIMES | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P2_test_site_removed | projection.rs ×1 | fail | fail | left: (38, 27) / right: (38, 28) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P3_walk_reaches_phase_ai_and_skips_comments | lib.rs ×1 | fail | fail | left: (39, 28) / right: (38, 28) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
-// | P4_counting_is_per_line | lib.rs ×1 | fail | fail | left: (40, 28) / right: (38, 28) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P1_production_site_removed | scenario.rs ×1 | fail | fail | left: (41, 37) / right: (42, 37) / THE TEST HALF HAS BEEN ADJUDICATED TEN TIMES | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P2_test_site_removed | projection.rs ×1 | fail | fail | left: (42, 36) / right: (42, 37) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P3_walk_reaches_phase_ai_and_skips_comments | lib.rs ×1 | fail | fail | left: (43, 37) / right: (42, 37) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
+// | P4_counting_is_per_line | lib.rs ×1 | fail | fail | left: (44, 37) / right: (42, 37) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P5_relocation_preserves_the_count | scenario.rs ×1, interaction.rs ×1 | fail | fail | the COUNT can be preserved by a move that relocates a writer / ("engine/src/game/interaction.rs", 7) | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P6_second_validate_pins_consumer | scenario.rs ×1 | fail | fail | expected `validate_pins(` to appear in production exactly twice | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
 // | P7_coverage_half_unpaired | decision_template.rs ×1 | fail | fail | validating pin VALUES without also running | crates/engine/tests/integration/loop_shortcut_offer_writer_census.rs |
@@ -321,7 +321,13 @@ fn census(needle: &str) -> Vec<Hit> {
 /// no offer, certifies nothing, holds no declare-time authority call, and answers only while an
 /// offer is open. A fifteenth benign read, `proposer_loop_answer`'s
 /// `matches!(.., WaitingFor::LoopShortcut { proposer, .. } if *proposer == ai_player)` guard in
-/// `phase-ai/src/search.rs`, is the same kind of read on the same ground.
+/// `phase-ai/src/search.rs`, is the same kind of read on the same ground. A sixteenth and a
+/// seventeenth benign read, `ShortcutWatch::record_offer` and `ShortcutWatch::record_answer` in
+/// `phase-ai/src/bin/ai_commander.rs`, copy an open offer and its answer into a telemetry report:
+/// each takes `&GameState`, mints no offer, certifies nothing, and reaches the arm only while an
+/// offer is open. An eighteenth and a nineteenth benign read, `DeclaredLoop::is_offered` and
+/// `AiSession::note_declared_loop` in `phase-ai/src/session.rs`, compare an open offer with the
+/// loops an AI seat already took and remember its answer, on the same ground.
 ///
 /// R8 CONJUNCT 2, same test — pin VALUE-legality has exactly ONE production
 /// consumer (`analysis::decision_template::declaration_conforms`), that consumer
@@ -354,7 +360,7 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
 
     assert_eq!(
         (production.len(), in_test.len()),
-        (38, 28),
+        (42, 37),
         "CR 733.2a OFFER-WRITER SURFACE CHANGED (not re-measured — this number is an \
          INVARIANCE pin over the whole 5d U-series).\n\
          The two CERTIFICATION-PATH writers are `reconcile_loop_shortcut` (the recorded road's \
@@ -401,10 +407,12 @@ fn the_loop_shortcut_offer_writer_surface_is_pinned_and_every_declare_site_valid
             ("engine/src/game/scenario.rs".to_string(), 1),
             ("engine/src/game/visibility.rs".to_string(), 3),
             ("engine/src/types/game_state.rs".to_string(), 8),
+            ("phase-ai/src/bin/ai_commander.rs".to_string(), 2),
             ("phase-ai/src/decision_kind.rs".to_string(), 1),
             ("phase-ai/src/policies/loop_shortcut.rs".to_string(), 1),
             ("phase-ai/src/projection.rs".to_string(), 1),
             ("phase-ai/src/search.rs".to_string(), 2),
+            ("phase-ai/src/session.rs".to_string(), 2),
         ],
         "the COUNT can be preserved by a move that relocates a writer into a \
          certification-path file, so the per-file multiset is pinned too"

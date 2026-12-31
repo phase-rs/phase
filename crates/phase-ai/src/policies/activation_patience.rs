@@ -1033,13 +1033,22 @@ fn phase_opens_with_triggers(state: &GameState, player: PlayerId, phase: Phase) 
         || state
             .delayed_triggers
             .iter()
-            .any(|delayed| match delayed.condition {
-                DelayedTriggerCondition::AtNextPhase { phase: at } => at == phase,
+            .any(|delayed| match &delayed.condition {
+                DelayedTriggerCondition::AtNextPhase { phase: at } => *at == phase,
                 DelayedTriggerCondition::AtNextPhaseForPlayer {
                     phase: at,
                     player: for_player,
                     ..
-                } => at == phase && for_player == player,
+                } => *at == phase && *for_player == player,
+                DelayedTriggerCondition::WhenNextEvent {
+                    trigger,
+                    or_trigger,
+                    ..
+                } => std::iter::once(trigger).chain(or_trigger).any(|watch| {
+                    watch.mode == TriggerMode::Phase
+                        && watch.phase == Some(phase)
+                        && watch.valid_target == Some(TargetFilter::SpecificPlayer { id: player })
+                }),
                 DelayedTriggerCondition::AtBeginningOfAddedPhase { .. }
                 | DelayedTriggerCondition::AtBeginningOfGrantedTurn { .. }
                 | DelayedTriggerCondition::WhenLeavesPlay { .. }
@@ -1047,8 +1056,7 @@ fn phase_opens_with_triggers(state: &GameState, player: PlayerId, phase: Phase) 
                 | DelayedTriggerCondition::WhenLeavesPlayFiltered { .. }
                 | DelayedTriggerCondition::WhenEntersBattlefield { .. }
                 | DelayedTriggerCondition::WhenDiesOrExiled { .. }
-                | DelayedTriggerCondition::WheneverEvent { .. }
-                | DelayedTriggerCondition::WhenNextEvent { .. } => false,
+                | DelayedTriggerCondition::WheneverEvent { .. } => false,
             })
 }
 

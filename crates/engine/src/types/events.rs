@@ -2462,8 +2462,8 @@ pub enum GameEvent {
     /// referent is the ATTACKER. Raw form: an effect or an entering blocker
     /// changed an unblocked attacker into a blocked attacker (the CR 509.3c
     /// first transition; only the bare form consumes it). Narrowed form: a
-    /// `BecomesBlocked` trigger's CR 509.3e blocker-count crossing, emitted by
-    /// the matcher as the firing's context.
+    /// `BecomesBlocked` trigger's CR 509.3c bare firing, or its CR 509.3e
+    /// blocker-count crossing, emitted by the matcher as the firing's context.
     /// CR 509.3d + CR 509.4: It carries no blocker identity and never fires
     /// qualified "becomes blocked by" or blocker-side "blocks" abilities; an
     /// entering blocker supplies a separate per-creature event below.

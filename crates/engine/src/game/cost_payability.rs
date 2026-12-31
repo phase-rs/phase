@@ -145,7 +145,7 @@ fn player_filter_has_x_mana_value_constraint(player: &PlayerFilter) -> bool {
         PlayerFilter::AllExcept { exclude, .. } => {
             player_filter_has_x_mana_value_constraint(exclude)
         }
-        PlayerFilter::AnyOf { filters } => filters
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .any(player_filter_has_x_mana_value_constraint),
         PlayerFilter::OpponentDealtDamage { source, .. } => source
@@ -165,6 +165,7 @@ fn player_filter_has_x_mana_value_constraint(player: &PlayerFilter) -> bool {
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -201,6 +202,12 @@ fn rewrite_x_mana_value_constraint_player(
             relation: *relation,
         },
         PlayerFilter::AnyOf { filters } => PlayerFilter::AnyOf {
+            filters: filters
+                .iter()
+                .map(|f| rewrite_x_mana_value_constraint_player(f, announced_x))
+                .collect(),
+        },
+        PlayerFilter::AllOf { filters } => PlayerFilter::AllOf {
             filters: filters
                 .iter()
                 .map(|f| rewrite_x_mana_value_constraint_player(f, announced_x))
@@ -682,6 +689,12 @@ enum ObjectCostNode<'a> {
     /// counters, unattaching and blighting choose objects without using them
     /// up, and mill is not a choice.
     NoObjectLeg,
+}
+
+/// The queue contains individual legs. Resource payments with replacements
+/// have their own shortfall checks and do not compete for cards.
+pub(super) fn consumes_objects(cost: &AbilityCost) -> bool {
+    !matches!(object_cost_node(cost), ObjectCostNode::NoObjectLeg)
 }
 
 /// The single classification authority for the joint model. Exhaustive, so a
@@ -1303,7 +1316,12 @@ pub(crate) fn spell_costs_joint_evidence(
             {
                 for leg in &mut legs {
                     leg.candidates.retain(|&id| {
-                        !pending.holds_deferred_sacrifice(id) && !pending.holds_deferred_exile(id)
+                        (!pending.holds_deferred_sacrifice(id)
+                            || state
+                                .objects
+                                .get(&id)
+                                .is_some_and(|obj| obj.zone != Zone::Battlefield))
+                            && !pending.holds_deferred_exile(id)
                     });
                 }
             }
@@ -1319,8 +1337,8 @@ pub(crate) fn spell_costs_joint_evidence(
     evidence
 }
 
-/// CR 118.3 + CR 601.2h + CR 701.59a: the joint assignment beside at most one
-/// collect-evidence leg, which is paid from what the counted legs leave. The
+/// CR 118.3 + CR 601.2h + CR 701.59a: the joint assignment beside collect-evidence
+/// legs, which are paid from what the counted legs leave. The
 /// sets the counted legs can leave unused are the independent sets of a matroid
 /// (the dual of their transversal matroid), so freeing candidates in descending
 /// mana value, each only while an assignment survives, frees the largest total.
@@ -1332,24 +1350,31 @@ fn spell_legs_joint_evidence(
         return None;
     }
     let mut evidence = legs.iter().filter_map(|leg| match leg.demand {
-        ObjectLegDemand::TotalManaValueAtLeast(amount) => Some((amount, leg.candidates.clone())),
+        ObjectLegDemand::TotalManaValueAtLeast(amount) => Some((amount, &leg.candidates)),
         ObjectLegDemand::Exactly(_)
         | ObjectLegDemand::AtRandom(_)
         | ObjectLegDemand::ChosenAtLeast(_)
         | ObjectLegDemand::Unmodeled => None,
     });
-    let Some((amount, mut pool)) = evidence.next() else {
+    let Some((amount, candidates)) = evidence.next() else {
         return Some(Vec::new());
     };
-    if evidence.next().is_some() {
-        return None;
-    }
+    let mut pool = candidates.clone();
+    // CR 701.59a: each payment draws from the same graveyard. Keep the
+    // last leg's witness for the prompt, with separate deficits for earlier
+    // legs so excess mana value never carries over to a different payment.
+    let amounts: Vec<_> = std::iter::once(amount)
+        .chain(evidence.map(|(n, _)| n))
+        .collect();
     use super::effects::collect_evidence::total_mana_value;
     pool.sort_by_key(|&id| std::cmp::Reverse(total_mana_value(state, &[id])));
-    let mut freed = Vec::new();
-    let mut total = 0;
+    if amounts.iter().all(|&n| n == 0) {
+        return Some(Vec::new());
+    }
+    let mut assignments = std::collections::BTreeMap::from([(amounts, Vec::new())]);
     for id in pool {
-        if total >= amount {
+        let value = total_mana_value(state, &[id]);
+        if value == 0 {
             break;
         }
         let holders: Vec<usize> = (0..legs.len())
@@ -1359,15 +1384,32 @@ fn spell_legs_joint_evidence(
             legs[index].candidates.retain(|&candidate| candidate != id);
         }
         if object_legs_have_joint_assignment(legs) {
-            total += total_mana_value(state, &[id]);
-            freed.push(id);
+            let mut next = std::collections::BTreeMap::new();
+            for (remaining, witness) in assignments {
+                for (index, &needed) in remaining.iter().enumerate() {
+                    if needed == 0 {
+                        continue;
+                    }
+                    let mut deficits = remaining.clone();
+                    deficits[index] = needed.saturating_sub(value);
+                    let mut selected = witness.clone();
+                    if index + 1 == deficits.len() {
+                        selected.push(id);
+                    }
+                    if deficits.iter().all(|&n| n == 0) {
+                        return Some(selected);
+                    }
+                    next.entry(deficits).or_insert(selected);
+                }
+            }
+            assignments = next;
         } else {
             for &index in &holders {
                 legs[index].candidates.push(id);
             }
         }
     }
-    (total >= amount).then_some(freed)
+    None
 }
 
 /// CR 118.3 + CR 601.2h: the overlap guard for legs the joint assignment can't
@@ -3050,6 +3092,8 @@ pub(super) fn eligible_exile_cost_objects(
         .with_granting_object(granting_object);
     ids.filter(|&id| {
         id != source
+            // CR 111.6: a token awaiting state-based actions isn't a card.
+            && state.objects.get(&id).is_some_and(|obj| obj.is_represented_by_a_card())
             && !super::casting::is_spell_being_cast(state, id)
             && !super::casting::is_held_by_payment_probe(state, id)
             && filter_ref.is_none_or(|f| matches_target_filter_in_owner_zone(state, id, f, &ctx))
@@ -4091,7 +4135,7 @@ mod tests {
 
         let (state, source) = graveyard_cards_state(6);
         let evidence = AbilityCost::CollectEvidence { amount: 1 };
-        assert!(!spell_costs_have_disjoint_object_assignment(
+        assert!(spell_costs_have_disjoint_object_assignment(
             &state,
             P0,
             source,
@@ -4105,6 +4149,49 @@ mod tests {
             &[&evidence],
             None
         ));
+    }
+
+    // CR 701.59a: a card pays into only one evidence threshold.
+    #[test]
+    fn separate_evidence_payments_cannot_share_excess_mana_value() {
+        for (values, payable) in [([10, 6, 0], false), ([10, 6, 2], true)] {
+            let mut scenario = GameScenario::new();
+            let source = scenario.add_card_to_hand(P0, "Source Spell");
+            for generic in values {
+                scenario
+                    .add_creature_to_graveyard(P0, "Evidence", 1, 1)
+                    .with_mana_cost(ManaCost::Cost {
+                        generic,
+                        shards: vec![],
+                    });
+            }
+            let evidence = AbilityCost::CollectEvidence { amount: 8 };
+            let witness = spell_costs_joint_evidence(
+                &scenario.state,
+                P0,
+                source,
+                &[&evidence, &evidence],
+                None,
+                &[],
+            );
+            assert_eq!(witness.is_some(), payable);
+            if let Some(cards) = witness {
+                assert!(
+                    crate::game::effects::collect_evidence::total_mana_value(
+                        &scenario.state,
+                        &cards
+                    ) >= 8
+                );
+                assert!(spell_costs_have_disjoint_object_assignment_holding(
+                    &scenario.state,
+                    P0,
+                    source,
+                    &[&evidence],
+                    None,
+                    &cards
+                ));
+            }
+        }
     }
 
     /// CR 118.3 + CR 601.2h: a leg whose count the joint model can't represent

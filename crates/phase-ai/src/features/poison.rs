@@ -251,9 +251,17 @@ fn scope_reaches_only_opponents(scope: &PlayerFilter) -> bool {
         PlayerFilter::AnyOf { filters } => {
             !filters.is_empty() && filters.iter().all(scope_reaches_only_opponents)
         }
+        // CR 102.3: opponent-only means the scope can never name the controller.
+        // An intersection lies inside every member, so one opponent-only member
+        // makes it opponent-only; an empty member list names nobody and is not
+        // credited.
+        PlayerFilter::AllOf { filters } => filters.iter().any(scope_reaches_only_opponents),
         // Each can name the controller, e.g. an opponent of a triggering opponent.
         PlayerFilter::Controller
         | PlayerFilter::All
+        // CR 506.2 + CR 802.1: the controller can be among the players being
+        // attacked (on an opponent's turn, or in a multiplayer game).
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay

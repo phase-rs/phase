@@ -73,6 +73,51 @@ impl TokenBlockingChoice {
     }
 }
 
+/// CR 508.1d: the players named by the creating instruction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TokenAttackDefender {
+    Named(PlayerId),
+    ControllerChooses { players: Vec<PlayerId> },
+}
+
+/// CR 508.1d + CR 707.2: a creating instruction's requirement
+/// is independent of the resulting token's copiable characteristics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequiredTokenAttack {
+    pub defender: TokenAttackDefender,
+    pub duration: Duration,
+    pub source_id: ObjectId,
+    pub controller: PlayerId,
+}
+
+impl RequiredTokenAttack {
+    /// CR 614.6: a fixed addition inherits the admitted batches' defenders.
+    pub fn for_added_token<'a>(requirements: impl IntoIterator<Item = &'a Self>) -> Option<Self> {
+        let mut requirements = requirements.into_iter();
+        let first = requirements.next()?;
+        let mut players = Vec::new();
+        for requirement in std::iter::once(first).chain(requirements) {
+            match &requirement.defender {
+                TokenAttackDefender::Named(player) => players.push(*player),
+                TokenAttackDefender::ControllerChooses { players: named } => {
+                    players.extend_from_slice(named)
+                }
+            }
+        }
+        players.sort_unstable();
+        players.dedup();
+        let defender = match players.as_slice() {
+            [] => return None,
+            [player] => TokenAttackDefender::Named(*player),
+            [_, _, ..] => TokenAttackDefender::ControllerChooses { players },
+        };
+        Some(Self {
+            defender,
+            ..first.clone()
+        })
+    }
+}
+
 /// CR 111.1 + CR 111.4 + CR 111.10: Fully-resolved token creation specification.
 ///
 /// `Effect::Token` carries authoring-time fields (`PtValue`, `QuantityExpr`,
@@ -83,6 +128,8 @@ impl TokenBlockingChoice {
 /// characteristics of the token that's about to be created.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_attack: Option<RequiredTokenAttack>,
     pub characteristics: TokenCharacteristics,
     /// Original Forge-style script name (or custom name) used by the token
     /// parser on the apply path to re-derive attributes. Preserved so the
@@ -352,8 +399,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn fixed_additions_inherit_distinct_named_defenders() {
+        let named = |seat| RequiredTokenAttack {
+            defender: TokenAttackDefender::Named(PlayerId(seat)),
+            duration: Duration::UntilEndOfTurn,
+            source_id: ObjectId(42),
+            controller: PlayerId(0),
+        };
+        let (one, two, three) = (named(1), named(2), named(3));
+        assert_eq!(RequiredTokenAttack::for_added_token([]), None);
+        for inputs in [vec![&one], vec![&one, &one]] {
+            assert_eq!(
+                RequiredTokenAttack::for_added_token(inputs),
+                Some(one.clone())
+            );
+        }
+        let choice = RequiredTokenAttack::for_added_token([&three, &one, &three]).unwrap();
+        assert_eq!(
+            choice.defender,
+            TokenAttackDefender::ControllerChooses {
+                players: vec![PlayerId(1), PlayerId(3)]
+            }
+        );
+        let next = RequiredTokenAttack::for_added_token([&two, &choice, &one]).unwrap();
+        assert_eq!(
+            next.defender,
+            TokenAttackDefender::ControllerChooses {
+                players: vec![PlayerId(1), PlayerId(2), PlayerId(3)]
+            }
+        );
+    }
+
+    #[test]
     fn a_token_spec_writes_the_copied_card_only_when_it_has_one() {
         let mut spec = TokenSpec {
+            required_attack: None,
             characteristics: TokenCharacteristics {
                 display_name: "Gingerbrute".to_string(),
                 power: Some(1),

@@ -6943,6 +6943,16 @@ pub(crate) fn parse_event_context_opponent_dealt_damage(
     ))
 }
 
+/// CR 107.14 + CR 608.2c: "for each {E} paid this way" reads the energy paid
+/// by the earlier instruction of the same resolution.
+fn parse_for_each_energy_paid_this_way(input: &str) -> OracleResult<'_, QuantityRef> {
+    value(
+        QuantityRef::EventContextAmount,
+        (tag_no_case("{e}"), tag(" paid this way")),
+    )
+    .parse(input)
+}
+
 /// CR 107.14 + CR 122.1: "{E} you've paid or lost this turn" counts the energy
 /// counters the controller removed from themselves this turn (Blaster Hulk).
 /// `multispace1` absorbs the double space left where the "(energy counter)"
@@ -7390,6 +7400,7 @@ fn parse_for_each_clause_ref_with_they_controller<'a>(
         alt((
             parse_for_each_unspent_mana,
             parse_for_each_energy_paid_or_lost_this_turn,
+            parse_for_each_energy_paid_this_way,
         )),
         parse_for_each_distinct_colors_among_permanents,
         // CR 122.1: "kind of counter on/among <filter>" (Bribe Taker). Placed
@@ -9227,20 +9238,11 @@ fn parse_for_each_blocking_type(
 ) -> OracleResult<'_, QuantityRef> {
     let (rest, tf) = parse_type_filter_word(input)?;
     let (rest, word) = parse_blocking_referent_word(rest)?;
-    let prop = match (word, subject) {
+    let prop = blocking_subject_prop(match word {
         // Source-explicit surfaces bind the source whatever the context says.
-        (BlockingReferentWord::SourceName, _)
-        | (BlockingReferentWord::It, BlockItSubject::Source) => FilterProp::BlockingSource,
-        // CR 608.2k + CR 509.1g: "it" names the trigger event's subject —
-        // count the candidates blocking THAT object, not the source.
-        (BlockingReferentWord::It, BlockItSubject::EventSubject) => FilterProp::CombatRelation {
-            relation: CombatRelation::BlockPairing {
-                direction: BlockPairDirection::CandidateIsBlocker,
-                scope: None,
-            },
-            subject: CombatRelationSubject::EventParentTarget,
-        },
-    };
+        BlockingReferentWord::SourceName => BlockItSubject::Source,
+        BlockingReferentWord::It => subject,
+    });
     Ok((
         rest,
         QuantityRef::ObjectCount {
@@ -9251,6 +9253,23 @@ fn parse_for_each_blocking_type(
             }),
         },
     ))
+}
+
+/// CR 509.1g: the property "blocking <subject>" gives a candidate, shared by the
+/// "for each creature blocking it" quantity and the type-phrase suffix.
+pub(crate) fn blocking_subject_prop(subject: BlockItSubject) -> FilterProp {
+    match subject {
+        BlockItSubject::Source => FilterProp::BlockingSource,
+        // CR 608.2k + CR 509.1g: "it" names the trigger event's subject: the
+        // candidates blocking THAT object, not the source.
+        BlockItSubject::EventSubject => FilterProp::CombatRelation {
+            relation: CombatRelation::BlockPairing {
+                direction: BlockPairDirection::CandidateIsBlocker,
+                scope: None,
+            },
+            subject: CombatRelationSubject::EventParentTarget,
+        },
+    }
 }
 
 /// Which surface form named the referent of " blocking <it|~|this creature>".
