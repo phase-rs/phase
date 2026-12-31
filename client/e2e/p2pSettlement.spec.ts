@@ -189,11 +189,8 @@ for (const { title, failure, viewport, unbrokenKey } of [
     expect.soft(bannerBox.y + bannerBox.height).toBeLessThanOrEqual(startBox.y);
     await expect.soft(banner).toBeInViewport({ ratio: 1 });
     if (unbrokenKey) {
-      const layout = await banner.evaluate(
-        "el => { const rect = el.getBoundingClientRect(); return { scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, right: rect.right, viewportWidth: window.innerWidth }; }",
-      ) as { scrollWidth: number; clientWidth: number; right: number; viewportWidth: number };
-      expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth);
-      expect(layout.right).toBeLessThanOrEqual(layout.viewportWidth);
+      expect(await banner.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+      expect(bannerBox.x + bannerBox.width).toBeLessThanOrEqual(viewport.width);
     }
   });
 }
