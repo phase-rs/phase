@@ -33,7 +33,7 @@ use crate::types::events::{
 use crate::types::game_state::{
     ActionResult, CardIdentityRules, CastOfferKind, CopiedCardData, GameState,
     PendingCounterPostAction, PriorityPassingMode, SolvedTriggerRules, StoredFaceCleanupRules,
-    WaitingFor,
+    VoteRoundState, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
 use crate::types::keywords::Keyword;
@@ -687,17 +687,23 @@ fn apply_recorded(
 /// The spell or ability whose vote is open. A step can end one vote and open the next, when
 /// the players pass automatically in between.
 fn open_vote(state: &GameState) -> Option<ObjectId> {
-    let WaitingFor::VoteChoice { source_id, .. } = &state.waiting_for else {
-        return None;
+    let source_id = match &state.waiting_for {
+        WaitingFor::VoteChoice { source_id, .. } => *source_id,
+        WaitingFor::ChooseFromZoneOpponentChooser {
+            suspended_vote: Some(round),
+            ..
+        } => round.source_id,
+        _ => return None,
     };
     let resolving = state.resolving_stack_entry.as_ref();
-    Some(resolving.map_or(*source_id, |entry| entry.id))
+    Some(resolving.map_or(source_id, |entry| entry.id))
 }
 
 /// Earlier formats lacked player votes and started secret votes with the
 /// controller, going around the table by seat. Stop if APNAP order (CR 101.4, by team
-/// under CR 805.6) asks the players in another order. Read as the vote opens: its order is
-/// settled then, also if the spell's controller changes before the first ballot.
+/// under CR 805.6) asks the players in another order, or if any team now chooses the order
+/// of its members. Read as the vote opens: its order is settled then, also if the spell's
+/// controller changes before the first ballot.
 fn reject_incompatible_vote_prompt(
     version: Option<u32>,
     state: &GameState,
@@ -706,20 +712,16 @@ fn reject_incompatible_vote_prompt(
     if version.is_none_or(|v| v >= PLAYER_VOTE_FORMAT_VERSION) {
         return Ok(());
     }
-    let WaitingFor::VoteChoice {
-        player_filter,
-        visibility,
-        controller,
-        ..
-    } = &state.waiting_for
-    else {
+    let Some(round) = VoteRoundState::from_waiting_for(state.waiting_for.clone()) else {
         return Ok(());
     };
-    let reason = if player_filter.is_some() {
+    let reason = if round.player_filter.is_some() {
         "player vote"
-    } else if *visibility == VoteVisibility::Secret
+    } else if round.visibility == VoteVisibility::Secret && round.has_team_order(state) {
+        "teammates now choose their secret voting order"
+    } else if round.visibility == VoteVisibility::Secret
         && players::apnap_order(state)
-            != crate::game::effects::vote::apnap_order_from(state, *controller)
+            != crate::game::effects::vote::apnap_order_from(state, round.controller)
     {
         "players now vote secretly in APNAP order instead of from the controller"
     } else {
@@ -5044,40 +5046,42 @@ mod tests {
         }
     }
 
-    /// With the turn order reversed, the seats after P0 went around as P3, P2, P1. By team
-    /// (CR 805.6), P1 votes right after P0.
     #[test]
-    fn legacy_secret_vote_is_refused_when_only_a_later_voter_changes() {
-        for (turn_direction, refused) in [
-            (TurnDirection::Normal, false),
-            (TurnDirection::Reversed, true),
+    fn legacy_secret_vote_refuses_team_order_at_opening_on_pass_and_resolve_all() {
+        for (format, direction) in [
+            (FormatConfig::two_headed_giant(), TurnDirection::Normal),
+            (FormatConfig::two_headed_giant(), TurnDirection::Reversed),
+            (FormatConfig::archenemy(), TurnDirection::Normal),
         ] {
-            let mut scenario =
-                GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 5);
+            let mut scenario = GameScenario::new_with_format(format, 4, 5);
             scenario.at_phase(Phase::PreCombatMain);
             let spell = scenario
                 .add_spell_to_hand_from_oracle(PlayerId(0), "Truth or Consequences", false, TRUTH)
                 .id();
             let mut runner = scenario.build();
-            runner.state_mut().turn_direction = turn_direction;
+            runner.state_mut().turn_direction = direction;
             runner.cast(spell).commit();
-            let mut before = runner.state().clone();
-            while let Some((_, pass)) = next_priority_pass(runner.state()) {
-                before = runner.state().clone();
-                runner.act(pass).unwrap();
+            runner.pass_holding_team().unwrap();
+            // Legacy Resolve All auto-passes only its requester. Leave the
+            // second team's representative holding the final pass.
+            let representative = runner.state().priority_player;
+            for teammate in players::teammates(runner.state(), representative) {
+                apply(runner.state_mut(), teammate, GameAction::PassPriority).unwrap();
             }
-            assert!(matches!(
-                runner.state().waiting_for,
-                WaitingFor::VoteChoice {
-                    player: PlayerId(0),
-                    ..
-                }
-            ));
-            let (live, log) = record_steps(&before, &[next_priority_pass(&before).unwrap()]);
-            let current = replay_at(&before, &log, PLAYER_VOTE_FORMAT_VERSION);
-            assert_eq!(current.unwrap(), live);
-            let older = replay_at(&before, &log, PLAYER_VOTE_FORMAT_VERSION - 1);
-            assert_eq!(older.is_err(), refused, "{turn_direction:?}");
+            let before = runner.state().clone();
+            let (live, log) = record_steps(&before, &[(representative, GameAction::PassPriority)]);
+            assert!(open_vote(&live).is_some());
+            let boundary = resolve_all_with_a_boundary(&runner);
+            for (initial, mut log) in [(before, log), boundary] {
+                log.format_version = Some(PLAYER_VOTE_FORMAT_VERSION);
+                let mut current = player_from(&initial, log.clone());
+                assert_eq!(current.seek(1).unwrap().waiting_for, live.waiting_for);
+                log.format_version = Some(PLAYER_VOTE_FORMAT_VERSION - 1);
+                assert_refused_at_version(
+                    &mut player_from(&initial, log),
+                    PLAYER_VOTE_FORMAT_VERSION,
+                );
+            }
         }
     }
 
@@ -5219,7 +5223,12 @@ mod tests {
         let mut initial = runner.state().clone();
         assert_eq!(initial.stack.len(), 1);
         let requester = initial.priority_player;
-        let responder = players::next_player(&initial, requester);
+        let responder = crate::game::topology::priority_pass_participants(&initial)
+            .into_iter()
+            .find(|p| {
+                *p != crate::game::topology::priority_pass_representative(&initial, requester)
+            })
+            .expect("the other side");
         initial.auto_pass.insert(
             responder,
             AutoPassMode::UntilTurnBoundary {

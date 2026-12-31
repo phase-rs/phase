@@ -2272,6 +2272,7 @@ pub(crate) fn reconcile_per_player_choice_after_departure(
             WaitingFor::ChooseFromZoneOpponentChooser {
                 ability,
                 purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
+                suspended_vote: None,
                 ..
             },
             None,
@@ -2280,6 +2281,7 @@ pub(crate) fn reconcile_per_player_choice_after_departure(
             WaitingFor::ChooseFromZoneOpponentChooser {
                 ability,
                 purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+                suspended_vote: None,
                 ..
             },
             Some(_),

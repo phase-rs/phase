@@ -5,7 +5,8 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::filter_state_for_viewer;
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{PersistedRestoreError, WaitingFor};
+use engine::types::format::FormatConfig;
+use engine::types::game_state::{PersistedRestoreError, WaitingFor, ZoneOpponentChooserPurpose};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -359,6 +360,85 @@ fn extra() -> GameRunner {
     enter(s)
 }
 
+const DECLINE: GameAction = GameAction::DecideOptionalEffect { accept: false };
+const BROKER: &str = "While voting, you may vote an additional time. (The votes can be for different choices or for the same choice.)";
+
+#[test]
+fn restored_secret_vote_can_decline_only_after_the_required_ballot() {
+    let mut r = extra();
+    assert!(!engine::ai_support::legal_actions(r.state()).contains(&DECLINE));
+    assert!(r.act(DECLINE).is_err());
+    vote(&mut r, P0, 1);
+    let mut r = GameRunner::from_state(restore(&save(&r)).unwrap());
+    assert!(engine::ai_support::legal_actions(r.state()).contains(&DECLINE));
+    assert!(matches!(filter_state_for_viewer(r.state(), P0).waiting_for,
+        WaitingFor::VoteChoice { ballots, tallies, .. } if ballots.is_empty() && tallies == [0; 4]));
+    assert!(apply(r.state_mut(), P1, DECLINE).is_err());
+    assert!(r
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .is_err());
+    assert!(ballots(&r.act(DECLINE).unwrap().events).is_empty());
+    assert!(r.act(DECLINE).is_err());
+    vote(&mut r, P1, 1);
+    vote(&mut r, P2, 2);
+    let events = vote(&mut r, P3, 3);
+    assert_eq!(ballots(&events).len(), 4);
+    assert_reveal(
+        &events,
+        &[
+            ("Player 1", 0),
+            ("Player 2", 2),
+            ("Player 3", 1),
+            ("Player 4", 1),
+        ],
+    );
+    assert_eq!(draws(&events), [P1, P1, P2, P3]);
+    decide(&mut r, P0, false);
+    assert_complete(r.state());
+}
+
+#[test]
+fn last_voter_can_use_any_number_of_two_extra_votes() {
+    for count in 1..=3 {
+        let mut s = board(2);
+        for _ in 0..2 {
+            s.add_creature_from_oracle(P1, "Ballot Broker", 2, 3, BROKER);
+        }
+        let mut r = enter(s);
+        vote(&mut r, P0, 0);
+        let mut events = vec![];
+        for _ in 0..count {
+            events.extend(vote(&mut r, P1, 1));
+        }
+        if count < 3 {
+            assert!(ballots(&events).is_empty());
+            events.extend(r.act(DECLINE).unwrap().events);
+        }
+        assert_reveal(&events, &[("Player 1", 1), ("Player 2", count)]);
+        assert_eq!(ballots(&events).len(), 1 + count as usize);
+        assert_complete(r.state());
+    }
+}
+
+#[test]
+fn unrelated_departure_keeps_the_extra_ballot_until_declined() {
+    let mut r = extra();
+    vote(&mut r, P0, 0);
+    concede(&mut r, P3);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::VoteChoice {
+            player: P0,
+            remaining_votes: 1,
+            ..
+        }
+    ));
+    r.act(DECLINE).unwrap();
+    vote(&mut r, P1, 1);
+    assert_eq!(draws(&vote(&mut r, P2, 2)), [P0, P1, P2]);
+    assert_complete(r.state());
+}
+
 #[test]
 fn additional_ballots_count_and_freeze_only_the_current_offer() {
     let mut r = extra();
@@ -666,6 +746,187 @@ fn a_damaged_save_of_an_open_vote_is_refused() {
             refused(&|vote| assert!(vote[list].as_array_mut().unwrap().pop().is_some()));
         }
     }
+}
+
+fn shared_board(format: FormatConfig) -> GameScenario {
+    let mut s = GameScenario::new_with_format(format, 4, 42);
+    s.at_phase(Phase::PreCombatMain);
+    for _ in 0..8 {
+        s.add_land_to_library_top(P0, "Island");
+    }
+    s
+}
+
+fn heroes() -> GameRunner {
+    let mut s = shared_board(FormatConfig::archenemy());
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Truth or Consequences", false, TRUTH)
+        .id();
+    let mut r = s.build();
+    r.cast(spell).commit();
+    pass_until_prompt(&mut r);
+    r
+}
+
+fn truth(r: &mut GameRunner, voter: PlayerId) -> Vec<GameEvent> {
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::VoteChoice { player, .. } if player == voter),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::ChooseOption {
+        choice: "truth".into(),
+    })
+    .unwrap()
+    .events
+}
+
+fn order(r: &GameRunner, representative: PlayerId, team: &[PlayerId]) {
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        player, candidates, purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder, suspended_vote: Some(_), ..
+    } if *player == representative && candidates == team),
+        "{:?}",
+        r.state().waiting_for
+    );
+}
+
+fn choose_first(r: &mut GameRunner, opponent: PlayerId) {
+    let events = r
+        .act(GameAction::ChooseZoneOpponentChooser { opponent })
+        .unwrap()
+        .events;
+    assert!(ballots(&events).is_empty());
+}
+
+#[test]
+fn each_team_orders_its_secret_ballots_without_seeing_earlier_votes() {
+    for (first, second) in [(P0, P1), (P1, P0)] {
+        let mut r = enter(shared_board(FormatConfig::two_headed_giant()));
+        order(&r, P0, &[P0, P1]);
+        assert!(apply(
+            r.state_mut(),
+            P1,
+            GameAction::ChooseZoneOpponentChooser { opponent: first }
+        )
+        .is_err());
+        assert!(r
+            .act(GameAction::ChooseZoneOpponentChooser { opponent: P2 })
+            .is_err());
+        choose_first(&mut r, first);
+        assert!(ballots(&vote(&mut r, first, 0)).is_empty());
+        assert!(ballots(&vote(&mut r, second, 0)).is_empty());
+        order(&r, P2, &[P2, P3]);
+        let mut r = GameRunner::from_state(restore(&save(&r)).unwrap());
+        order(&r, P2, &[P2, P3]);
+        for viewer in [P0, P1, P2, P3] {
+            assert!(
+                matches!(filter_state_for_viewer(r.state(), viewer).waiting_for,
+                WaitingFor::ChooseFromZoneOpponentChooser { suspended_vote: Some(round), .. }
+                    if round.ballots.is_empty() && round.tallies == [0;4])
+            );
+        }
+        choose_first(&mut r, P3);
+        assert!(ballots(&vote(&mut r, P3, 0)).is_empty());
+        let events = vote(&mut r, P2, 0);
+        assert_eq!(
+            ballots(&events),
+            [
+                (first, "Player 1"),
+                (second, "Player 1"),
+                (P3, "Player 1"),
+                (P2, "Player 1")
+            ]
+        );
+        assert_reveal(
+            &events,
+            &[
+                ("Player 1", 4),
+                ("Player 2", 0),
+                ("Player 3", 0),
+                ("Player 4", 0),
+            ],
+        );
+        assert_complete(r.state());
+    }
+}
+
+#[test]
+fn damaged_team_order_cannot_offer_an_outsider_or_a_previous_voter() {
+    let mut r = heroes();
+    truth(&mut r, P0);
+    order(&r, P1, &[P1, P2, P3]);
+    let saved = save(&r);
+    restore(&saved).unwrap();
+    for field in ["outsider", "voted", "empty", "representative"] {
+        let mut damaged = saved.clone();
+        let data = &mut damaged["state"]["waiting_for"]["data"];
+        match field {
+            "outsider" => data["candidates"][1] = 0.into(),
+            "voted" => data["suspended_vote"]["ballots"][0][0] = 2.into(),
+            "empty" => data["suspended_vote"]["remaining_voters"][0][1] = 0.into(),
+            _ => data["player"] = 2.into(),
+        }
+        assert!(
+            matches!(
+                restore(&damaged),
+                Err(PersistedRestoreError::InvalidVoteRound)
+            ),
+            "{field}"
+        );
+    }
+}
+
+#[test]
+fn hero_departure_preserves_an_answered_order_and_refreshes_an_open_one() {
+    for answered in [false, true] {
+        let mut r = heroes();
+        truth(&mut r, P0);
+        order(&r, P1, &[P1, P2, P3]);
+        if answered {
+            choose_first(&mut r, P3);
+        }
+        concede(&mut r, P1);
+        if !answered {
+            order(&r, P2, &[P2, P3]);
+            choose_first(&mut r, P3);
+        }
+        assert!(ballots(&truth(&mut r, P3)).is_empty());
+        let events = truth(&mut r, P2);
+        assert_reveal(&events, &[("truth", 3), ("consequences", 0)]);
+        assert_complete(r.state());
+    }
+}
+
+#[test]
+fn restored_interleaved_secret_queue_finishes_the_heroes_first() {
+    let mut r = heroes();
+    truth(&mut r, P0);
+    choose_first(&mut r, P2);
+    let mut saved = save(&r);
+    let data = &mut saved["state"]["waiting_for"]["data"];
+    data["ballots"] = serde_json::json!([]);
+    data["tallies"] = serde_json::json!([0, 0]);
+    data["remaining_voters"] = serde_json::json!([[3, 1], [0, 1], [1, 1]]);
+    for (first, second) in [(P3, P1), (P1, P3)] {
+        let mut r = GameRunner::from_state(restore(&saved).unwrap());
+        truth(&mut r, P2);
+        order(&r, P1, &[P3, P1]);
+        choose_first(&mut r, first);
+        truth(&mut r, first);
+        truth(&mut r, second);
+        assert_reveal(&truth(&mut r, P0), &[("truth", 4), ("consequences", 0)]);
+        assert_complete(r.state());
+    }
+    let data = &mut saved["state"]["waiting_for"]["data"];
+    data["remaining_voters"] = serde_json::json!([[0, 1], [1, 1]]);
+    data["ballots"] = serde_json::json!([[3, 0]]);
+    data["tallies"] = serde_json::json!([1, 0]);
+    let mut r = GameRunner::from_state(restore(&saved).unwrap());
+    truth(&mut r, P2);
+    truth(&mut r, P1);
+    assert_reveal(&truth(&mut r, P0), &[("truth", 4), ("consequences", 0)]);
+    assert_complete(r.state());
 }
 
 #[test]

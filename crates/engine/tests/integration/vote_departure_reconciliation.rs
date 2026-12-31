@@ -1163,6 +1163,9 @@ fn an_additional_vote_applies_to_an_actual_vote_only() {
         for (player, choice) in first {
             vote(&mut runner, *player, choice, &mut log);
         }
+        let decline = GameAction::DecideOptionalEffect { accept: false };
+        assert!(!engine::ai_support::legal_actions(runner.state()).contains(&decline));
+        assert!(runner.act(decline).is_err());
         match runner.state().waiting_for {
             WaitingFor::VoteChoice {
                 player: P1,
@@ -1174,6 +1177,10 @@ fn an_additional_vote_applies_to_an_actual_vote_only() {
     };
     assert_eq!(votes("Expropriate", EXPROPRIATE, &[(P0, "time")]), 2);
     assert_eq!(votes("Seize the Spotlight", SEIZE_THE_SPOTLIGHT, &[]), 1);
+    assert_eq!(
+        votes("Regna's Sanction", REGNAS_SANCTION, &[(P0, "friend")]),
+        1
+    );
 }
 
 /// Expropriate cast by P0 on a three-player board where `owner` owns Ballot
@@ -1382,6 +1389,7 @@ fn a_simultaneous_object_vote_keeps_its_candidates_after_the_first_ballot() {
                 vec![
                     GameAction::SubmitVoteCandidate { candidate_index: 0 },
                     GameAction::SubmitVoteCandidate { candidate_index: 1 },
+                    GameAction::DecideOptionalEffect { accept: false },
                 ]
             );
             vote_for(&mut runner, P2, birds, &mut log);

@@ -9,14 +9,8 @@
 //! such as Tivit's "While voting, you may vote an additional time") makes
 //! those choices at the same time they would otherwise have voted.
 //!
-//! The resolver entry point sets `WaitingFor::VoteChoice` for the starting
-//! voter, embeds `per_choice_effect` directly on the `WaitingFor` (so the
-//! tally flows through state filtering and live multiplayer echoes without
-//! reaching back into the source ability), and stashes only the parent's
-//! post-Vote sub_ability on a pending continuation. The
-//! `engine_resolution_choices.rs` handler tallies each vote, advances voters
-//! in APNAP order, and finally calls `resolve_tally_step` to fan out the per-choice
-//! sub-effects.
+//! The opening prompt holds the round while the parent continuation waits.
+//! Once voting ends, `resolve_tally_step` applies the per-choice effects.
 
 use crate::types::ability::{
     AbilityDefinition, ControllerRef, Effect, EffectError, EffectKind, QuantityExpr,
@@ -41,7 +35,7 @@ use crate::game::players;
 /// CR 701.38a + CR 101.4: Initiate a vote. Builds the APNAP voter queue
 /// starting from `starting_with` (resolved against the ability controller),
 /// computes each voter's total votes ([`votes_due`]), and parks on
-/// `WaitingFor::VoteChoice` for the first voter.
+/// the first ballot or team order prompt.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -185,7 +179,7 @@ pub fn resolve(
         } => Some(Box::new(candidate_filter.clone())),
     };
 
-    let mut round = crate::types::game_state::VoteRoundState {
+    let round = crate::types::game_state::VoteRoundState {
         candidate_players,
         player_filter,
         player: first_player,
@@ -217,15 +211,15 @@ pub fn resolve(
     };
     // CR 608.2d + CR 609.3: with nobody or nothing to vote for, the effect does as much as
     // possible, and no vote occurs.
-    if !round.seat_voter(state) {
+    let Ok(prompt) = round.next_prompt(state, None) else {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::Vote,
             source_id: ability.source_id,
             subject: None,
         });
         return Ok(());
-    }
-    state.set_waiting_for(round.into_waiting_for());
+    };
+    state.set_waiting_for(prompt);
 
     // Stash the parent's sub_ability tail so it resumes after the tally fans
     // out. The Vote effect itself does NOT belong on the continuation — the
@@ -298,7 +292,9 @@ pub(crate) fn hides_ballots(state: &GameState) -> bool {
             visibility: VoteVisibility::Secret,
             ..
         }
-    )
+    ) || matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser {
+        suspended_vote: Some(round), ..
+    } if round.visibility == VoteVisibility::Secret)
 }
 
 /// CR 701.38: After every voter has cast all their votes, fan out the per-choice

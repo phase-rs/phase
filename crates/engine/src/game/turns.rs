@@ -4301,6 +4301,15 @@ pub(super) fn apnap_team_order_prompt(
     state: &GameState,
     eligible: &[PlayerId],
 ) -> Option<WaitingFor> {
+    let (player, candidates) = apnap_team_order(state, eligible)?;
+    Some(team_order_prompt(state, player, candidates.into_iter()))
+}
+
+/// CR 805.6: teammates choose their order within the first unfinished team.
+pub(super) fn apnap_team_order(
+    state: &GameState,
+    eligible: &[PlayerId],
+) -> Option<(PlayerId, Vec<PlayerId>)> {
     let &first = eligible.first()?;
     if !super::topology::side_takes_shared_turn(state, first) {
         return None;
@@ -4311,7 +4320,12 @@ pub(super) fn apnap_team_order_prompt(
         .copied()
         .filter(|seat| members.contains(seat))
         .collect();
-    (candidates.len() > 1).then(|| team_order_prompt(state, first, candidates.into_iter()))
+    (candidates.len() > 1).then(|| {
+        (
+            super::topology::normalize_shared_turn_recipient(state, first),
+            candidates,
+        )
+    })
 }
 
 pub(super) fn team_order_prompt(

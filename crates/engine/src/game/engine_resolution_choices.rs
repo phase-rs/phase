@@ -21,6 +21,7 @@ use crate::types::game_state::{
     PendingPlayerScopeSacrificeCompletion, VoteRoundState, WaitingFor, ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
+use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{
     ResolvedInformationAudience, ResolvedInformationEdit, ResolvedInformationLifetime,
     ResolvedLibraryArrangementReplayInvariantError,
@@ -1874,9 +1875,19 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     }
     let mut waiting_for = state.waiting_for.clone();
     if let WaitingFor::EffectZoneChoice {
-        count, min_count, ..
+        count,
+        min_count,
+        up_to,
+        ..
     } = &mut waiting_for
     {
+        // CR 800.4f + CR 118.12: the departed chooser paid neither half.
+        if !*up_to {
+            if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                frame.pending.record_effect_completion(false);
+            }
+            effects::change_zone::consume_absorbed_self_move(state);
+        }
         *count = 0;
         *min_count = 0;
     }
@@ -4064,7 +4075,7 @@ fn apply_search_partition(
 
 impl VoteRoundState {
     /// The round an open vote carries: on its `WaitingFor::VoteChoice` prompt, or
-    /// held by the election of a substitute for its departed labeling controller.
+    /// held while choosing a substitute labeler or ordering teammates.
     /// `None` for any other wait.
     pub(crate) fn from_waiting_for(waiting_for: WaitingFor) -> Option<Self> {
         if let WaitingFor::ChooseFromZoneOpponentChooser { suspended_vote, .. } = waiting_for {
@@ -4122,7 +4133,7 @@ impl VoteRoundState {
     }
 
     /// Publish this round as the current voter's prompt.
-    pub(crate) fn into_waiting_for(self) -> WaitingFor {
+    fn into_waiting_for(self) -> WaitingFor {
         let Self {
             player,
             remaining_votes,
@@ -4177,6 +4188,34 @@ impl VoteRoundState {
     /// pool changes while they finish voting.
     fn current_voter_has_voted(&self) -> bool {
         self.ballots.iter().any(|(voter, _)| *voter == self.player)
+    }
+
+    /// CR 701.38d + CR 608.2d: only additional votes are optional.
+    pub(crate) fn may_decline_votes(&self) -> bool {
+        self.voter_scope.is_vote() && self.current_voter_has_voted() && self.remaining_votes > 0
+    }
+
+    fn voters(&self) -> Vec<PlayerId> {
+        std::iter::once(self.player)
+            .chain(self.remaining_voters.iter().map(|&(p, _)| p))
+            .collect()
+    }
+
+    pub(crate) fn has_team_order(&self, state: &GameState) -> bool {
+        let voters = self.voters();
+        (0..voters.len()).any(|i| super::turns::apnap_team_order(state, &voters[i..]).is_some())
+    }
+
+    /// CR 101.4 + CR 805.6: order simultaneous secret choices within a team.
+    pub(crate) fn team_order(&self, state: &GameState) -> Option<(PlayerId, Vec<PlayerId>)> {
+        if self.visibility != crate::types::ability::VoteVisibility::Secret
+            || !self.voter_scope.is_vote()
+            || self.actor != crate::types::game_state::VoteActor::SubjectActs
+            || self.current_voter_has_voted()
+        {
+            return None;
+        }
+        super::turns::apnap_team_order(state, &self.voters())
     }
 
     /// How many indexed candidates this round offers; 0 for a named vote.
@@ -4279,7 +4318,7 @@ impl VoteRoundState {
     }
 
     /// CR 608.2d + CR 701.38d: skip empty offers and freeze simultaneous ballots.
-    pub(crate) fn seat_voter(&mut self, state: &GameState) -> bool {
+    fn seat_voter(&mut self, state: &GameState) -> bool {
         loop {
             if self.remaining_votes > 0 {
                 if !self.current_voter_has_voted() {
@@ -4292,8 +4331,55 @@ impl VoteRoundState {
             if self.remaining_voters.is_empty() {
                 return false;
             }
-            (self.player, self.remaining_votes) = self.remaining_voters.remove(0);
+            // CR 805.6: older saves may interleave teams in seat order.
+            let next = if self.visibility == crate::types::ability::VoteVisibility::Secret
+                && super::topology::side_takes_shared_turn(state, self.player)
+            {
+                let team = super::topology::team_members(state, self.player);
+                self.remaining_voters
+                    .iter()
+                    .position(|(p, _)| team.contains(p))
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            (self.player, self.remaining_votes) = self.remaining_voters.remove(next);
         }
+    }
+
+    // The completed round moves straight into the tally without boxing it.
+    #[allow(clippy::result_large_err)]
+    pub(crate) fn next_prompt(
+        mut self,
+        state: &GameState,
+        chosen: Option<PlayerId>,
+    ) -> Result<WaitingFor, Self> {
+        if !self.seat_voter(state) {
+            return Err(self);
+        }
+        if let Some(prompt) = self.seat_labeler(state) {
+            return Ok(prompt);
+        }
+        if chosen != Some(self.player) {
+            if let (Some((player, candidates)), Some(ability)) = (
+                self.team_order(state),
+                state
+                    .resolving_stack_entry
+                    .as_ref()
+                    .and_then(|entry| entry.ability()),
+            ) {
+                return Ok(WaitingFor::ChooseFromZoneOpponentChooser {
+                    prior_choices: Default::default(),
+                    player,
+                    candidates,
+                    ability: Box::new(ability.clone()),
+                    purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
+                    outside_game_subset: None,
+                    suspended_vote: Some(Box::new(self)),
+                });
+            }
+        }
+        Ok(self.into_waiting_for())
     }
 
     /// CR 800.4g + CR 800.4h: put the remaining labels of a friend-or-foe
@@ -4385,7 +4471,7 @@ fn append_vote_ballot_and_advance(
 
     // CR 701.38d: this ballot was one of the voter's votes.
     round.remaining_votes = round.remaining_votes.saturating_sub(1);
-    advance_vote_round(state, events, round)
+    advance_vote_round(state, events, round, None)
 }
 
 /// CR 701.38a + CR 701.38d + CR 101.4 + CR 800.4a: The single vote-advance
@@ -4403,14 +4489,12 @@ fn append_vote_ballot_and_advance(
 fn advance_vote_round(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
-    mut round: VoteRoundState,
+    round: VoteRoundState,
+    chosen: Option<PlayerId>,
 ) -> ResolutionChoiceOutcome {
-    if !round.seat_voter(state) {
-        return finalize_vote(state, events, round);
-    }
-    let prompt = match round.seat_labeler(state) {
-        Some(election) => election,
-        None => round.into_waiting_for(),
+    let prompt = match round.next_prompt(state, chosen) {
+        Ok(prompt) => prompt,
+        Err(round) => return finalize_vote(state, events, round),
     };
     if state.waiting_for != prompt {
         state.set_waiting_for(prompt);
@@ -4540,7 +4624,11 @@ pub(crate) fn settle_vote_choice_after_departure(
         .expect("the open wait carries a vote round");
     round.reconcile_after_departure(state);
     let event_start = events.len();
-    let outcome = advance_vote_round(state, events, round);
+    let chosen = match &state.waiting_for {
+        WaitingFor::VoteChoice { player, .. } => Some(*player),
+        _ => None,
+    };
+    let outcome = advance_vote_round(state, events, round, chosen);
     if has_open_vote(&state.waiting_for) {
         return Ok(DepartureSettlement::NotSettled);
     }
@@ -6706,6 +6794,24 @@ pub(super) fn handle_resolution_choice(
                 )));
             }
             match purpose {
+                ZoneOpponentChooserPurpose::PerPlayerChoiceOrder if suspended_vote.is_some() => {
+                    let mut round = *suspended_vote.expect("the guard saw a suspended vote");
+                    if opponent != round.player {
+                        let Some(index) = round
+                            .remaining_voters
+                            .iter()
+                            .position(|(p, _)| *p == opponent)
+                        else {
+                            return Err(EngineError::InvalidAction("Voter is not queued".into()));
+                        };
+                        let next = round.remaining_voters.remove(index);
+                        round
+                            .remaining_voters
+                            .insert(0, (round.player, round.remaining_votes));
+                        (round.player, round.remaining_votes) = next;
+                    }
+                    advance_vote_round(state, events, round, Some(opponent))
+                }
                 ZoneOpponentChooserPurpose::PerPlayerChoiceOrder => {
                     // CR 101.4c: the chooser picked whose selection to make next.
                     // Candidates may include the chooser themself (each player).
@@ -6727,7 +6833,7 @@ pub(super) fn handle_resolution_choice(
                 ZoneOpponentChooserPurpose::SubstituteChooser if suspended_vote.is_some() => {
                     let mut round = *suspended_vote.expect("the guard saw a suspended vote");
                     round.actor = crate::types::game_state::VoteActor::Delegated(opponent);
-                    advance_vote_round(state, events, round)
+                    advance_vote_round(state, events, round, None)
                 }
                 ZoneOpponentChooserPurpose::SubstituteChooser
                     if state.active_per_player_zone_choice().is_some() =>
@@ -6863,6 +6969,20 @@ pub(super) fn handle_resolution_choice(
         // next vote (CR 701.38d), the next voter (CR 101.4), or — if every
         // voter has voted — fan out the per-choice sub-effects via
         // `vote::resolve_tally_step` and drain the post-vote continuation unless an outcome parked a choice.
+        (
+            waiting @ WaitingFor::VoteChoice { .. },
+            GameAction::DecideOptionalEffect { accept: false },
+        ) => {
+            let mut round =
+                VoteRoundState::from_waiting_for(waiting).expect("the arm matched a VoteChoice");
+            if !round.may_decline_votes() {
+                return Err(EngineError::InvalidAction(
+                    "No optional votes remain".into(),
+                ));
+            }
+            round.remaining_votes = 0;
+            advance_vote_round(state, events, round, None)
+        }
         (waiting @ WaitingFor::VoteChoice { .. }, GameAction::ChooseOption { choice }) => {
             let round =
                 VoteRoundState::from_waiting_for(waiting).expect("the arm matched a VoteChoice");
@@ -10515,19 +10635,9 @@ pub(super) fn handle_resolution_choice(
                     // event (one batched trigger occurrence, not two), and the
                     // consumed continuation is skipped on resume.
                     let mut chosen_ids: Vec<_> = chosen.to_vec();
-                    let absorbed_source = state.active_ability_continuation().and_then(|pending| {
-                        effects::change_zone::absorbed_self_move_member(&pending.chain)
-                    });
-                    if let Some(source) = absorbed_source {
+                    if let Some(source) = effects::change_zone::consume_absorbed_self_move(state) {
                         if !chosen_ids.contains(&source) {
                             chosen_ids.push(source);
-                        }
-                        // The source-exile instruction is consumed into this
-                        // batch; resume the chain at the instruction after it.
-                        if let Some(frame) = state.active_ability_continuation_frame_mut() {
-                            if let Some(next) = frame.pending.chain.sub_ability.clone() {
-                                frame.pending.chain = next;
-                            }
                         }
                     }
                     if dest_zone == Zone::Battlefield {

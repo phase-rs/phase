@@ -3264,6 +3264,7 @@
     "reportWhatHappened": "**何が起きたか**\n_何をしていたかを簡潔に説明_\n\n**診断**\n```\n{{diagnostic}}\n```"
   },
   "voteChoice": {
+    "doneVoting": "投票を終える",
     "subjectName": "プレイヤー{{number}}",
     "titleLabel": "プレイヤーにラベルを付ける",
     "titleVote": "投票",

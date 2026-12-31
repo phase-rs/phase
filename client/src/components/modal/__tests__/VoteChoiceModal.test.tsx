@@ -8,6 +8,12 @@ vi.mock("../../../stores/multiplayerStore.ts", () => ({
   getPlayerDisplayName: (seat: number) => ["Ada", "Lin", "Sam", "Sam"][seat],
 }));
 
+const legalActions: GameAction[] = [];
+vi.mock("../../../stores/gameStore.ts", () => ({
+  useGameStore: (select: (state: { legalActions: GameAction[] }) => unknown) =>
+    select({ legalActions }),
+}));
+
 const dispatch = vi.fn<(action: GameAction) => void>();
 vi.mock("../../../hooks/useGameDispatch.ts", () => ({
   useGameDispatch: () => dispatch,
@@ -34,9 +40,21 @@ function objectVote(withdrawn_candidates?: number[]): VoteChoice["data"] {
 afterEach(() => {
   cleanup();
   dispatch.mockClear();
+  legalActions.length = 0;
 });
 
 describe("VoteChoiceModal", () => {
+  it("offers Done voting only for a legal decline", () => {
+    legalActions.push({ type: "DecideOptionalEffect", data: { accept: true } });
+    const { rerender } = render(<VoteChoiceModal data={objectVote()} />);
+    expect(screen.queryByRole("button", { name: "Done voting" })).toBeNull();
+    const decline = { type: "DecideOptionalEffect", data: { accept: false } } as const;
+    legalActions.push(decline);
+    rerender(<VoteChoiceModal data={objectVote()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Done voting" }));
+    expect(dispatch).toHaveBeenCalledWith(decline);
+  });
+
   it("names player candidates, disables withdrawn seats and submits the list index", () => {
     const data = { ...objectVote([0]), candidate_objects: [], candidate_players: [1, 0] };
     render(<VoteChoiceModal data={data} />);

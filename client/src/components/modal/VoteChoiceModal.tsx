@@ -2,7 +2,8 @@ import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 
-import { ChoiceOverlay, ConfirmButton } from "./ChoiceOverlay.tsx";
+import { useGameStore } from "../../stores/gameStore.ts";
+import { CancelButton, ChoiceOverlay, ConfirmButton } from "./ChoiceOverlay.tsx";
 import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
 import type { WaitingFor } from "../../adapter/types.ts";
@@ -32,6 +33,9 @@ type VoteChoice = Extract<WaitingFor, { type: "VoteChoice" }>;
 export function VoteChoiceModal({ data }: { data: VoteChoice["data"] }) {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
+  const decline = useGameStore((s) =>
+    s.legalActions.find((action) => action.type === "DecideOptionalEffect" && !action.data.accept),
+  );
   const [selected, setSelected] = useState<number | null>(null);
   const subjectName = getPlayerDisplayName(data.player, undefined, "seat");
   const playerNames = (data.candidate_players ?? []).map((seat) =>
@@ -75,7 +79,20 @@ export function VoteChoiceModal({ data }: { data: VoteChoice["data"] }) {
       subtitle={subtitle}
       widthClassName="w-fit max-w-full"
       maxWidthClassName="max-w-3xl"
-      footer={<ConfirmButton onClick={handleConfirm} disabled={selected === null || isWithdrawn(selected)} />}
+      footer={
+        <>
+          {decline && (
+            <CancelButton
+              label={t("voteChoice.doneVoting")}
+              onClick={() => {
+                setSelected(null);
+                dispatch(decline);
+              }}
+            />
+          )}
+          <ConfirmButton onClick={handleConfirm} disabled={selected === null || isWithdrawn(selected)} />
+        </>
+      }
     >
       <div className="mx-auto mb-4 flex w-fit max-w-3xl flex-wrap items-center justify-center gap-3 sm:mb-6">
         {data.options.map((option, index) => {

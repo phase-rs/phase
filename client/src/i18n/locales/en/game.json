@@ -3282,6 +3282,7 @@
     "reportWhatHappened": "**What happened**\n_briefly describe what you were doing_\n\n**Diagnostic**\n```\n{{diagnostic}}\n```"
   },
   "voteChoice": {
+    "doneVoting": "Done voting",
     "subjectName": "Player {{number}}",
     "titleLabel": "Label Player",
     "titleVote": "Vote",

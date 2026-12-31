@@ -4079,6 +4079,15 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
     {
         ballots.clear();
         tallies.fill(0);
+    } else if let WaitingFor::ChooseFromZoneOpponentChooser {
+        suspended_vote: Some(round),
+        ..
+    } = &mut filtered.waiting_for
+    {
+        if round.visibility == crate::types::ability::VoteVisibility::Secret {
+            round.ballots.clear();
+            round.tallies.fill(0);
+        }
     }
 
     let can_view_scoped_search_private = |searcher: PlayerId| {

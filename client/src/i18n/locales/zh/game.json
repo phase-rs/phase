@@ -3406,6 +3406,7 @@
     "title": "需要你操作，但界面缺失"
   },
   "voteChoice": {
+    "doneVoting": "结束投票",
     "subjectName": "牌手 {{number}}",
     "subtitleLabel": "为{{name}}选择一个标签",
     "subtitleVote": "投出你的一票",

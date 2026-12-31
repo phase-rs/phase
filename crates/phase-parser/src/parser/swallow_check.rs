@@ -1559,6 +1559,7 @@ fn static_mode_is_optional_permission(mode: &StaticMode) -> bool {
             // your opponents control] any time" — opt-in look permission.
             | StaticMode::MayLookAtFaceDown
             | StaticMode::MayChooseNotToUntap
+            | StaticMode::GrantsExtraVote
             | StaticMode::MayPlayAdditionalLand
             | StaticMode::AdditionalLandDrop { .. }
             | StaticMode::TopOfLibraryCastPermission { .. }
@@ -13608,21 +13609,19 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
         );
     }
 
-    /// CR 701.38d is a TIMING rule for a player who already has multiple votes
-    /// ("those votes all happen at the same time the player would otherwise have
-    /// voted") — it does NOT make the printed "While voting, you may vote an
-    /// additional time." optional. The runtime forces every allocated ballot:
-    /// `game/effects/vote.rs`'s `votes_per_session_for` allocates `1 + extras`
-    /// at vote-session start, and `engine_resolution_choices.rs`'s
-    /// `append_vote_ballot_and_advance` re-opens `WaitingFor::VoteChoice` for
-    /// the same player whenever `remaining_votes > 1` — no action declines an
-    /// allocated extra vote. The printed "you may" is therefore not represented,
-    /// so the Optional_YouMay warning must survive (red-honest). Both printed
-    /// carriers are pinned: Ballot Broker (the vote static alone) and The
-    /// Valeyard (the vote static beside its unrelated villainous-choice
-    /// sibling).
     #[test]
-    fn grants_extra_vote_stays_red_until_the_vote_session_can_decline() {
+    fn grants_extra_vote_represents_optional_ballots_only() {
+        let mandatory = parse_named(
+            "While voting, you get an additional vote. (The votes can be for different choices or for the same choice.)",
+            "Brago's Representative",
+            &["Creature"],
+        );
+        assert!(!mandatory
+            .statics
+            .iter()
+            .any(|s| matches!(s.mode, StaticMode::GrantsExtraVote)));
+        assert!(any_ability_has_unimplemented(&mandatory) || !mandatory.parse_warnings.is_empty());
+
         let ballot_broker = parse_named(
             "While voting, you may vote an additional time. (The votes can be for different \
              choices or for the same choice.)",
@@ -13642,9 +13641,8 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             "reach: Ballot Broker must parse with zero Unimplemented: {ballot_broker:#?}"
         );
         assert!(
-            has_swallowed_detector(&ballot_broker, "Optional_YouMay"),
-            "the extra ballot is forced, not offered — the printed 'you may' has no decline \
-             path and must stay red: {:?}",
+            !has_swallowed_detector(&ballot_broker, "Optional_YouMay"),
+            "{:?}",
             ballot_broker.parse_warnings
         );
 
@@ -13668,19 +13666,12 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
             "reach: The Valeyard must parse with zero Unimplemented: {valeyard:#?}"
         );
         assert!(
-            has_swallowed_detector(&valeyard, "Optional_YouMay"),
-            "the extra ballot is forced, not offered — the printed 'you may' has no decline \
-             path and must stay red: {:?}",
+            !has_swallowed_detector(&valeyard, "Optional_YouMay"),
+            "{:?}",
             valeyard.parse_warnings
         );
     }
 
-    /// Hostile sibling of `grants_extra_vote_stays_red_until_the_vote_session_can_decline`:
-    /// the same vote-family carrier shape with the sibling mode
-    /// (`GrantsExtraVillainousChoice`) and the printed vote "you may" — the
-    /// villainous-choice mode is a CR 701.55 replacement, and the vote mode is a
-    /// forced-allocation static with no decline path, so neither is a CR 701.38d
-    /// "you may" permission and the unrepresented "you may" must still warn.
     #[test]
     fn grants_extra_villainous_choice_is_not_an_optional_permission() {
         let hostile = parsed_with_statics(vec![StaticDefinition::new(
@@ -13688,19 +13679,11 @@ this spell's mana cost.\nDestroy target attacking creature without flying.",
         )]);
         let cleaned = "if an opponent would face a villainous choice, they face that choice an \
                        additional time. while voting, you may vote an additional time.";
-        // Reach guard: the sibling carrier is present in the unit's evidence, and the
-        // marker is raised; neither vote-family mode is in the permission set, so the
-        // red-honesty control below keeps the surviving warning a verdict on the carrier.
         let evidence = UnitEvidence::of(&hostile);
         assert!(
             evidence
                 .any_static_mode(|mode| matches!(mode, StaticMode::GrantsExtraVillainousChoice)),
             "reach: the villainous-choice static must be present"
-        );
-        assert!(
-            !super::static_mode_is_optional_permission(&StaticMode::GrantsExtraVote),
-            "red-honesty control: the vote static is not a permission — the runtime forces \
-             every allocated ballot, so the printed 'you may' has no decline path"
         );
         assert!(
             !super::static_mode_is_optional_permission(&StaticMode::GrantsExtraVillainousChoice),

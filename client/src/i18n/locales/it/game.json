@@ -3238,6 +3238,7 @@
     "reportWhatHappened": "**Cosa è successo**\n_descrivi brevemente cosa stavi facendo_\n\n**Diagnostica**\n```\n{{diagnostic}}\n```"
   },
   "voteChoice": {
+    "doneVoting": "Termina il voto",
     "subjectName": "Giocatore {{number}}",
     "titleLabel": "Etichetta giocatore",
     "titleVote": "Vota",

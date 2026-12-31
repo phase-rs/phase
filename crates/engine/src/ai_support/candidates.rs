@@ -2234,7 +2234,7 @@ pub fn candidate_actions_broad_with_probe(
                 candidate_objects,
                 candidate_players,
             );
-            if count == 0 {
+            let mut actions: Vec<_> = if count == 0 {
                 // CR 701.38: named vote — each option is a legal ballot.
                 options
                     .iter()
@@ -2263,7 +2263,17 @@ pub fn candidate_actions_broad_with_probe(
                         )
                     })
                     .collect()
+            };
+            if crate::types::game_state::VoteRoundState::from_waiting_for(state.waiting_for.clone())
+                .is_some_and(|round| round.may_decline_votes())
+            {
+                actions.push(candidate(
+                    GameAction::DecideOptionalEffect { accept: false },
+                    TacticalClass::Selection,
+                    Some(actor),
+                ));
             }
+            actions
         }
         WaitingFor::ModeChoice {
             player,

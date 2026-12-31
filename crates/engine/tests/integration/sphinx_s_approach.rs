@@ -715,11 +715,17 @@ fn cast_borrowed_to_optional(runner: &mut GameRunner, spell: ObjectId) {
     panic!("the borrowed spell did not reach its optional prompt");
 }
 
-/// CR 609.3: P1 takes P0's Sphinx's Approach with Commandeer, accepts, and leaves while
-/// choosing the four copies. The resolution ends without another pass. Only the spell can still
-/// be exiled, so P0, who controls it again, gets no search.
 #[test]
 fn a_thief_leaving_at_the_card_choice_gets_no_search() {
+    departed_approach("Sphinx's Approach", SPHINX_APPROACH, "Sphinx of Jwar Isle", "Sphinx", "Flying\nShroud (This creature can't be the target of spells or abilities.)\nYou may look at the top card of your library any time.");
+}
+
+#[test]
+fn dragons_approach_also_requires_the_whole_exile_payment() {
+    departed_approach("Dragon's Approach", "Dragon's Approach deals 3 damage to each opponent. You may exile this spell and four cards named Dragon's Approach from your graveyard. If you do, search your library for a Dragon creature card, put it onto the battlefield, then shuffle.\nA deck can have any number of cards named Dragon's Approach.", "Shivan Dragon", "Dragon", "Flying\n{R}: This creature gets +1/+0 until end of turn.");
+}
+
+fn departed_approach(name: &str, oracle: &str, creature: &str, subtype: &str, text: &str) {
     const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this \
 spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. \
 (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your \
@@ -727,22 +733,25 @@ control.)";
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
     for player in (0..3).map(PlayerId) {
-        for index in 0..6 {
-            scenario.add_card_to_library_top(player, &format!("Deep {index}"));
+        for _ in 0..6 {
+            scenario.add_land_to_library_top(player, "Island");
         }
     }
-    let sphinx = scenario
-        .add_creature_to_library_top(P0, "Sphinx of Jwar Isle", 5, 5)
-        .with_subtypes(vec!["Sphinx"])
+    let target = scenario
+        .add_creature_to_library_top(P0, creature, 5, 5)
+        .with_subtypes(vec![subtype])
+        .from_oracle_text(text)
         .id();
     let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Sphinx's Approach", true, SPHINX_APPROACH)
+        .add_spell_to_hand_from_oracle(P0, name, false, oracle)
         .id();
     let theft = scenario
         .add_spell_to_hand_from_oracle(P1, "Commandeer", true, COMMANDEER)
         .id();
     for _ in 0..5 {
-        scenario.add_spell_to_graveyard(P1, "Sphinx's Approach", true);
+        scenario
+            .add_spell_to_graveyard(P1, name, false)
+            .from_oracle_text(oracle);
     }
     let mut runner = scenario.build();
     runner.cast(spell).commit();
@@ -763,10 +772,34 @@ control.)";
         WaitingFor::EffectZoneChoice { player: P1, cards, count: 4, .. } if cards.len() == 5
     ));
 
-    runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    let events = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .unwrap()
+        .events;
     assert_priority(&runner);
-    assert_eq!(zone(&runner, spell), Zone::Exile);
-    assert_eq!(zone(&runner, sphinx), Zone::Library);
+    assert_eq!(zone(&runner, spell), Zone::Graveyard);
+    assert!(runner.state().players[0].graveyard.contains(&spell));
+    assert_eq!(zone(&runner, target), Zone::Library);
+    assert!(runner.state().active_ability_continuation().is_none());
+    assert!(!events.iter().any(|e| matches!(
+        e,
+        GameEvent::PlayerPerformedAction {
+            action: PlayerActionKind::SearchedLibrary | PlayerActionKind::ShuffledLibrary,
+            ..
+        } | GameEvent::EffectResolved {
+            kind: engine::types::ability::EffectKind::SearchLibrary,
+            ..
+        }
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e, GameEvent::StackResolved {
+        object_id, outcome: engine::types::events::StackResolutionOutcome::Resolved
+    } if *object_id == spell))
+            .count(),
+        1
+    );
 }
 
 /// CR 800.4a + CR 118.12: the closing regression for the borrowed-spell case.

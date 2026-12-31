@@ -31223,8 +31223,8 @@ fn default_vote_choice_scope() -> super::ability::VoterScope {
 
 /// CR 701.38: The round an open vote carries, as one value: every field of
 /// `WaitingFor::VoteChoice` (documented there). A ballot and a departure advance
-/// this value, and the election of a substitute for a departed friend-or-foe
-/// labeler holds it (`WaitingFor::ChooseFromZoneOpponentChooser.suspended_vote`).
+/// this value. The election of a substitute labeler or the choice of a team's voting
+/// order holds it (`WaitingFor::ChooseFromZoneOpponentChooser.suspended_vote`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoteRoundState {
     pub player: PlayerId,
@@ -34245,9 +34245,7 @@ pub enum WaitingFor {
         /// when `purpose == ZoneOpponentChooserPurpose::OutsideGameSubset`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         outside_game_subset: Option<Box<PendingOutsideGameSubset>>,
-        /// CR 800.4g + CR 800.4h: the open `VoteChoice` round whose labeling
-        /// controller left the game, held while a `SubstituteChooser` election
-        /// picks who makes the remaining labels. `None` for every other choice.
+        /// The round awaiting a substitute labeler or a team's voting order.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         suspended_vote: Option<Box<VoteRoundState>>,
     },
@@ -34302,17 +34300,12 @@ pub enum WaitingFor {
         /// The resolving ability's source, for the settled `EffectResolved` event.
         source_id: ObjectId,
     },
-    /// CR 701.38: A player is voting on the listed choices. After this player
-    /// has cast all of their votes (1 + extras from "you may vote an additional
-    /// time" static abilities), the engine advances to the next player in
-    /// APNAP order until every non-eliminated player has voted, then resolves
-    /// the per-choice tally sub-effects. Lives in the engine — frontend just
-    /// renders the modal.
+    /// CR 701.38: a ballot prompt. The tally resolves after the last voter
+    /// casts or declines their remaining votes.
     VoteChoice {
         /// The voter currently making a choice.
         player: PlayerId,
-        /// CR 701.38d: Remaining votes this player must cast before passing
-        /// the turn to the next voter. Always >= 1 when this state is entered.
+        /// CR 701.38d: votes available now, including any optional extras.
         remaining_votes: u32,
         /// Lowercase choice identifiers as defined in `Effect::Vote.choices`.
         /// Persisted on `WaitingFor` (not just on the ability) so multiplayer
@@ -54636,10 +54629,45 @@ impl GameState {
     /// CR 701.38: refuses a save whose open or suspended vote is damaged, which
     /// would otherwise fail when the ballots are revealed or carried out.
     fn validate_restored_vote_round(&self) -> Result<(), PersistedRestoreError> {
-        match VoteRoundState::from_waiting_for(self.waiting_for.clone()) {
-            Some(round) if !round.is_well_formed() => Err(PersistedRestoreError::InvalidVoteRound),
-            Some(_) | None => Ok(()),
+        let Some(round) = VoteRoundState::from_waiting_for(self.waiting_for.clone()) else {
+            return Ok(());
+        };
+        if !round.is_well_formed() {
+            return Err(PersistedRestoreError::InvalidVoteRound);
         }
+        if let WaitingFor::ChooseFromZoneOpponentChooser {
+            purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
+            player,
+            candidates,
+            ..
+        } = &self.waiting_for
+        {
+            let Some((representative, eligible)) = round.team_order(self) else {
+                return Err(PersistedRestoreError::InvalidVoteRound);
+            };
+            let mut seen = HashSet::new();
+            let queue = std::iter::once((round.player, round.remaining_votes))
+                .chain(round.remaining_voters.iter().copied());
+            if *player != representative
+                || *candidates != eligible
+                || queue
+                    .filter(|(p, _)| eligible.contains(p))
+                    .any(|(p, votes)| {
+                        !seen.insert(p)
+                            || votes == 0
+                            || crate::game::effects::vote::votes_due(
+                                self,
+                                round.voter_scope,
+                                round.controller,
+                                p,
+                            ) == 0
+                            || round.ballots.iter().any(|&(v, _)| v == p)
+                    })
+            {
+                return Err(PersistedRestoreError::InvalidVoteRound);
+            }
+        }
+        Ok(())
     }
 
     fn validate_restored_life_setup(&self) -> Result<(), String> {

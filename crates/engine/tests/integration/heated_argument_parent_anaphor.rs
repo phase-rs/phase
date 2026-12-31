@@ -283,6 +283,36 @@ fn heated_argument_exile_damages_target_creatures_controller() {
     );
 }
 
+#[test]
+fn heated_argument_departed_thief_did_not_pay_for_controller_damage() {
+    let mut s = scenario(3);
+    let victim = s
+        .add_creature_from_oracle(P2, "Ancient Brontodon", 9, 9, "")
+        .id();
+    let spell = add_instant(&mut s, "Heated Argument", HEATED_ARGUMENT);
+    let theft = s.add_spell_to_hand_from_oracle(P1, "Commandeer", true, "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)").id();
+    let island = s.add_land_to_graveyard(P1, "Island").id();
+    let mut r = s.build();
+    let before = life(&r, P2);
+    r.cast(spell).target_object(victim).commit();
+    r.act(GameAction::PassPriority).unwrap();
+    r.cast(theft).target_object(spell).commit();
+    r.resolve_top();
+    decide_optional(&mut r, false);
+    assert_eq!(r.state().objects[&spell].controller, P1);
+    r.resolve_top();
+    decide_optional(&mut r, true);
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::EffectZoneChoice { player: P1, count: 1, up_to: false, cards, .. } if cards.contains(&theft) && cards.contains(&island)),
+        "{:?}",
+        r.state().waiting_for
+    );
+    r.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert_resolved(&r);
+    assert_eq!(r.state().objects[&victim].damage_marked(Reader::Outside), 6);
+    assert_eq!(life(&r, P2), before);
+}
+
 /// Row 2. CR 608.2c: declining makes "If you do" false, so no 2 damage.
 #[test]
 fn heated_argument_decline_deals_no_controller_damage() {
