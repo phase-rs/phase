@@ -1164,7 +1164,7 @@ describe("collapsed attacker pile blocker-assignment picker (integration)", () =
     });
   });
 
-  it("distinguishes must-be-blocked and minimum-blocker requirements within one attack destination", () => {
+  it("distinguishes must-be-blocked and minimum-blocker requirements within one attack destination", async () => {
     const { container } = renderBoard(blockersPrompt());
     clickPermanent(container, 100);
     fireEvent.click(screen.getByRole("button", { name: "Choose Scute Swarm token" }));
