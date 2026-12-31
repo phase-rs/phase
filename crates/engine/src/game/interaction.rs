@@ -198,8 +198,9 @@ fn tap_payment_prompt_has_no_payers(waiting_for: &WaitingFor) -> bool {
 /// CR 608.2d: whether a `RevealChoice` is answered by selecting from its whole
 /// card list. The AI's bounded candidates can omit legal answers to a mandatory
 /// pick of two or more cards, and to a selection that is itself the reveal
-/// (CR 701.20a). An optional pick stays a list of exact answers, because a
-/// count range can't express "none or exactly n".
+/// (CR 701.20a). Any other pick stays a list of exact answers: a one-card pick
+/// lists every card, and a count range can't express an optional pick of "none
+/// or exactly n" for n of two or more.
 fn reveal_choice_is_card_selection(waiting_for: &WaitingFor) -> bool {
     matches!(
         waiting_for,
