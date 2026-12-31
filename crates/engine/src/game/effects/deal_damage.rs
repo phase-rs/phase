@@ -201,9 +201,9 @@ fn bound_player_context_target(
     // source's own controller. The normal (target-chosen) path is unchanged:
     // `resolve_player_for_context_ref` already resolves this case via
     // `parent_target_controller` first. `ParentTargetOwner` is intentionally NOT
-    // routed here — it relies on its AttachedTo fallback for Aura phase triggers.
-    // A clause whose dealer is the attachment host (Enslave's "enchanted creature
-    // deals 1 damage to its owner") never gets here: see `attached_dealer_player`.
+    // routed here: it goes through `resolve_player_for_context_ref`. Enslave
+    // ("enchanted creature deals 1 damage to its owner") never gets here: its dealer
+    // is the attachment host, see `attached_dealer_player`.
     if matches!(target_filter, TargetFilter::ParentTargetController) {
         return crate::game::ability_utils::parent_target_controller(ability, state)
             .map(TargetRef::Player);

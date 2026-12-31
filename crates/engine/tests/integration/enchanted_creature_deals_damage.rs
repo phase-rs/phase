@@ -21,7 +21,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -633,6 +633,58 @@ fn dizzying_gaze_host_deals_the_damage() {
         if drake_zone == Zone::Battlefield {
             assert_eq!(marked(&runner, drake), 1);
         }
+    }
+}
+
+/// V9b. CR 608.2h + CR 400.7: an activated ability's dealer is also the creature that
+/// was enchanted, once it or the Aura has left.
+#[test]
+fn dizzying_gaze_departed_host_or_aura_keeps_the_dealer() {
+    for (response, mana) in [
+        ("Unsummon", &[ManaType::Blue][..]),
+        ("Cloudshift", &[ManaType::White][..]),
+        ("Naturalize", &NATURALIZE_MANA[..]),
+    ] {
+        let mut scenario = main_phase();
+        let host = printed(&mut scenario, P0, "Gifted Aetherborn", Zone::Battlefield);
+        let drake = printed(&mut scenario, P1, "Wind Drake", Zone::Battlefield);
+        let gaze = printed(&mut scenario, P0, "Dizzying Gaze", Zone::Hand);
+        let spell = printed(&mut scenario, P0, response, Zone::Hand);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+        let mut runner = scenario.build();
+        cast_at(&mut runner, P0, gaze, &[ManaType::Red], host);
+        settle(&mut runner);
+        let first = incarnation(&runner, host);
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: gaze,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("P0 activates Dizzying Gaze");
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            runner
+                .act(GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(drake)),
+                })
+                .expect("the only flier is a legal target");
+        }
+        assert_eq!(runner.state().stack.len(), 1, "the ability waits");
+        let removed = if response == "Naturalize" { gaze } else { host };
+        respond(&mut runner, spell, mana, removed);
+        assert_eq!(zone(&runner, gaze), Zone::Graveyard, "{response}");
+
+        let events = settle(&mut runner);
+        assert_eq!(
+            hits(&events),
+            vec![(host, Some(first), TargetRef::Object(drake), 1)],
+            "{response}"
+        );
+        assert_eq!(zone(&runner, drake), Zone::Graveyard, "{response}");
+        assert_eq!(runner.life(P0), 21, "{response}");
     }
 }
 
