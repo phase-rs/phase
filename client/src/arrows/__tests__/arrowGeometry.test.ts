@@ -249,7 +249,7 @@ describe("chooseBow", () => {
     const label: Label = { x: 200, y: 384, width: 50, height: 6, turn: 0, ids: ["7"] };
     expect(crossed(0, [label], longFrom, longTip)).not.toHaveLength(0);
     const chosen = chooseBow(longFrom, longTip, [label], [], []);
-    expect(chosen).toBeCloseTo(fullBow(700));
+    expect(chosen).toBeCloseTo(0.8 * fullBow(700));
     expect(crossed(chosen, [label], longFrom, longTip)).toHaveLength(0);
   });
 
@@ -260,6 +260,24 @@ describe("chooseBow", () => {
     expect(chosen).toBeCloseTo(0.6 * fullBow(600));
     expect(crossed(0, [label])).toHaveLength(1);
     expect(crossed(chosen, [label])).toHaveLength(0);
+  });
+
+  it("takes the 80% bend where only that one is clear", () => {
+    const labels: Label[] = [[200, 400, 56], [166, 250, 12], [234, 550, 12]]
+      .map(([x, y, width], index) => ({ x, y, width, height: 10, turn: 0, ids: [String(index)] }));
+    const chosen = chooseBow(from, tip, labels, [], []);
+    expect(chosen).toBeCloseTo(0.8 * fullBow(600));
+    expect(crossed(0, labels)).toHaveLength(1);
+    expect(crossed(chosen, labels)).toHaveLength(0);
+  });
+
+  it.each([
+    ["upright", { x: 208, y: 355, width: 16, height: 70, turn: 0 }],
+    ["on a turned card", { x: 208, y: 355, width: 70, height: 16, turn: Math.PI / 2 }],
+  ])("counts a name %s whose side the straight arrow runs along", (_, box) => {
+    // The box reaches from x = 200 to 216: the straight arrow lies on its left side.
+    const label: Label = { ...box, ids: ["7"] };
+    expect(chooseBow({ x: 200, y: 300 }, { x: 200, y: 400 }, [label], [], [])).toBeCloseTo(-0.3 * fullBow(100));
   });
 
   it("takes a bend that only just clears a name", () => {

@@ -42,10 +42,10 @@ const STUB_LENGTH = 56;
 /** How far an arrow bends, as a share of its length, and in pixels for a long one. */
 const BOW = 0.15;
 const LONGEST_BOW = 80;
-/** The shares of that bend an arrow may take to keep clear of things, straight first; below
- *  0 on the other side. The last two go past the full bend: a later choice wins only where it
+/** The shares of that bend an arrow may take to keep clear of things, smallest first; below
+ *  0 on the other side. The last two go past the full bend. A later choice wins only where it
  *  leaves less in the way than every earlier one. */
-const BOW_CHOICES = [0, 0.3, -0.3, 0.6, -0.6, 1, -1, 1.2, -1.2];
+const BOW_CHOICES = [0, 0.3, -0.3, 0.6, -0.6, 0.8, -0.8, 1, -1, 1.2, -1.2];
 /** The screen's edge is looked for in at least this many points of a curve, and on a long one
  *  every few pixels. */
 const BOW_SAMPLES = 60;
@@ -54,6 +54,8 @@ const CROSSING_SAMPLES = 10;
 /** What a bow costs, next to crossing one name: leaving the screen and crossing another arrow. */
 const COST = { edge: 100, arrow: 1.5 };
 const SCREEN_MARGIN = 4;
+/** What rounding may move a point by: an arrow lying along a box's side still meets the box. */
+const ROUNDING = 1e-9;
 
 export function boxOf(rect: LiveRect): Box {
   return {
@@ -390,7 +392,7 @@ function reachesSide(
     const q = -(linear + (linear < 0 ? -1 : 1) * Math.sqrt(discriminant)) / 2;
     for (const t of [q / square, constant / q]) {
       if (t >= 0 && t <= 1
-        && Math.abs((1 - t) * (1 - t) * b0 + 2 * (1 - t) * t * b1 + t * t * b2) <= otherHalf) return true;
+        && Math.abs((1 - t) * (1 - t) * b0 + 2 * (1 - t) * t * b1 + t * t * b2) <= otherHalf + ROUNDING) return true;
     }
   }
   return false;
