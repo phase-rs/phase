@@ -1826,6 +1826,10 @@
       "titleOpponentHand": "Opponent's Hand",
       "subtitleReveal": "Choose a card to reveal, or decline",
       "subtitleRevealAnyNumber": "Choose any number of cards to reveal",
+      "subtitleRevealCount_one": "Choose {{count}} card to reveal",
+      "subtitleRevealCount_few": "Choose {{count}} cards to reveal",
+      "subtitleRevealCount_many": "Choose {{count}} cards to reveal",
+      "subtitleRevealCount_other": "Choose {{count}} cards to reveal",
       "subtitleChoose": "Choose a card",
       "subtitleChooseCount": "Choose {{count}} cards"
     },
