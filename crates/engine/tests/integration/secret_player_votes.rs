@@ -48,10 +48,14 @@ fn enter(mut s: GameScenario) -> GameRunner {
     r
 }
 
-fn cast_vote(events: &[GameEvent], p: PlayerId, name: &str) -> bool {
-    events.iter().any(
-        |e| matches!(e, GameEvent::VoteCast { voter, choice, .. } if *voter == p && choice == name),
-    )
+fn ballots(events: &[GameEvent]) -> Vec<(PlayerId, &str)> {
+    events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::VoteCast { voter, choice, .. } => Some((*voter, choice.as_str())),
+            _ => None,
+        })
+        .collect()
 }
 
 fn vote(r: &mut GameRunner, p: PlayerId, index: u32) -> Vec<GameEvent> {
@@ -96,6 +100,7 @@ fn decide(r: &mut GameRunner, p: PlayerId, accept: bool) {
         Zone::Hand
     };
     assert_eq!(r.state().objects[&card].zone, destination);
+    assert_eq!(r.state().objects[&card].controller, p);
 }
 
 fn assert_reveal(events: &[GameEvent], expected: &[(&str, u32)]) -> usize {
@@ -252,6 +257,7 @@ fn attack_draws_before_sequential_offers_and_delays_finish_trigger() {
         assert!(r.act(put(swords)).is_err());
         r.act(put(elves)).unwrap();
         assert_eq!(r.state().objects[&elves].zone, Zone::Battlefield);
+        assert_eq!(r.state().objects[&elves].controller, P2);
         assert_eq!(
             r.state()
                 .stack
@@ -263,10 +269,11 @@ fn attack_draws_before_sequential_offers_and_delays_finish_trigger() {
     }
 }
 
-/// On P1's turn the prompt lists P1 first, so an index isn't a seat number.
+/// On P1's turn the prompt lists P1 first and P0 last, so an index isn't a seat number, and
+/// the draws and offers go around the table.
 #[test]
-fn a_ballot_names_the_player_listed_at_its_index() {
-    let mut s = board(3);
+fn ballots_draws_and_offers_follow_the_turn_order_from_the_active_player() {
+    let mut s = board(4);
     let id = in_hand(&mut s, P1);
     let mut r = s.build();
     let state = r.state_mut();
@@ -278,19 +285,31 @@ fn a_ballot_names_the_player_listed_at_its_index() {
     assert!(matches!(
         &r.state().waiting_for,
         WaitingFor::VoteChoice { candidate_players, .. }
-            if candidate_players.iter().eq(&[P1, P2, P0])
+            if candidate_players.iter().eq(&[P1, P2, P3, P0])
     ));
-    vote(&mut r, P1, 0);
-    vote(&mut r, P2, 0);
-    let events = vote(&mut r, P0, 1);
-    assert_reveal(
-        &events,
-        &[("Player 2", 2), ("Player 3", 1), ("Player 1", 0)],
-    );
-    assert!(cast_vote(&events, P1, "Player 2"));
-    assert_eq!(draws(&events), [P1, P1, P2]);
-    decide(&mut r, P0, false);
-    assert_complete(r.state());
+    for (votes, drawn, offered) in [
+        ([0, 0, 3, 3], [P1, P1, P0, P0], vec![P2, P3]),
+        ([1, 1, 1, 1], [P2, P2, P2, P2], vec![P1, P3, P0]),
+    ] {
+        let mut r = GameRunner::from_state(r.state().clone());
+        for (player, index) in [P1, P2, P3].into_iter().zip(votes) {
+            vote(&mut r, player, index);
+        }
+        let events = vote(&mut r, P0, votes[3]);
+        let name = |index: u32| ["Player 2", "Player 3", "Player 4", "Player 1"][index as usize];
+        assert_eq!(
+            ballots(&events),
+            [P1, P2, P3, P0]
+                .into_iter()
+                .zip(votes.map(name))
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(draws(&events), drawn);
+        for player in offered {
+            decide(&mut r, player, false);
+        }
+        assert_complete(r.state());
+    }
 }
 
 #[test]
@@ -337,7 +356,27 @@ fn additional_ballots_count_and_freeze_only_the_current_offer() {
     vote(&mut r, P0, 1);
     vote(&mut r, P1, 0);
     vote(&mut r, P2, 2);
-    assert_eq!(draws(&vote(&mut r, P3, 3)), [P0, P1, P1, P2, P3]);
+    let events = vote(&mut r, P3, 3);
+    assert_eq!(
+        ballots(&events),
+        [
+            (P0, "Player 2"),
+            (P0, "Player 2"),
+            (P1, "Player 1"),
+            (P2, "Player 3"),
+            (P3, "Player 4"),
+        ]
+    );
+    assert_reveal(
+        &events,
+        &[
+            ("Player 1", 1),
+            ("Player 2", 2),
+            ("Player 3", 1),
+            ("Player 4", 1),
+        ],
+    );
+    assert_eq!(draws(&events), [P0, P1, P1, P2, P3]);
     assert_complete(r.state());
     for started in [false, true] {
         let mut r = extra();
@@ -380,7 +419,7 @@ fn departed_voter_and_recipient_do_not_end_the_round() {
     concede(&mut r, P0);
     // CR 800.4i: the votes of and for a player who has left still count.
     let events = vote(&mut r, P3, 2);
-    assert!(cast_vote(&events, P0, "Player 2"));
+    assert!(ballots(&events).contains(&(P0, "Player 2")));
     assert_reveal(
         &events,
         &[
@@ -399,7 +438,7 @@ fn departed_voter_and_recipient_do_not_end_the_round() {
     vote(&mut r, P1, 2);
     vote(&mut r, P2, 3);
     let events = vote(&mut r, P3, 1);
-    assert!(cast_vote(&events, P0, "Player 3"));
+    assert!(ballots(&events).contains(&(P0, "Player 3")));
     assert_eq!(draws(&events), [P1, P2, P2, P3]);
     assert_complete(r.state());
 }
@@ -544,17 +583,8 @@ fn truth_or_consequences_hides_every_ballot_until_the_reveal() {
         let events = r.act(GameAction::ChooseOption { choice }).unwrap().events;
         (r.state().clone(), events)
     };
-    let shown = |events: &[GameEvent]| -> Vec<(PlayerId, String)> {
-        events
-            .iter()
-            .filter_map(|e| match e {
-                GameEvent::VoteCast { voter, choice, .. } => Some((*voter, choice.clone())),
-                _ => None,
-            })
-            .collect()
-    };
     let (state, events) = choose(P0, "truth");
-    assert!(shown(&events).is_empty());
+    assert!(ballots(&events).is_empty());
     assert!(!events
         .iter()
         .any(|e| matches!(e, GameEvent::VoteResolved { .. })));
@@ -567,10 +597,7 @@ fn truth_or_consequences_hides_every_ballot_until_the_reveal() {
     let hand = state.players[0].hand.len();
     let (state, events) = choose(P1, "consequences");
     assert_reveal(&events, &[("truth", 1), ("consequences", 1)]);
-    assert_eq!(
-        shown(&events),
-        [(P0, "truth".to_string()), (P1, "consequences".to_string())]
-    );
+    assert_eq!(ballots(&events), [(P0, "truth"), (P1, "consequences")]);
     assert_eq!(state.players[0].hand.len(), hand + 1);
     assert_eq!(state.players[1].life, 17);
     assert_complete(&state);
