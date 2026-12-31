@@ -19,12 +19,15 @@ use super::super::oracle_nom::enters_under::{
 use super::super::oracle_nom::filter::parse_not_chosen_this_way;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::primitives::parse_keyword_name;
+use super::super::oracle_nom::quantity::parse_counter_kind_word;
 use super::super::oracle_nom::target::controller_phrase_among;
 use super::super::oracle_target::{parse_target, parse_target_with_ctx, parse_type_phrase_folding};
-use super::super::oracle_util::{contains_possessive, parse_count_expr, parse_subtype, TextPair};
+use super::super::oracle_util::{
+    contains_possessive, parse_count_expr, parse_count_head, parse_subtype, CountHead, TextPair,
+};
 use super::imperative::{
-    parse_choose_kept_hand_cards, parse_discard_the_rest, parse_same_name_reference,
-    parse_subject_hand_owner, CHOOSER_DOMAIN_CONTROLLERS,
+    parse_choose_kept_hand_cards, parse_counted_group_anaphor, parse_discard_the_rest,
+    parse_same_name_reference, parse_subject_hand_owner, CHOOSER_DOMAIN_CONTROLLERS,
 };
 use super::lower::WhereXBinding;
 use super::{apply_where_x_to_filter, release_iteration_destination, strip_trailing_where_x};
@@ -2726,6 +2729,10 @@ pub(super) fn split_clause_sequence(text: &str) -> Vec<ClauseChunk> {
                                 || reveal_hand_continues_with_conjugated_verb(
                                     &before_lower,
                                     remainder_trimmed,
+                                )
+                                || counted_hand_reveal_continues_with_choice(
+                                    &before_lower,
+                                    remainder_trimmed,
                                 ))
                         {
                             push_clause_chunk(&mut chunks, before_and, Some(ClauseBoundary::Comma));
@@ -3070,6 +3077,53 @@ fn reveal_hand_continues_with_conjugated_verb(before_lower: &str, remainder_trim
         && super::chunk_continues_anchored_subject(remainder_trimmed)
 }
 
+/// CR 701.20a + CR 608.2c: true when the clause so far ends in "reveals <count>
+/// cards from their hand" and the remainder is "you choose <N> of them/those"
+/// (Blackmail). The choice is the controller's own instruction over the revealed
+/// cards, so it is its own clause, exactly as in the two-sentence printing ("…
+/// from their hand. You choose two of them." — Noggin Whack). Inside a prefix
+/// clause the conditional handler re-splits the body (Hollow Specter), as for
+/// [`reveal_hand_continues_with_conjugated_verb`].
+fn counted_hand_reveal_continues_with_choice(before_lower: &str, remainder_trimmed: &str) -> bool {
+    if starts_prefix_clause(before_lower.trim_start()) {
+        return false;
+    }
+    nom_primitives::scan_at_word_boundaries(before_lower, |input| {
+        all_consuming(preceded(
+            alt((tag::<_, _, OracleError<'_>>("reveals "), tag("reveal "))),
+            parse_counted_cards_from_subject_hand,
+        ))
+        .parse(input)
+    })
+    .is_some()
+        && preceded(
+            tag::<_, _, OracleError<'_>>("you choose "),
+            parse_counted_group_anaphor,
+        )
+        .parse(remainder_trimmed)
+        .is_ok()
+}
+
+/// CR 701.20a: "<count> card(s) from their hand".
+fn parse_counted_cards_from_subject_hand(input: &str) -> OracleResult<'_, ()> {
+    let after_count = match parse_count_head(input) {
+        Ok((
+            CountHead::Deferred | CountHead::VariableX(_) | CountHead::Counted(_),
+            after_count,
+        )) => after_count,
+        Ok((CountHead::Absent, _)) | Err(_) => return Err(oracle_err(input)),
+    };
+    value(
+        (),
+        (
+            alt((tag("cards "), tag("card "))),
+            tag("from "),
+            parse_subject_hand_owner,
+        ),
+    )
+    .parse(after_count)
+}
+
 fn parse_search_exile_name_suffix(input: &str) -> Result<(&str, ()), nom::Err<OracleError<'_>>> {
     let (rest, _) = take_until::<_, _, OracleError<'_>>("with ").parse(input)?;
     let (rest, _) = alt((
@@ -3359,7 +3413,8 @@ fn split_comma_clause_boundary(current: &str, remainder: &str) -> Option<(Clause
         {
             return None;
         }
-        if starts_clause_text_or_conjugated(after_then)
+        if starts_for_each_counter_clause(after_then_lower)
+            || starts_clause_text_or_conjugated(after_then)
             || starts_you_control_subject_predicate(after_then_lower)
             || starts_with_damage_clause(after_then_lower)
             || starts_target_players_subject_clause(after_then_lower)
@@ -3870,6 +3925,17 @@ fn starts_you_control_subject_predicate(s: &str) -> bool {
         tag("has "),
     ))
     .parse(predicate)
+    .is_ok()
+}
+
+/// CR 608.2c: "then for each [kind] counter on …" opens the next instruction (Treizeci, Sun of Serra).
+fn starts_for_each_counter_clause(s: &str) -> bool {
+    delimited(
+        tag::<_, _, OracleError<'_>>("for each "),
+        parse_counter_kind_word,
+        tag(" on "),
+    )
+    .parse(s)
     .is_ok()
 }
 
@@ -11254,19 +11320,16 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
         Effect::RevealHand { .. }
             if nom_primitives::scan_contains(&lower, "card from it")
                 || nom_primitives::scan_contains(&lower, "card from among")
-                || nom_primitives::scan_contains(&lower, "one of them")
-                || nom_primitives::scan_contains(&lower, "one of those") =>
+                || nom_primitives::scan_at_word_boundaries(&lower, parse_counted_group_anaphor)
+                    .is_some() =>
         {
             // CR 608.2c + CR 608.2d: "… card from it for each <quantity>" (Last
             // Rites) chooses that many cards; the filter is read without the count.
             let (lower, choice_count) = super::split_reveal_choice_for_each(&lower, ctx);
-            let card_filter = if nom_primitives::scan_at_word_boundaries(lower, |input| {
-                alt((
-                    tag::<_, _, OracleError<'_>>("one of them"),
-                    tag("one of those"),
-                ))
-                .parse(input)
-            })
+            let card_filter = if nom_primitives::scan_at_word_boundaries(
+                lower,
+                parse_counted_group_anaphor,
+            )
             .is_some()
             {
                 None
@@ -11974,7 +12037,7 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
                     .map(|position| ContinuationAst::PutChosenCardsAtLibraryPosition { position })
             }),
         // CR 608.2d: "Choose/You choose/An opponent chooses one/two/N of them/those"
-        // after ChangeZone, ExileTop, RevealTop, RevealHand, or a search whose found
+        // after ChangeZone, ExileTop, RevealTop, or a search whose found
         // cards wait in the library → ChooseFromZone building block. The targeted
         // form ("Target opponent chooses …", CR 115.1a / CR 115.1c / CR 115.1d +
         // CR 601.2c) announces its chooser as a target, so it is lowered as a subject clause
@@ -11982,7 +12045,6 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
         Effect::ChangeZone { .. }
         | Effect::ExileTop { .. }
         | Effect::RevealTop { .. }
-        | Effect::RevealHand { .. }
         | Effect::SearchLibrary { .. }
             if (nom_primitives::scan_contains(&lower, "of them")
                 || nom_primitives::scan_contains(&lower, "of those"))

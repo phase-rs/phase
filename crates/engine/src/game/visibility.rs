@@ -22085,6 +22085,7 @@ mod tests {
             optional: false,
             decline_runs_continuation: false,
             cardinality: ObjectSelectionCardinality::AnyNumber,
+            purpose: crate::types::game_state::RevealChoicePurpose::SelectCardsToReveal,
             pending_mana_ability: None,
         };
 

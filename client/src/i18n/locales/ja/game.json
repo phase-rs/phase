@@ -1819,6 +1819,10 @@
       "subtitleReveal": "公開するカードを選択するか、断る",
       "subtitleChoose": "カードを選択",
       "subtitleRevealAnyNumber": "公開するカードを好きな枚数選択",
+      "subtitleRevealCount_one": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_few": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_many": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_other": "公開するカードを{{count}}枚選択",
       "subtitleChooseCount": "{{count}}枚のカードを選択"
     },
     "search": {
@@ -2795,6 +2799,7 @@
     "unitCounter": "{{counter}}カウンター",
     "unitDamage": "ダメージ",
     "unitLife": "ライフ",
+    "unitPrevention": "点のダメージ軽減",
     "title": "{{total}}{{unit}}を分配",
     "subtitle": "各対象に少なくとも1{{unit}}を割り当ててください。残り：{{remaining}}",
     "subtitleAnyNumber": "任意の数を選び、選んだそれぞれに少なくとも1{{unit}}を割り当ててください。残り：{{remaining}}"
@@ -3021,6 +3026,13 @@
       "lookAtTopPlayer_many": "{{player}}のライブラリーの一番上から{{count}}枚を見る",
       "lookAtTopPlayer_other": "{{player}}のライブラリーの一番上から{{count}}枚を見る"
     },
+    "searchQuestion": "あなたのライブラリーを探しますか？",
+    "searchPlayerQuestion": "{{player}}のライブラリーを探しますか？",
+    "searchBasicQuestion": "あなたのライブラリーから基本土地を探しますか？",
+    "searchBasicPlayerQuestion": "{{player}}のライブラリーから基本土地を探しますか？",
+    "search": "あなたのライブラリーを探す",
+    "searchPlayer": "{{player}}のライブラリーを探す",
+    "dontSearch": "探さない",
     "shuffleQuestion": "あなたのライブラリーを切り直しますか？",
     "shufflePlayerQuestion": "{{player}}のライブラリーを切り直しますか？",
     "keepOrder": "この順番を維持する",

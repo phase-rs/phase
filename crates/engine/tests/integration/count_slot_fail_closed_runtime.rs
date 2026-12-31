@@ -14,7 +14,7 @@
 use engine::game::combat::{build_declare_attackers_waiting_for, AttackTarget};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::TargetRef;
+use engine::types::ability::{ObjectSelectionCardinality, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
@@ -183,9 +183,8 @@ fn tormented_thoughts_discards_the_sacrificed_creatures_power() {
 
 /// Taster of Wares on the battlefield-bound stack with one other Goblin and one
 /// non-Goblin under P0, P1 holding `p1_hand` cards and P0 holding two.
-/// Returns the runner at the ETB trigger's choose prompt over the revealed
-/// cards, P1's hand and P0's hand.
-fn taster_at_reveal(p1_hand: usize) -> (GameRunner, Vec<ObjectId>, Vec<ObjectId>) {
+/// Returns the runner at the ETB trigger's first prompt and P1's hand.
+fn taster_at_reveal(p1_hand: usize) -> (GameRunner, Vec<ObjectId>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let taster = scenario
@@ -202,32 +201,44 @@ fn taster_at_reveal(p1_hand: usize) -> (GameRunner, Vec<ObjectId>, Vec<ObjectId>
     let p1_cards: Vec<ObjectId> = (0..p1_hand)
         .map(|index| scenario.add_card_to_hand(P1, &format!("P1 Card {index}")))
         .collect();
-    let p0_cards: Vec<ObjectId> = (0..2)
-        .map(|index| scenario.add_card_to_hand(P0, &format!("P0 Card {index}")))
-        .collect();
+    for index in 0..2 {
+        scenario.add_card_to_hand(P0, &format!("P0 Card {index}"));
+    }
     let mut runner = scenario.build();
-    let outcome = runner.cast(taster).resolve();
-    // CR 701.20a: the revealed cards are shown to every player, so "You choose
-    // one of those cards" is the controller's only prompt.
-    assert!(
-        matches!(
-            outcome.final_waiting_for(),
-            WaitingFor::ChooseFromZoneChoice { .. }
-        ),
-        "Taster's ETB must reach its choose prompt: {:?}",
-        outcome.final_waiting_for()
-    );
-    (runner, p1_cards, p0_cards)
+    runner.cast(taster).resolve();
+    (runner, p1_cards)
 }
 
-/// CR 701.20a + CR 608.2h: Taster of Wares makes the target opponent reveal
-/// exactly X cards (X = Goblins its controller controls, Taster included), and
+/// CR 701.20a + CR 608.2h: Taster of Wares makes the target opponent pick exactly
+/// X cards to reveal (X = Goblins its controller controls, Taster included), and
 /// the exiled card is one of them. CR 608.2c: "That player exiles it" names the
 /// revealing opponent across the controller's intervening choice, so P1 is
 /// recorded as the exiling player.
 #[test]
 fn taster_of_wares_reveals_exactly_x_and_exiles_one_of_them() {
-    let (mut runner, p1_cards, p0_cards) = taster_at_reveal(5);
+    let (mut runner, p1_cards) = taster_at_reveal(5);
+    let WaitingFor::RevealChoice {
+        player,
+        cards,
+        cardinality,
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        panic!("P1 must pick cards, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(player, P1);
+    assert_eq!(cards, p1_cards);
+    assert_eq!(
+        cardinality,
+        ObjectSelectionCardinality::Exactly { count: 2 },
+        "X = Taster + one other Goblin; the Elf does not count"
+    );
+    let revealed = p1_cards[3..].to_vec();
+    runner
+        .act(GameAction::SelectCards {
+            cards: revealed.clone(),
+        })
+        .expect("P1 may reveal any two cards");
     let WaitingFor::ChooseFromZoneChoice {
         player,
         cards,
@@ -235,21 +246,12 @@ fn taster_of_wares_reveals_exactly_x_and_exiles_one_of_them() {
         ..
     } = runner.state().waiting_for.clone()
     else {
-        unreachable!("taster_at_reveal checked the prompt");
+        panic!("P0 must choose, got {:?}", runner.state().waiting_for);
     };
     // Reach guard: P0 chooses one card among the revealed cards.
     assert_eq!(player, P0);
     assert_eq!(count, 1);
-    assert_eq!(
-        cards.len(),
-        2,
-        "X = Taster + one other Goblin; the Elf does not count"
-    );
-    assert!(
-        cards.iter().all(|card| p1_cards.contains(card)),
-        "{cards:?}"
-    );
-    assert!(cards.iter().all(|card| !p0_cards.contains(card)));
+    assert_eq!(cards, revealed);
 
     let chosen = cards[0];
     runner
@@ -267,9 +269,9 @@ fn taster_of_wares_reveals_exactly_x_and_exiles_one_of_them() {
     );
 
     // X greater than the hand reveals the whole (one-card) hand.
-    let (runner, p1_cards, _) = taster_at_reveal(1);
+    let (runner, p1_cards) = taster_at_reveal(1);
     let WaitingFor::ChooseFromZoneChoice { cards, .. } = &runner.state().waiting_for else {
-        unreachable!("taster_at_reveal checked the prompt");
+        panic!("P0 must choose, got {:?}", runner.state().waiting_for);
     };
     assert_eq!(*cards, p1_cards);
 }
