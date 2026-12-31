@@ -15982,11 +15982,11 @@ pub(super) fn cast_mana_totals(
 
 /// CR 601.2f + CR 601.2h + CR 119.4: whether some total [`cast_mana_totals`]
 /// prices for a printed or alternative `base` can be paid now, by the Auto
-/// payer, with the cast's other unpaid costs (`pricing.reserved`) and, for the
-/// Defiler total, the Defiler's life spoken for. An unannounced {X} in `base` is
-/// priced at the lowest X the caster may announce, floors (Trinisphere)
-/// included, and left symbolic only where that refusal isn't final
-/// ([`lowest_x_refusal_is_final`]).
+/// payer or, beside a held permanent, by hand, with the cast's other unpaid costs
+/// (`pricing.reserved`) and, for the Defiler total, the Defiler's life spoken for.
+/// An unannounced {X} in `base` is priced at the lowest X the caster may announce,
+/// floors (Trinisphere) included, and left symbolic only where that refusal isn't
+/// final ([`lowest_x_refusal_is_final`]).
 pub(super) fn cast_mana_affordable(
     state: &GameState,
     player: PlayerId,
@@ -16004,6 +16004,8 @@ pub(super) fn cast_mana_affordable(
             .with_reservations(pricing.reserved)
             .any(|(total, reserved)| {
                 reserved_mana_payable(state, player, object_id, total, &reserved)
+                    || (!pricing.reserved.objects.is_empty()
+                        && reserved_assignment_payable(state, player, object_id, total, &reserved))
             })
     };
     let totals = priced(base);
@@ -28659,11 +28661,11 @@ fn can_cast_prepared_now(
     };
 
     // CR 118.3 + CR 118.9 + CR 601.2h: The non-mana part of the card's own
-    // alternative cost must be payable in full. Payment applies the same check
-    // before mana abilities, so legal actions must not offer a cast it rejects.
-    // For Flashback, Escape and Beam me up the cost is the announced instance's
-    // (CR 113.2c + CR 601.2b).
-    let alternative_residual = match casting_costs::alternative_cost_residual(
+    // alternative cost must be payable in full. For Flashback, Escape and Beam me up
+    // the cost is the announced instance's (CR 113.2c + CR 601.2b).
+    // `unheld_use` is the estimate for the mana with nothing held. Holding a permanent
+    // never adds mana, so under the held check's own estimate a "no" is final.
+    let (alternative_residual, unheld_use) = match casting_costs::alternative_cost_residual(
         state,
         player,
         prepared.object_id,
@@ -28677,22 +28679,33 @@ fn can_cast_prepared_now(
                     CastingVariant::Evoke | CastingVariant::Blitz | CastingVariant::Bestow
                 )
                 && printed_cost_may_be_payable_by_hand(state, player, prepared.object_id);
-            if !printed_cost_is_open
-                && !casting_costs::mana_window_frees_residual(
-                    state,
-                    player,
-                    prepared.object_id,
-                    &residual,
-                    &prepared.mana_cost,
-                    beside_residual_payable,
-                )
-            {
+            if printed_cost_is_open {
+                (None, CapacityUse::Castability)
+            } else if casting_costs::mana_window_frees_residual(
+                state,
+                player,
+                prepared.object_id,
+                &residual,
+                &prepared.mana_cost,
+                beside_residual_payable,
+            ) {
+                (None, CapacityUse::ReservedOffer)
+            } else {
                 return false;
             }
-            None
         }
         Err(_) => return false,
-        Ok(residual) => residual,
+        Ok(residual) => {
+            let object_id = prepared.object_id;
+            let legs = residual.iter().flat_map(|residual| {
+                casting_costs::residual_battlefield_legs(state, player, object_id, residual)
+            });
+            let unheld_use = match legs.count() {
+                0 => CapacityUse::Castability,
+                _ => CapacityUse::ReservedOffer,
+            };
+            (residual, unheld_use)
+        }
     };
 
     // CR 401.5 + CR 118.9 + CR 119.8: Top-of-library alt-cost casts (Bolas's
@@ -28974,17 +28987,16 @@ fn can_cast_prepared_now(
         let any = spell_has_legal_targets_with_probe(state, obj.id, player, probe);
         (any, any, false)
     };
-    let base_mana_payable =
-        prepared_mana_is_payable(state, player, prepared, probe, CapacityUse::Castability)
-            && alternative_residual.as_ref().is_none_or(|residual| {
-                casting_costs::mana_payable_beside_residual(
-                    state,
-                    player,
-                    prepared.object_id,
-                    residual,
-                    beside_residual_payable,
-                )
-            });
+    let base_mana_payable = prepared_mana_is_payable(state, player, prepared, probe, unheld_use)
+        && alternative_residual.as_ref().is_none_or(|residual| {
+            casting_costs::mana_payable_beside_residual(
+                state,
+                player,
+                prepared.object_id,
+                residual,
+                beside_residual_payable,
+            )
+        });
     let creature_face_ok = if optional_kicker {
         (unpaid_targets_ok && base_mana_payable)
             || (kicked_targets_ok
@@ -30603,7 +30615,7 @@ fn feasibly_payable_with_tap_payment_mode_in_context(
 /// "manual is reachable."
 ///
 /// Colored-shard feasibility under non-tap sources is evaluated via
-/// [`super::mana_sources::can_cover_shards_with_activatable_mana`], which
+/// [`super::mana_sources::can_cover_shards_for_cast`], which
 /// respects CR 106.6 spend restrictions and avoids double-counting the same
 /// activation toward both shard and generic coverage (issues #583, #2011).
 //
@@ -31432,14 +31444,14 @@ fn manual_mana_payment_route(
 
     // CR 117.1d + CR 601.2g: Residual shard feasibility under non-tap mana
     // sources (issue #583: Vivi Ornitier {0} combination mana; extends #1234).
-    let (shards_covered, shard_charge) =
-        super::mana_sources::can_cover_shards_with_activatable_mana(
-            state,
-            player,
-            source_id,
-            spell_ctx.as_ref(),
-            residual_shards,
-        );
+    let (shards_covered, shard_charge) = super::mana_sources::can_cover_shards_for_cast(
+        state,
+        player,
+        source_id,
+        spell_ctx.as_ref(),
+        residual_shards,
+        capacity_use,
+    );
     if !residual_shards.is_empty() && !shards_covered {
         return ManualPaymentRoute::Infeasible;
     }

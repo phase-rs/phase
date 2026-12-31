@@ -3243,9 +3243,9 @@ pub(crate) enum CapacityUse {
     /// activation is charged for what that color adds.
     Castability,
     /// CR 601.2g-h: an alternative cost's reservation probe. As `Castability`,
-    /// except that a repeatable consuming mana ability (Ashnod's Altar) is sized
-    /// by its eligible fuel; the probe's held objects can't be sacrificed, so
-    /// they aren't fuel.
+    /// except that a repeatable mana ability (Ashnod's Altar, Treasonous Ogre) is
+    /// sized by how often its cost can be paid; the probe's held objects can't be
+    /// sacrificed, so they aren't fuel.
     ReservedOffer,
     /// The {X} ceiling sums capacities with no per-color accounting, so a
     /// source whose amount depends on the color it is activated for (Nyx Lotus
@@ -3459,8 +3459,7 @@ pub(super) fn reserved_offer_coverage(
         // It counts no cards in other zones (Simian Spirit Guide).
         state.objects[id].zone == Zone::Battlefield
             && activations.coverage == ManaCoverage::Complete
-            // Colored symbols are planned with one activation of each ability, so
-            // Phyrexian Altar pays {B} but not {B}{B}.
+            // Phyrexian Altar's {B}{B} is left open.
             && (symbols < 2 || activations.times == 1)
             && (taps_for_one_mana
                 || (!has_help && sources.iter().filter(|(other, ..)| other == id).count() == 1))
@@ -3740,7 +3739,8 @@ struct PaymentActivations {
 /// CR 601.2g + CR 605.3a: how many times one payment can activate a mana
 /// ability. A repeatable consuming one (Ashnod's Altar's "Sacrifice a creature:
 /// Add {C}{C}.") counts once for each payment its eligible fuel allows, through
-/// the shared sacrifice gate. Every other ability counts once. That is all of
+/// the shared sacrifice gate, and one that costs only life (Treasonous Ogre) once
+/// for each payment that allows. Every other ability counts once. That is all of
 /// them for {T}, alone or with sacrifices, and for Blood Pet's "Sacrifice this
 /// creature". For any other cost, an activation restriction, a follow-up effect
 /// or an amount that reads the game, it may not be.
@@ -3779,6 +3779,21 @@ fn payment_activations(
             .all(|cost| matches!(cost, AbilityCost::Tap | AbilityCost::Sacrifice(_)));
         return counted(1, taps_and_sacrifices);
     }
+    let mut fixed = production.is_some();
+    if let Some(produced) = production {
+        produced.for_each_quantity_expr(&mut |quantity| {
+            fixed &= matches!(quantity, QuantityExpr::Fixed { .. });
+        });
+    }
+    if let [AbilityCost::PayLife {
+        amount: QuantityExpr::Fixed { value },
+    }] = components
+    {
+        let payments = super::players::team_life_total(state, controller) / (*value).max(1);
+        if payments > 1 && fixed {
+            return counted(payments.unsigned_abs(), false);
+        }
+    }
     let mut sacrifice = None;
     let mut pays_mana = false;
     for component in components {
@@ -3798,12 +3813,6 @@ fn payment_activations(
     };
     if sacrifice.target == TargetFilter::SelfRef {
         return counted(1, !pays_mana);
-    }
-    let mut fixed = production.is_some();
-    if let Some(produced) = production {
-        produced.for_each_quantity_expr(&mut |quantity| {
-            fixed &= matches!(quantity, QuantityExpr::Fixed { .. });
-        });
     }
     if !fixed {
         return counted(1, false);
@@ -5514,8 +5523,8 @@ impl<'a> ResidualShardSearch<'a> {
     }
 }
 
-fn assign_profiles_to_shards(
-    profiles: &[ActivatableManaProfile],
+fn assign_objects_to_shards(
+    objects: &[(ObjectId, u32, Vec<ActivatableManaProfileKind>)],
     shards: &[ManaCostShard],
 ) -> Option<u32> {
     let requirements: Vec<Vec<ManaType>> = shards
@@ -5525,8 +5534,7 @@ fn assign_profiles_to_shards(
     if requirements.len() != shards.len() {
         return None;
     }
-    let grouped = group_profiles_by_object(profiles.to_vec());
-    ResidualShardSearch::new(&grouped).min_charge(0, requirements)
+    ResidualShardSearch::new(objects).min_charge(0, requirements)
 }
 
 /// CR 117.1d + CR 601.2g: Whether residual mana shards could be paid by
@@ -5538,20 +5546,48 @@ fn assign_profiles_to_shards(
 /// activation forgoes against its object's planned capacity). Callers must
 /// subtract it from the summed `feasible_mana_capacity` to avoid counting one
 /// activation twice or crediting a color that was not chosen.
-pub(crate) fn can_cover_shards_with_activatable_mana(
+pub(crate) fn can_cover_shards_for_cast(
     state: &GameState,
     player: PlayerId,
     exclude: Option<ObjectId>,
     payment_context: Option<&PaymentContext<'_>>,
     shards: &[ManaCostShard],
+    capacity_use: CapacityUse,
 ) -> (bool, u32) {
     if shards.is_empty() {
         return (true, 0);
     }
     let profiles = collect_activatable_mana_profiles(state, player, exclude, payment_context);
-    assign_profiles_to_shards(&profiles, shards)
+    let mut objects = group_profiles_by_object(profiles);
+    if capacity_use == CapacityUse::ReservedOffer {
+        // Each activation is planned for its own color. An object with another mana
+        // ability keeps one entry, which stands for either.
+        let entries = objects.into_iter().flat_map(|object| {
+            let abilities = state.objects[&object.0].abilities.iter();
+            let times = abilities
+                .filter(|ability| is_payment_mana_ability(ability))
+                .map(|ability| payment_activations(state, object.0, player, ability).times)
+                .min();
+            std::iter::repeat_n(object, shards.len().min(times.unwrap_or(1) as usize))
+        });
+        objects = entries.collect();
+    }
+    assign_objects_to_shards(&objects, shards)
         .map(|consumed| (true, consumed))
         .unwrap_or((false, 0))
+}
+
+/// [`can_cover_shards_for_cast`] with each ability activated once.
+#[cfg(test)]
+pub(crate) fn can_cover_shards_with_activatable_mana(
+    state: &GameState,
+    player: PlayerId,
+    exclude: Option<ObjectId>,
+    context: Option<&PaymentContext<'_>>,
+    shards: &[ManaCostShard],
+) -> (bool, u32) {
+    let once = CapacityUse::Castability;
+    can_cover_shards_for_cast(state, player, exclude, context, shards, once)
 }
 
 fn land_mana_options(

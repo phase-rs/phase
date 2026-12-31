@@ -14,7 +14,8 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
-    AbilityDefinition, Effect, FilterProp, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
+    AbilityCost, AbilityDefinition, ControllerRef, Effect, FilterProp, StaticDefinition,
+    TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -22,7 +23,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastPaymentMode, CastingVariant, PayCostKind, StackEntryKind, WaitingFor,
+    CastPaymentMode, CastingVariant, ManaChoice, PayCostKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -81,7 +82,7 @@ struct CastTrace {
     /// Every legal target offered at a target prompt.
     target_choices: Vec<TargetRef>,
     return_choices: Vec<ObjectId>,
-    variant_options: Vec<(CastingVariant, ManaCost, bool)>,
+    variant_options: Vec<(CastingVariant, ManaCost, Option<AbilityCost>)>,
 }
 
 fn announce(runner: &mut GameRunner, spell: ObjectId) {
@@ -118,7 +119,7 @@ fn beam_cast(runner: &mut GameRunner, spell: ObjectId, answers: &Answers) -> Cas
             WaitingFor::CastingVariantChoice { options, .. } => {
                 trace.variant_options = options
                     .iter()
-                    .map(|o| (o.variant, o.mana_cost.clone(), o.additional_cost.is_some()))
+                    .map(|o| (o.variant, o.mana_cost.clone(), o.additional_cost.clone()))
                     .collect();
                 let index = options
                     .iter()
@@ -705,10 +706,33 @@ fn beam_me_up_beside_a_play_permission() {
 
     let variants: Vec<_> = trace.variant_options.iter().map(|o| o.0).collect();
     assert!(variants.contains(&CastingVariant::Normal), "{variants:?}");
+    let returned_creature = AbilityCost::ReturnToHand {
+        count: 1,
+        filter: Some(TargetFilter::Typed(
+            TypedFilter::creature()
+                .controller(ControllerRef::You)
+                .properties(vec![FilterProp::CanBeBeamedUp]),
+        )),
+        from_zone: None,
+    };
+    // `CastingVariantModal.test.tsx` renders this same JSON.
+    assert_eq!(
+        serde_json::to_value(&returned_creature).unwrap(),
+        serde_json::json!({
+            "type": "ReturnToHand",
+            "count": 1,
+            "filter": {
+                "type": "Typed",
+                "type_filters": ["Creature"],
+                "controller": "You",
+                "properties": [{ "type": "CanBeBeamedUp" }],
+            },
+        })
+    );
     assert!(trace.variant_options.contains(&(
         CastingVariant::BeamMeUp,
         cost(2, &[ManaCostShard::Blue]),
-        true
+        Some(returned_creature)
     )));
     assert_eq!(zone(&runner, elves), Zone::Hand);
     resolve_all(&mut runner);
@@ -869,8 +893,14 @@ fn tap_land(runner: &mut GameRunner, land: ObjectId) {
     runner.act(tap).expect("the land is tapped");
 }
 
-/// Sacrifices `creature` to the mana ability of `source`, which may be itself.
-fn sacrifice_to(runner: &mut GameRunner, source: ObjectId, creature: ObjectId) {
+fn tap_if_untapped(runner: &mut GameRunner, land: ObjectId) {
+    if !runner.state().objects[&land].tapped {
+        tap_land(runner, land);
+    }
+}
+
+/// Activates the mana ability of `source` during a payment or before it.
+fn activate_for_mana(runner: &mut GameRunner, source: ObjectId) {
     let activation = match &runner.state().waiting_for {
         WaitingFor::ManaSourceSelection { options, .. } => GameAction::ActivateManaSource {
             selection: (options.iter())
@@ -887,6 +917,11 @@ fn sacrifice_to(runner: &mut GameRunner, source: ObjectId, creature: ObjectId) {
     runner
         .act(activation)
         .expect("the mana ability is activated");
+}
+
+/// Sacrifices `creature` to the mana ability of `source`, which may be itself.
+fn sacrifice_to(runner: &mut GameRunner, source: ObjectId, creature: ObjectId) {
+    activate_for_mana(runner, source);
     if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
         runner
             .act(GameAction::SelectCards {
@@ -894,7 +929,9 @@ fn sacrifice_to(runner: &mut GameRunner, source: ObjectId, creature: ObjectId) {
             })
             .expect("the creature is sacrificed");
     }
-    assert_eq!(zone(runner, creature), Zone::Graveyard);
+    // CR 111.7: a sacrificed token is gone.
+    let sacrificed = runner.state().objects.get(&creature);
+    assert!(sacrificed.is_none_or(|object| object.zone == Zone::Graveyard));
 }
 
 /// Confirms the mana payment and returns the events it caused.
@@ -1810,43 +1847,65 @@ fn flashback_sacrifice_is_judged_beside_the_mana() {
 }
 
 /// Trinisphere makes the mana part {3}: Krark-Clan Ironworks sacrifices the
-/// Relic and then itself, which leaves Blood Pet for the flashback (CR 601.2g).
+/// Relic and then itself, which leaves the creature for the flashback, whether it
+/// can make mana (Blood Pet) or not (CR 601.2g).
 #[test]
 fn ironworks_used_twice_leaves_the_creature_for_flashback() {
-    let board = |artifacts: &[&str]| {
-        let mut scenario = main_phase();
-        let pet = add(&mut scenario, P0, "Blood Pet", Zone::Battlefield);
-        let artifacts: Vec<_> = (artifacts.iter())
-            .map(|name| add(&mut scenario, P0, name, Zone::Battlefield))
-            .collect();
-        add(&mut scenario, P1, "Trinisphere", Zone::Battlefield);
-        let therapy = add(&mut scenario, P0, "Cabal Therapy", Zone::Graveyard);
-        (scenario.build(), therapy, pet, artifacts)
+    let board = |creature: &str, artifacts: &[&str]| {
+        let permanents = [&[creature], artifacts].concat();
+        trinisphere_therapy(&permanents)
     };
-    let (runner, therapy, ..) = board(&["Krark-Clan Ironworks"]);
-    assert!(!offered(&runner, therapy), "two mana can't pay {{3}}");
+    for creature in ["Blood Pet", "Grizzly Bears"] {
+        let (runner, therapy, _) = board(creature, &["Krark-Clan Ironworks"]);
+        assert!(!offered(&runner, therapy), "two mana can't pay {{3}}");
 
-    let (mut runner, therapy, pet, artifacts) = board(&["Krark-Clan Ironworks", "Darksteel Relic"]);
-    let (ironworks, relic) = (artifacts[0], artifacts[1]);
-    cast_as_offered(&mut runner, therapy);
-    runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Player(P1)),
-        })
-        .expect("the opponent is targeted");
+        let (mut runner, therapy, ids) =
+            board(creature, &["Krark-Clan Ironworks", "Darksteel Relic"]);
+        let (creature, ironworks, relic) = (ids[0], ids[1], ids[2]);
+        cast_as_offered(&mut runner, therapy);
+        choose_flashback_sacrifice(&mut runner, creature);
+        sacrifice_to(&mut runner, ironworks, relic);
+        sacrifice_to(&mut runner, ironworks, ironworks);
+        assert_eq!(zone(&runner, creature), Zone::Battlefield);
+        confirm_payment(&mut runner);
+        assert_eq!(zone(&runner, creature), Zone::Graveyard);
+        assert_eq!(zone(&runner, therapy), Zone::Stack);
+    }
+}
+
+/// Cabal Therapy in P0's graveyard and `permanents`, under P1's Trinisphere.
+fn trinisphere_therapy(permanents: &[&str]) -> (GameRunner, ObjectId, Vec<ObjectId>) {
+    let mut scenario = main_phase();
+    let permanents = (permanents.iter())
+        .map(|name| add(&mut scenario, P0, name, Zone::Battlefield))
+        .collect();
+    add(&mut scenario, P1, "Trinisphere", Zone::Battlefield);
+    let therapy = add(&mut scenario, P0, "Cabal Therapy", Zone::Graveyard);
+    (scenario.build(), therapy, permanents)
+}
+
+/// Targets the opponent with an announced Cabal Therapy and chooses `creature`
+/// for its flashback cost.
+fn choose_flashback_sacrifice(runner: &mut GameRunner, creature: ObjectId) {
+    choose_target(runner, TargetRef::Player(P1));
     assert!(matches!(
         &runner.state().waiting_for,
-        WaitingFor::PayCost { kind: PayCostKind::Sacrifice, choices, .. } if *choices == [pet]
+        WaitingFor::PayCost { kind: PayCostKind::Sacrifice, choices, .. }
+            if choices.contains(&creature)
     ));
     runner
-        .act(GameAction::SelectCards { cards: vec![pet] })
-        .expect("Blood Pet is chosen for the flashback cost");
-    sacrifice_to(&mut runner, ironworks, relic);
-    sacrifice_to(&mut runner, ironworks, ironworks);
-    assert_eq!(zone(&runner, pet), Zone::Battlefield);
-    confirm_payment(&mut runner);
-    assert_eq!(zone(&runner, pet), Zone::Graveyard);
-    assert_eq!(zone(&runner, therapy), Zone::Stack);
+        .act(GameAction::SelectCards {
+            cards: vec![creature],
+        })
+        .expect("the creature is chosen for the flashback cost");
+}
+
+fn choose_target(runner: &mut GameRunner, target: TargetRef) {
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(target),
+        })
+        .expect("the target is chosen");
 }
 
 /// Open Communications in the graveyard. P0's only creature is Grizzly Bears,
@@ -1863,6 +1922,11 @@ struct MaroonedBoard {
 
 impl MaroonedBoard {
     fn new(auras: usize, torque: bool, islands: usize, ironworks: bool) -> Self {
+        Self::taxed(0, auras, torque, islands, ironworks)
+    }
+
+    /// [`Self::new`] beside `taxes` of P1's Sphere of Resistance.
+    fn taxed(taxes: usize, auras: usize, torque: bool, islands: usize, ironworks: bool) -> Self {
         let mut scenario = main_phase();
         let bears = add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
         let marooned = add_n(&mut scenario, P0, "Marooned", auras);
@@ -1876,6 +1940,9 @@ impl MaroonedBoard {
         );
         add(&mut scenario, P0, "Island", Zone::Library);
         let spell = add(&mut scenario, P0, "Open Communications", Zone::Graveyard);
+        for _ in 0..taxes {
+            add(&mut scenario, P1, "Sphere of Resistance", Zone::Battlefield);
+        }
         let mut runner = scenario.build();
         for (&aura, &source) in marooned.iter().zip(&torques) {
             assert_attached(&runner, (bears, aura));
@@ -1955,16 +2022,19 @@ fn marooned_sacrificed_for_mana_frees_its_creature() {
     board.return_and_resolve();
 }
 
-/// Each of two Marooned has to go.
+/// Each of two Marooned has to go, and their mana pays a cost of {2}{U}, {3}{U} or
+/// {4}{U}.
 #[test]
 fn two_marooned_sacrificed_for_mana_free_their_creature() {
-    let mut board = MaroonedBoard::new(2, true, 1, true);
-    board.open_window();
-    assert!(board.runner.state().objects[&board.islands[0]].tapped);
-    for aura in board.marooned.clone() {
-        board.sacrifice(aura);
+    for taxes in 0..=2 {
+        let mut board = MaroonedBoard::taxed(taxes, 2, true, 1, true);
+        board.open_window();
+        assert!(board.runner.state().objects[&board.islands[0]].tapped);
+        for aura in board.marooned.clone() {
+            board.sacrifice(aura);
+        }
+        board.return_and_resolve();
     }
-    board.return_and_resolve();
 }
 
 /// A Marooned that no mana ability can remove keeps the cast from being offered.
@@ -2018,4 +2088,263 @@ fn an_unrelated_static_copies_no_boards() {
     perf_counters::reset();
     assert!(marooned.offered());
     assert!(perf_counters::snapshot().state_clone_for_legality > without);
+}
+
+fn tokens(runner: &GameRunner) -> Vec<ObjectId> {
+    let state = runner.state();
+    let battlefield = state.battlefield.iter().copied();
+    battlefield
+        .filter(|id| state.objects[id].is_token)
+        .collect()
+}
+
+/// Federation Resupply in the graveyard, whose beam me up cost is {3}{W}, with a
+/// Plains, Krark-Clan Ironworks and Myr Battlesphere, whose own trigger made the
+/// Myr; all but `myr` of them are gone.
+struct BattlesphereBoard {
+    runner: GameRunner,
+    spell: ObjectId,
+    sphere: ObjectId,
+    plains: ObjectId,
+    ironworks: ObjectId,
+}
+
+impl BattlesphereBoard {
+    fn new(myr: usize) -> Self {
+        let mut scenario = main_phase();
+        let plains = add(&mut scenario, P0, "Plains", Zone::Battlefield);
+        let ironworks = add(&mut scenario, P0, "Krark-Clan Ironworks", Zone::Battlefield);
+        let sphere = add(&mut scenario, P0, "Myr Battlesphere", Zone::Hand);
+        let spell = add(&mut scenario, P0, "Federation Resupply", Zone::Graveyard);
+        let colorless = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+        scenario.with_mana_pool(P0, vec![colorless; 7]);
+        let mut runner = scenario.build();
+        runner.cast(sphere).resolve();
+        resolve_all(&mut runner);
+        assert_eq!(tokens(&runner).len(), 4);
+        for token in tokens(&runner).into_iter().skip(myr) {
+            sacrifice_to(&mut runner, ironworks, token);
+        }
+        runner.state_mut().players[0].mana_pool.clear();
+        assert_eq!(tokens(&runner).len(), myr);
+        Self {
+            runner,
+            spell,
+            sphere,
+            plains,
+            ironworks,
+        }
+    }
+
+    /// Sacrifices `fuel` to Ironworks and returns the Battlesphere.
+    fn pay_and_resolve(&mut self, fuel: [ObjectId; 2]) {
+        for artifact in fuel {
+            sacrifice_to(&mut self.runner, self.ironworks, artifact);
+        }
+        tap_if_untapped(&mut self.runner, self.plains);
+        confirm_payment(&mut self.runner);
+        return_one(&mut self.runner, self.sphere, self.spell);
+        resolve_all(&mut self.runner);
+        assert_eq!(zone(&self.runner, self.spell), Zone::Exile);
+        assert_eq!(zone(&self.runner, self.sphere), Zone::Hand);
+    }
+}
+
+/// Returns `creature`, one of the choices, which puts `spell` on the stack.
+fn return_one(runner: &mut GameRunner, creature: ObjectId, spell: ObjectId) {
+    let choices = return_prompt(runner).expect("a creature is returned");
+    assert!(choices.contains(&creature));
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![creature],
+        })
+        .expect("the creature is returned");
+    assert_eq!(zone(runner, spell), Zone::Stack);
+}
+
+/// Two Myr give {C}{C}{C}{C} and the Plains {W}, so the Battlesphere can be
+/// returned (CR 601.2g + CR 601.2h), in the offered payment mode and in `Auto`.
+#[test]
+fn ironworks_used_twice_leaves_the_battlesphere_to_return() {
+    let announcements: [fn(&mut GameRunner, ObjectId); 2] = [cast_as_offered, announce];
+    for announce in announcements {
+        let mut board = BattlesphereBoard::new(4);
+        assert!(offered(&board.runner, board.spell));
+        announce(&mut board.runner, board.spell);
+        let myr = tokens(&board.runner);
+        board.pay_and_resolve([myr[0], myr[1]]);
+    }
+}
+
+/// Ironworks can sacrifice itself last, so one Myr is enough and none is not.
+#[test]
+fn ironworks_counts_no_mana_from_the_returned_battlesphere() {
+    let board = BattlesphereBoard::new(0);
+    assert!(!offered(&board.runner, board.spell));
+
+    let mut board = BattlesphereBoard::new(1);
+    cast_as_offered(&mut board.runner, board.spell);
+    let fuel = [tokens(&board.runner)[0], board.ironworks];
+    board.pay_and_resolve(fuel);
+}
+
+/// Two activations of Ashnod's Altar need two creatures beside the returned one.
+#[test]
+fn ashnods_altar_counts_no_mana_from_the_returned_creature() {
+    let board = |bears: usize| {
+        let bears = vec!["Grizzly Bears"; bears];
+        let permanents = [&["Plains", "Ashnod's Altar"], &bears[..]].concat();
+        graveyard_board("Federation Resupply", &permanents)
+    };
+    let (runner, spell, _) = board(2);
+    assert!(!offered(&runner, spell));
+
+    let (mut runner, spell, ids) = board(3);
+    cast_as_offered(&mut runner, spell);
+    for bears in &ids[2..4] {
+        sacrifice_to(&mut runner, ids[1], *bears);
+    }
+    confirm_payment(&mut runner);
+    return_only_choice(&mut runner, ids[4], spell);
+}
+
+/// Boarding Action costs {2}{R}: a Mountain and 6 life paid to Treasonous Ogre,
+/// which is then returned (CR 119.4).
+#[test]
+fn treasonous_ogre_pays_as_often_as_its_controllers_life_allows() {
+    let board = |life: i32| {
+        let permanents = ["Mountain", "Treasonous Ogre"];
+        let (mut runner, spell, ids) = graveyard_board("Boarding Action", &permanents);
+        runner.state_mut().players[0].life = life;
+        (runner, spell, ids)
+    };
+    let (runner, spell, _) = board(5);
+    assert!(!offered(&runner, spell));
+
+    let (mut runner, spell, ids) = board(7);
+    let (mountain, ogre) = (ids[0], ids[1]);
+    assert!(matches!(
+        offered_cast(&runner, spell),
+        Some(GameAction::CastSpell {
+            payment_mode: CastPaymentMode::Auto,
+            ..
+        })
+    ));
+    cast_as_offered(&mut runner, spell);
+    activate_for_mana(&mut runner, ogre);
+    activate_for_mana(&mut runner, ogre);
+    tap_if_untapped(&mut runner, mountain);
+    confirm_payment(&mut runner);
+    return_only_choice(&mut runner, ogre, spell);
+    assert_eq!(runner.state().players[0].life, 1);
+}
+
+/// The Ogre pays all of Trinisphere's {3} beside a flashback sacrifice.
+#[test]
+fn treasonous_ogre_pays_beside_the_flashback_sacrifice() {
+    let (mut runner, therapy, ids) = trinisphere_therapy(&["Treasonous Ogre", "Grizzly Bears"]);
+    cast_as_offered(&mut runner, therapy);
+    choose_flashback_sacrifice(&mut runner, ids[1]);
+    for _ in 0..3 {
+        activate_for_mana(&mut runner, ids[0]);
+    }
+    confirm_payment(&mut runner);
+    assert_eq!(zone(&runner, ids[1]), Zone::Graveyard);
+    assert_eq!(zone(&runner, therapy), Zone::Stack);
+    assert_eq!(runner.state().players[0].life, 11);
+}
+
+fn choose_color(runner: &mut GameRunner, color: ManaType) {
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(color),
+            count: 1,
+        })
+        .expect("the color is chosen");
+}
+
+/// Transporter Malfunction costs {3}{R}{R}{R}. The Plains pay {3}, so Phyrexian
+/// Altar has to make each {R}, from creatures that aren't returned.
+#[test]
+fn phyrexian_altar_pays_each_colored_symbol_beside_the_return() {
+    let board = |bears: usize| {
+        let bears = vec!["Grizzly Bears"; bears];
+        let permanents = [&["Plains"; 3], &["Phyrexian Altar"][..], &bears].concat();
+        graveyard_board("Transporter Malfunction", &permanents)
+    };
+    let (runner, spell, _) = board(3);
+    assert!(!offered(&runner, spell));
+
+    let (mut runner, spell, ids) = board(4);
+    cast_as_offered(&mut runner, spell);
+    choose_target(&mut runner, TargetRef::Player(P1));
+    for bears in &ids[4..7] {
+        sacrifice_to(&mut runner, ids[3], *bears);
+        choose_color(&mut runner, ManaType::Red);
+    }
+    for plains in &ids[..3] {
+        tap_if_untapped(&mut runner, *plains);
+    }
+    confirm_payment(&mut runner);
+    return_only_choice(&mut runner, ids[7], spell);
+}
+
+/// Terror of the Peaks adds a cost of 3 life once it is the target, and
+/// Ironworks still pays Energize's {3}{U} beside the return.
+#[test]
+fn ironworks_pays_beside_the_return_and_an_imposed_cost() {
+    let mut scenario = main_phase();
+    let island = add(&mut scenario, P0, "Island", Zone::Battlefield);
+    let ironworks = add(&mut scenario, P0, "Krark-Clan Ironworks", Zone::Battlefield);
+    let relic = add(&mut scenario, P0, "Darksteel Relic", Zone::Battlefield);
+    let bears = add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
+    let terror = add(&mut scenario, P1, "Terror of the Peaks", Zone::Battlefield);
+    let spell = add(&mut scenario, P0, "Energize", Zone::Graveyard);
+    let mut runner = scenario.build();
+    cast_as_offered(&mut runner, spell);
+    if matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ) {
+        choose_target(&mut runner, TargetRef::Object(terror));
+    }
+    sacrifice_to(&mut runner, ironworks, relic);
+    sacrifice_to(&mut runner, ironworks, ironworks);
+    tap_if_untapped(&mut runner, island);
+    confirm_payment(&mut runner);
+    return_only_choice(&mut runner, bears, spell);
+    assert_eq!(runner.state().players[0].life, 17);
+}
+
+/// Elder Deep-Fiend emerges for {5}{U}{U} less the Bears' {2}. The Islands pay
+/// {U}{U}, so Ironworks has to be used twice for {3} (CR 702.119a).
+#[test]
+fn ironworks_used_twice_pays_beside_the_emerge_sacrifice() {
+    let board = |artifacts: &[&str]| {
+        let permanents = [&["Island", "Island", "Grizzly Bears"], artifacts].concat();
+        let mut scenario = main_phase();
+        let ids: Vec<ObjectId> = (permanents.iter())
+            .map(|name| add(&mut scenario, P0, name, Zone::Battlefield))
+            .collect();
+        let spell = add(&mut scenario, P0, "Elder Deep-Fiend", Zone::Hand);
+        (scenario.build(), spell, ids)
+    };
+    let (runner, spell, _) = board(&["Krark-Clan Ironworks"]);
+    assert!(!offered(&runner, spell));
+
+    let (mut runner, spell, ids) = board(&["Krark-Clan Ironworks", "Darksteel Relic"]);
+    cast_as_offered(&mut runner, spell);
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![ids[2]],
+        })
+        .expect("the creature is sacrificed for the emerge cost");
+    sacrifice_to(&mut runner, ids[3], ids[4]);
+    sacrifice_to(&mut runner, ids[3], ids[3]);
+    for island in &ids[..2] {
+        tap_if_untapped(&mut runner, *island);
+    }
+    confirm_payment(&mut runner);
+    assert_eq!(zone(&runner, ids[2]), Zone::Graveyard);
+    assert_eq!(zone(&runner, spell), Zone::Stack);
 }

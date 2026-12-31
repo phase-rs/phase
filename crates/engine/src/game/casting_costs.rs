@@ -1324,8 +1324,24 @@ fn declaration_offerable_with_payment_root(
             pending.casting_variant == CastingVariant::Fuse,
         )
     });
-    let payable = |probe: &GameState| {
-        payment_planner_accepts(probe, player, &pending, &total, payment_mode)
+    // CR 601.2g-h: beside a permanent the cast still owes (beam me up's return), the
+    // mana is judged as its offer was.
+    let owes_permanent = companions
+        .iter()
+        .any(|cost| !residual_battlefield_legs(state, player, pending.object_id, cost).is_empty());
+    let planner_accepts = |probe: &GameState, cost: &ManaCost| {
+        payment_planner_accepts(probe, player, &pending, cost, payment_mode)
+            || (owes_permanent
+                && super::casting::reserved_assignment_payable(
+                    probe,
+                    player,
+                    pending.object_id,
+                    cost,
+                    &super::casting::PaymentReservation::NONE,
+                ))
+    };
+    let mana_payable = |probe: &GameState| {
+        planner_accepts(probe, &total)
             || unannounced.as_ref().is_some_and(|(x, unfloored)| {
                 !super::casting::lowest_x_refusal_is_final(
                     probe,
@@ -1334,8 +1350,22 @@ fn declaration_offerable_with_payment_root(
                     *x,
                     unfloored,
                     &total,
-                ) && payment_planner_accepts(probe, player, &pending, unfloored, payment_mode)
+                ) && planner_accepts(probe, unfloored)
             })
+    };
+    let owed = AbilityCost::Composite {
+        costs: joint_costs.iter().map(|cost| (*cost).clone()).collect(),
+    };
+    let payable = |probe: &GameState| {
+        mana_payable(probe)
+            && (!owes_permanent
+                || mana_payable_beside_residual(
+                    probe,
+                    player,
+                    pending.object_id,
+                    &owed,
+                    &mana_payable,
+                ))
     };
     let variable_choice = variable_choice_cost
         .as_ref()
@@ -4064,6 +4094,21 @@ fn reserved_alternative_verdict_with_budget(
     }
 }
 
+/// CR 601.2g-h: the permanents that paying `residual` takes, which mana abilities
+/// must leave.
+pub(super) fn residual_battlefield_legs(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    residual: &AbilityCost,
+) -> Vec<super::cost_payability::ReservableLeg> {
+    let costs = match residual {
+        AbilityCost::Composite { costs } => costs.as_slice(),
+        leaf => std::slice::from_ref(leaf),
+    };
+    super::cost_payability::reservable_battlefield_legs(state, player, object_id, costs)
+}
+
 /// CR 118.3 + CR 601.2g-h: whether the mana of `object_id`'s alternative cost,
 /// already payable by `mana_payable` with nothing held, stays payable while some
 /// choice of permanents for `residual`, that cost's non-mana part, is held.
@@ -4076,11 +4121,7 @@ pub(super) fn mana_payable_beside_residual(
     residual: &AbilityCost,
     mana_payable: impl Fn(&GameState) -> bool,
 ) -> bool {
-    let costs = match residual {
-        AbilityCost::Composite { costs } => costs.as_slice(),
-        leaf => std::slice::from_ref(leaf),
-    };
-    let legs = super::cost_payability::reservable_battlefield_legs(state, player, object_id, costs);
+    let legs = residual_battlefield_legs(state, player, object_id, residual);
     if legs.is_empty() {
         return true;
     }
@@ -30564,6 +30605,21 @@ pub(crate) fn post_origin_auto_payment_verdict(
     }
 
     let player = pending.ability.controller;
+    // CR 601.2g-h: a permanent the cast still owes opens the mana window whatever the
+    // Auto payer can do, and the offer has judged the mana beside it.
+    let residual = alternative_cost_residual(
+        state,
+        player,
+        pending.object_id,
+        pending.casting_variant,
+        pending.alternative_cost_keyword.as_ref(),
+    );
+    if residual.ok().flatten().is_some_and(|residual| {
+        !residual_battlefield_legs(state, player, pending.object_id, &residual).is_empty()
+    }) {
+        return None;
+    }
+
     let tap_payment_mode = eligible_tap_payment_mode(state, player, pending, None);
     choice_free_auto_payment_verdict(pending, tap_payment_mode, || {
         super::casting::can_pay_pending_cast_after_auto_tap_in_scratch(state, pending)
