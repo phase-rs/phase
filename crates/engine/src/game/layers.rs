@@ -5201,6 +5201,7 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             PlayerFilter::OpponentDealtDamage { .. }
             | PlayerFilter::AllExcept { .. }
             | PlayerFilter::AnyOf { .. }
+            | PlayerFilter::AllOf { .. }
             | PlayerFilter::TrackedSetPossessor { .. }
             | PlayerFilter::Controller
             | PlayerFilter::Opponent
@@ -5210,6 +5211,7 @@ fn filter_node_reads_zone(node: FilterGrammarNode<'_>, zone: Zone) -> bool {
             | PlayerFilter::HasLostTheGame
             | PlayerFilter::OpponentAttacked { .. }
             | PlayerFilter::OpponentAttackingEnchantedPlayer
+            | PlayerFilter::BeingAttacked
             | PlayerFilter::All
             | PlayerFilter::HighestSpeed
             | PlayerFilter::ZoneChangedThisWay
@@ -6003,8 +6005,8 @@ fn player_filter_reads_player_state(
         PlayerFilter::AllExcept { exclude, .. } => {
             player_filter_reads_player_state(exclude, dimension)
         }
-        // CR 102.1 + CR 608.2c: the union reads what any member reads.
-        PlayerFilter::AnyOf { filters } => filters
+        // CR 102.1 + CR 608.2c: a union or intersection reads what any member reads.
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .any(|pf| player_filter_reads_player_state(pf, dimension)),
         // CR 109.4 + CR 109.5: controls-count routes its object `filter` and its
@@ -6033,6 +6035,7 @@ fn player_filter_reads_player_state(
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::PerformedActionThisWay { .. }
