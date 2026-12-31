@@ -174,12 +174,25 @@ fn scoped_poison_counts_only_for_opponent_only_scopes() {
             true,
         ),
         (Some(PlayerFilter::AnyOf { filters: vec![] }), false),
+        (
+            Some(PlayerFilter::AllOf {
+                filters: vec![PlayerFilter::All, PlayerFilter::Opponent],
+            }),
+            true,
+        ),
+        (
+            Some(PlayerFilter::AllOf {
+                filters: vec![PlayerFilter::Controller, PlayerFilter::All],
+            }),
+            false,
+        ),
+        (Some(PlayerFilter::AllOf { filters: vec![] }), false),
         (Some(PlayerFilter::OpponentOtherThanTriggering), true),
         (Some(all_except(PlayerRelation::Opponent)), true),
         (Some(all_except(PlayerRelation::All)), false),
     ];
     for (player_scope, credited) in cases {
-        // No printed card has the `Controller` / `AnyOf` / `OpponentOtherThanTriggering` / `AllExcept` scope shapes; nearest printed: Prologue to Phyresis.
+        // No printed card has the `Controller` / `AnyOf` / `AllOf` / `OpponentOtherThanTriggering` / `AllExcept` scope shapes; nearest printed: Prologue to Phyresis.
         let mut face = poison_spell("Scoped Poisoner", TargetFilter::Controller);
         face.abilities[0].player_scope = player_scope.clone();
         for scope in [AbilityScope::Potential, AbilityScope::Unconditional] {
