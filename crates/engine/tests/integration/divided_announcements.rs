@@ -5,9 +5,11 @@
 //!
 //! Verbatim Oracle text (Scryfall).
 
+use crate::support::shared_card_db;
 use engine::game::effects::preview_announced_damage_division;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -17,6 +19,7 @@ use engine::types::game_state::{
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const FIGHT_WITH_FIRE: &str = "Kicker {5}{R} (You may pay an additional {5}{R} as you cast this spell.)\nFight with Fire deals 5 damage to target creature. If this spell was kicked, it deals 10 damage divided as you choose among any number of targets instead. (Those targets can include players and planeswalkers.)";
@@ -677,6 +680,22 @@ fn a_copy_of_a_countered_shatterskull_smashing_v0_153_0_saved_deals_twice_x_or_i
     restore(save).expect("nothing copies the countered spell");
 }
 
+/// Gives the copy an effect has staged, and the record of the spell it copies, the
+/// division `submitted` as that release saved it.
+fn divide_copies_by_v0_153_0(save: &mut serde_json::Value, submitted: &[(TargetRef, u32)]) {
+    let repeat = save["state"]["resolution_frames"]["frames"]
+        .as_array_mut()
+        .expect("the frames serialize")
+        .iter_mut()
+        .map(|frame| &mut frame["data"])
+        .find(|data| data["staged_copies"].is_array())
+        .expect("the copy is staged");
+    for carrier in ["staged_copies", "spell_copy_sources"] {
+        let held = &mut repeat[carrier][0]["entry"]["kind"]["data"]["ability"];
+        divided_by_v0_153_0(held, submitted);
+    }
+}
+
 /// The save was made while the copy's target was being chosen: the spell on the stack, the
 /// copy and the record it is made from all hold X.
 #[test]
@@ -699,17 +718,7 @@ fn a_copy_v0_153_0_staged_of_a_shatterskull_smashing_deals_twice_x() {
 
     let old = shares(&walls[..1], &[6]);
     let mut save = v0_153_0_save(runner.state(), &old);
-    let repeat = save["state"]["resolution_frames"]["frames"]
-        .as_array_mut()
-        .expect("the frames serialize")
-        .iter_mut()
-        .map(|frame| &mut frame["data"])
-        .find(|data| data["staged_copies"].is_array())
-        .expect("the copy is staged");
-    for carrier in ["staged_copies", "spell_copy_sources"] {
-        let held = &mut repeat[carrier][0]["entry"]["kind"]["data"]["ability"];
-        divided_by_v0_153_0(held, &old);
-    }
+    divide_copies_by_v0_153_0(&mut save, &old);
 
     let mut runner = GameRunner::from_state(restore(save).expect("the save restores"));
     runner
@@ -719,6 +728,72 @@ fn a_copy_v0_153_0_staged_of_a_shatterskull_smashing_deals_twice_x() {
         .expect("the copy may have another target");
     runner.advance_until_stack_empty();
     assert_eq!(marked(&runner, &walls), [12, 12, 0]);
+}
+
+/// CR 707.10 + CR 800.4a: the spell's owner left the game while its first copy's target was
+/// being chosen, so Twinning Staff's additional copy is made from the record of the spell.
+#[test]
+fn a_copy_made_from_a_shatterskull_smashing_record_v0_153_0_saved_deals_twice_x() {
+    const P2: PlayerId = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let db = shared_card_db().expect("integration card fixture");
+    scenario.add_real_card(P0, "Twinning Staff", Zone::Battlefield, db);
+    let walls = [(); 3].map(|()| scenario.add_creature(P1, "Wall", 0, 20).id());
+    let smashing = scenario
+        .add_spell_to_hand_from_oracle(P2, "Shatterskull Smashing", false, SHATTERSKULL_SMASHING)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::X, ManaCostShard::Red, ManaCostShard::Red],
+            generic: 0,
+        })
+        .id();
+    let display = scenario
+        .add_spell_to_hand_from_oracle(P0, "Display of Power", true, DISPLAY_OF_POWER)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    scenario.with_mana_pool(P2, red(8));
+    let mut runner = scenario.build();
+    let state = runner.state_mut();
+    state.active_player = P2;
+    state.priority_player = P2;
+    state.waiting_for = WaitingFor::Priority { player: P2 };
+
+    announce_x(&mut runner, smashing, 6, CastPaymentMode::Auto);
+    divide(&mut runner, 2, &shares(&walls[..1], &[12]));
+    runner.act(GameAction::PassPriority).expect("pass to P0");
+    runner.cast(display).target_object(smashing).commit();
+    runner.resolve_top();
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes at the first copy's prompt");
+    assert!(runner.state().stack.is_empty(), "the spell left with P2");
+
+    let mut save = serde_json::to_value(PersistedGameState::capture(runner.state().clone()))
+        .expect("the game serializes");
+    divide_copies_by_v0_153_0(&mut save, &shares(&walls[..1], &[6]));
+    let mut runner = GameRunner::from_state(restore(save).expect("the save restores"));
+    for wall in [walls[1], walls[2]] {
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::CopyRetarget { player: P0, .. }
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(wall)),
+            })
+            .expect("each copy may have another target");
+    }
+    assert_eq!(
+        runner.state().stack.len(),
+        2,
+        "both copies are on the stack"
+    );
+    runner.advance_until_stack_empty();
+    assert_eq!(marked(&runner, &walls), [0, 12, 12]);
 }
 
 #[test]
