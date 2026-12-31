@@ -55,6 +55,10 @@ pub fn resolve(
     let mut hit_card: Option<ObjectId> = None;
 
     // CR 701.57a: Exile one at a time until hit or library exhausted
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        library.iter().copied(),
+    );
     for &card_id in &library {
         // CR 701.57a + CR 614.6: exile the card via the zone-change pipeline so a
         // board-wide `Moved` exile redirect is consulted (none target Exile today
@@ -62,7 +66,7 @@ pub fn resolve(
         // redirect could surface an ordering choice mid-loop; park the prompt
         // (mirrors `exile_from_top_until`'s NeedsChoice arm) and return rather than
         // continuing to exile/classify the remaining cards past a parked prompt.
-        let result = zone_pipeline::move_object(
+        let result = zone_pipeline::move_object_with_prepared_exit_layers(
             state,
             ZoneMoveRequest::effect(card_id, Zone::Exile, ability.source_id),
             events,

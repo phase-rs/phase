@@ -636,6 +636,10 @@ fn parse_remaining_state_presence_conditions(input: &str) -> OracleResult<'_, St
         parse_that_player_controls_more_comparison,
         parse_no_opponent_comparison_conditions,
         parse_triggering_player_has_unattacked_opponent,
+        // CR 603.4: "one or more players being attacked are poisoned" — an
+        // existential count over a live player population, rechecked on
+        // resolution when used as an intervening-if (Norn's Decree).
+        parse_existential_player_predicate_condition,
         parse_opponent_comparison_conditions,
         parse_a_graveyard_size_condition,
         parse_a_library_size_condition,
@@ -2105,12 +2109,12 @@ fn parse_turn_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     .parse(input)
 }
 
-/// CR 725.1 / CR 702.131a: Parse player-state conditions.
+/// CR 726.1 / CR 702.131a: Parse player-state conditions.
 ///
 /// Handles "you're the monarch", "you have the initiative", and "you have the city's blessing".
 fn parse_player_state_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
     alt((
-        // CR 725.1 + CR 109.5: monarch identity, decomposed into
+        // CR 726.1 + CR 109.5: monarch identity, decomposed into
         // subject × predicate. The subject is one `alt()`; the predicate tag is
         // matched once. Do NOT enumerate (subject × predicate) full-phrase tags.
         map(
@@ -2126,7 +2130,7 @@ fn parse_player_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
             terminated(parse_player_identity_subject, tag("the defending player")),
             |player| StaticCondition::IsDefendingPlayer { player },
         ),
-        // CR 725.1: "if an opponent is the monarch" — a monarch exists and it
+        // CR 726.1: "if an opponent is the monarch" — a monarch exists and it
         // is not the controller. Distinct from `Not(IsMonarch)` (also true when
         // no monarch exists) and from `NoMonarch` (true only when vacant).
         map(tag("an opponent is the monarch"), |_| {
@@ -2151,12 +2155,12 @@ fn parse_player_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
             },
             tag("you have a boon"),
         ),
-        // CR 726.3: Initiative status
+        // CR 727.3: Initiative status
         value(
             StaticCondition::IsInitiative,
             tag("you have the initiative"),
         ),
-        // CR 725.1: "there is no monarch" — no player holds the designation.
+        // CR 726.1: "there is no monarch" — no player holds the designation.
         value(
             StaticCondition::NoMonarch,
             alt((
@@ -2314,8 +2318,28 @@ fn parse_player_poisoned_condition(input: &str) -> OracleResult<'_, StaticCondit
         ),
     ))
     .parse(input)?;
-    let (rest, _) = alt((tag("are poisoned"), tag("is poisoned"))).parse(rest)?;
+    let (rest, _) = parse_poisoned_predicate(rest)?;
     Ok((rest, StaticCondition::PlayerIsPoisoned { player }))
+}
+
+/// CR 122.1f + CR 810.10d: "is/are poisoned" — the player has one or more
+/// poison counters (the team's total under shared poison; the runtime scalar
+/// reader owns that axis). Shared predicate slot for every "<player(s)> is/are
+/// poisoned" condition.
+fn parse_poisoned_predicate(input: &str) -> OracleResult<'_, PlayerFilter> {
+    value(
+        PlayerFilter::PlayerAttribute {
+            relation: PlayerRelation::All,
+            attr: Box::new(QuantityRef::PlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                scope: CountScope::ScopedPlayer,
+            }),
+            comparator: Comparator::GE,
+            value: Box::new(QuantityExpr::Fixed { value: 1 }),
+        },
+        alt((tag("are poisoned"), tag("is poisoned"))),
+    )
+    .parse(input)
 }
 
 fn parse_opponent_poison_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
@@ -2949,7 +2973,7 @@ fn parse_source_is_saddled(input: &str) -> OracleResult<'_, StaticCondition> {
     Ok((rest, condition))
 }
 
-/// CR 722.3a + CR 700.7 + CR 603.4: Parse "<explicit self> is[n't] prepared"
+/// CR 723.3a + CR 700.7 + CR 603.4: Parse "<explicit self> is[n't] prepared"
 /// → SourceMatchesFilter over the property-only prepared filter, wrapping the
 /// negated idiom in `Not { SourceMatchesFilter }`. The polarity is a single
 /// `alt()` axis over the affirmative ("is prepared") and the two negated
@@ -3140,7 +3164,7 @@ fn parse_source_state_conditions(input: &str) -> OracleResult<'_, StaticConditio
         // CR 702.171b: "~ is saddled" / "this creature isn't saddled" / etc.
         // (negation composes Not { SourceIsSaddled }).
         parse_source_is_saddled,
-        // CR 722.3a: "~ is prepared" / "this creature isn't prepared" / etc.
+        // CR 723.3a: "~ is prepared" / "this creature isn't prepared" / etc.
         // (negation composes Not { SourceMatchesFilter { Typed([Prepared]) } }).
         parse_source_is_prepared,
         // CR 301.5 + CR 303.4: "~ is attached to a creature" / "this equipment is attached to a creature".
@@ -3454,6 +3478,21 @@ fn parse_has_counters_axes(
     Ok((rest, (subject, counters, minimum, maximum)))
 }
 
+/// CR 122.1: "it has N [kind] counters on it", as (kind, minimum, maximum). Only the bare
+/// pronoun matches: `~` and "that creature" name other objects.
+pub(crate) fn parse_it_has_counters(
+    input: &str,
+) -> OracleResult<'_, (CounterMatch, u32, Option<u32>)> {
+    map_opt(
+        parse_has_counters_axes,
+        |(subject, counters, minimum, maximum)| {
+            matches!(subject, CounterConditionSubject::RecipientPronoun)
+                .then_some((counters, minimum, maximum))
+        },
+    )
+    .parse(input)
+}
+
 /// CR 122.1 + CR 608.2c: identifies only a leading `if it has … counter on it,`
 /// condition. The generic counter-condition parser resolves bare `it` to the
 /// source by default; effect-chain parsing uses this narrow lexical fact to
@@ -3463,9 +3502,9 @@ fn parse_has_counters_axes(
 pub(crate) fn is_leading_if_bare_recipient_counter_condition(input: &str) -> bool {
     let lower = input.to_lowercase();
     nom_on_lower(input, &lower, |i| {
-        terminated(preceded(tag("if "), parse_has_counters_axes), tag(",")).parse(i)
+        terminated(preceded(tag("if "), parse_it_has_counters), tag(",")).parse(i)
     })
-    .is_some_and(|((subject, ..), _)| matches!(subject, CounterConditionSubject::RecipientPronoun))
+    .is_some()
 }
 
 /// Subject axis for counter-has conditions. Accepts the canonical
@@ -9261,29 +9300,42 @@ fn parse_spell_history_condition(input: &str) -> OracleResult<'_, StaticConditio
     .parse(input)
 }
 
+/// CR 606.1 + CR 109.2: "a loyalty ability [of a <type>] this turn", yielding
+/// the described source, or `None` when the text names none.
+fn parse_a_loyalty_ability_this_turn(input: &str) -> OracleResult<'_, Option<TargetFilter>> {
+    delimited(
+        tag("a loyalty ability"),
+        opt(preceded(
+            (tag(" of "), parse_article),
+            nom_target::parse_type_phrase,
+        )),
+        tag(" this turn"),
+    )
+    .parse(input)
+}
+
 /// CR 606.1 + CR 603.4: "you activated a loyalty ability of a planeswalker this
 /// turn" / "you activated a loyalty ability this turn" / "you've activated ..."
-/// — The Chain Veil class. Each loyalty activation increments the
-/// `loyalty_abilities_activated_this_turn[controller]` counter
-/// (see `planeswalker::record_loyalty_activation`); the intervening-if is true
-/// whenever the counter is `>= 1`.
+/// — The Chain Veil class. True when the controller's count of loyalty
+/// activations this turn, limited to the named source if any, is `>= 1`.
 fn parse_you_activated_loyalty_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
-    value(
-        make_quantity_ge(
-            QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
-                player: PlayerScope::Controller,
-            },
-            1,
-        ),
-        (
+    map(
+        preceded(
             alt((
                 value((), tag("you activated ")),
                 value((), (parse_youve, tag(" activated "))),
             )),
-            tag("a loyalty ability"),
-            opt(tag(" of a planeswalker")),
-            tag(" this turn"),
+            parse_a_loyalty_ability_this_turn,
         ),
+        |source| {
+            make_quantity_ge(
+                QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+                    player: PlayerScope::Controller,
+                    source,
+                },
+                1,
+            )
+        },
     )
     .parse(input)
 }
@@ -10863,7 +10915,7 @@ pub(crate) fn parse_cast_origin_anywhere_other_than_suffix(
     input: &str,
 ) -> Option<(Vec<FilterProp>, usize)> {
     let (_, zone, consumed) = parse_cast_origin_exclusion_parts(input)?;
-    // Spell history records the origin zone, not its owner.
+    // This lowering drops the possessive: it excludes the zone whoever owns it.
     // CR 601.2a + CR 400.11: Negating a zone match also admits casts from
     // outside the game, which is not a zone.
     Some((
@@ -11132,19 +11184,18 @@ fn parse_you_didnt_this_turn(input: &str) -> OracleResult<'_, StaticCondition> {
         ),
         // CR 606.1 + CR 603.4: "you didn't activate a loyalty ability of a
         // planeswalker this turn" — The Chain Veil's printed end-step penalty.
-        value(
-            make_quantity_comparison(
-                QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
-                    player: PlayerScope::Controller,
-                },
-                Comparator::EQ,
-                0,
-            ),
-            (
-                tag("activate a loyalty ability"),
-                opt(tag(" of a planeswalker")),
-                tag(" this turn"),
-            ),
+        map(
+            preceded(tag("activate "), parse_a_loyalty_ability_this_turn),
+            |source| {
+                make_quantity_comparison(
+                    QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+                        player: PlayerScope::Controller,
+                        source,
+                    },
+                    Comparator::EQ,
+                    0,
+                )
+            },
         ),
     ))
     .parse(rest)
@@ -12365,6 +12416,48 @@ fn parse_triggering_player_has_unattacked_opponent(
             },
             comparator: Comparator::GE,
             rhs: QuantityExpr::Fixed { value: 1 },
+        },
+    ))
+}
+
+/// CR 508.6 + CR 506.4: the players being attacked — each player a creature is
+/// attacking right now ("attacking [a player]"); an attacker removed from
+/// combat no longer counts. Population slot for
+/// `parse_existential_player_predicate_condition`.
+fn parse_players_being_attacked(input: &str) -> OracleResult<'_, PlayerFilter> {
+    value(
+        PlayerFilter::BeingAttacked,
+        (alt((tag("players"), tag("player"))), tag(" being attacked")),
+    )
+    .parse(input)
+}
+
+/// "<count threshold> <player population> <player predicate>" →
+/// `PlayerCount(AllOf[population, predicate]) <cmp> N`. The population and the
+/// predicate are independent single-`alt` slots, so further populations or
+/// predicates extend a slot without permuting the full phrase.
+fn parse_existential_player_predicate_condition(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, ((n, comparator), population, _, predicate)) = (
+        parse_count_threshold,
+        parse_players_being_attacked,
+        tag(" "),
+        parse_poisoned_predicate,
+    )
+        .parse(input)?;
+    Ok((
+        rest,
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::AllOf {
+                        filters: vec![population, predicate],
+                    },
+                },
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(n).unwrap_or(i32::MAX),
+            },
         },
     ))
 }
@@ -13974,14 +14067,14 @@ pub fn parse_you_search_library_this_way_condition(
 pub(crate) enum AffirmativeReflexiveConnector {
     BareControllerIf,
     OtherSubjectIf,
-    EchoedDiscardIf,
+    EchoedActionIf,
     ControllerWhen,
 }
 
 impl AffirmativeReflexiveConnector {
     fn condition(self) -> AbilityCondition {
         match self {
-            Self::BareControllerIf | Self::OtherSubjectIf | Self::EchoedDiscardIf => {
+            Self::BareControllerIf | Self::OtherSubjectIf | Self::EchoedActionIf => {
                 AbilityCondition::effect_performed()
             }
             Self::ControllerWhen => AbilityCondition::WhenYouDo,
@@ -14002,7 +14095,9 @@ pub(crate) fn parse_affirmative_reflexive_connector(
 fn parse_affirmative_reflexive_connector_form(
     input: &str,
 ) -> OracleResult<'_, AffirmativeReflexiveConnector> {
-    use AffirmativeReflexiveConnector::{BareControllerIf, ControllerWhen, OtherSubjectIf};
+    use AffirmativeReflexiveConnector::{
+        BareControllerIf, ControllerWhen, EchoedActionIf, OtherSubjectIf,
+    };
     alt((
         value(ControllerWhen, tag("when you do, ")),
         value(OtherSubjectIf, tag("if a player does, ")),
@@ -14010,6 +14105,8 @@ fn parse_affirmative_reflexive_connector_form(
         value(OtherSubjectIf, tag("if that player does, ")),
         value(OtherSubjectIf, tag("if the player does, ")),
         value(BareControllerIf, tag("if you do, ")),
+        // CR 118.12: the payment echoes the preceding action.
+        value(EchoedActionIf, tag("if you pay, ")),
         parse_discard_this_way_affirmative_connector,
     ))
     .parse(input)
@@ -14029,20 +14126,20 @@ fn parse_affirmative_reflexive_connector_form(
 fn parse_discard_this_way_affirmative_connector(
     input: &str,
 ) -> OracleResult<'_, AffirmativeReflexiveConnector> {
-    use AffirmativeReflexiveConnector::EchoedDiscardIf;
+    use AffirmativeReflexiveConnector::EchoedActionIf;
     alt((
-        value(EchoedDiscardIf, tag("if you discard a card this way, ")),
+        value(EchoedActionIf, tag("if you discard a card this way, ")),
         value(
-            EchoedDiscardIf,
+            EchoedActionIf,
             tag("if a player discards a card this way, "),
         ),
-        value(EchoedDiscardIf, tag("if they discard a card this way, ")),
+        value(EchoedActionIf, tag("if they discard a card this way, ")),
         value(
-            EchoedDiscardIf,
+            EchoedActionIf,
             tag("if that player discards a card this way, "),
         ),
         value(
-            EchoedDiscardIf,
+            EchoedActionIf,
             tag("if the player discards a card this way, "),
         ),
     ))
@@ -15038,6 +15135,64 @@ mod tests {
         }
     }
 
+    /// CR 122.1f + CR 508.6 + CR 603.4: Norn's Decree's intervening-if "one or
+    /// more players being attacked are poisoned" composes the count threshold,
+    /// the live `BeingAttacked` population and the shared poisoned predicate
+    /// into `PlayerCount(AllOf[BeingAttacked, poison >= 1]) >= 1`, consuming
+    /// the whole phrase through the `parse_inner_condition` authority.
+    #[test]
+    fn parse_inner_condition_players_being_attacked_are_poisoned() {
+        let expected = StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::AllOf {
+                        filters: vec![
+                            PlayerFilter::BeingAttacked,
+                            PlayerFilter::PlayerAttribute {
+                                relation: PlayerRelation::All,
+                                attr: Box::new(QuantityRef::PlayerCounter {
+                                    kind: PlayerCounterKind::Poison,
+                                    scope: CountScope::ScopedPlayer,
+                                }),
+                                comparator: Comparator::GE,
+                                value: Box::new(QuantityExpr::Fixed { value: 1 }),
+                            },
+                        ],
+                    },
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        };
+        let (rest, cond) =
+            parse_inner_condition("one or more players being attacked are poisoned").unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(cond, expected);
+
+        // Hostile: a different predicate on the same population is not the
+        // poisoned composition.
+        let hostile = parse_inner_condition("one or more players being attacked are tapped");
+        assert!(
+            !matches!(hostile, Ok(("", ref c)) if *c == expected),
+            "non-poison predicate must not produce the poisoned count: {hostile:?}"
+        );
+
+        // Preservation: the factored predicate keeps the singular player form.
+        for (text, player) in [
+            ("that player is poisoned", PlayerScope::ScopedPlayer),
+            (
+                "an opponent is poisoned",
+                PlayerScope::Opponent {
+                    aggregate: AggregateFunction::Max,
+                },
+            ),
+        ] {
+            let (rest, cond) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "unconsumed remainder for {text:?}");
+            assert_eq!(cond, StaticCondition::PlayerIsPoisoned { player });
+        }
+    }
+
     /// CR 108.3 + CR 109.4 + CR 603.4: "you control N or more permanents you
     /// don't own" — the bare negated-ownership suffix must be consumed by the
     /// type-phrase parser so the whole count condition is recognized (Agent of
@@ -15527,7 +15682,7 @@ mod tests {
     #[test]
     fn reflexive_connector_preserves_form_condition_and_remainder() {
         use AffirmativeReflexiveConnector::{
-            BareControllerIf, ControllerWhen, EchoedDiscardIf, OtherSubjectIf,
+            BareControllerIf, ControllerWhen, EchoedActionIf, OtherSubjectIf,
         };
         let effect = AbilityCondition::effect_performed();
         let not_effect = AbilityCondition::Not {
@@ -15540,33 +15695,34 @@ mod tests {
                 &AbilityCondition::WhenYouDo,
             ),
             ("if you do, ", Some(BareControllerIf), &effect),
+            ("if you pay, ", Some(EchoedActionIf), &effect),
             ("if a player does, ", Some(OtherSubjectIf), &effect),
             ("if they do, ", Some(OtherSubjectIf), &effect),
             ("if that player does, ", Some(OtherSubjectIf), &effect),
             ("if the player does, ", Some(OtherSubjectIf), &effect),
             (
                 "if you discard a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if a player discards a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if they discard a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if that player discards a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             (
                 "if the player discards a card this way, ",
-                Some(EchoedDiscardIf),
+                Some(EchoedActionIf),
                 &effect,
             ),
             ("if that player doesn't, ", None, &not_effect),
@@ -15584,7 +15740,9 @@ mod tests {
             ),
             ("if they don't discard a card this way, ", None, &not_effect),
         ];
-        let body = "draw a card";
+        // No printed card pairs every connector with Lightning Runner's continuation.
+        // Keep its wording fixed to check that each parser leaves the remainder intact.
+        let body = "untap all creatures you control, and after this phase, there is an additional combat phase.";
         for (connector, form, expected) in cases {
             let input = format!("{connector}{body}");
             assert_eq!(
@@ -15609,6 +15767,11 @@ mod tests {
     #[test]
     fn reflexive_connector_rejects_non_reflexive_conditional() {
         assert!(parse_reflexive_conditional_connector("if you control a creature, ").is_err());
+        // No printed card uses these subjects in Lightning Runner's “If you pay”.
+        // Reject them so only the controller's payment matches.
+        for head in ["if they pay, ", "if that player pays, "] {
+            assert!(parse_reflexive_conditional_connector(head).is_err());
+        }
     }
 
     #[test]
@@ -21699,7 +21862,7 @@ mod tests {
         );
     }
 
-    /// CR 725.1 + CR 109.5: the anaphoric subject "that player"/"that opponent"
+    /// CR 726.1 + CR 109.5: the anaphoric subject "that player"/"that opponent"
     /// parses to the generic `ScopedPlayer` anchor. Revert-failing: all three
     /// inputs return `Err` without the subject axis, which is what dropped
     /// M'Baku's intervening-if entirely.
@@ -24076,6 +24239,68 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    /// CR 606.1 + CR 109.2: "of a planeswalker" limits the count by the source,
+    /// in both forms; a sentence naming no source counts every loyalty ability.
+    #[test]
+    fn loyalty_activation_condition_keeps_the_named_source() {
+        let planeswalker = Some(TargetFilter::Typed(TypedFilter::new(
+            TypeFilter::Planeswalker,
+        )));
+        for (text, comparator, rhs, source) in [
+            (
+                "you didn't activate a loyalty ability of a planeswalker this turn",
+                Comparator::EQ,
+                0,
+                planeswalker.clone(),
+            ),
+            (
+                "you activated a loyalty ability of a planeswalker this turn",
+                Comparator::GE,
+                1,
+                planeswalker.clone(),
+            ),
+            (
+                "you didn't activate a loyalty ability this turn",
+                Comparator::EQ,
+                0,
+                None,
+            ),
+            (
+                "you've activated a loyalty ability this turn",
+                Comparator::GE,
+                1,
+                None,
+            ),
+        ] {
+            let (rest, condition) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "{text}");
+            assert_eq!(
+                condition,
+                make_quantity_comparison(
+                    QuantityRef::LoyaltyAbilitiesActivatedThisTurn {
+                        player: PlayerScope::Controller,
+                        source,
+                    },
+                    comparator,
+                    rhs,
+                ),
+                "{text}"
+            );
+        }
+    }
+
+    /// A source phrase the type grammar does not read leaves the condition
+    /// unparsed, so the words are never dropped.
+    #[test]
+    fn loyalty_activation_condition_rejects_an_unread_source() {
+        for text in [
+            "you didn't activate a loyalty ability of a chandra planeswalker this turn",
+            "you activated a loyalty ability of a chandra planeswalker this turn",
+        ] {
+            assert!(parse_inner_condition(text).is_err(), "{text}");
+        }
     }
 
     // -- "you didn't" negated event patterns --

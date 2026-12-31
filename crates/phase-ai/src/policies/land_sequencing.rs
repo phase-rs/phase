@@ -5,7 +5,7 @@
 //! handles `CastSpell`/`PassPriority`, so equal priors made land choice a
 //! uniform sample. The ordinary verdict scores the choice on three additive,
 //! card-local terms, every one of them read from the land face actually being played (the
-//! front face, or an MDFC's land back face — CR 712.12):
+//! front face, or an MDFC's land back face — CR 712.9):
 //!
 //! 1. **Bounce-land deprioritization** (#ai-suggestions "AI Cast & Bounce
 //!    lands"): a self-bouncing Ravnica/MOM bounce-land played first loses a land
@@ -145,7 +145,7 @@ impl TacticalPolicy for LandSequencingPolicy {
         let Some(played) = ctx.state.objects.get(&object_id) else {
             return neutral();
         };
-        // CR 712.12: an MDFC in hand is played as its land back face, and every
+        // CR 712.9: an MDFC in hand is played as its land back face, and every
         // term below must read that face rather than the spell front.
         let Some(face) = land_face(played) else {
             return neutral();
@@ -232,7 +232,7 @@ fn other_playable_land<'a>(
 
 /// The face a `PlayLand` actually puts onto the battlefield: the card's own
 /// front face when it is a land, else its modal back face when THAT is a land
-/// (CR 712.12). Mirrors the engine's own `PlayLand` candidate emission, so this
+/// (CR 712.9). Mirrors the engine's own `PlayLand` candidate emission, so this
 /// policy never scores a face the engine would not play.
 struct LandFace<'a> {
     subtypes: &'a [String],
@@ -278,6 +278,18 @@ fn land_face(obj: &GameObject) -> Option<LandFace<'_>> {
             replacements: back.replacement_definitions.as_slice(),
             triggers: TriggerDefs::Face(back.trigger_definitions.as_slice()),
         })
+}
+
+/// Charge the elected face before inspecting even its first definition.
+/// Missing faces and exhausted budgets both decline timing for the root.
+pub(crate) fn mandatory_return_face(obj: &GameObject, remaining: &mut usize) -> Option<bool> {
+    let triggers = land_face(obj)?.triggers;
+    let count = match &triggers {
+        TriggerDefs::Live(entries) => entries.len(),
+        TriggerDefs::Face(defs) => defs.len(),
+    };
+    *remaining = remaining.checked_sub(count)?;
+    Some(triggers.any(engine::ai_support::is_mandatory_land_return_trigger))
 }
 
 /// True when the face has an ETB trigger that returns a land YOU control to hand
@@ -494,7 +506,7 @@ fn leaves_play_at_once(state: &GameState, player: PlayerId, land: ObjectId) -> b
         })
 }
 
-pub(super) fn land_preference(
+pub(crate) fn land_preference(
     state: &GameState,
     player: PlayerId,
     analysis: &engine::ai_support::LandAnalysis,
@@ -515,6 +527,8 @@ pub(super) fn land_preference(
         }
     }
     let best = keys.iter().map(|&(_, key)| key).max()?;
+    #[cfg(test)]
+    super::context::NORMALIZED_LANDS.with_borrow_mut(|seen| seen.clone_from(&keys));
     if analysis.other_root_action.is_some()
         && best.entry == LandEntry::Tapped
         && keys.iter().any(|(_, k)| k.entry == LandEntry::Untapped)
@@ -1109,7 +1123,7 @@ mod tests {
         );
     }
 
-    /// CR 712.12: an MDFC is played as its land back face, so the back face's
+    /// CR 712.9: an MDFC is played as its land back face, so the back face's
     /// riders — not the spell front's absence of them — decide the score.
     #[test]
     fn mdfc_land_back_face_riders_are_read() {

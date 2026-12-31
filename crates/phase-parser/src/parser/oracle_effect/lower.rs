@@ -402,8 +402,20 @@ pub(super) fn patch_population_head_tap_anaphor(def: &mut AbilityDefinition) {
         }
     }
 
-    fn walk(def: &mut AbilityDefinition, carried_population: bool) {
-        let active_population = if is_population_publisher(&def.effect) {
+    fn walk(def: &mut AbilityDefinition, carried_population: bool, prior_publisher: bool) {
+        // CR 608.2c: "untap them" names the removed attackers. An earlier
+        // publisher would leave unrelated members in the chain's union.
+        let removal = matches!(
+            def.effect.as_ref(),
+            Effect::RemoveFromCombat {
+                scope: EffectScope::All,
+                ..
+            }
+        );
+        let publisher = is_population_publisher(&def.effect);
+        let active_population = if removal {
+            !prior_publisher
+        } else if publisher {
             true
         } else {
             match def.effect.target_filter() {
@@ -443,10 +455,17 @@ pub(super) fn patch_population_head_tap_anaphor(def: &mut AbilityDefinition) {
                     }
                 }
             }
-            walk(sub, active_population);
+            walk(
+                sub,
+                active_population,
+                prior_publisher
+                    || publisher
+                    || removal
+                    || super::publishes_tracked_set_from_resolution(&def.effect),
+            );
         }
     }
-    walk(def, false);
+    walk(def, false, false);
 }
 
 /// CR 608.2c: After a "choose a card …" interactive selection, the chained
@@ -4826,6 +4845,29 @@ pub(super) fn rebind_attach_attachment_to_forwarded_source_if_anaphor_names_move
     false
 }
 
+/// CR 113.10 + CR 602.1: True when a static's `SelfRef` is an EXPLICIT
+/// self-reference to the clause's own source rather than the bare-"it" anaphor
+/// [`sub_targets_moved_card`] looks for.
+///
+/// "<object> loses this ability" (CR 113.10 — "an effect that removes an ability
+/// will state that the object 'loses' that ability") names an ability printed on
+/// that object (CR 602.1). The card the parent instruction just moved has no such
+/// ability, so the clause does not anchor on it and its enclosing chain must not
+/// be stamped `forward_result`: that stamp rewrites a bare `SelfRef` to the moved
+/// object (`effects/mod.rs::bind_forwarded_generic_self_ref`) and re-sources the
+/// child there, which would silently apply the removal to the wrong permanent
+/// (Great Fang Chroniclers: "Conjure a card named Muraganda Petroglyphs onto the
+/// battlefield, then this creature loses this ability").
+///
+/// Asked PER STATIC, not per child: a sibling static in the same `GenericEffect`
+/// that genuinely does carry the bare-"it" anaphor still stamps the flag.
+fn static_names_its_own_printed_ability(static_def: &StaticDefinition) -> bool {
+    static_def
+        .modifications
+        .iter()
+        .any(|m| matches!(m, ContinuousModification::RemoveSourceAbility { .. }))
+}
+
 /// CR 400.7j + CR 608.2c: True when a sub-ability needs the just-moved
 /// object's forwarded referent, rather than the printed source's identity.
 ///
@@ -4837,6 +4879,9 @@ pub(super) fn rebind_attach_attachment_to_forwarded_source_if_anaphor_names_move
 /// moved-card anaphor with embedded `SelfRef`; their specific binding rules
 /// handle that role separately from a primary source filter. Walk those
 /// operands, delayed-trigger bodies, and nested continuation/else links.
+///
+/// One `SelfRef` shape is EXCLUDED, per static — see
+/// [`static_names_its_own_printed_ability`].
 fn sub_targets_moved_card(sub: &AbilityDefinition) -> bool {
     if matches!(sub.effect.target_filter(), Some(TargetFilter::ParentTarget)) {
         return true;
@@ -4858,10 +4903,11 @@ fn sub_targets_moved_card(sub: &AbilityDefinition) -> bool {
     } = &*sub.effect
     {
         if static_abilities.iter().any(|s| {
-            matches!(
-                s.affected.as_ref(),
-                Some(TargetFilter::SelfRef | TargetFilter::ParentTarget)
-            )
+            !static_names_its_own_printed_ability(s)
+                && matches!(
+                    s.affected.as_ref(),
+                    Some(TargetFilter::SelfRef | TargetFilter::ParentTarget)
+                )
         }) {
             return true;
         }
@@ -5074,12 +5120,14 @@ pub(crate) fn rewrite_those_tokens_from_antecedent(cur: &mut Effect, antecedent:
             attach_to,
             enters_attacking,
             attack_destination,
+            attack_requirement,
             enters_blocking,
             supertypes,
             static_abilities,
             enter_with_counters,
             ..
         } => Some(Effect::Token {
+            attack_requirement: attack_requirement.clone(),
             name: name.clone(),
             power: power.clone(),
             toughness: toughness.clone(),
@@ -6044,9 +6092,10 @@ pub(super) fn filter_tree_has_chosen_card(filter: &TargetFilter) -> bool {
 /// family — `PumpAll` (the Zenos witness), `PutCounterAll`, `ChangeZoneAll`,
 /// `DestroyAll`, `BounceAll`, `CounterAll`, `GainControlAll`, `GoadAll`,
 /// `DamageAll`, `DoublePTAll`, `ExploreAll`, `FreeCastFromZones`,
-/// `SeparateIntoPiles` — so those carry explicit arms here, mirroring
-/// `patch_population_head_tap_anaphor::is_population_publisher`. A missed
-/// reader is fail-closed: Gate B keeps today's parse rather than splicing.
+/// `SeparateIntoPiles`, scope-`All` `PhaseOut`/`PhaseIn` — so the macro-covered
+/// population filters go through the shared `mass_population_filter` and the
+/// explicit arms below cover the non-macro shapes. A missed reader is
+/// fail-closed: Gate B keeps today's parse rather than splicing.
 fn effect_mentions_chosen_card(effect: &Effect) -> bool {
     if effect
         .target_filter()
@@ -6054,17 +6103,13 @@ fn effect_mentions_chosen_card(effect: &Effect) -> bool {
     {
         return true;
     }
+    if super::mass_population_filter(effect).is_some_and(filter_tree_has_chosen_card) {
+        return true;
+    }
     match effect {
-        Effect::PumpAll { target, .. }
-        | Effect::PutCounterAll { target, .. }
-        | Effect::ChangeZoneAll { target, .. }
-        | Effect::DestroyAll { target, .. }
-        | Effect::BounceAll { target, .. }
-        | Effect::CounterAll { target, .. }
-        | Effect::GainControlAll { target, .. }
-        | Effect::GoadAll { target, .. }
-        | Effect::DamageAll { target, .. }
-        | Effect::DoublePTAll { target, .. } => filter_tree_has_chosen_card(target),
+        Effect::ChangeZoneAll { target, .. } | Effect::GoadAll { target } => {
+            filter_tree_has_chosen_card(target)
+        }
         Effect::ExploreAll { filter } => filter_tree_has_chosen_card(filter),
         Effect::FreeCastFromZones { filter, .. } => filter_tree_has_chosen_card(filter),
         Effect::SeparateIntoPiles { object_filter, .. } => {
@@ -6975,7 +7020,7 @@ fn absorb_last_created_riders(
 /// the effect-level `target` and each static grant's `affected` recipient, since
 /// a "those tokens gain haste" grant carries `LastCreated` on the static, not
 /// the effect target.
-fn effect_targets_last_created(effect: &Effect) -> bool {
+pub(super) fn effect_targets_last_created(effect: &Effect) -> bool {
     match effect {
         Effect::GenericEffect {
             static_abilities,
@@ -8019,44 +8064,59 @@ fn scan_fanout_target_spec(
     })
 }
 
-/// CR 107.1: Strip trailing "for each [quantity]" repeat suffixes whose base
-/// action should be repeated rather than have an embedded amount replaced. The
-/// repeat count is an integer per-each quantity (count templating), not the
-/// CR 609.3 "do as much as possible" rule.
-/// CR 707.10 + CR 608.2c: Strip Zada's trailing "each copy targets a different
-/// one of those creatures" rider before lifting the `for each` repeat suffix.
-/// Returns whether the rider was present so chain lowering can stamp
-/// `RetargetEachCopyToIterationMember` even after sentence splitting.
-fn parse_zada_distinct_copy_target_rider_clause(i: &str) -> OracleResult<'_, ()> {
-    all_consuming((
-        tag("each copy targets a different one of those creatures"),
-        opt(tag(".")),
-        multispace0::<_, OracleError<'_>>,
+/// CR 707.10d: The rider must restate the copy population.
+fn copy_rider_noun(input: &str) -> OracleResult<'_, TypeFilter> {
+    all_consuming(terminated(
+        preceded(
+            tag("each copy targets a different one "),
+            map_opt(nom_quantity::parse_population_anaphor, |noun| match noun {
+                nom_quantity::PopulationAnaphor::Restated(ty) => Some(ty),
+                _ => None,
+            }),
+        ),
+        (opt(tag(".")), multispace0),
     ))
-    .parse(i)
-    .map(|(rest, _)| (rest, ()))
+    .parse(input)
 }
 
-pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> (bool, String) {
+/// CR 707.10d: True when the copies are made for each object of the rider's noun.
+fn copy_population_matches(qty: &QuantityExpr, noun: &TypeFilter) -> bool {
+    matches!(qty, QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(tf) },
+    } if tf.type_filters.as_slice() == std::slice::from_ref(noun)
+        && zada_repeat_for_implies_distinct_copy_targets(qty))
+}
+
+/// CR 707.10d: Drop a trailing "Each copy targets a different one of those
+/// [nouns]" rider when the copy instruction before it is made for each of those
+/// objects. Any other rider stays in the text; [`copy_rider_matches_previous`]
+/// then decides whether the split sentence is dropped or stays visible as a gap.
+pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> &str {
     let lower = text.to_ascii_lowercase();
-    if let Some(((consumed, ()), _remainder)) = nom_on_lower(text, &lower, |input| {
-        let before = input.len();
-        let (rest, _) = terminated(
-            take_until("each copy targets a different one of those creatures"),
-            parse_zada_distinct_copy_target_rider_clause,
-        )
-        .parse(input)?;
-        Ok((rest, (before - rest.len(), ())))
-    }) {
-        (
-            true,
-            text[..consumed]
-                .trim_end()
-                .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
-                .to_string(),
-        )
+    let Some((start, noun, _)) =
+        nom_primitives::scan_last_at_word_boundaries_with_offset(&lower, copy_rider_noun)
+    else {
+        return text;
+    };
+    let prefix = text[..start].trim_end().trim_end_matches('.').trim_end();
+    let (qty, head) = parse_repeat_suffix(prefix);
+    let head = head.to_ascii_lowercase();
+    let mut copy_head = all_consuming((
+        alt((
+            tag::<_, _, OracleError<'_>>("copy "),
+            tag("that player copies "),
+        )),
+        alt((tag("that "), tag("the "))),
+        tag("spell"),
+    ));
+    if qty
+        .as_ref()
+        .is_some_and(|q| copy_population_matches(q, &noun))
+        && copy_head.parse(head.as_str()).is_ok()
+    {
+        prefix
     } else {
-        (false, text.to_string())
+        text
     }
 }
 
@@ -8076,13 +8136,25 @@ fn filter_has_could_be_targeted_by_triggering_spell(filter: &TargetFilter) -> bo
     }
 }
 
-/// CR 707.10 + CR 608.2c: True when a clause chunk is only Zada's distinct-copy
-/// target rider (already stripped at chain level when possible; this absorbs a
-/// residual standalone sentence after period splitting).
-pub(super) fn recognize_zada_copy_distinct_target_rider(lower: &str) -> bool {
-    all_consuming(parse_zada_distinct_copy_target_rider_clause)
-        .parse(lower.trim())
-        .is_ok()
+/// CR 707.10d: True when a clause is only the rider (left over after sentence
+/// splitting) and the copy instruction before it is made for each of its objects.
+/// A creature rider after a copy instruction with no parsed population
+/// (Mirrorwing Dragon) also matches, so it is dropped without a visible gap.
+pub(super) fn copy_rider_matches_previous(lower: &str, previous: Option<&ClauseIr>) -> bool {
+    let Ok((_, noun)) = copy_rider_noun(lower.trim()) else {
+        return false;
+    };
+    let Some(previous) = previous else {
+        return false;
+    };
+    if !matches!(previous.parsed.effect, Effect::CopySpell { .. }) {
+        return false;
+    }
+    match previous.repeat_for.as_ref() {
+        Some(qty) => copy_population_matches(qty, &noun),
+        // Preserve the legacy creature rider on incomplete copy instructions.
+        None => noun == TypeFilter::Creature,
+    }
 }
 
 /// CR 707.10 + CR 115.1: Zada's `for each other creature ... the spell could
@@ -8112,9 +8184,16 @@ fn split_for_each_suffix(text: &str) -> Option<(usize, String)> {
     Some((base.len(), tail.to_string()))
 }
 
+/// CR 107.1: Strip trailing "for each [quantity]" repeat suffixes whose base
+/// action should be repeated rather than have an embedded amount replaced. The
+/// repeat count is an integer per-each quantity (count templating), not the
+/// CR 609.3 "do as much as possible" rule.
 pub(super) fn strip_for_each_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
-    let (_, text) = strip_each_copy_targets_distinct_member_suffix(text);
-    if let Some((base_len, tail)) = split_for_each_suffix(&text) {
+    parse_repeat_suffix(strip_each_copy_targets_distinct_member_suffix(text))
+}
+
+fn parse_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
+    if let Some((base_len, tail)) = split_for_each_suffix(text) {
         if let Ok((_, qty)) = all_consuming(terminated(
             nom_quantity::parse_for_each_clause_ref,
             opt(tag::<_, _, OracleError<'_>>(".")),
@@ -8140,7 +8219,7 @@ pub(super) fn strip_for_each_repeat_suffix(text: &str) -> (Option<QuantityExpr>,
             }
         }
     }
-    (None, text)
+    (None, text.to_string())
 }
 
 /// CR 701.16a + CR 608.2c: Lift a trailing "[once] for each ⟨set⟩" multiplier off a
@@ -9653,8 +9732,10 @@ fn strip_performed_action_this_way_clause(
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::AllExcept { .. }
         | PlayerFilter::AnyOf { .. }
+        | PlayerFilter::AllOf { .. }
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::PerformedActionThisWay { .. }
@@ -10530,6 +10611,35 @@ fn bare_dealt_damage_relative_clause_owns_suffix(input: &str) -> bool {
         .is_ok()
 }
 
+/// CR 505.1 + CR 505.1a + CR 603.7b: "at the beginning of your next main phase
+/// [this turn]" fires once, at whichever main phase of yours begins next, so it
+/// watches both. "Your" (`Controller`) is bound to a player at creation.
+fn parse_your_next_main_phase(input: &str) -> OracleResult<'_, DelayedTriggerCondition> {
+    use crate::types::ability::{DelayedTriggerLifetime, TriggerDefinition};
+    let watch = |phase| {
+        Box::new(
+            TriggerDefinition::new(crate::types::triggers::TriggerMode::Phase)
+                .phase(phase)
+                .valid_target(TargetFilter::Controller),
+        )
+    };
+    map(
+        preceded(
+            tag("at the beginning of your next main phase"),
+            opt(tag(" this turn")),
+        ),
+        move |this_turn: Option<&str>| DelayedTriggerCondition::WhenNextEvent {
+            trigger: watch(Phase::PreCombatMain),
+            or_trigger: Some(watch(Phase::PostCombatMain)),
+            lifetime: match this_turn {
+                Some(_) => DelayedTriggerLifetime::ThisTurn,
+                None => DelayedTriggerLifetime::Persistent,
+            },
+        },
+    )
+    .parse(input)
+}
+
 /// CR 603.7a + CR 500.1: clause-final "at the beginning of {your next <step> |
 /// that player's next <step> | the <step> on your next turn}" for one named step.
 /// The player is a placeholder rewritten from `binding` at delayed-trigger
@@ -10544,7 +10654,7 @@ fn parse_player_next_step_suffix(
     input: &str,
 ) -> OracleResult<'_, (usize, DelayedTriggerCondition)> {
     use crate::types::ability::{DelayedTriggerPlayerBinding, TurnGate};
-    // A grouped name ("main phase") is two steps, so it is left to the table.
+    // A grouped name ("main phase") is two steps, so it has its own branch below.
     let step = || {
         map_opt(
             super::conditions::parse_phase_name_set,
@@ -10608,23 +10718,30 @@ fn parse_player_next_step_suffix(
             )
         },
     );
-    let (rest, (kept, (binding, gate, phase))) = terminated(
-        alt((map(player_next_step, |shape| (0, shape)), owner_their)),
-        eof,
-    )
-    .parse(input)?;
-    Ok((
-        rest,
-        (
-            kept,
-            DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase,
-                player: crate::types::player::PlayerId(0),
-                gate,
-                binding,
-            },
+    let single_step = map(
+        terminated(
+            alt((map(player_next_step, |shape| (0, shape)), owner_their)),
+            eof,
         ),
+        |(kept, (binding, gate, phase))| {
+            (
+                kept,
+                DelayedTriggerCondition::AtNextPhaseForPlayer {
+                    phase,
+                    player: crate::types::player::PlayerId(0),
+                    gate,
+                    binding,
+                },
+            )
+        },
+    );
+    alt((
+        map(terminated(parse_your_next_main_phase, eof), |condition| {
+            (0, condition)
+        }),
+        single_step,
     ))
+    .parse(input)
 }
 
 /// CR 603.7a: Strip temporal suffix indicating a delayed trigger condition.
@@ -10632,13 +10749,20 @@ fn parse_player_next_step_suffix(
 /// Duration = "effect is active during this period"; DelayedTriggerCondition = "fire once at this
 /// future point".
 ///
-/// CR 505.1: "your next main phase" binds the trigger to the ability's
-/// controller — the `player` field is a compile-time placeholder
-/// (`PlayerId(0)`) rewritten to `ability.controller` at resolution time in
-/// `effects::delayed_trigger::resolve`. Mirrors the existing
-/// `RestrictionScope::SourcesControlledBy` placeholder pattern.
+/// CR 505.1: "your next main phase" watches both main phases for `Controller`,
+/// which `effects::delayed_trigger::resolve` binds to a player at creation.
 pub(super) fn strip_temporal_suffix(text: &str) -> (&str, Option<DelayedTriggerCondition>) {
     let lower = text.to_lowercase();
+    // CR 608.2c: after "and", the phrase opens the following instruction (Pygmy
+    // Hippo: "... and at the beginning of your next main phase this turn, you
+    // add ..."), so it must not delay the instruction before it.
+    if nom_primitives::scan_at_word_boundaries(&lower, |i| {
+        terminated(preceded(tag("and "), parse_your_next_main_phase), eof).parse(i)
+    })
+    .is_some()
+    {
+        return (text, None);
+    }
     if let Some((offset, (kept, condition), _)) =
         nom_primitives::scan_last_at_word_boundaries_with_offset(
             &lower,
@@ -10674,17 +10798,6 @@ pub(super) fn strip_temporal_suffix(text: &str) -> (&str, Option<DelayedTriggerC
             " at end of combat",
             DelayedTriggerCondition::AtNextPhase {
                 phase: Phase::EndCombat,
-            },
-        ),
-        // CR 505.1: Precombat main phase of the controller. "Your" binds
-        // `player` to the ability's controller; resolved at resolve time.
-        (
-            " at the beginning of your next main phase",
-            DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase: Phase::PreCombatMain,
-                player: crate::types::player::PlayerId(0),
-                gate: crate::types::ability::TurnGate::None,
-                binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
             },
         ),
         // CR 603.7a + CR 500.7: anaphoric "that turn's end step" — the extra
@@ -10899,18 +11012,8 @@ pub(crate) fn strip_temporal_prefix(text: &str) -> (&str, Option<DelayedTriggerC
                 },
                 tag("at the beginning of that player's next end step, "),
             ),
-            // CR 505.1 + CR 603.7a: "your next main phase" → PreCombatMain.
-            // PlayerId(0) rewritten to ability.controller at resolve time
-            // in effects::delayed_trigger::resolve.
-            value(
-                DelayedTriggerCondition::AtNextPhaseForPlayer {
-                    phase: Phase::PreCombatMain,
-                    player: crate::types::player::PlayerId(0),
-                    gate: crate::types::ability::TurnGate::None,
-                    binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
-                },
-                tag("at the beginning of your next main phase, "),
-            ),
+            // CR 505.1: "your next main phase" is either main phase.
+            terminated(parse_your_next_main_phase, tag(", ")),
             // CR 603.7a + CR 500.6: "at the beginning of that combat" names the
             // combat phase the preceding instruction added (Moraug, Fury of
             // Akoum; World at War; Swinging Ship). That combat need not be the
@@ -12222,7 +12325,7 @@ enum BattlefieldRider {
     Tapped,
     // CR 708.2a + CR 708.3: turned face down before it enters.
     FaceDown,
-    // CR 712.14a: put onto the battlefield "transformed" — enters with its
+    // CR 712.11a: put onto the battlefield "transformed" — enters with its
     // back face up.
     Transformed,
     // CR 508.4: enters tapped and attacking (attacking flag; the accompanying
@@ -12239,7 +12342,7 @@ struct BattlefieldRiders {
     enters_attacking: bool,
 }
 
-/// CR 712.14a: either adverb puts a double-faced card onto the battlefield
+/// CR 712.11a: either adverb puts a double-faced card onto the battlefield
 /// back face up. The older mana-value term is not an entry instruction.
 pub(super) fn parse_back_face_entry_adverb(input: &str) -> OracleResult<'_, ()> {
     alt((
@@ -12288,7 +12391,7 @@ fn parse_one_battlefield_rider(input: &str) -> OracleResult<'_, BattlefieldRider
 /// table left on `after_destination`, OR-ing each into the flag accumulator.
 /// Returns the unconsumed remainder and the accumulated riders.
 ///
-/// CR 614.1 (tapped) + CR 708.3 (face down) + CR 712.14a (transformed) + CR
+/// CR 614.1 (tapped) + CR 708.3 (face down) + CR 712.11a (transformed) + CR
 /// 508.4 (attacking) are all independent entry conditions, so order doesn't
 /// matter.
 fn strip_trailing_battlefield_riders(after_destination: &str) -> (&str, BattlefieldRiders) {
@@ -12327,7 +12430,7 @@ pub(super) fn strip_return_destination_ext_with_remainder(
     text: &str,
 ) -> (&str, Option<ReturnDestination>, &str) {
     let lower = text.to_lowercase();
-    // CR 712.14a: back-face entry ("transformed" / "converted") is parsed by the
+    // CR 712.11a: back-face entry ("transformed" / "converted") is parsed by the
     // shared rider grammar below, never by table rows. Tuples: (phrase, zone,
     // control, enter_tapped, enters_attacking) CR 110.2a: the `control`
     // column is the parser-table carrier for whatever control clause the row's phrase
@@ -16516,6 +16619,9 @@ fn apply_where_x_continuous_modification(
         | ContinuousModification::GrantAllActivatedAbilitiesOf { .. }
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -16685,6 +16791,9 @@ fn rebind_target_anaphor_continuous_modification(
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { .. }
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::RemoveAllAbilities
+        // CR 613.1f: a printed-slot index leaf — no nested definition,
+        // quantity or anaphor to descend into.
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -18234,6 +18343,7 @@ mod tests {
         let mut creator = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 name: "Soldier".to_string(),
                 power: PtValue::Fixed(1),
                 toughness: PtValue::Fixed(1),
@@ -19458,7 +19568,7 @@ mod tests {
         );
     }
 
-    /// CR 725.1 + CR 608.2c + CR 122.1: Heart-Shaped Herb. An instruction
+    /// CR 726.1 + CR 608.2c + CR 122.1: Heart-Shaped Herb. An instruction
     /// printed after the counter clause is NOT part of the destination and must
     /// be handed back as the remainder for normal clause processing. This is
     /// the unit-level discriminator for the bug the PR fixes: the old
@@ -19776,6 +19886,7 @@ mod tests {
         let token_creator = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 name: "Warrior".to_string(),
                 power: PtValue::Fixed(1),
                 toughness: PtValue::Fixed(1),
@@ -21965,6 +22076,7 @@ mod where_x_tests {
     #[test]
     fn apply_where_x_effect_expression_rewrites_token_count_and_pt() {
         let mut effect = Effect::Token {
+            attack_requirement: None,
             name: "Ooze".to_string(),
             power: PtValue::Variable("X".to_string()),
             toughness: PtValue::Variable("X".to_string()),
@@ -22576,6 +22688,7 @@ mod token_anaphor_rewrite_tests {
             scope: NamedDefenderScope::Player,
         };
         let antecedent = Effect::Token {
+            attack_requirement: None,
             name: "Goblin".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),

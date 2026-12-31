@@ -96,7 +96,7 @@ pub(crate) enum RowSpec {
 /// What a row's driver must read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expect {
-    /// CR 732.2a: the loop offered at the count its cards bound it at.
+    /// CR 733.2a: the loop offered at the count its cards bound it at.
     Offer(IterationCount),
     /// CR 104.1: the game end the loop detector declares: `Some` the winner, from the opponent's
     /// recorded falling life (CR 704.5a), or `None`, a draw for a loop of mandatory actions
@@ -742,12 +742,12 @@ pub(crate) static CORPUS: LazyLock<Vec<ComboRow>> = LazyLock::new(|| {
             family: ResourceFamily::Combat,
             win_kind: WinKind::Advantage,
             spec: deferred(
-                // Phyrexian Altar sacrifices one Goblin token for one red mana ([W, U, B, R, G, C]).
+                // Phyrexian Altar sacrifices one Goblin token for one red mana.
                 Deferral::OfferedOther {
                     count: IterationCount::Fixed(3),
                     win_kind: None,
                     delta: Box::new(ResourceVector {
-                        mana: [0, 0, 0, 1, 0, 0],
+                        mana: std::collections::BTreeMap::from([((P0, ManaType::Red), 1)]),
                         ..ResourceVector::default()
                     }),
                     residual: BoardDelta {
@@ -861,7 +861,7 @@ pub(crate) fn family_matches_axis(
     use ResourceFamily as F;
     match family {
         F::Mana => match axis {
-            A::Mana(_) => true,
+            A::Mana(..) => true,
             A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -882,7 +882,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Tokens => match axis {
             A::TokensCreated => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -905,7 +905,7 @@ pub(crate) fn family_matches_axis(
         F::Damage | F::DrawDamage => match axis {
             A::DamageDealt(_) => true,
             A::Life(seat) => *seat != proposer,
-            A::Mana(_)
+            A::Mana(..)
             | A::LibraryDelta(_)
             | A::Counter(_, _)
             | A::Trigger(_)
@@ -924,7 +924,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Drain => match axis {
             A::Life(_) | A::DamageDealt(_) => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::LibraryDelta(_)
             | A::Counter(_, _)
             | A::Trigger(_)
@@ -943,7 +943,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Mill => match axis {
             A::LibraryDelta(_) => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::Counter(_, _)
@@ -968,7 +968,7 @@ pub(crate) fn family_matches_axis(
             | A::DeathTriggers
             | A::LtbTriggers
             | A::SacTriggers => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::LibraryDelta(_)
             | A::Counter(_, _)
             | A::Trigger(_)
@@ -982,7 +982,7 @@ pub(crate) fn family_matches_axis(
             | A::Energy(_) => false,
         },
         F::Landfall => match axis {
-            A::Mana(_) | A::LandfallTriggers | A::EtbTriggers => true,
+            A::Mana(..) | A::LandfallTriggers | A::EtbTriggers => true,
             A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -1004,7 +1004,7 @@ pub(crate) fn family_matches_axis(
         F::Draw => match axis {
             A::DamageDealt(_) | A::CardsDrawn => true,
             A::LibraryDelta(seat) => *seat == proposer,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::Counter(_, _)
             | A::Trigger(_)
@@ -1022,7 +1022,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Combat => match axis {
             A::CombatPhases => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -1042,7 +1042,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Turns => match axis {
             A::ExtraTurns => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -1062,7 +1062,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Counters => match axis {
             A::Life(_) | A::Counter(_, _) => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
             | A::Trigger(_)
@@ -1081,7 +1081,7 @@ pub(crate) fn family_matches_axis(
         },
         F::Proliferate => match axis {
             A::Trigger(_) => true,
-            A::Mana(_)
+            A::Mana(..)
             | A::Life(_)
             | A::DamageDealt(_)
             | A::LibraryDelta(_)
@@ -1128,7 +1128,7 @@ pub enum RowStatus {
 /// What confirmed a row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Confirmation {
-    /// The engine offered the loop (CR 732.2a).
+    /// The engine offered the loop (CR 733.2a).
     Offered,
     /// CR 104.1: the loop detector declared the game's end: `Some` the winner, from the opponent's
     /// recorded falling life (CR 704.5a), or `None`, a draw (CR 104.4b).
@@ -1222,7 +1222,7 @@ pub(crate) fn judge(row: &ComboRow, expect: &Expect, driven: Option<Driven>) -> 
                 },
             }
         }
-        // CR 104.4b + CR 732.4: the detector declared a loop of mandatory actions a draw.
+        // CR 104.4b + CR 733.4: the detector declared a loop of mandatory actions a draw.
         (
             Expect::DetectorDeclaredEnd { winner: None },
             Driven::GameOver {
@@ -2549,7 +2549,7 @@ pub(crate) fn build_drain_board_n(
         let state = runner.state_mut();
         state.active_player = P0;
         state.priority_player = P0;
-        // CR 732.2a: this harness exercises the live combo-detector, so it opts the
+        // CR 733.2a: this harness exercises the live combo-detector, so it opts the
         // (default-OFF) detector ON. Without this the reconcile-seam shortcut is gated off
         // and no drain cascade would be shortcut to its GameOver — see `GameState::loop_detection`.
         state.loop_detection = crate::types::game_state::LoopDetectionMode::Interactive;
@@ -2717,6 +2717,153 @@ pub(crate) fn first_gameover_beat(trace: &[BeatTrace]) -> Option<(usize, PlayerI
     })
 }
 
+/// What a driver's board gets before the driver plays it: the step the board starts at, cards
+/// placed after the libraries, and public actions played before the driver's first.
+#[derive(Clone, Copy)]
+struct Opening {
+    start: Phase,
+    board: fn(&CardDatabase, &mut GameScenario) -> Option<()>,
+    play: fn(&mut GameRunner),
+}
+
+/// Each driver's own board, from P0's precombat main.
+const MAIN: Opening = Opening {
+    start: Phase::PreCombatMain,
+    board: no_board,
+    play: no_play,
+};
+
+/// CR 503.1: the driver's board from P0's upkeep, where P0 has priority.
+const UPKEEP: Opening = Opening {
+    start: Phase::Upkeep,
+    board: no_board,
+    play: no_play,
+};
+
+/// The driver's board after P0 has skipped its next two turns through Chronosavant.
+const CHRONOSAVANT_TWICE: Opening = Opening {
+    start: Phase::PreCombatMain,
+    board: chronosavant_board,
+    play: chronosavant_twice,
+};
+
+fn no_board(_: &CardDatabase, _: &mut GameScenario) -> Option<()> {
+    Some(())
+}
+
+fn no_play(_: &mut GameRunner) {}
+
+/// Chronosavant in P0's graveyard and four Plains to pay its {1}{W} twice.
+fn chronosavant_board(db: &CardDatabase, sc: &mut GameScenario) -> Option<()> {
+    put(sc, db, P0, "Chronosavant", Zone::Graveyard)?;
+    put_n(sc, db, P0, "Plains", Zone::Battlefield, 4)
+}
+
+/// CR 117.3c + CR 614.10a: Chronosavant's "{1}{W}: Return this card from your graveyard to the
+/// battlefield tapped. You skip your next turn." activated twice while P0 keeps priority; the
+/// first resolution returns it and skips P0's next turn, the second skips the one after.
+fn chronosavant_twice(runner: &mut GameRunner) {
+    for _ in 0..2 {
+        let state = runner.state();
+        let activation = in_zone(state, Zone::Graveyard, "Chronosavant")
+            .and_then(|id| ab_id(state, id, |ability| ability.kind == AbilityKind::Activated))
+            .expect("Chronosavant's ability from P0's graveyard");
+        runner
+            .act(activation)
+            .expect("Chronosavant's activation is paid");
+    }
+    runner.advance_until_stack_empty();
+}
+
+/// A driver run's scope: the opening its board gets, and each loop offer `offered_or_over` reads.
+struct OfferFrames {
+    opening: Opening,
+    frames: Vec<GameState>,
+}
+
+thread_local! {
+    static OFFER_FRAMES: std::cell::RefCell<Option<OfferFrames>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Holds an `OfferFrames` scope on this thread; ends it on drop, a panicking driver's included.
+struct OfferFramesScope;
+
+impl OfferFramesScope {
+    fn enter(opening: Opening) -> Self {
+        OFFER_FRAMES.with(|scope| {
+            scope.replace(Some(OfferFrames {
+                opening,
+                frames: Vec::new(),
+            }))
+        });
+        Self
+    }
+}
+
+impl Drop for OfferFramesScope {
+    fn drop(&mut self) {
+        OFFER_FRAMES.with(|scope| scope.take());
+    }
+}
+
+/// The opening of the scope this thread holds, or each driver's own board outside one.
+fn opening() -> Opening {
+    OFFER_FRAMES.with(|scope| scope.borrow().as_ref().map_or(MAIN, |scope| scope.opening))
+}
+
+/// The offer frame `driver` read as its reading, its board given `opening`: the first recorded
+/// frame with the reading's certificate and count, since a driver may decline an offer first.
+fn offer_frame(
+    db: &CardDatabase,
+    opening: Opening,
+    driver: fn(&CardDatabase) -> Option<Driven>,
+) -> Option<GameState> {
+    let _scope = OfferFramesScope::enter(opening);
+    let Some(Driven::Offered { certificate, count }) = driver(db) else {
+        return None;
+    };
+    // Taken before the frames are re-read, so reading them records nothing.
+    let frames = OFFER_FRAMES.with(|scope| scope.take())?.frames;
+    frames.into_iter().find(|frame| {
+        matches!(
+            offered_or_over(frame),
+            Some(Driven::Offered { certificate: read, count: read_count })
+                if read == certificate && read_count == count
+        )
+    })
+}
+
+/// Each offering driven row's name and the offer frame of its reading.
+pub fn driven_offers(db: &CardDatabase) -> Vec<(&'static str, GameState)> {
+    CORPUS
+        .iter()
+        .filter_map(|row| match &row.spec {
+            RowSpec::Driven { driver, .. } => {
+                offer_frame(db, MAIN, *driver).map(|frame| (row.name, frame))
+            }
+            RowSpec::Gated(_) => None,
+        })
+        .collect()
+}
+
+/// The Chulane, Teller of Tales row's board played from P0's upkeep; the offer frame of its
+/// reading.
+pub fn chulane_selvala_bell_ringer_upkeep_offer(db: &CardDatabase) -> Option<GameState> {
+    offer_frame(db, UPKEEP, drive_chulane_selvala_bell_ringer)
+}
+
+/// The Archaeomancer, Mnemonic Wall, Time Warp and Ghostly Flicker row's offer frame.
+pub fn archaeomancer_time_warp_offer(db: &CardDatabase) -> Option<GameState> {
+    offer_frame(db, MAIN, drive_archaeomancer_time_warp_offer)
+}
+
+/// The Chulane, Teller of Tales row's board played after P0 skips its next two turns through
+/// Chronosavant; the offer frame of its reading.
+pub fn chulane_selvala_bell_ringer_skipping_offer(db: &CardDatabase) -> Option<GameState> {
+    offer_frame(db, CHRONOSAVANT_TWICE, drive_chulane_selvala_bell_ringer)
+}
+
 /// The engine's loop offer or the game's end, if `state` is either.
 pub(crate) fn offered_or_over(state: &GameState) -> Option<Driven> {
     match &state.waiting_for {
@@ -2724,10 +2871,17 @@ pub(crate) fn offered_or_over(state: &GameState) -> Option<Driven> {
             certificate,
             schema,
             ..
-        } => Some(Driven::Offered {
-            certificate: Box::new(certificate.clone()),
-            count: schema.iteration_count.clone(),
-        }),
+        } => {
+            OFFER_FRAMES.with(|scope| {
+                if let Some(scope) = scope.borrow_mut().as_mut() {
+                    scope.frames.push(state.clone());
+                }
+            });
+            Some(Driven::Offered {
+                certificate: Box::new(certificate.clone()),
+                count: schema.iteration_count.clone(),
+            })
+        }
         WaitingFor::GameOver { .. } => state.game_end.map(|end| game_over(state, end)),
         _ => None,
     }
@@ -2790,7 +2944,7 @@ fn settle_to_offer(
     Ok(offered_or_over(runner.state()))
 }
 
-/// CR 732.2a: `outlet` paying its mana-ability cost with `creature`, which its own text lets be
+/// CR 733.2a: `outlet` paying its mana-ability cost with `creature`, which its own text lets be
 /// cast from where that cost put it, then that cast, cycle by cycle through `apply()` on a
 /// four-seat board with `beside` until the engine offers the loop; the offer, or after four
 /// cycles the newest span's verdict. `trigger_target` answers a payoff trigger's target (CR 117.1a: the cast waits for the stack
@@ -3006,7 +3160,7 @@ pub(crate) fn drive_grove_marvin_offer(db: &CardDatabase) -> Option<Driven> {
 /// Actions past a driver's stop within which P0 must get priority again.
 const STOP_TAIL: usize = 400;
 
-/// CR 732.2a: answers every frame with `answer` until the engine offers the loop or the game
+/// CR 733.2a: answers every frame with `answer` until the engine offers the loop or the game
 /// ends; after `stop` actions, the newest span's verdict at P0's next priority.
 fn answer_to_offer(
     runner: &mut GameRunner,
@@ -3249,7 +3403,7 @@ pub(crate) fn drive_archaeomancer_time_warp_offer(db: &CardDatabase) -> Option<D
     .ok()
 }
 
-/// CR 722.3c + CR 603.2 + CR 400.7: Blazing Firesinger ("This creature enters prepared.") casts
+/// CR 723.3c + CR 603.2 + CR 400.7: Blazing Firesinger ("This creature enters prepared.") casts
 /// its prepared Seething Song copy ("Add {R}{R}{R}{R}{R}.") for {2}{R}, and Displacer Kitten
 /// ("Whenever you cast a noncreature spell, exile up to one target nonland permanent you control,
 /// then return that card to the battlefield under its owner's control.") blinks Firesinger, which
@@ -3694,13 +3848,16 @@ fn newest_celebrant_attack(state: &GameState) -> Option<GameAction> {
     })
 }
 
-/// A two-seat board at P0's precombat main, each library `library` Islands deep.
+/// A two-seat board at P0's precombat main, or at the start an `offer_frame` scope's opening
+/// names with its board, each library `library` Islands deep.
 fn scenario(db: &CardDatabase, library: usize) -> Option<GameScenario> {
+    let opening = opening();
     let mut sc = GameScenario::new();
-    sc.at_phase(Phase::PreCombatMain);
+    sc.at_phase(opening.start);
     for seat in [P0, P1] {
         put_n(&mut sc, db, seat, "Island", Zone::Library, library)?;
     }
+    (opening.board)(db, &mut sc)?;
     Some(sc)
 }
 
@@ -3745,6 +3902,7 @@ fn finish(sc: GameScenario) -> GameRunner {
     }
     crate::game::layers::mark_layers_full(state);
     crate::game::public_state::finalize_public_state(state);
+    (opening().play)(&mut runner);
     runner
 }
 
@@ -5659,7 +5817,7 @@ const KRENKO_DECLINES: usize = 30;
 /// color" on the tokens, and Aggravated Assault's "{3}{R}{R}: Untap all creatures you control.
 /// After this main phase, there is an additional combat phase followed by an additional main
 /// phase": one main phase and one unattacked combat a repetition. Each repetition instead offers
-/// the token-sacrifice sub-span (CR 732.2a), first at three: five Goblins make five tokens, two are
+/// the token-sacrifice sub-span (CR 733.2a), first at three: five Goblins make five tokens, two are
 /// sacrificed before the offer. P0 declines each, none of [`KRENKO_DECLINES`] such offers names
 /// `CombatPhases`, and the driver returns the first.
 fn drive_krenko_assault_altar(db: &CardDatabase) -> Option<Driven> {
@@ -6052,7 +6210,7 @@ fn drive_drake_earthcraft_torens(db: &CardDatabase) -> Option<Driven> {
 }
 
 /// [`drive_drake_earthcraft_chulane`]'s board with Chulane's land drop declined: P0 draws and
-/// puts no land onto the battlefield, the same answer whatever card was drawn (CR 732.2a).
+/// puts no land onto the battlefield, the same answer whatever card was drawn (CR 733.2a).
 fn drive_drake_earthcraft_chulane_declined(db: &CardDatabase) -> Option<Driven> {
     drive_drake_earthcraft(db, "Chulane, Teller of Tales", |s, a| {
         names_card(s, a, "Shrieking Drake") * 2 - accepts(a) + targets_tapped(s, a, "Island") * 3

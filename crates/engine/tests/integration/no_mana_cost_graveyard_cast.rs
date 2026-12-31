@@ -1608,7 +1608,7 @@ fn the_grim_captains_locker_escape_stays_payable_beside_underworld_breachs() {
     }
 }
 
-/// CR 118.6 + CR 601.2h + CR 733.1: an older version announced a graveyard cast for
+/// CR 118.6 + CR 601.2h + CR 734.1: an older version announced a graveyard cast for
 /// a missing mana cost for nothing. A game it saved at the target prompt, or where escape's
 /// cards are chosen, takes the cast back. The same cast for a printed {0} goes on. Older
 /// saves don't name the keyword instance.

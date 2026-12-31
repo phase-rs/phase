@@ -9,20 +9,26 @@ use crate::types::ability::{
     is_chosen_remove_counter_cost_count, produces_mana_on_activation, AbilityCondition,
     AbilityCost, AbilityDefinition, CardSelectionMode, ChoiceType, ChoiceValue, ChosenAttribute,
     ContinuousModification, CostPaidObjectSnapshot, DoubleTarget, Effect, ManaProduction,
-    ObjectSelectionCardinality, QuantityExpr, QuantityRef, ResolvedAbility,
+    ObjectSelectionCardinality, QuantityExpr, QuantityRef, ResolvedAbility, SacrificeSelection,
     TapCreaturesSelectionMode, TapStateChange, TargetFilter, TriggerDefinition,
     REMOVE_COUNTER_COST_ALL, REMOVE_COUNTER_COST_X,
 };
 use crate::types::counter::{CounterMatch, CounterType};
 use crate::types::events::{ActivatedAbilityKind, BoundActivationCost, GameEvent, ManaTapState};
 use crate::types::game_state::{
-    CastPaymentMode, CostResume, DeferredObjectReservation, GameState, ManaAbilityActivationStage,
+    CastPaymentMode, CostResume, DeferredLifeCostResume, DeferredObjectReservation, GameState,
+    InstructionResult, LibrarySearchDeliveryResume, ManaAbilityActivationStage,
     ManaAbilityCostCursor, ManaAbilityCostParent, ManaAbilityCostParentLifecycle,
     ManaAbilityCostResolutionMode, ManaAbilityResume, ManaAmountComposition, ManaChoice,
     ManaChoiceContext, ManaChoicePrompt, ManaColorChoiceResume, ManaRecipientChoiceResume,
     ManaTriggerFixedPointResume, PausedCounterCostRemoval, PayCostKind, PayableResource,
-    PendingCostMoveResume, PendingCounterRemoval, PendingManaAbility, ProductionOverride,
-    TapsForManaOccurrence, WaitingFor,
+    PendingCast, PendingCombatLifelink, PendingCostMoveResume, PendingCounterRemoval,
+    PendingDamagePostCounter, PendingDamagePostLoss, PendingDiscardBatch,
+    PendingDiscardForCostResume, PendingHeroEvent, PendingLiminalEntryResume, PendingManaAbility,
+    PendingPlayerScopeSacrificeChoice, PendingReplacement, PendingSimultaneousTokenClause,
+    PendingSimultaneousUnless, PendingSingleDiscard, PhaseTransitionProgress, ProductionOverride,
+    ReplacementSubtreeBoundary, ReturnResultOccurrenceId, StackEntry, TapsForManaOccurrence,
+    UnaskedManaTail, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::mana::{
@@ -31,13 +37,17 @@ use crate::types::mana::{
 #[cfg(test)]
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
-use crate::types::resolution::OptionalEffectPromptOwner;
+use crate::types::replacements::ReplacementEvent;
+use crate::types::resolution::{
+    OptionalEffectPromptOwner, PendingDieRollInstruction, ResolutionStack,
+};
 use crate::types::statics::StaticModeKind;
 use crate::types::triggers::trigger_mode_observes_mana_event;
 use crate::types::zones::Zone;
+use std::cell::OnceCell;
 use std::collections::HashSet;
 
-use super::casting::{activated_ability_granting_object, DiscardCostRoute, DiscardCostSelection};
+use super::casting::{activated_ability_granting_object, DiscardCostSelection};
 use super::cost_payability::{eligible_exile_cost_objects, exile_cost_effective_zone};
 use super::effects::mana::resolve_restrictions;
 use super::engine::EngineError;
@@ -966,7 +976,9 @@ fn find_mana_effect(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
     None
 }
 
-/// Produce mana from a resolved mana ability without paying costs.
+/// Produce mana from a resolved mana ability without paying costs. Returns where the
+/// later instructions of the ability start when one of them waits for a player
+/// (`resolve_mana_ability_sub_chain`).
 /// Shared by `resolve_mana_ability` (cost paid inline) and `handle_choose_mana_color`
 /// (cost already paid during the `TapCreaturesForManaAbility` phase).
 ///
@@ -987,7 +999,8 @@ fn produce_mana_from_ability(
     cost_paid_object: Option<CostPaidObjectSnapshot>,
     announced_source_incarnation: Option<u64>,
     cost_removed_counters: Option<u32>,
-) {
+    resolution_mode: ManaAbilityCostResolutionMode,
+) -> Option<ReplacementSubtreeBoundary> {
     with_bound_mana_activation(
         state,
         source_id,
@@ -1006,9 +1019,10 @@ fn produce_mana_from_ability(
                 events,
                 color_override,
                 resolved_for_quantity,
-            );
+                resolution_mode,
+            )
         },
-    );
+    )
 }
 
 /// CR 605.3b + CR 602.2b + CR 608.2h: run `body` against this activation's
@@ -1065,7 +1079,9 @@ fn with_bound_mana_activation<R>(
 }
 
 /// Produce mana from `resolved_for_quantity`, this activation's resolved mana
-/// ability with its paid count already bound (`with_bound_mana_activation`).
+/// ability with its paid count already bound (`with_bound_mana_activation`). The
+/// return value is `resolve_mana_ability_sub_chain`'s.
+#[allow(clippy::too_many_arguments)]
 fn produce_mana_from_bound_ability(
     state: &mut GameState,
     source_id: ObjectId,
@@ -1074,7 +1090,8 @@ fn produce_mana_from_bound_ability(
     events: &mut Vec<GameEvent>,
     color_override: Option<ProductionOverride>,
     resolved_for_quantity: &ResolvedAbility,
-) {
+    resolution_mode: ManaAbilityCostResolutionMode,
+) -> Option<ReplacementSubtreeBoundary> {
     // CR 106.12: a permanent is "tapped for mana" when the activated mana
     // ability's cost includes the `{T}` symbol.
     let tapped = mana_sources::has_tap_component(&ability_def.cost);
@@ -1278,10 +1295,11 @@ fn produce_mana_from_bound_ability(
     let produced_before_tail = state.resolved_rules_journal.produced_mana().len();
     // CR 106.12b: it is still this ability resolving, so it carries the
     // activation's tap state.
-    resolve_mana_ability_sub_chain(
+    let waiting_tail = resolve_mana_ability_sub_chain(
         state,
         resolved_for_quantity,
         ManaTapState::from_tap(tapped),
+        resolution_mode,
         events,
     );
 
@@ -1303,6 +1321,7 @@ fn produce_mana_from_bound_ability(
             *total = total.saturating_add(u32::try_from(count).unwrap_or(u32::MAX));
         }
     }
+    waiting_tail
 }
 
 /// CR 605.3b + CR 602.2a: Build the transient ability for a mana ability's
@@ -1439,7 +1458,9 @@ fn mana_ability_activation_begun(
         })
 }
 
-/// CR 605.3b: Mana abilities resolve immediately unless paying the cost requires a choice.
+/// CR 605.3b: Mana abilities resolve immediately unless paying the cost requires a choice,
+/// or a later instruction asks one. A search on a copy of the game uses
+/// [`activate_mana_ability_on_copy`].
 #[allow(clippy::too_many_arguments)]
 pub fn activate_mana_ability(
     state: &mut GameState,
@@ -2043,8 +2064,8 @@ fn finish_mana_production_choice(
     // costs and are still deferred. Finish producing mana before the resumed
     // priority boundary can place them together with production observers.
     let choice_action_start = events.len();
-    state.with_rules_execution_node(node, |state| {
-        with_bound_mana_activation(
+    let waiting_tail = state.with_rules_execution_node(node, |state| {
+        let waiting_tail = with_bound_mana_activation(
             state,
             pending.source_id,
             pending.player,
@@ -2073,18 +2094,33 @@ fn finish_mana_production_choice(
                     events,
                     color_override,
                     resolved,
-                );
+                    ManaAbilityCostResolutionMode::Interactive,
+                )
             },
         );
-        complete_mana_ability_activation(
-            state,
-            pending.source_id,
-            pending.ability_index,
-            pending.announced_usage_key.clone(),
-            pending.player,
-            events,
-        );
+        if waiting_tail.is_none() {
+            complete_mana_ability_activation(
+                state,
+                pending.source_id,
+                pending.ability_index,
+                pending.announced_usage_key.clone(),
+                pending.player,
+                events,
+            );
+        }
+        waiting_tail
     });
+    if let Some(tail) = waiting_tail {
+        return Ok(pause_produced_mana_ability(
+            state,
+            pending.clone(),
+            paid_mana_ability_cursor(),
+            tail,
+            Some(node),
+            events,
+            choice_action_start,
+        ));
+    }
 
     settle_selected_tap_mana_triggers(
         state,
@@ -2138,8 +2174,8 @@ pub(crate) fn handle_reveal_choice_for_mana_ability(
         .rules_execution_node
         .unwrap_or_else(|| state.begin_activated_mana_journal_node(pending.source_id));
     let choice_action_start = events.len();
-    state.with_rules_execution_node(node, |state| {
-        produce_mana_from_ability(
+    let waiting_tail = state.with_rules_execution_node(node, |state| {
+        let waiting_tail = produce_mana_from_ability(
             state,
             pending.source_id,
             pending.player,
@@ -2150,18 +2186,34 @@ pub(crate) fn handle_reveal_choice_for_mana_ability(
             pending.cost_paid_object.clone(),
             pending.announced_source_incarnation,
             pending.cost_removed_counters,
+            ManaAbilityCostResolutionMode::Interactive,
         );
-        complete_mana_ability_activation(
-            state,
-            pending.source_id,
-            pending.ability_index,
-            pending.announced_usage_key.clone(),
-            pending.player,
-            events,
-        );
+        if waiting_tail.is_none() {
+            complete_mana_ability_activation(
+                state,
+                pending.source_id,
+                pending.ability_index,
+                pending.announced_usage_key.clone(),
+                pending.player,
+                events,
+            );
+        }
+        waiting_tail
     });
 
     state.chain_tracked_set_id = enclosing_chain;
+
+    if let Some(tail) = waiting_tail {
+        return Ok(pause_produced_mana_ability(
+            state,
+            pending,
+            paid_mana_ability_cursor(),
+            tail,
+            Some(node),
+            events,
+            choice_action_start,
+        ));
+    }
 
     if let Some(pause) = collect_completed_mana_frame_events(
         state,
@@ -2194,7 +2246,10 @@ pub(crate) fn handle_reveal_choice_for_mana_ability(
 /// exactly once. `pending.batch_siblings` was pre-filtered to choice-free,
 /// currently-activatable twins (see `cost_resolves_without_choice` /
 /// `batch_eligible_siblings`), so no sibling can surface a further interactive
-/// prompt — that invariant is asserted below rather than handled.
+/// prompt — that invariant is asserted below rather than handled. It covers the later
+/// instructions too: a source that might ask there is no sibling, and each sibling is
+/// checked again before it is used, because an earlier one's damage or counters can have
+/// changed the board. The rest then stay untapped.
 pub(crate) fn batch_activate_mana_siblings(
     state: &mut GameState,
     pending: &PendingManaAbility,
@@ -2228,6 +2283,11 @@ pub(crate) fn batch_activate_mana_siblings(
                 "Bulk mana source is no longer available".to_string(),
             ));
         };
+        // The siblings before this one have changed the board.
+        let gates = ManaActivationGates::compute(state);
+        if automatic_activation_would_ask(state, pending.player, sibling_id, &def, &gates) {
+            break;
+        }
         // CR 605.3a + CR 605.3b: independent mana ability, no stack, color fixed.
         let resume = activate_mana_ability(
             state,
@@ -2406,11 +2466,59 @@ fn deferred_spell_object_reservation(
     state: &GameState,
     object_id: ObjectId,
 ) -> Option<DeferredObjectReservation> {
-    state
+    let pending = state
         .pending_cast
         .as_deref()
-        .or_else(|| state.waiting_for.pending_cast_ref())
-        .and_then(|pending| pending.deferred_object_reservation(object_id))
+        .or_else(|| state.waiting_for.pending_cast_ref())?;
+    if let Some(reservation) = pending.deferred_object_reservation(object_id) {
+        return Some(reservation);
+    }
+    // CR 118.3 + CR 601.2g: a permanent can tap first. Removing
+    // it must still leave a way to pay the queued battlefield
+    // exiles. No particular object has been chosen yet.
+    if !state
+        .objects
+        .get(&object_id)
+        .is_some_and(|obj| obj.zone == Zone::Battlefield)
+    {
+        return None;
+    }
+    strands_battlefield_exile(state, pending, &[object_id])
+        .then_some(DeferredObjectReservation::Exile)
+}
+
+fn strands_battlefield_exile(
+    state: &GameState,
+    pending: &crate::types::game_state::PendingCast,
+    removed: &[ObjectId],
+) -> bool {
+    let exiles: Vec<_> = pending
+        .unpaid_spell_costs
+        .iter()
+        .filter_map(|leg| match &leg.cost {
+            AbilityCost::Exile { zone, filter, .. }
+                if super::cost_payability::exile_cost_effective_zone(*zone, filter.as_ref())
+                    == Zone::Battlefield =>
+            {
+                Some(&leg.cost)
+            }
+            _ => None,
+        })
+        .collect();
+    if exiles.is_empty() {
+        return false;
+    }
+    let payable = |held: &[ObjectId]| {
+        super::cost_payability::spell_costs_have_disjoint_object_assignment_holding(
+            state,
+            pending.ability.controller,
+            pending.object_id,
+            &exiles,
+            pending.ability.chosen_x,
+            held,
+        )
+    };
+    !payable(removed) && payable(&[])
 }
 
 fn deferred_spell_object_reserved(state: &GameState, object_id: ObjectId) -> bool {
@@ -2495,32 +2603,59 @@ static MANA_READINESS_CALLS: AtomicUsize = AtomicUsize::new(0);
 /// `combat::CombatStaticGates`. Uses `game_functioning_statics` (a superset of
 /// the precise `battlefield_active_statics` the scans use) so a `false` gate is a
 /// sound skip; a `true` gate falls through to the exact per-source scan.
-#[derive(Debug, Clone, Copy)]
-pub struct ManaActivationGates {
+///
+/// The gates borrow the state they describe, so they can't outlive a change to it.
+#[derive(Debug, Clone)]
+pub struct ManaActivationGates<'a> {
+    state: &'a GameState,
     has_cant_be_activated: bool,
     has_cant_activate_during: bool,
     /// Who is choosing the activations this sweep judges.
     purpose: ManaActivationPurpose,
+    /// Filled by the first source whose later instructions need it, because it walks every
+    /// object in the game and most sweeps never ask.
+    tail_replacements: OnceCell<TailReplacements>,
 }
 
-impl ManaActivationGates {
+/// CR 614.1: which events after a mana ability's mana some replacement effect watches. The
+/// answer is the same for every source.
+#[derive(Debug, Clone, Copy)]
+struct TailReplacements {
+    /// An event that a roll, damage, life or counter instruction makes. One flag for all of
+    /// them, because damage also makes life loss, counters and life gain (CR 120.3).
+    amounts: bool,
+    /// CR 106.3: mana being produced. Only a later instruction that adds mana makes this event.
+    mana: bool,
+    /// CR 701.21a: the move to a graveyard that a sacrifice makes.
+    graveyard_moves: bool,
+}
+
+impl<'a> ManaActivationGates<'a> {
     /// Reads both presence flags from the O(1) `StaticModePresence` index (Unit 1)
     /// instead of sweeping `game_functioning_statics`. A post-flush-precise superset:
     /// a spurious `true` falls through to the exact per-source scan. Planning
     /// purpose; the player's own offers use [`Self::compute_for`].
-    pub fn compute(state: &GameState) -> Self {
+    pub fn compute(state: &'a GameState) -> Self {
         Self::compute_for(state, ManaActivationPurpose::Planning)
     }
 
-    pub fn compute_for(state: &GameState, purpose: ManaActivationPurpose) -> Self {
+    pub fn compute_for(state: &'a GameState, purpose: ManaActivationPurpose) -> Self {
         ManaActivationGates {
+            state,
             has_cant_be_activated: static_kind_present(state, StaticModeKind::CantBeActivated),
             has_cant_activate_during: static_kind_present(
                 state,
                 StaticModeKind::CantActivateDuring,
             ),
             purpose,
+            tail_replacements: OnceCell::new(),
         }
+    }
+
+    fn tail_replacements(&self) -> TailReplacements {
+        *self
+            .tail_replacements
+            .get_or_init(|| TailReplacements::of(self.state))
     }
 }
 
@@ -2914,6 +3049,14 @@ pub fn can_activate_mana_ability_now_gated(
     if legality_simulation_is_redundant(state, source_id, &ability_def.cost) {
         return true;
     }
+    // CR 118.3 + CR 601.2h: the readiness gate has counted the counters this cost removes, and
+    // paying it can't fail after that. A replacement of the removal only pauses the payment.
+    // CR 605.3c: an ability already begun is the one refusal that gate doesn't make.
+    if mana_sources::is_tap_and_own_counter_cost(&ability_def.cost)
+        && !mana_ability_activation_begun(state, source_id, ability_index, ability_def)
+    {
+        return true;
+    }
     can_activate_mana_ability_by_simulation(state, player, source_id, ability_index, ability_def)
 }
 
@@ -2927,7 +3070,7 @@ fn can_activate_mana_ability_by_simulation(
     crate::game::perf_counters::record_state_clone_for_legality();
     crate::game::perf_counters::record_mana_readiness_state_clone();
     let mut simulated = state.clone();
-    activate_mana_ability(
+    activate_mana_ability_on_copy(
         &mut simulated,
         source_id,
         player,
@@ -3174,7 +3317,6 @@ pub(super) fn advance_mana_ability_activation(
                 pending.source_id,
                 count,
                 cards,
-                DiscardCostRoute::ManaAbilityCost,
             ) {
                 // CR 701.9b + CR 404.3 + CR 605.3b: no choice and nothing to arrange. Record
                 // the selection the prompt's answer would record and continue, as
@@ -3415,7 +3557,7 @@ pub(super) fn advance_mana_ability_activation(
             // CR 602.2b + CR 601.2g + CR 605.3a: a manually paid mana ability gives its
             // player the chance to activate mana abilities, and to direct which pool
             // mana pays, before its mana sub-cost is paid (CR 601.2h). Nothing has
-            // been paid yet, so withdrawing it reverses cleanly (CR 733.1).
+            // been paid yet, so withdrawing it reverses cleanly (CR 734.1).
             if super::casting::payment_mode_pays_mana_manually(pending.payment_mode)
                 && sub_cost.mana_value() > 0
             {
@@ -3453,7 +3595,6 @@ pub(super) fn advance_mana_ability_activation(
                         pending.player,
                         Some(pending.source_id),
                         Some(&activation_ctx),
-                        super::mana_sources::ManualManaAbilityScope::AnyManual,
                     ) {
                         return Err(EngineError::ActionNotAllowed(
                             "Cannot pay mana cost for mana ability".to_string(),
@@ -3760,6 +3901,37 @@ fn pause_mana_ability_cost_payment(
     pause_pre_delivery_mana_cost_replacement_choice(state, pre_delivery_choice_player);
 }
 
+/// CR 605.3b + CR 608.2c + CR 608.2d: park a mana ability whose mana was added while a
+/// later instruction waits for a player. The parked root carries what the activation
+/// was for, so the priority boundary finishes it (`finish_produced_mana_ability`)
+/// once everything above `tail` has retired. Returns the open question.
+fn pause_produced_mana_ability(
+    state: &mut GameState,
+    mut pending: PendingManaAbility,
+    mut cursor: ManaAbilityCostCursor,
+    tail: ReplacementSubtreeBoundary,
+    node: Option<crate::types::resolved_commands::RulesExecutionNodeRef>,
+    events: &[GameEvent],
+    event_start: usize,
+) -> WaitingFor {
+    cursor.activation = ManaAbilityActivationStage::Produced { tail };
+    pending.rules_execution_node = node;
+    pause_mana_ability_cost_payment(state, None, pending, cursor, events, event_start);
+    state.waiting_for.clone()
+}
+
+/// CR 605.3b: the cursor of an activation whose costs were all paid before a prompt
+/// that keeps only the activation itself (a colour, recipient or reveal choice).
+fn paid_mana_ability_cursor() -> ManaAbilityCostCursor {
+    mana_ability_cost_cursor(
+        &None,
+        &HashSet::new(),
+        None,
+        ManaAbilityCostResolutionMode::Interactive,
+        None,
+    )
+}
+
 /// CR 605.4a + CR 608.2d + CR 605.3b: A nested mana sub-cost's auto-taps owed
 /// a pre-spend echo choice. The enclosing activation's snapshot (`parent`)
 /// still has that Mana component unpaid, so park it exactly as a replacement
@@ -3957,6 +4129,13 @@ fn pay_selected_mana_ability_exile_cost(
         cursor.selected_exile_remaining = Some(selected.to_vec());
     }
 
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        cursor
+            .selected_exile_remaining
+            .iter()
+            .flat_map(|remaining| remaining.iter().copied()),
+    );
     while let Some(object_id) = cursor
         .selected_exile_remaining
         .as_ref()
@@ -3973,7 +4152,7 @@ fn pay_selected_mana_ability_exile_cost(
             .as_mut()
             .expect("selected exile cursor was checked above")
             .remove(0);
-        match zone_pipeline::move_object(
+        match zone_pipeline::move_object_with_prepared_exit_layers(
             state,
             ZoneMoveRequest::cost(object_id, Zone::Exile, pending.source_id),
             events,
@@ -4449,19 +4628,8 @@ fn finish_mana_ability_cost_payment(
         cursor.resolution_mode,
         ManaAbilityCostResolutionMode::AutoResolved
     );
-    let has_deferred_cost_events = !cursor.deferred_cost_events.is_empty();
     let is_ultimate_root = cursor.parent.is_none();
-    // CR 605.3b + CR 605.4a: an `AutoResolved` frame still resuming to
-    // `Priority` completes on its auto-tap caller's stack, and that caller
-    // settles its events (the loop's activation boundary) and restores its own
-    // `waiting_for`; with an empty durable ledger it performs no collection
-    // here. A parked frame's `resume` was promoted to the outer root, its
-    // caller's frame is gone, and it settles like any completed root before
-    // resuming into that root. A frame that already owns replacement-paused
-    // events settles here too.
-    let parked_under_outer_root = !matches!(pending.resume, ManaAbilityResume::Priority);
-    let settles_completed_frame = is_ultimate_root
-        && (has_deferred_cost_events || !resolves_automatically || parked_under_outer_root);
+    let settles_completed_frame = settles_completed_mana_frame(&pending, &cursor);
     if matches!(
         cursor.parent.as_deref(),
         Some(ManaAbilityCostParent {
@@ -4474,10 +4642,6 @@ fn finish_mana_ability_cost_payment(
             "a synchronous mana child cannot own deferred ancestor events"
         );
     }
-    let parent = cursor
-        .parent
-        .take()
-        .filter(|parent| matches!(parent.lifecycle, ManaAbilityCostParentLifecycle::Suspended));
     // CR 608.2h + CR 613.5: paying the cost may have changed tapped status
     // (for example Benthic Explorers untapping the selected land). Flush any
     // guarded tapped-state layer invalidation before prompt sizing or
@@ -4528,7 +4692,7 @@ fn finish_mana_ability_cost_payment(
         cursor.activation = ManaAbilityActivationStage::Published;
     }
     if chosen_player_mana_production(&ability_def).is_some() {
-        debug_assert!(!resolves_automatically && parent.is_none());
+        debug_assert!(!resolves_automatically && !has_suspended_mana_parent(&cursor));
         // A new tap for a recipient choice cannot inherit an undo from an
         // earlier activation of this source.
         if mana_sources::has_tap_component(&ability_def.cost) {
@@ -4615,7 +4779,6 @@ fn finish_mana_ability_cost_payment(
         // colour prompt, production and the payment it interrupted.
         if state.pending_replacement.is_some() {
             pending.ability_snapshot = Some(ability_from_mana_production(&ability_def));
-            cursor.parent = parent;
             pause_mana_ability_cost_payment(state, None, pending, cursor, events, cost_event_start);
             return Ok(state.waiting_for.clone());
         }
@@ -4724,6 +4887,7 @@ fn finish_mana_ability_cost_payment(
                 optional: false,
                 decline_runs_continuation: false,
                 cardinality: *cardinality,
+                purpose: crate::types::game_state::RevealChoicePurpose::SelectCardsToReveal,
                 pending_mana_ability: Some(Box::new(pending.clone())),
             };
             if settles_completed_frame {
@@ -4758,7 +4922,7 @@ fn finish_mana_ability_cost_payment(
     }
 
     let production_events_start = events.len();
-    produce_mana_from_ability(
+    let waiting_tail = produce_mana_from_ability(
         state,
         pending.source_id,
         pending.player,
@@ -4766,13 +4930,104 @@ fn finish_mana_ability_cost_payment(
         events,
         pending.color_override.clone(),
         pending.chosen_x,
-        pending.cost_paid_object,
+        pending.cost_paid_object.clone(),
         pending.announced_source_incarnation,
         pending.cost_removed_counters,
+        cursor.resolution_mode,
     );
     if let Some(enclosing_chain) = enclosing_reveal_chain {
         state.chain_tracked_set_id = enclosing_chain;
     }
+    if let Some(tail) = waiting_tail {
+        let node = state.active_rules_execution_node;
+        return Ok(pause_produced_mana_ability(
+            state,
+            pending,
+            cursor,
+            tail,
+            node,
+            events,
+            cost_event_start,
+        ));
+    }
+    finish_produced_mana_ability(
+        state,
+        pending,
+        cursor,
+        ProducedManaEvents::Live {
+            start: production_events_start,
+        },
+        events,
+        cost_event_start,
+    )
+}
+
+/// Where the tap and mana events of an activation that is being finished are.
+#[derive(Clone, Copy)]
+enum ProducedManaEvents {
+    /// Produced in this action: in the live event vector from `start` on.
+    Live { start: usize },
+    /// Produced in an earlier action: in the parked cursor's ledger.
+    Ledger,
+}
+
+/// CR 605.3b + CR 605.4a: whether completing this frame settles its own events.
+///
+/// An `AutoResolved` frame still resuming to
+/// `Priority` completes on its auto-tap caller's stack, and that caller
+/// settles its events (the loop's activation boundary) and restores its own
+/// `waiting_for`; with an empty durable ledger it performs no collection
+/// here. A parked frame's `resume` was promoted to the outer root, its
+/// caller's frame is gone, and it settles like any completed root before
+/// resuming into that root. A frame that already owns replacement-paused
+/// events settles here too.
+fn settles_completed_mana_frame(
+    pending: &PendingManaAbility,
+    cursor: &ManaAbilityCostCursor,
+) -> bool {
+    let has_deferred_cost_events = !cursor.deferred_cost_events.is_empty();
+    let resolves_automatically = matches!(
+        cursor.resolution_mode,
+        ManaAbilityCostResolutionMode::AutoResolved
+    );
+    let parked_under_outer_root = !matches!(pending.resume, ManaAbilityResume::Priority);
+    cursor.parent.is_none()
+        && (has_deferred_cost_events || !resolves_automatically || parked_under_outer_root)
+}
+
+fn has_suspended_mana_parent(cursor: &ManaAbilityCostCursor) -> bool {
+    matches!(
+        cursor.parent.as_deref(),
+        Some(ManaAbilityCostParent {
+            lifecycle: ManaAbilityCostParentLifecycle::Suspended,
+            ..
+        })
+    )
+}
+
+/// CR 605.3b + CR 605.4a + CR 608.2c: finish a mana ability whose mana was added and
+/// whose later instructions have all been followed: count the activation, resolve what
+/// the tap triggered at once, hand over its events, and go on where it was used.
+///
+/// The one end of an activation, whether its later instructions ran in the same action
+/// or waited for a player and the parked root was resumed.
+fn finish_produced_mana_ability(
+    state: &mut GameState,
+    pending: PendingManaAbility,
+    mut cursor: ManaAbilityCostCursor,
+    produced: ProducedManaEvents,
+    events: &mut Vec<GameEvent>,
+    cost_event_start: usize,
+) -> Result<WaitingFor, EngineError> {
+    let resolves_automatically = matches!(
+        cursor.resolution_mode,
+        ManaAbilityCostResolutionMode::AutoResolved
+    );
+    let is_ultimate_root = cursor.parent.is_none();
+    let settles_completed_frame = settles_completed_mana_frame(&pending, &cursor);
+    let parent = has_suspended_mana_parent(&cursor)
+        .then(|| cursor.parent.take())
+        .flatten();
     if !resolves_automatically {
         complete_mana_ability_activation(
             state,
@@ -4786,13 +5041,28 @@ fn finish_mana_ability_cost_payment(
     // CR 605.4a: A triggered mana ability resolves immediately after the mana
     // ability that triggered it, before the enclosing payment path collects
     // ordinary triggers or resumes its payment prompt.
-    settle_selected_tap_mana_triggers(
-        state,
-        events,
-        production_events_start,
-        pending.source_id,
-        &pending.selected_taps_for_mana,
-    );
+    match produced {
+        ProducedManaEvents::Live { start } => settle_selected_tap_mana_triggers(
+            state,
+            events,
+            start,
+            pending.source_id,
+            &pending.selected_taps_for_mana,
+        ),
+        ProducedManaEvents::Ledger => {
+            // What the triggered mana abilities do happens now, so their own events
+            // belong to this action and not to the saved ledger.
+            let ledger_len = cursor.deferred_cost_events.len();
+            settle_selected_tap_mana_triggers(
+                state,
+                &mut cursor.deferred_cost_events,
+                0,
+                pending.source_id,
+                &pending.selected_taps_for_mana,
+            );
+            events.extend(cursor.deferred_cost_events.drain(ledger_len..));
+        }
+    }
     if let Some(parent) = parent {
         let mut parent_cursor = *parent.cursor;
         // CR 603.2 + CR 603.3b: Move the suspended child's frame-local batch
@@ -5046,9 +5316,9 @@ pub(crate) fn resume_settled_mana_frame(
     }
 }
 
-/// CR 602.2 + CR 733.1: continues a begun mana-ability activation none of whose costs is paid;
+/// CR 602.2 + CR 734.1: continues a begun mana-ability activation none of whose costs is paid;
 /// one that can no longer be completed is reversed alone, and what it was paying for goes on
-/// (CR 733.2). `EngineError::ActivationReversed` is not reused: it restores the state from before
+/// (CR 734.2). `EngineError::ActivationReversed` is not reused: it restores the state from before
 /// the submitted action, which would undo a mana ability completed in that action (CR 605.3b).
 pub(super) fn continue_mana_ability_activation(
     state: &mut GameState,
@@ -5067,7 +5337,7 @@ pub(super) fn continue_mana_ability_activation(
     })
 }
 
-/// CR 401.5 + CR 733.1: retire the cancelled activation before resuming what
+/// CR 401.5 + CR 734.1: retire the cancelled activation before resuming what
 /// it was paying for. An enclosing activation on the same source keeps its look.
 pub(super) fn cancel_mana_ability_activation(
     state: &mut GameState,
@@ -5176,9 +5446,7 @@ fn resume_mana_ability_root_payment(
             }
         },
         ManaAbilityResume::PhyrexianCastPayment { caster, choices } => {
-            super::casting_costs::finalize_mana_payment_with_phyrexian_choices(
-                state, caster, &choices, events,
-            )
+            super::casting_costs::resume_phyrexian_mana_payment(state, caster, &choices, events)
         }
         ManaAbilityResume::FinalizePendingManaPayment { player } => {
             super::casting_costs::resume_pending_automatic_mana_payment(state, player, events)
@@ -5303,6 +5571,87 @@ pub(crate) fn restore_optional_effect_offer(
     let wait = resume_waiting_for(mana_source_controller, resume);
     state.set_optional_effect_prompt_owner(OptionalEffectPromptOwner::Frame, &wait);
     wait
+}
+
+/// CR 800.4a + CR 605.3b + CR 608.2d: the player who used a mana ability leaves the game while
+/// one of its later instructions waits for an answer. The question and what is left of the
+/// ability go with them, and the prompt the ability was used from comes back, so the
+/// departure is settled as one at that prompt. A no-op for every other parked payment.
+///
+/// What already happened stays: the tap and the added mana still trigger abilities
+/// (CR 603.2). The question can belong to another player (the life of Grove of the
+/// Burnwillows); it ends as well.
+pub(crate) fn retire_departed_produced_activation(
+    state: &mut GameState,
+    leaving: &HashSet<PlayerId>,
+) {
+    let Some(tail) = state
+        .pending_cost_move_resume
+        .as_ref()
+        .and_then(PendingCostMoveResume::produced_mana_tail)
+        .copied()
+    else {
+        return;
+    };
+    let activator_left = matches!(
+        &state.pending_cost_move_resume,
+        Some(PendingCostMoveResume::ManaAbilityPayment { pending, .. })
+            if leaving.contains(&pending.player)
+    );
+    if !activator_left {
+        return;
+    }
+    let Some(root) = state.pending_cost_move_resume.take() else {
+        return;
+    };
+    super::triggers::collect_triggers_into_deferred(state, &root.retained_cost_events());
+    let PendingCostMoveResume::ManaAbilityPayment { pending, cursor } = root else {
+        unreachable!("a produced mana tail belongs to a mana ability payment");
+    };
+    state.pending_replacement = None;
+    state.replacement_may_cost_paused = false;
+    state.pending_die_roll_instruction = None;
+    // CR 120.3: what the ability's damage still owes (the life of lifelink). Only one damage
+    // result can wait at a time, and it waits for the question that was open here.
+    state.pending_damage_post_loss = None;
+    state.pending_damage_post_counter = None;
+    state
+        .resolution_stack
+        .abandon_frames_above(tail.resolution_depth);
+    if matches!(state.waiting_for, WaitingFor::GameOver { .. }) {
+        return;
+    }
+    // CR 605.3b: an ability used to pay for another mana ability goes back to what the
+    // outermost one was used from.
+    let mut pending = *pending;
+    let mut parent = cursor.parent;
+    while let Some(enclosing) = parent {
+        pending = *enclosing.pending;
+        parent = enclosing.cursor.parent;
+    }
+    let player = pending.player;
+    let prompt = match pending.resume {
+        offer @ ManaAbilityResume::OptionalEffectPayment { .. } => {
+            restore_optional_effect_offer(state, player, offer)
+        }
+        window @ (ManaAbilityResume::Priority
+        | ManaAbilityResume::ManaPayment { .. }
+        | ManaAbilityResume::ManaSourceSelection { .. }
+        | ManaAbilityResume::ManaAbilityManaPayment { .. }
+        | ManaAbilityResume::UnlessPayment { .. }) => resume_waiting_for(player, window),
+        // Automatic payments: no prompt was open, and an unpaid action ends with its player.
+        ManaAbilityResume::CompanionToHand { .. }
+        | ManaAbilityResume::PlanarDieRoll { .. }
+        | ManaAbilityResume::TurnFaceUp { .. }
+        | ManaAbilityResume::EndContinuousEffect { .. }
+        | ManaAbilityResume::RoomUnlock { .. }
+        | ManaAbilityResume::Foretell { .. }
+        | ManaAbilityResume::CombatTaxPayment { .. }
+        | ManaAbilityResume::EffectPayCost { .. }
+        | ManaAbilityResume::PhyrexianCastPayment { .. }
+        | ManaAbilityResume::FinalizePendingManaPayment { .. } => WaitingFor::Priority { player },
+    };
+    state.set_waiting_for(prompt);
 }
 
 /// CR 118.3b + CR 119.4 + CR 616.1: Finish the outer action after a
@@ -5505,6 +5854,21 @@ fn continue_mana_ability_cost_payment_in_node(
     events: &mut Vec<GameEvent>,
     cost_event_start: usize,
 ) -> Result<WaitingFor, EngineError> {
+    // CR 605.3b + CR 608.2c: the mana was added and the later instructions are done. The
+    // source may be gone by now, and nothing below is still owed.
+    if matches!(
+        cursor.activation,
+        ManaAbilityActivationStage::Produced { .. }
+    ) {
+        return finish_produced_mana_ability(
+            state,
+            pending,
+            cursor,
+            ProducedManaEvents::Ledger,
+            events,
+            cost_event_start,
+        );
+    }
     let ability_def = mana_ability_definition(state, &pending)?;
     refuse_cost_consuming_reserved_source(state, pending.source_id, &ability_def.cost)?;
     // CR 118.11 + CR 616.1 + CR 602.2b: a counter leg's removal that waited on a
@@ -5638,15 +6002,24 @@ pub(crate) fn resume_mana_ability_cost_move(
 /// productions too (Urza's Mine's "add {C}{C} instead" under Contamination).
 /// The state rides the sub root as `SpellContext::mana_tap_state`, which every
 /// link inherits.
+///
+/// CR 608.2c + CR 608.2d: an instruction of the sub-chain can wait for a player
+/// (competing replacements of a painland's damage, tied rolls under an ignore
+/// effect). The return value is then where the sub-chain started on the resolution
+/// stack. The caller parks the activation there (`pause_produced_mana_ability`),
+/// and the priority boundary resumes it once the sub-chain has finished.
+///
+/// CR 605.3b: when no player follows these instructions
+/// ([`GameState::unasked_mana_tail`]), equal tied rolls are settled here. On a search's
+/// copy, replacement orders are answered here too, with the outer work set aside.
 fn resolve_mana_ability_sub_chain(
     state: &mut GameState,
     ability: &ResolvedAbility,
     tap_state: ManaTapState,
+    resolution_mode: ManaAbilityCostResolutionMode,
     events: &mut Vec<GameEvent>,
-) {
-    let Some(sub) = ability.sub_ability.as_deref() else {
-        return;
-    };
+) -> Option<ReplacementSubtreeBoundary> {
+    let sub = ability.sub_ability.as_deref()?;
     // A non-Mana root (Metalworker's `RevealHand`) has already had its
     // `Effect::Mana` sub-node consumed by `produce_mana_from_ability`; only the
     // tail after that node remains to resolve.
@@ -5654,10 +6027,7 @@ fn resolve_mana_ability_sub_chain(
         sub
     } else {
         match find_mana_effect(ability) {
-            Some(production) => match production.sub_ability.as_deref() {
-                Some(tail) => tail,
-                None => return,
-            },
+            Some(production) => production.sub_ability.as_deref()?,
             None => sub,
         }
     };
@@ -5685,9 +6055,528 @@ fn resolve_mana_ability_sub_chain(
     // of a painland cannot legitimately fail in a well-formed game state.
     // CR 605.3b: the sub-chain is an inline subresolution; see
     // `GameState::mana_subresolution_depth`.
-    run_inline_mana_subresolution(state, |state| {
-        let _ = super::effects::resolve_ability_chain(state, sub, events, 0);
+    // CR 608.2d: after a colour answer the answered prompt is still the wait here.
+    // Only a question the sub-chain asks itself makes it wait, so it runs at
+    // `Priority`, and the answered prompt is put back when nothing was asked.
+    let answered_prompt =
+        super::effects::waits_for_resolution_choice(&state.waiting_for).then(|| {
+            let prompt = state.waiting_for.clone();
+            state.set_waiting_for(WaitingFor::Priority {
+                player: state.active_player,
+            });
+            prompt
+        });
+    let enclosing_unasked = state.unasked_mana_tail;
+    let on_search_copy = enclosing_unasked == Some(UnaskedManaTail::Search);
+    if !on_search_copy && resolution_mode == ManaAbilityCostResolutionMode::AutoResolved {
+        state.unasked_mana_tail = Some(UnaskedManaTail::AutomaticPayment);
+    }
+    let mut outer = on_search_copy.then(|| {
+        let mut outer = OuterWork::default();
+        outer.questions.swap_with(state);
+        outer.other.swap_with(state);
+        outer
     });
+    let tail = ReplacementSubtreeBoundary::at(&state.resolution_stack);
+    let progress = run_inline_mana_subresolution(state, |state| {
+        super::effects::resolve_ability_chain_step(state, sub, events, 0)
+    });
+    state.staged_population_parent = None;
+    state.unasked_mana_tail = enclosing_unasked;
+    let mut waits = matches!(progress, Ok(super::effects::ResolutionProgress::Waiting));
+    if let Some(outer) = outer.as_mut() {
+        waits = waits && !answer_replacement_orders_on_copy(state, events);
+        // CR 608.2d: a question that is still open keeps its own places. The caller parks
+        // the activation there, and whoever searches drops this copy.
+        if !waits {
+            outer.questions.swap_with(state);
+        }
+        outer.other.swap_with(state);
+    }
+    if let Some(prompt) =
+        answered_prompt.filter(|_| matches!(state.waiting_for, WaitingFor::Priority { .. }))
+    {
+        state.set_waiting_for(prompt);
+    }
+    waits.then_some(tail)
+}
+
+/// CR 616.1: answer the replacement orders that a mana ability's later instructions ask for
+/// on a search's copy, each with its first option. `true` when those instructions have then
+/// finished. `false` leaves the question that is still open, so the copy never passes for a
+/// finished one.
+///
+/// Only one order is tried. The outer work must already be set aside ([`OuterWork`]),
+/// because an answer goes on with whatever is parked. A replacement applies to an event once
+/// (CR 614.5), so this ends.
+fn answer_replacement_orders_on_copy(state: &mut GameState, events: &mut Vec<GameEvent>) -> bool {
+    while matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. }) {
+        let question = state.waiting_for.clone();
+        match super::engine_replacement::handle_replacement_choice(state, 0, events) {
+            Ok(waiting_for) => state.set_waiting_for(waiting_for),
+            Err(error) => {
+                tracing::debug!(?error, "a replacement order on a search's copy was refused");
+                if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+                    state.set_waiting_for(question);
+                }
+                return false;
+            }
+        }
+    }
+    matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && state.pending_replacement.is_none()
+        && state.resolution_stack.is_empty()
+}
+
+/// CR 605.3b + CR 608.2c: everything that was already going on when a mana ability is used on
+/// a search's copy. Answering a replacement order resumes parked work, so this is taken off
+/// the copy while the ability's later instructions are followed.
+#[derive(Default)]
+struct OuterWork {
+    questions: OuterQuestions,
+    other: OtherOuterWork,
+}
+
+/// The places a question of the later instructions can occupy itself.
+#[derive(Default)]
+struct OuterQuestions {
+    resolution_stack: Box<ResolutionStack>,
+    pending_cost_move_resume: Option<PendingCostMoveResume>,
+    pending_replacement: Option<PendingReplacement>,
+    replacement_may_cost_paused: bool,
+    pending_die_roll_instruction: Option<Box<PendingDieRollInstruction>>,
+}
+
+impl OuterQuestions {
+    fn swap_with(&mut self, state: &mut GameState) {
+        let Self {
+            resolution_stack,
+            pending_cost_move_resume,
+            pending_replacement,
+            replacement_may_cost_paused,
+            pending_die_roll_instruction,
+        } = self;
+        std::mem::swap(resolution_stack, &mut state.resolution_stack);
+        std::mem::swap(
+            pending_cost_move_resume,
+            &mut state.pending_cost_move_resume,
+        );
+        std::mem::swap(pending_replacement, &mut state.pending_replacement);
+        std::mem::swap(
+            replacement_may_cost_paused,
+            &mut state.replacement_may_cost_paused,
+        );
+        std::mem::swap(
+            pending_die_roll_instruction,
+            &mut state.pending_die_roll_instruction,
+        );
+    }
+}
+
+/// The rest of what an answer can resume.
+#[derive(Default)]
+struct OtherOuterWork {
+    pending_cast: Option<Box<PendingCast>>,
+    pending_discard_for_cost: Option<Box<PendingDiscardForCostResume>>,
+    pending_deferred_life_cost_resume: Option<DeferredLifeCostResume>,
+    pending_combat_lifelink: Option<Box<PendingCombatLifelink>>,
+    pending_player_scope_sacrifice_choice: Option<PendingPlayerScopeSacrificeChoice>,
+    pending_single_discard: Option<Box<PendingSingleDiscard>>,
+    pending_discard_batch: Option<Box<PendingDiscardBatch>>,
+    pending_hero_event: Option<Box<PendingHeroEvent>>,
+    pending_damage_post_loss: Option<Box<PendingDamagePostLoss>>,
+    pending_damage_post_counter: Option<Box<PendingDamagePostCounter>>,
+    pending_simultaneous_token_clause: Option<Box<PendingSimultaneousTokenClause>>,
+    pending_simultaneous_unless: Option<Box<PendingSimultaneousUnless>>,
+    pending_library_search_delivery: Option<Box<LibrarySearchDeliveryResume>>,
+    pending_liminal_entry_resume: Option<PendingLiminalEntryResume>,
+    pending_phase_transition_progress: Option<PhaseTransitionProgress>,
+    deferred_step_trigger_resume: Option<crate::types::phase::Phase>,
+    pending_team_draw_step: Vec<PlayerId>,
+    resolving_stack_entry: Option<StackEntry>,
+    return_result_frames: std::collections::BTreeMap<
+        ReturnResultOccurrenceId,
+        std::collections::BTreeMap<crate::types::ability::ReturnResultId, InstructionResult>,
+    >,
+}
+
+impl OtherOuterWork {
+    fn swap_with(&mut self, state: &mut GameState) {
+        let Self {
+            pending_cast,
+            pending_discard_for_cost,
+            pending_deferred_life_cost_resume,
+            pending_combat_lifelink,
+            pending_player_scope_sacrifice_choice,
+            pending_single_discard,
+            pending_discard_batch,
+            pending_hero_event,
+            pending_damage_post_loss,
+            pending_damage_post_counter,
+            pending_simultaneous_token_clause,
+            pending_simultaneous_unless,
+            pending_library_search_delivery,
+            pending_liminal_entry_resume,
+            pending_phase_transition_progress,
+            deferred_step_trigger_resume,
+            pending_team_draw_step,
+            resolving_stack_entry,
+            return_result_frames,
+        } = self;
+        std::mem::swap(pending_cast, &mut state.pending_cast);
+        std::mem::swap(
+            pending_discard_for_cost,
+            &mut state.pending_discard_for_cost,
+        );
+        std::mem::swap(
+            pending_deferred_life_cost_resume,
+            &mut state.pending_deferred_life_cost_resume,
+        );
+        std::mem::swap(pending_combat_lifelink, &mut state.pending_combat_lifelink);
+        std::mem::swap(
+            pending_player_scope_sacrifice_choice,
+            &mut state.pending_player_scope_sacrifice_choice,
+        );
+        std::mem::swap(pending_single_discard, &mut state.pending_single_discard);
+        std::mem::swap(pending_discard_batch, &mut state.pending_discard_batch);
+        std::mem::swap(pending_hero_event, &mut state.pending_hero_event);
+        std::mem::swap(
+            pending_damage_post_loss,
+            &mut state.pending_damage_post_loss,
+        );
+        std::mem::swap(
+            pending_damage_post_counter,
+            &mut state.pending_damage_post_counter,
+        );
+        std::mem::swap(
+            pending_simultaneous_token_clause,
+            &mut state.pending_simultaneous_token_clause,
+        );
+        std::mem::swap(
+            pending_simultaneous_unless,
+            &mut state.pending_simultaneous_unless,
+        );
+        std::mem::swap(
+            pending_library_search_delivery,
+            &mut state.pending_library_search_delivery,
+        );
+        std::mem::swap(
+            pending_liminal_entry_resume,
+            &mut state.pending_liminal_entry_resume,
+        );
+        std::mem::swap(
+            pending_phase_transition_progress,
+            &mut state.pending_phase_transition_progress,
+        );
+        std::mem::swap(
+            deferred_step_trigger_resume,
+            &mut state.deferred_step_trigger_resume,
+        );
+        std::mem::swap(pending_team_draw_step, &mut state.pending_team_draw_step);
+        std::mem::swap(resolving_stack_entry, &mut state.resolving_stack_entry);
+        std::mem::swap(return_result_frames, &mut state.return_result_frames);
+    }
+}
+
+/// CR 605.3b: mark a copy of the game that only a search reads. Mana abilities used on it
+/// settle equal tied rolls and replacement orders themselves instead of asking a player.
+///
+/// The mark stays on the copy, so a color, sacrifice or reveal answered later on it keeps the
+/// rule. Such a copy never becomes the game: its reader takes a verdict, a number or a
+/// further copy from it.
+pub(crate) fn follow_mana_tails_on_copy(copy: &mut GameState) {
+    copy.unasked_mana_tail = Some(UnaskedManaTail::Search);
+}
+
+/// CR 605.3b: [`activate_mana_ability`] on a search's copy of the game
+/// ([`follow_mana_tails_on_copy`]). A result other than `Priority` is a choice the search
+/// answers itself, or a reason to drop the copy.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn activate_mana_ability_on_copy(
+    copy: &mut GameState,
+    source_id: ObjectId,
+    player: PlayerId,
+    ability_index: usize,
+    ability_def: &AbilityDefinition,
+    events: &mut Vec<GameEvent>,
+    resume: ManaAbilityResume,
+    color_override: Option<ProductionOverride>,
+) -> Result<WaitingFor, EngineError> {
+    follow_mana_tails_on_copy(copy);
+    activate_mana_ability(
+        copy,
+        source_id,
+        player,
+        ability_index,
+        ability_def,
+        events,
+        resume,
+        color_override,
+    )
+}
+
+/// CR 605.3b + CR 608.2c + CR 608.2d: whether a mana ability used by automatic payment would
+/// stop for a question after its mana, on the current board. Such a source is left to the
+/// player, who is then asked (competing replacements of a painland's damage). At a combat
+/// tax the engine offers no mana ability by hand, so such a source can't help pay it.
+///
+/// A question asked while its cost is paid doesn't count: the payment stops and resumes there.
+/// Equal tied rolls don't count either, because automatic payment settles them.
+pub(super) fn automatic_activation_would_ask(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability: &AbilityDefinition,
+    gates: &ManaActivationGates,
+) -> bool {
+    later_instructions_could_ask(source_id, ability, gates)
+        && asks_on_a_copy(state, player, source_id, ability)
+}
+
+/// The exact half of [`automatic_activation_would_ask`]: use the ability on a copy of the game
+/// and see whether it stops after its mana.
+pub(super) fn asks_on_a_copy(
+    state: &GameState,
+    player: PlayerId,
+    source_id: ObjectId,
+    ability: &AbilityDefinition,
+) -> bool {
+    // CR 605.3b: the mana part of the cost is paid by other sources and changes nothing the
+    // later instructions read. The other parts are really paid, because those instructions
+    // can read the result (a depletion land's last counter).
+    let mut tried = ability.clone();
+    tried.cost = ability.cost.as_ref().and_then(without_mana_components);
+    super::perf_counters::record_state_clone_for_legality();
+    let mut copy = state.clone();
+    copy.pending_cast = None;
+    copy.pending_replacement = None;
+    copy.pending_cost_move_resume = None;
+    copy.unasked_mana_tail = None;
+    copy.set_waiting_for(WaitingFor::Priority { player });
+    resolve_mana_ability(&mut copy, source_id, player, &tried, &mut Vec::new(), None).is_ok()
+        && copy.has_produced_mana_root()
+}
+
+/// CR 608.2c: the instructions of a mana ability that follow its production.
+pub(super) fn instructions_after_mana(ability: &AbilityDefinition) -> Option<&AbilityDefinition> {
+    let production = std::iter::successors(Some(ability), |node| node.sub_ability.as_deref())
+        .find(|node| matches!(&*node.effect, Effect::Mana { .. }));
+    production.unwrap_or(ability).sub_ability.as_deref()
+}
+
+/// CR 608.2d + CR 616.1: whether an instruction after this ability's mana could stop for a
+/// question on the board of `gates`. Copies nothing. `true` only means that the ability has to
+/// be tried on a copy ([`asks_on_a_copy`]); `false` is exact.
+pub(super) fn later_instructions_could_ask(
+    source_id: ObjectId,
+    ability: &AbilityDefinition,
+    gates: &ManaActivationGates,
+) -> bool {
+    let Some(later) = instructions_after_mana(ability) else {
+        return false;
+    };
+    // CR 614.1a: "instead" mana directly after the root is swapped into the root or dropped
+    // before anything resolves (`apply_condition_instead_mana_swap`), so it is never a later
+    // instruction itself. Anywhere else it stays in the chain.
+    let replaces_root = matches!(&*ability.effect, Effect::Mana { .. })
+        && matches!(&*later.effect, Effect::Mana { target: None, .. })
+        && matches!(
+            later.condition,
+            Some(AbilityCondition::ConditionInstead { .. })
+        );
+    if replaces_root && happens_once(later) {
+        return has_choice_of_its_own(later)
+            || [&later.sub_ability, &later.else_ability]
+                .into_iter()
+                .flatten()
+                .any(|next| instructions_could_ask(source_id, next, gates));
+    }
+    instructions_could_ask(source_id, later, gates)
+}
+
+fn instructions_could_ask(
+    source_id: ObjectId,
+    instructions: &AbilityDefinition,
+    gates: &ManaActivationGates,
+) -> bool {
+    std::iter::successors(Some(instructions), |node| node.sub_ability.as_deref()).any(|node| {
+        has_choice_of_its_own(node)
+            || effect_could_ask(source_id, node, gates)
+            || node
+                .else_ability
+                .as_deref()
+                .is_some_and(|other| instructions_could_ask(source_id, other, gates))
+    })
+}
+
+/// Whether the instruction asks for something before or besides its effect.
+fn has_choice_of_its_own(node: &AbilityDefinition) -> bool {
+    node.optional
+        || node.optional_for.is_some()
+        || node.unless_pay.is_some()
+        || node.modal.is_some()
+        || node.multi_target.is_some()
+        || node.distribute.is_some()
+        || node.repeat_until.is_some()
+        || node.target_choice_timing != crate::types::ability::TargetChoiceTiming::Stack
+}
+
+fn happens_once(node: &AbilityDefinition) -> bool {
+    node.player_scope.is_none() && node.repeat_for.is_none()
+}
+
+fn effect_could_ask(
+    source_id: ObjectId,
+    node: &AbilityDefinition,
+    gates: &ManaActivationGates,
+) -> bool {
+    match &*node.effect {
+        // CR 611.2a + CR 603.7a: these only record a continuous effect, a delayed trigger or a
+        // gap in the card's support. Their resolvers make no event that could be replaced and
+        // set no prompt, so there is nothing to ask until later.
+        Effect::GenericEffect { .. }
+        | Effect::CreateDelayedTrigger { .. }
+        | Effect::Unimplemented { .. } => !happens_once(node),
+        Effect::Sacrifice {
+            target: TargetFilter::SelfRef,
+            count: SacrificeSelection::Count(QuantityExpr::Fixed { value: 1 }),
+            ..
+        } => !happens_once(node) || own_sacrifice_could_ask(source_id, gates),
+        Effect::RollDie { results, .. } => {
+            !results.is_empty() || amount_could_ask(source_id, gates)
+        }
+        Effect::DealDamage { .. }
+        | Effect::DamageAll { .. }
+        | Effect::DamageEachPlayer { .. }
+        | Effect::GainLife { .. }
+        | Effect::LoseLife { .. }
+        | Effect::PutCounter { .. }
+        | Effect::PutCounterAll { .. }
+        | Effect::RemoveCounter { .. } => amount_could_ask(source_id, gates),
+        Effect::Mana {
+            produced:
+                ManaProduction::Fixed { .. }
+                | ManaProduction::Colorless { .. }
+                | ManaProduction::Mixed { .. },
+            ..
+        } => gates.tail_replacements().mana || amount_could_ask(source_id, gates),
+        // An effect missing from this list costs a copy and never changes the answer.
+        _ => true,
+    }
+}
+
+/// CR 616.1: whether an effect could compete for the events of a roll, damage, life or counter
+/// instruction. The protection is asked about for each source, because it can depend on it.
+fn amount_could_ask(source_id: ObjectId, gates: &ManaActivationGates) -> bool {
+    let state = gates.state;
+    let source = state.objects.get(&source_id);
+    gates.tail_replacements().amounts
+        || state.players.iter().any(|player| {
+            !super::static_abilities::all_preventing_player_protection_qualities(
+                state,
+                player.id,
+                Some(source_id),
+                source.map(|object| object.incarnation),
+                source.map(|object| object.name.as_str()),
+            )
+            .is_empty()
+        })
+}
+
+/// CR 616.1 + CR 701.21a: whether sacrificing the source could stop for a question. The causes
+/// of `replacement::zone_move_may_pause`, with the replacements read once for the whole board; a
+/// cause added there belongs here too. Only a finality counter (CR 122.1h) is left out: alone it
+/// asks nothing, and an effect that competes with it is counted here. CR 731.3: the parts of a
+/// merged permanent move one by one.
+fn own_sacrifice_could_ask(source_id: ObjectId, gates: &ManaActivationGates) -> bool {
+    gates.tail_replacements().graveyard_moves
+        || gates.state.has_post_replacement_drain()
+        || gates
+            .state
+            .objects
+            .get(&source_id)
+            .is_some_and(|source| !source.merged_components.is_empty())
+}
+
+impl TailReplacements {
+    fn of(state: &GameState) -> Self {
+        #[cfg(feature = "test-support")]
+        super::perf_counters::record_mana_tail_replacement_walk();
+        let mut found = TailReplacements {
+            amounts: false,
+            mana: false,
+            graveyard_moves: false,
+        };
+        for definition in
+            functioning_replacements(state).chain(state.pending_damage_replacements.iter())
+        {
+            match definition.event {
+                ReplacementEvent::RollDice
+                | ReplacementEvent::DamageDone
+                | ReplacementEvent::DealtDamage
+                | ReplacementEvent::GainLife
+                | ReplacementEvent::LoseLife
+                | ReplacementEvent::LifeReduced
+                | ReplacementEvent::PayLife
+                | ReplacementEvent::AddCounter
+                | ReplacementEvent::RemoveCounter => found.amounts = true,
+                ReplacementEvent::ProduceMana => found.mana = true,
+                // The events a zone change can be replaced through. The destination leaves out
+                // these lands' own "enters with counters".
+                ReplacementEvent::ChangeZone
+                | ReplacementEvent::Moved
+                | ReplacementEvent::Counter
+                | ReplacementEvent::Attached => {
+                    found.graveyard_moves |= definition
+                        .destination_zone
+                        .is_none_or(|zone| zone == Zone::Graveyard);
+                }
+                // No instruction judged by these flags makes an event looked up under these
+                // (`replacement_event_keys_for_event`).
+                ReplacementEvent::Destroy
+                | ReplacementEvent::Discard
+                | ReplacementEvent::Draw
+                | ReplacementEvent::DrawCards
+                | ReplacementEvent::TurnFaceUp
+                | ReplacementEvent::CreateToken
+                | ReplacementEvent::Tap
+                | ReplacementEvent::Untap
+                | ReplacementEvent::Mill
+                | ReplacementEvent::SearchFound
+                | ReplacementEvent::Scry
+                | ReplacementEvent::CoinFlip
+                | ReplacementEvent::Transform
+                | ReplacementEvent::Explore
+                | ReplacementEvent::Connive
+                | ReplacementEvent::AssembleContraption
+                | ReplacementEvent::BeginPhase
+                | ReplacementEvent::BeginTurn
+                | ReplacementEvent::Cascade
+                | ReplacementEvent::CopySpell
+                | ReplacementEvent::DeclareBlocker
+                | ReplacementEvent::GameLoss
+                | ReplacementEvent::GameWin
+                | ReplacementEvent::Learn
+                | ReplacementEvent::LoseMana
+                | ReplacementEvent::PlanarDiceResult
+                | ReplacementEvent::Planeswalk
+                | ReplacementEvent::Proliferate
+                | ReplacementEvent::Other(_) => {}
+            }
+        }
+        found
+    }
+}
+
+/// `cost` without the mana to pay; `None` when nothing else is left.
+fn without_mana_components(cost: &AbilityCost) -> Option<AbilityCost> {
+    let mut costs = mana_ability_cost_components(cost);
+    costs.retain(|component| !matches!(component, AbilityCost::Mana { .. }));
+    match costs.len() {
+        0 => None,
+        1 => costs.pop(),
+        _ => Some(AbilityCost::Composite { costs }),
+    }
 }
 
 /// CR 605.3a + CR 605.3b + CR 608.2c: a mana ability activated while another
@@ -5696,12 +6585,16 @@ fn resolve_mana_ability_sub_chain(
 /// "that color" (`named_color_this_resolution`) must survive it: the inline
 /// chain starts with a fresh slot (its depth-zero entry resets it, and a color
 /// it names stays its own) and the outer value is restored afterwards.
-fn run_inline_mana_subresolution(state: &mut GameState, run: impl FnOnce(&mut GameState)) {
+fn run_inline_mana_subresolution<T>(
+    state: &mut GameState,
+    run: impl FnOnce(&mut GameState) -> T,
+) -> T {
     let outer_named_color = state.named_color_this_resolution.take();
     state.mana_subresolution_depth += 1;
-    run(state);
+    let result = run(state);
     state.mana_subresolution_depth -= 1;
     state.named_color_this_resolution = outer_named_color;
+    result
 }
 
 pub(super) fn contains_duplicate_object_id(ids: &[ObjectId]) -> bool {
@@ -6225,7 +7118,9 @@ fn mill_for_mana_cost(
 /// An `EffectCost` that puts chosen cards into the library is excluded too: it
 /// needs the payer's choice, and CR 605.1a likewise disqualifies its ability.
 ///
-/// The put-counter `EffectCost` stays admitted because Wall of Roots pays
+/// So is one that puts counters on a permanent the payer chooses.
+///
+/// The self put-counter `EffectCost` stays admitted because Wall of Roots pays
 /// through it, but it does not yet meet that contract: a CR 616.1 replacement
 /// choice on its counter placement pauses without a `Cast` root.
 fn is_self_contained_mana_subcost(cost: &AbilityCost) -> bool {
@@ -6233,6 +7128,7 @@ fn is_self_contained_mana_subcost(cost: &AbilityCost) -> bool {
         AbilityCost::EffectCost { effect } => {
             !matches!(effect.as_ref(), Effect::Draw { .. })
                 && cost.chosen_cards_to_library_cost().is_none()
+                && cost.counters_on_chosen_permanent_cost().is_none()
         }
         AbilityCost::Untap
         | AbilityCost::Exert
@@ -6351,6 +7247,10 @@ pub(crate) fn cost_component_choice_free(cost: &AbilityCost) -> bool {
 /// chosen color. `exclude` is the just-activated source (already cost-paid, so
 /// omitted). Sorted by id for deterministic ordering across the WASM/multiplayer
 /// boundary.
+///
+/// CR 605.3b + CR 608.2d: none when a later instruction might ask a player something. Each
+/// such source is used on its own. A roll counts as soon as an effect changes it, because
+/// whether it ties isn't known before the dice are rolled.
 fn batch_eligible_siblings(
     state: &GameState,
     player: PlayerId,
@@ -6385,7 +7285,82 @@ fn batch_eligible_siblings(
         })
         .collect();
     siblings.sort_unstable_by_key(|id| id.0);
+    // CR 118.3 + CR 601.2g: individually expendable siblings may
+    // collectively leave no assignment for a queued exile. A bulk choice
+    // consumes a prefix, so only advertise a jointly payable sequence.
+    if siblings.len() > 1 && cost_removes_self_from_zone(&ability_def.cost) {
+        if let Some(pending) = state
+            .pending_cast
+            .as_deref()
+            .or_else(|| state.waiting_for.pending_cast_ref())
+        {
+            let mut removed = Vec::new();
+            siblings.retain(|&id| {
+                removed.push(id);
+                if strands_battlefield_exile(state, pending, &removed) {
+                    removed.pop();
+                    return false;
+                }
+                true
+            });
+        }
+    }
+    // Ask about a sibling: the source that was just used has already paid its cost.
+    if siblings.first().is_some_and(|&sibling| {
+        later_roll_is_replaced(state, player, ability_def)
+            || automatic_activation_would_ask(
+                state,
+                player,
+                sibling,
+                ability_def,
+                &ManaActivationGates::compute(state),
+            )
+    }) {
+        return Vec::new();
+    }
     siblings
+}
+
+/// CR 614.1a + CR 706.6: whether a mana ability rolls dice after its mana while an effect
+/// would replace a die roll of `player`, who activates it.
+fn later_roll_is_replaced(
+    state: &GameState,
+    player: PlayerId,
+    ability: &AbilityDefinition,
+) -> bool {
+    std::iter::successors(instructions_after_mana(ability), |node| {
+        node.sub_ability.as_deref()
+    })
+    .any(|node| {
+        let Effect::RollDie { sides, .. } = &*node.effect else {
+            return false;
+        };
+        let roll = crate::types::proposed_event::ProposedEvent::RollDice {
+            player_id: player,
+            count: 1,
+            sides: *sides,
+            ignore_rules: Vec::new(),
+            applied: HashSet::new(),
+        };
+        !super::replacement::find_applicable_replacements(
+            state,
+            &roll,
+            super::replacement::replacement_registry(),
+        )
+        .is_empty()
+    })
+}
+
+/// CR 113.6: the replacement effects that function where their object is. A card in a library
+/// or a hand has its definitions too, and they do nothing there.
+fn functioning_replacements(
+    state: &GameState,
+) -> impl Iterator<Item = &crate::types::ability::ReplacementDefinition> {
+    super::functioning_abilities::active_replacements(state)
+        .filter(|(_, object, definition)| {
+            super::functioning_abilities::replacement_functions_in_zone(object, definition)
+        })
+        .map(|(_, _, definition)| definition)
 }
 
 /// CR 107.4e + CR 601.2h: Enumerate legal per-hybrid-shard color assignments
@@ -8792,7 +9767,7 @@ mod tests {
                 count: QuantityExpr::Fixed { value: 2 },
                 keep_on_top: QuantityExpr::Fixed { value: 1 },
             },
-            // CR 701.51b + CR 717.2: the Attraction deck is in the command zone.
+            // CR 701.51b + CR 718.2: the Attraction deck is in the command zone.
             Effect::OpenAttractions { count: 1 },
         ];
         for effect in benign {
@@ -8973,6 +9948,7 @@ mod tests {
             (
                 "CreateEmblem",
                 Effect::CreateEmblem {
+                    kind: Default::default(),
                     statics: vec![granting_static(draw_one())],
                     triggers: vec![],
                 },
@@ -8989,6 +9965,7 @@ mod tests {
             (
                 "Token granted ability",
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Test".to_string(),
                     power: crate::types::ability::PtValue::Fixed(1),
@@ -9286,6 +10263,7 @@ mod tests {
         }
         fn search(source_zones: Vec<Zone>) -> Effect {
             Effect::SearchLibrary {
+                zone_selection: Default::default(),
                 source_zones,
                 filter: TargetFilter::Any,
                 count: QuantityExpr::Fixed { value: 1 },
@@ -20473,5 +21451,383 @@ mod untap_mana_ability_cost_tests {
                 .expect("sacrifice cost still has cost-paid candidates");
         assert!(sacrificed.contains(&own_tapped));
         assert!(!sacrificed.contains(&opp_tapped));
+    }
+}
+
+#[cfg(test)]
+mod mana_tail_on_a_copy_tests {
+    use super::*;
+    use crate::game::ability_utils::build_resolved_from_def;
+    use crate::game::scenario::{GameRunner, GameScenario, P0};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::ability::{ReplacementDefinition, TargetRef};
+    use crate::types::counter::parse_counter_type;
+    use crate::types::game_state::{PendingContinuation, StackEntryKind};
+    use crate::types::phase::Phase;
+    use crate::types::resolution::AbilityContinuationFrame;
+    use crate::types::zones::Zone;
+
+    /// Whether anything else was going on in the game that was copied.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Outer {
+        Nothing,
+        Work,
+    }
+
+    /// P0's board with these cards. The first is the source.
+    fn board(cards: &[&str]) -> (GameRunner, ObjectId) {
+        let db = crate::test_support::shared_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let ids: Vec<ObjectId> = cards
+            .iter()
+            .map(|name| scenario.add_real_card(P0, name, Zone::Battlefield, db))
+            .collect();
+        (scenario.build(), ids[0])
+    }
+
+    fn target_only(source: ObjectId) -> ResolvedAbility {
+        ResolvedAbility::new(
+            Effect::TargetOnly {
+                target: TargetFilter::Any,
+            },
+            vec![],
+            source,
+            P0,
+        )
+    }
+
+    fn unfinished_activation(source: ObjectId) -> PendingManaAbility {
+        PendingManaAbility {
+            player: P0,
+            source_id: source,
+            ability_snapshot: None,
+            granted_activation_payment: None,
+            announced_source_incarnation: None,
+            announced_usage_key: None,
+            ability_index: Some(0),
+            rules_execution_node: None,
+            color_override: None,
+            resume: ManaAbilityResume::Priority,
+            cost_move_resume: None,
+            selected_taps_for_mana: Vec::new(),
+            chosen_tappers: None,
+            chosen_discards: Vec::new(),
+            chosen_mana_payment: None,
+            payment_mode: CastPaymentMode::Auto,
+            pinned_pool_units: Vec::new(),
+            chosen_counter_counts: Vec::new(),
+            chosen_x: None,
+            collected_evidence: Vec::new(),
+            chosen_exiled: Vec::new(),
+            chosen_sacrificed_battlefield: Vec::new(),
+            cost_paid_object: None,
+            cost_removed_counters: None,
+            batch_siblings: Vec::new(),
+        }
+    }
+
+    /// A spell being paid for, a discard for its cost, a parked mana ability, the rest of a
+    /// resolving ability, and the stack entry it belongs to.
+    fn add_outer_work(state: &mut GameState) {
+        let other = ObjectId(9_001);
+        let cast = PendingCast::new(
+            other,
+            crate::types::identifiers::CardId(9_001),
+            target_only(other),
+            ManaCost::generic(1),
+        );
+        state.pending_discard_for_cost = Some(Box::new(PendingDiscardForCostResume::Chosen {
+            player: P0,
+            pending: cast.clone(),
+            chosen: vec![other],
+            paused_at_index: 0,
+        }));
+        state.pending_cast = Some(Box::new(cast));
+        state.pending_cost_move_resume = Some(PendingCostMoveResume::ManaAbilityPayment {
+            pending: Box::new(unfinished_activation(other)),
+            cursor: paid_mana_ability_cursor(),
+        });
+        let pending = PendingContinuation::new(Box::new(target_only(other)), state);
+        state.push_ability_continuation(AbilityContinuationFrame {
+            pending,
+            choose_zone_trigger_context: None,
+        });
+        state.resolving_stack_entry = Some(StackEntry {
+            id: other,
+            source_id: other,
+            controller: P0,
+            kind: StackEntryKind::ActivatedAbility {
+                source_id: other,
+                ability: Box::new(target_only(other)),
+            },
+        });
+    }
+
+    fn assert_same_outer_work(after: &GameState, before: &GameState, case: &str) {
+        assert_eq!(after.pending_cast, before.pending_cast, "{case}");
+        assert_eq!(
+            after.pending_discard_for_cost, before.pending_discard_for_cost,
+            "{case}"
+        );
+        assert_eq!(
+            after.pending_cost_move_resume, before.pending_cost_move_resume,
+            "{case}"
+        );
+        assert_eq!(after.resolution_stack, before.resolution_stack, "{case}");
+        assert_eq!(
+            after.resolving_stack_entry, before.resolving_stack_entry,
+            "{case}"
+        );
+    }
+
+    /// Use the ability at `index` of `source` on a search's copy, for red mana if it asks.
+    fn use_on_copy(copy: &mut GameState, source: ObjectId, index: usize) -> WaitingFor {
+        let ability = copy.objects[&source].abilities[index].clone();
+        activate_mana_ability_on_copy(
+            copy,
+            source,
+            P0,
+            index,
+            &ability,
+            &mut Vec::new(),
+            ManaAbilityResume::Priority,
+            Some(ProductionOverride::SingleColor(ManaType::Red)),
+        )
+        .expect("the mana ability is used")
+    }
+
+    /// CR 615.7: the second ability of Healing Salve ("Prevent the next 3 damage that would be
+    /// dealt to any target this turn.") for P0.
+    fn prevent_the_next_three(state: &mut GameState) {
+        let db = crate::test_support::shared_card_db();
+        let salve = db.get_face_by_name("Healing Salve").expect("the card");
+        let mut shield = build_resolved_from_def(&salve.abilities[1], ObjectId(9_002), P0);
+        shield.targets = vec![TargetRef::Player(P0)];
+        crate::game::effects::resolve_ability_chain(state, &shield, &mut Vec::new(), 0)
+            .expect("the damage will be prevented");
+    }
+
+    /// CR 616.1: orders of replacements and prevention are answered on the copy, the ability
+    /// finishes there, and nothing else that was going on is touched.
+    #[test]
+    fn a_copy_finishes_the_ability_and_leaves_other_work_alone() {
+        let cases: [(&str, &[&str], usize, bool); 5] = [
+            (
+                "damage",
+                &["Battlefield Forge", "Urza's Armor", "Furnace of Rath"],
+                1,
+                false,
+            ),
+            (
+                "prevented damage",
+                &["Battlefield Forge", "Furnace of Rath"],
+                1,
+                true,
+            ),
+            (
+                "roll",
+                &["Vexing Puzzlebox", "Barbarian Class", "Pixie Guide"],
+                0,
+                false,
+            ),
+            (
+                "counter",
+                &[
+                    "Glittering Stockpile",
+                    "Doubling Season",
+                    "Winding Constrictor",
+                ],
+                0,
+                false,
+            ),
+            ("no question", &["Battlefield Forge"], 1, false),
+        ];
+        for (name, cards, index, shield) in cases {
+            for outer in [Outer::Nothing, Outer::Work] {
+                let case = format!("{name}, {outer:?}");
+                let (runner, source) = board(cards);
+                let mut copy = runner.state().clone();
+                if shield {
+                    prevent_the_next_three(&mut copy);
+                }
+                if outer == Outer::Work {
+                    add_outer_work(&mut copy);
+                }
+                let before = copy.clone();
+                let wait = use_on_copy(&mut copy, source, index);
+                assert_eq!(wait, WaitingFor::Priority { player: P0 }, "{case}");
+                assert!(copy.pending_replacement.is_none(), "{case}");
+                assert!(!copy.has_produced_mana_root(), "{case}");
+                assert_eq!(copy.players[0].mana_pool.total(), 1, "{case}");
+                assert_same_outer_work(&copy, &before, &case);
+            }
+        }
+    }
+
+    /// CR 605.3a: the same while a spell is being paid for. The payment is still open.
+    #[test]
+    fn a_copy_keeps_the_payment_open_when_nothing_is_asked() {
+        let (runner, forge) = board(&["Battlefield Forge"]);
+        let mut copy = runner.state().clone();
+        add_outer_work(&mut copy);
+        let payment = WaitingFor::ManaPayment {
+            player: P0,
+            convoke_mode: None,
+        };
+        copy.set_waiting_for(payment.clone());
+        let before = copy.clone();
+        use_on_copy(&mut copy, forge, 1);
+        assert_eq!(copy.waiting_for, payment);
+        assert!(copy.pending_replacement.is_none());
+        assert!(!copy.has_produced_mana_root());
+        assert_same_outer_work(&copy, &before, "payment");
+    }
+
+    /// CR 701.22a: a scry isn't an order of replacements, so the copy stays at the question
+    /// and never passes for a finished ability. No printed card has exactly this ability. The
+    /// nearest is Under-Construction Skyscraper at level 8 ("{T}: Add {W}, {B}, {G}, or {C}.
+    /// Scry 1.").
+    #[test]
+    fn a_copy_stops_at_a_question_that_isnt_an_order() {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_library_top(P0, &["Card A", "Card B"]);
+        let source = scenario
+            .add_artifact_from_oracle(P0, "Scrying Stone", "{T}: Add {C}. Scry 1.")
+            .id();
+        let mut copy = scenario.build().state().clone();
+        let cast = PendingCast::new(
+            ObjectId(9_001),
+            crate::types::identifiers::CardId(9_001),
+            target_only(ObjectId(9_001)),
+            ManaCost::generic(1),
+        );
+        copy.pending_cast = Some(Box::new(cast));
+        let before = copy.pending_cast.clone();
+        let ability = copy.objects[&source].abilities[0].clone();
+        let wait = activate_mana_ability_on_copy(
+            &mut copy,
+            source,
+            P0,
+            0,
+            &ability,
+            &mut Vec::new(),
+            ManaAbilityResume::Priority,
+            None,
+        )
+        .expect("the mana ability is used");
+        assert!(matches!(wait, WaitingFor::ScryChoice { .. }), "{wait:?}");
+        assert!(copy.has_produced_mana_root());
+        assert_eq!(copy.pending_cast, before);
+    }
+
+    /// CR 118.3 + CR 605.3a: whether "{T}, Remove a counter from this" can be paid is read off
+    /// the source. Using the ability on a copy agrees whenever the answer is yes.
+    #[test]
+    fn a_counter_cost_is_judged_without_a_copy() {
+        for (card, index, counter, needed) in [
+            ("Gemstone Mine", 0, "mining", 1),
+            ("Peat Bog", 0, "depletion", 1),
+            ("Vivid Crag", 1, "charge", 1),
+            ("Weather Maker", 1, "charge", 2),
+            ("Channeler Initiate", 0, "-1/-1", 1),
+            ("Jeweled Amulet", 1, "charge", 1),
+        ] {
+            let (mut runner, source) = board(&[card]);
+            for (counters, tapped) in [
+                (needed - 1, false),
+                (needed, false),
+                (needed - 1, true),
+                (needed, true),
+            ] {
+                let object = runner.state_mut().objects.get_mut(&source).expect(card);
+                object.tapped = tapped;
+                object
+                    .counters_mut(Reader::Outside)
+                    .insert(parse_counter_type(counter), counters);
+                let state = runner.state();
+                let ability = &state.objects[&source].abilities[index];
+                let label = format!("{card}, {counters} counters, tapped: {tapped}");
+                crate::game::perf_counters::reset();
+                let quick = can_activate_mana_ability_now(state, P0, source, index, ability);
+                let copies = crate::game::perf_counters::snapshot().state_clone_for_legality;
+                assert_eq!(quick, counters == needed && !tapped, "{label}");
+                assert!(
+                    !quick
+                        || can_activate_mana_ability_by_simulation(
+                            state, P0, source, index, ability
+                        ),
+                    "{label}"
+                );
+                assert_eq!(copies, 0, "{label}");
+            }
+        }
+    }
+
+    /// CR 119.4 + CR 106.3: a life loss is also looked up as a payment of life, and mana has an
+    /// event of its own. An effect on either is seen, on a permanent or floating. An effect on
+    /// mana matters only to a later instruction that adds mana, not to the Forge's damage.
+    ///
+    /// No printed card has exactly the second ability, the Forge's with its {C} put in place of
+    /// the damage. The nearest is The Lorwyn Lizard ("If you control all eight, add an additional
+    /// {W}{W}{U}{U}{B}{B}{R}{R}{G}{G}.").
+    #[test]
+    fn effects_on_paid_life_and_produced_mana_are_seen() {
+        let (runner, source) = board(&["Battlefield Forge"]);
+        let abilities = &runner.state().objects[&source].abilities;
+        let damages = abilities[1].clone();
+        let mut adds_more = damages.clone();
+        adds_more.sub_ability = Some(Box::new(abilities[0].clone()));
+        for (event, amounts, mana) in [
+            (ReplacementEvent::PayLife, true, false),
+            (ReplacementEvent::ProduceMana, false, true),
+            (ReplacementEvent::Draw, false, false),
+        ] {
+            let definition = ReplacementDefinition::new(event.clone());
+            let mut attached = runner.state().clone();
+            let object = attached.objects.get_mut(&source).expect("the land");
+            object.replacement_definitions = vec![definition.clone()].into();
+            let mut floating = runner.state().clone();
+            floating.pending_damage_replacements.push(definition);
+            for state in [&attached, &floating] {
+                let found = TailReplacements::of(state);
+                assert_eq!(
+                    (found.amounts, found.mana, found.graveyard_moves),
+                    (amounts, mana, false),
+                    "{event:?}"
+                );
+                let gates = ManaActivationGates::compute(state);
+                let could_ask = |ability| later_instructions_could_ask(source, ability, &gates);
+                assert_eq!(could_ask(&damages), amounts, "{event:?}");
+                assert_eq!(could_ask(&adds_more), amounts || mana, "{event:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_refused_answer_never_looks_like_a_finished_ability() {
+        let (runner, forge) = board(&["Battlefield Forge", "Urza's Armor", "Furnace of Rath"]);
+        let mut asked = runner.state().clone();
+        let ability = asked.objects[&forge].abilities[1].clone();
+        let wait = activate_mana_ability(
+            &mut asked,
+            forge,
+            P0,
+            1,
+            &ability,
+            &mut Vec::new(),
+            ManaAbilityResume::Priority,
+            Some(ProductionOverride::SingleColor(ManaType::Red)),
+        )
+        .expect("the mana ability is used");
+        assert!(matches!(wait, WaitingFor::ReplacementChoice { .. }));
+        // Without the parked event there is nothing to apply the answer to.
+        asked.pending_replacement = None;
+        assert!(!answer_replacement_orders_on_copy(
+            &mut asked,
+            &mut Vec::new()
+        ));
+        assert!(!matches!(asked.waiting_for, WaitingFor::Priority { .. }));
     }
 }

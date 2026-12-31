@@ -121,11 +121,11 @@ fn uthros_gates_mana_actions_and_payment() {
     let (mut below, land, _, djinn) = uthros_board(11);
     let (mut at, at_land, _, at_djinn) = uthros_board(12);
     let threshold = land_mana_row(&at, at_land, 1).expect("12+ mana row");
-    // CR 721.2a: the live action and the payment planner require the threshold.
+    // CR 722.2a: the live action and the payment planner require the threshold.
     assert!(land_mana_row(&below, land, 1).is_none());
     assert!(below.act(threshold.clone()).is_err());
     assert!(!can_cast_object_now(below.state(), P0, djinn));
-    // CR 721.4: the ordinary mana ability remains usable.
+    // CR 722.4: the ordinary mana ability remains usable.
     let ordinary = land_mana_row(&below, land, 0).expect("ordinary mana row");
     below.act(ordinary).unwrap();
     assert_eq!(
@@ -149,7 +149,7 @@ fn uthros_gates_mana_actions_and_payment() {
 #[test]
 fn uthros_pays_for_djinn_after_stationing_and_explicit_activation() {
     let (mut runner, land, contributor, djinn) = uthros_board(0);
-    // CR 721.2a: stationing unlocks a mana ability that was absent at zero.
+    // CR 722.2a: stationing unlocks a mana ability that was absent at zero.
     assert!(land_mana_row(&runner, land, 1).is_none());
     runner
         .act(GameAction::ActivateStation {
@@ -230,12 +230,12 @@ fn uthros_island_board(counters: u32) -> (GameRunner, ObjectId, ObjectId, Object
 
 #[test]
 fn uthros_threshold_ability_funds_an_automatic_payment() {
-    // CR 721.2a: at 11 counters the Island and Uthros's printed ability make
+    // CR 722.2a: at 11 counters the Island and Uthros's printed ability make
     // only two blue, so the cast cannot be funded.
     let (below, _, _, djinn) = uthros_island_board(11);
     assert!(!can_cast_object_now(below.state(), P0, djinn));
 
-    // CR 605.3b + CR 721.2a: at 12 the payment taps the Island for the
+    // CR 605.3b + CR 722.2a: at 12 the payment taps the Island for the
     // threshold ability's {U}, which makes three blue for the Djinn.
     let (mut at, land, island, djinn) = uthros_island_board(12);
     assert!(can_cast_object_now(at.state(), P0, djinn));
@@ -264,7 +264,7 @@ fn adagia_board(phase: Phase, counters: u32) -> (GameRunner, ObjectId, ObjectId)
 
 #[test]
 fn adagia_requires_threshold_and_sorcery_timing_for_legendary_copy() {
-    // CR 721.2a: the copy ability is unavailable at 11 charge counters.
+    // CR 722.2a: the copy ability is unavailable at 11 charge counters.
     let (mut below, land, _) = adagia_board(Phase::PreCombatMain, 11);
     assert!(below.act(activate(land, 1)).is_err());
     // CR 307.5: the printed timing restriction still applies at 12.
@@ -311,7 +311,7 @@ fn kavaron_board(counters: u32) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
 
 #[test]
 fn kavaron_requires_threshold_and_buffs_the_robot_it_creates() {
-    // CR 721.2a: the sacrifice ability is unavailable at 11 charge counters.
+    // CR 722.2a: the sacrifice ability is unavailable at 11 charge counters.
     let (mut below, land, _, _) = kavaron_board(11);
     assert!(below.act(activate(land, 1)).is_err());
 
@@ -400,7 +400,7 @@ fn hearthhull_drains_each_opponent_only_at_threshold() {
     for (counters, life) in [(7, 20), (8, 18)] {
         let (mut runner, ship, fodder, _) = hearthhull_board(counters);
         sacrifice_land(&mut runner, ship, fodder);
-        // CR 721.2a: the event publishes the trigger only at 8+.
+        // CR 722.2a: the event publishes the trigger only at 8+.
         assert_eq!(
             runner.state().stack.len(),
             if counters == 8 { 2 } else { 1 }
@@ -528,7 +528,7 @@ fn seriema_continuation_grants_indestructible_only_to_other_tapped_legendary_cre
 
         let indestructible =
             |id| has_keyword(&runner.state().objects[&id], &Keyword::Indestructible);
-        // CR 721.2a: the continuation's grant belongs to the 7+ striation.
+        // CR 722.2a: the continuation's grant belongs to the 7+ striation.
         assert_eq!(indestructible(tapped), counters == 7);
         for id in [ship, untapped, ordinary, opponent] {
             assert!(!indestructible(id));

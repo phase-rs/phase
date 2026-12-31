@@ -1,6 +1,6 @@
 //! PR-6.5 inc2b — the growing-cascade DETECTOR, live ≥3-player win (N3).
 //!
-//! CR 732.2a + CR 704.5a + CR 104.2a: a super-critical (μ = 2) all-opponent drain
+//! CR 733.2a + CR 704.5a + CR 104.2a: a super-critical (μ = 2) all-opponent drain
 //! cascade in a 3-player game grows the stack without bound, so the shipped
 //! constant-depth loop fingerprint (`loop_states_equal_modulo_resources`) never
 //! matches. The new Karp–Miller-style coverability path

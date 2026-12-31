@@ -83,8 +83,10 @@ import { useAudioContext } from "../audio/useAudioContext.ts";
 import { AnimationOverlay } from "../components/animation/AnimationOverlay.tsx";
 import { TriggerTagLayer } from "../components/animation/TriggerTagLayer.tsx";
 import { CardTurnLayer } from "../components/animation/CardTurnLayer.tsx";
+import { AttachLayer } from "../components/animation/AttachLayer.tsx";
 import { MeldPictureProbes } from "../components/animation/MeldPictureProbes.tsx";
 import { TargetsIllegalAnnouncer } from "../components/stack/TargetsIllegalAnnouncer.tsx";
+import { MomentAnnouncer } from "../components/hud/MomentAnnouncer.tsx";
 import { TargetsIllegalNoticeLayer } from "../components/stack/TargetsIllegalNoticeLayer.tsx";
 import { PreventionShieldLayer } from "../components/animation/PreventionShieldLayer.tsx";
 import { clearTargetsIllegalCues } from "../animation/targetsIllegalCues.ts";
@@ -435,7 +437,7 @@ export function GamePage() {
   const matchConfig = useMemo<MatchConfig>(
     () => ({
       match_type: matchParam?.toLowerCase() === "bo3" ? "Bo3" : "Bo1",
-      // CR 732.2a: combo (infinite-loop) detector opt-in carried from the local
+      // CR 733.2a: combo (infinite-loop) detector opt-in carried from the local
       // game-setup screen; immutable once the game starts (engine default Off).
       loop_detection: loopDetectionModeFromQuery(loopParam),
     }),
@@ -2784,10 +2786,13 @@ function GamePageContent({
           <TriggerTagLayer />
           {/* Transformed and turned-face-up cards turning over on the board */}
           <CardTurnLayer />
+          {/* Attachments showing themselves on their host, then sinking behind it */}
+          <AttachLayer />
           <MeldPictureProbes />
           <TargetsIllegalNoticeLayer />
           <PreventionShieldLayer />
           <TargetsIllegalAnnouncer />
+          <MomentAnnouncer />
           {/* Multi-card top-of-library reveal (CR 701.20b), e.g. Lead the Stampede */}
           <RevealOverlay />
           <TurnBanner />
@@ -2928,7 +2933,7 @@ function GamePageContent({
                 <TopOrBottomModal />
               )}
 
-            {/* CR 702.140c + CR 730.2a: mutate spell controller chooses top/bottom */}
+            {/* CR 702.140c + CR 731.2a: mutate spell controller chooses top/bottom */}
             {waitingFor?.type === "MutateMergeChoice" &&
               canActForWaitingState && (
                 <MutateMergeModal />
@@ -3370,6 +3375,73 @@ function MulliganPanel({
   );
 }
 
+/** Decorative fade and chevron over a card row edge: no pointer events, no focus stop.
+ *  Kept below the selected (z-40) and hovered (z-50) cards so the selection badge stays clear. */
+function RowEdgeHint({ side }: { side: "left" | "right" }) {
+  return (
+    <div
+      aria-hidden="true"
+      data-card-row-edge={side}
+      className={`pointer-events-none absolute inset-y-0 z-30 hidden w-10 items-center touch-phone:flex ${
+        side === "left"
+          ? "left-0 justify-start bg-gradient-to-r from-[#0b1020] to-transparent pl-1"
+          : "right-0 justify-end bg-gradient-to-l from-[#0b1020] to-transparent pr-1"
+      }`}
+    >
+      <svg viewBox="0 0 20 20" fill="currentColor" className="h-4 w-4 text-white/75">
+        <path
+          fillRule="evenodd"
+          clipRule="evenodd"
+          d={side === "left"
+            ? "M11.78 5.22a.75.75 0 0 1 0 1.06L8.06 10l3.72 3.72a.75.75 0 1 1-1.06 1.06l-4.25-4.25a.75.75 0 0 1 0-1.06l4.25-4.25a.75.75 0 0 1 1.06 0Z"
+            : "M8.22 5.22a.75.75 0 0 1 1.06 0l4.25 4.25a.75.75 0 0 1 0 1.06l-4.25 4.25a.75.75 0 1 1-1.06-1.06L11.94 10 8.22 6.28a.75.75 0 0 1 0-1.06Z"}
+        />
+      </svg>
+    </div>
+  );
+}
+
+/** The frame matches the scroll viewport's edges, without the modal card area's padding. */
+function OpeningHandCardRow({ children, scrollerClassName = "" }: {
+  children: React.ReactNode;
+  scrollerClassName?: string;
+}) {
+  const row = useRef<HTMLDivElement>(null);
+  const [left, setLeft] = useState(false);
+  const [right, setRight] = useState(false);
+
+  // Track overflow at any size; only the CSS variant decides when hints are visible.
+  useEffect(() => {
+    const el = row.current;
+    if (!el) return;
+    const update = () => {
+      // The row's own padding holds no card.
+      const inset = 1 + parseFloat(getComputedStyle(el.firstElementChild ?? el).paddingLeft);
+      setLeft(el.scrollLeft > inset);
+      setRight(el.scrollLeft < el.scrollWidth - el.clientWidth - inset);
+    };
+    update();
+    el.addEventListener("scroll", update, { passive: true });
+    const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
+    if (observer) {
+      observer.observe(el);
+      for (const child of Array.from(el.children)) observer.observe(child);
+    }
+    return () => {
+      el.removeEventListener("scroll", update);
+      observer?.disconnect();
+    };
+  }, []);
+
+  return (
+    <div className="relative w-full min-w-0">
+      <div ref={row} className={`overflow-x-auto ${scrollerClassName}`}>{children}</div>
+      {left && <RowEdgeHint side="left" />}
+      {right && <RowEdgeHint side="right" />}
+    </div>
+  );
+}
+
 function MulliganDecisionPrompt({
   playerId,
   mulliganCount,
@@ -3555,7 +3627,7 @@ function MulliganDecisionPrompt({
       }
     >
       <div
-        className="modal-card-area flex min-h-0 flex-1 items-center justify-center"
+        className="modal-card-area relative flex min-h-0 flex-1 items-center justify-center"
         style={
           {
             "--card-w": "clamp(140px, 18vw, 257px)",
@@ -3563,7 +3635,7 @@ function MulliganDecisionPrompt({
           } as React.CSSProperties
         }
       >
-        <div className="relative w-full overflow-x-auto">
+        <OpeningHandCardRow scrollerClassName="relative">
           <div data-draw-review-hand={playerId} className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {handObjects.map((obj, index) => (
               <motion.div
@@ -3600,7 +3672,7 @@ function MulliganDecisionPrompt({
               </motion.div>
             ))}
           </div>
-        </div>
+        </OpeningHandCardRow>
       </div>
     </MulliganPanel>
   );
@@ -3655,7 +3727,7 @@ function CompanionRevealPrompt({
       }
     >
       <div
-        className="modal-card-area flex min-h-0 flex-1 items-center justify-center"
+        className="modal-card-area relative flex min-h-0 flex-1 items-center justify-center"
         style={
           {
             "--card-w": "clamp(140px, 18vw, 257px)",
@@ -3663,7 +3735,7 @@ function CompanionRevealPrompt({
           } as React.CSSProperties
         }
       >
-        <div className="w-full overflow-x-auto">
+        <OpeningHandCardRow>
           <div className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {eligibleCompanions.map((choice, index) => (
               <motion.div
@@ -3693,7 +3765,7 @@ function CompanionRevealPrompt({
               </motion.div>
             ))}
           </div>
-        </div>
+        </OpeningHandCardRow>
       </div>
     </MulliganPanel>
   );
@@ -3842,7 +3914,7 @@ function MulliganBottomCardsPrompt({
       }
     >
       <div
-        className="modal-card-area flex min-h-0 flex-1 items-center justify-center"
+        className="modal-card-area relative flex min-h-0 flex-1 items-center justify-center"
         style={
           {
             "--card-w": "clamp(140px, 18vw, 257px)",
@@ -3850,7 +3922,7 @@ function MulliganBottomCardsPrompt({
           } as React.CSSProperties
         }
       >
-        <div className="w-full overflow-x-auto">
+        <OpeningHandCardRow>
           <div className="mx-auto flex w-max min-w-full items-center justify-center px-2 sm:px-4">
             {handObjects.map((obj, index) => {
               const position = order.indexOf(obj.id) + 1;
@@ -3895,7 +3967,7 @@ function MulliganBottomCardsPrompt({
               );
             })}
           </div>
-        </div>
+        </OpeningHandCardRow>
       </div>
       <PlacementOrderStrip order={order} onReorder={reorder} end="mulliganBottom" />
     </MulliganPanel>
@@ -4915,6 +4987,7 @@ function OptionalEffectModal() {
   return (
     <OptionalEffectModalContent
       waitingFor={waitingFor}
+      submitter={derived?.unique_authorized_submitter}
       objects={objects}
       dispatch={dispatch}
       presentation={derived?.choice_presentation}
@@ -4951,7 +5024,7 @@ function TopOrBottomModal() {
   return <TopOrBottomChoiceModalContent waitingFor={waitingFor} objects={objects} dispatch={dispatch} />;
 }
 
-// ── Mutate Merge Choice Modal (CR 702.140c + CR 730.2a) ────────────────
+// ── Mutate Merge Choice Modal (CR 702.140c + CR 731.2a) ────────────────
 
 function MutateMergeModal() {
   const dispatch = useGameDispatch();
@@ -5787,6 +5860,8 @@ function MeldChoiceModal() {
     return (
       <ChoiceModal
         title={t("gamePage.meld.chooseAttackTarget")}
+        // Several added tokens can each owe this choice; name the one it is for.
+        subtitle={waitingFor.type === "EntryAttackTargetChoice" ? objects?.[waitingFor.data.object_id]?.name : undefined}
         options={targets.map((target, index) => {
           const label = target.type === "Player"
             ? t("gamePage.meld.player", { id: target.data })

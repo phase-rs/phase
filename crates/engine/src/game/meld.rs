@@ -1,4 +1,4 @@
-//! Meld resolution (CR 701.42 / CR 712.4).
+//! Meld resolution (CR 701.42 / CR 713.1).
 //!
 //! Live Oracle referents are selected from current layered characteristics.
 //! The selected objects are then exiled simultaneously; only afterward are
@@ -245,6 +245,7 @@ pub(crate) fn finish_meld_entry(
     state.liminal_entries.insert(
         context.source_id,
         LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             copy_settlement: None,
             // CR 701.42a: the meld result is card-backed — its two component
@@ -394,10 +395,10 @@ pub(crate) fn commit_meld_battlefield(state: &mut GameState, context: &MeldSelec
             token_art: None,
         },
     );
-    // CR 701.42a / CR 730.2: absorb the partner into the single melded permanent
+    // CR 701.42a / CR 731.2: absorb the partner into the single melded permanent
     // — it is no longer an independent object; remove it from the zone list the
     // exile instruction left it in and mark it absorbed (zone == Battlefield, in
-    // no zone list), mirroring merge_object_onto, so the CR 712.21 leave-split
+    // no zone list), mirroring merge_object_onto, so the CR 713.8 leave-split
     // routes it to the graveyard exactly once. CR 400.7j + CR 701.42b: a
     // replacement may have left that card in another public zone instead of
     // exile, so read its current zone rather than assuming Exile.

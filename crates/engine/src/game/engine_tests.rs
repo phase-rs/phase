@@ -1420,6 +1420,7 @@ fn dragonstorm_globe_counters_created_dragon_token() {
         Arc::make_mut(&mut obj.abilities).push(AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Dragon".to_string(),
                 power: crate::types::ability::PtValue::Fixed(4),
@@ -7474,7 +7475,7 @@ fn controller_harming_mana_land_is_not_undoable_after_manual_activation() {
     );
 }
 
-// CR 605.1b + CR 722.1: End-to-end integration test. Driving a real
+// CR 605.1b + CR 605.4a: End-to-end integration test. Driving a real
 // `ActivateAbility` action on the Forest must (a) update the mana pool with
 // the Forest's base {G}, (b) fire Utopia Sprawl's TapsForMana trigger
 // inline (stack-skipped per CR 605.1b), (c) add the chosen color to the
@@ -9450,6 +9451,7 @@ fn test_mana_ability_during_mana_payment_stays_in_mana_payment() {
         origin_zone: crate::types::zones::Zone::Hand,
         additional_cost_flow: None,
         deferred_required_additional_cost: None,
+        unpaid_spell_costs: Default::default(),
         additional_cost_queue: Vec::new(),
         additional_cost_prompt: None,
         paying_additional_cost: None,
@@ -9914,6 +9916,7 @@ fn taps_for_mana_multiplier_fires_once_on_color_choice_mana_payment_resume() {
         origin_zone: crate::types::zones::Zone::Hand,
         additional_cost_flow: None,
         deferred_required_additional_cost: None,
+        unpaid_spell_costs: Default::default(),
         additional_cost_queue: Vec::new(),
         additional_cost_prompt: None,
         paying_additional_cost: None,
@@ -12075,7 +12078,7 @@ fn non_morph_creature_in_graveyard_offers_no_face_down_cast() {
     );
 }
 
-/// CR 601.2 + CR 733.1 + CR 708.4: canceling a face-down cast during mana payment must roll
+/// CR 601.2 + CR 734.1 + CR 708.4: canceling a face-down cast during mana payment must roll
 /// the object back to its REAL face in its origin zone — not leave it blanked /
 /// nameless / no-cost. `continue_cast_face_down` blanks the object before payment,
 /// so a `CancelCast` from `WaitingFor::ManaPayment` has to reveal the stashed real
@@ -12128,13 +12131,13 @@ fn face_down_cast_cancel_at_mana_payment_restores_real_card() {
         "precondition: the object must be blanked face down with the real card stashed"
     );
 
-    // Back out of the cast during mana payment (CR 601.2 + CR 733.1).
+    // Back out of the cast during mana payment (CR 601.2 + CR 734.1).
     apply_as_current(&mut state, GameAction::CancelCast).expect("cancel must be accepted");
 
     let obj = &state.objects[&morph];
     assert!(
         !obj.face_down,
-        "CR 601.2 + CR 733.1: canceling the face-down cast must clear the face-down blank"
+        "CR 601.2 + CR 734.1: canceling the face-down cast must clear the face-down blank"
     );
     assert_eq!(
         obj.name, "Secret Beast",
@@ -12157,7 +12160,7 @@ fn face_down_cast_cancel_at_mana_payment_restores_real_card() {
     assert_eq!(
         obj.zone,
         Zone::Hand,
-        "CR 601.2 + CR 733.1: the object returns to its origin zone (hand), not stranded on the stack"
+        "CR 601.2 + CR 734.1: the object returns to its origin zone (hand), not stranded on the stack"
     );
 }
 
@@ -12820,6 +12823,7 @@ fn mint_copy(
         owner,
         count: 1,
         copy: Box::new(crate::types::proposed_event::CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(profile.clone()),
@@ -12849,7 +12853,7 @@ fn mint_copy(
     );
 }
 
-/// CR 732.2a / CR 111.3 / CR 707.2: `derived_fodder_classes` groups a period's new battlefield
+/// CR 733.2a / CR 111.3 / CR 707.2: `derived_fodder_classes` groups a period's new battlefield
 /// objects into homogeneous classes, each with its member count k.
 ///
 /// HOMOGENEITY IS A CONJUNCTION and each conjunct has its own row: `fodder_content_eq` (A-2) and
@@ -12985,7 +12989,7 @@ fn derived_fodder_classes_group_a_multiset_by_class() {
     );
 
     // A-1b (positive, stored-face axis) — token copies of a Room and of a preparation creature
-    // carry their stored face as a copiable value (CR 709.5b, CR 722.2b), and the mint writes it
+    // carry their stored face as a copiable value (CR 709.5b, CR 723.2b), and the mint writes it
     // into every token it makes, so the class is admitted although every member has a
     // `back_face`. Sources: Bottomless Pool // Locker Room ("Enchantment — Room") and Adventurous
     // Eater // Have a Bite (a Human Warlock 3/2 whose prepare spell is a sorcery). Each source is
@@ -13165,7 +13169,7 @@ fn assert_only_the_double_faced_conjunct_can_refuse(
     );
 }
 
-/// A-2d, CR 732.2a + CR 111.10i + CR 712.8e: a class of transformed Incubator tokens is refused.
+/// A-2d, CR 733.2a + CR 111.10i + CR 712.6d: a class of transformed Incubator tokens is refused.
 /// Each member shows its Phyrexian face and stores its Incubator face in `back_face`; the mint
 /// copies only the Phyrexian face's values, so a minted token would be a single-faced 0/0 with
 /// no Incubator face, which is not what performing the loop yields. Nearest printed board:
@@ -13204,7 +13208,7 @@ fn derived_fodder_classes_refuse_transformed_incubator_tokens() {
 /// A-2e, the deliberate over-refusal recorded in `derived_fodder_classes`'s doc: a class of
 /// front-face-up Incubator tokens is refused too, although the predefined-token payload gives
 /// each minted Incubator the same Phyrexian back face. The gate does not ask which mint source
-/// supplies a face; refusing only leaves the loop to be played out (CR 732.2a). Nearest printed
+/// supplies a face; refusing only leaves the loop to be played out (CR 733.2a). Nearest printed
 /// board: Blighted Burgeoning's "incubate 2".
 ///
 /// Revert-failing: delete the double-faced conjunct ⇒ `Some((class, 2))`.
@@ -13290,7 +13294,7 @@ fn derived_fodder_classes_refuse_a_double_faced_member_in_either_position() {
     );
 }
 
-/// V2, CR 732.2a at the offer: a period that mints one counterless transformed Incubator token
+/// V2, CR 733.2a at the offer: a period that mints one counterless transformed Incubator token
 /// no longer certifies through the fodder-growth cover, which the base admitted. Each member has
 /// no counters and no abilities, so the cover's inertness check passes it, and only the
 /// double-faced conjunct routes the period to the no-mint cover. The frames are composed without
@@ -13368,7 +13372,7 @@ fn object_growth_offer_refuses_counterless_transformed_incubator_tokens() {
     );
 }
 
-/// CR 732.2a: `entry_publishes_pin_slots` must withhold the CR 603.5 "may" pin
+/// CR 733.2a: `entry_publishes_pin_slots` must withhold the CR 603.5 "may" pin
 /// slot once the stamped announcer is not the proposer — a shortcut cannot
 /// describe "a sequence of game choices" that includes a choice which will
 /// never be posed to the proposer. Academy Loremaster's bare-`ScopedPlayer`
@@ -13529,13 +13533,13 @@ fn academy_loremaster_may_slot_is_withheld_when_the_announcer_is_not_the_propose
         let withheld = pins.is_none_or(|p| p.may.is_none());
         assert!(
             withheld,
-            "CR 732.2a: the announcer moved to the other player, who is not the proposer, so the \
+            "CR 733.2a: the announcer moved to the other player, who is not the proposer, so the \
              may slot must be withheld"
         );
     }
 }
 
-/// CR 732.2a + CR 608.2h: the pending entry publishes a may gate only when its
+/// CR 733.2a + CR 608.2h: the pending entry publishes a may gate only when its
 /// linked pool on the probed board holds an eligible creature.
 #[test]
 fn lazav_clue_pending_entry_reads_later_link() {
@@ -14002,8 +14006,8 @@ fn play_land_during_resolution_respects_cant_play_land() {
     assert_eq!(state.objects[&land].zone, Zone::Exile);
 }
 
-/// A5 — CR 712.12: only a modal DFC whose back face is a land offers a land-face
-/// election; a transform DFC with a land back face does not (CR 712.8a).
+/// A5 — CR 712.9: only a modal DFC whose back face is a land offers a land-face
+/// election; a transform DFC with a land back face does not (CR 712.6a).
 #[test]
 fn modal_land_face_election_requires_a_modal_land_back_face() {
     use crate::types::card::LayoutKind;
@@ -14048,7 +14052,7 @@ fn modal_land_face_election_requires_a_modal_land_back_face() {
     assert!(!modal_land_face_election_available(&single_land));
 }
 
-/// CR 732.1b + CR 704.5a + CR 800.4a: a take's record keeps its first and last repetition and every
+/// CR 733.1b + CR 704.5a + CR 800.4a: a take's record keeps its first and last repetition and every
 /// seat that lost and left in between, modelled on Phyrexian Altar recurring Gravecrawler beside
 /// Zulaport Cutthroat, where P1 and P2 leave in repetition 5 of six.
 #[test]
@@ -14155,7 +14159,7 @@ fn add_cant_play_land_static(state: &mut GameState, card_id: u64) {
         );
 }
 
-/// B6a — CR 712.12 + CR 305.2a + CR 116.2a: the land back face of a
+/// B6a — CR 712.9 + CR 305.2a + CR 116.2a: the land back face of a
 /// spell//land modal card is played during resolution by that face, from the
 /// zone it was in, and counts as the turn's land play.
 #[test]
@@ -14181,7 +14185,7 @@ fn play_land_face_during_resolution_enters_by_its_back_face() {
     )));
 }
 
-/// B6b — CR 712.12 + CR 101.2 + CR 305.2b + CR 305.3: the land face of a
+/// B6b — CR 712.9 + CR 101.2 + CR 305.2b + CR 305.3: the land face of a
 /// spell//land card may be played during resolution only for a modal land back
 /// face, on the player's turn, with no "can't play lands" prohibition, and
 /// below the allowance.
@@ -14195,7 +14199,7 @@ fn resolution_back_land_face_play_is_legal_requires_a_modal_land_back_turn_and_a
     );
     assert!(
         !resolution_land_play_is_legal(&state, PlayerId(0), card),
-        "the front face itself is not a land (CR 712.8a)"
+        "the front face itself is not a land (CR 712.6a)"
     );
     assert!(
         !state.objects[&card].modal_back_face,
@@ -14701,7 +14705,7 @@ fn pre_action_play_window_classifies_without_the_prompt() {
     assert!(!variant.continues_settlement);
 }
 
-/// CR 613.1f + CR 702.9a + CR 732.2a: Archetype of Imagination's "Creatures you control have
+/// CR 613.1f + CR 702.9a + CR 733.2a: Archetype of Imagination's "Creatures you control have
 /// flying." moved onto the battlefield unflushed gives Sliver Queen's Slivers flying only once the
 /// layers are flushed, and only then does Skycat Sovereign's "This creature gets +1/+1 for each
 /// other creature you control with flying." read them, so the waiver reads the flushed frame.
@@ -14959,7 +14963,7 @@ fn a_remade_copy_targeting_the_repetitions_minted_object_is_paired() {
     );
 }
 
-/// CR 732.2a + CR 732.2b: Witherbloom Apprentice's magecraft drain opens the precast shortcut
+/// CR 733.2a + CR 733.2b: Witherbloom Apprentice's magecraft drain opens the precast shortcut
 /// window for a live cast of Chain of Smog, and none inside a simulation probe.
 #[test]
 fn no_precast_shortcut_window_opens_inside_a_simulation_probe() {

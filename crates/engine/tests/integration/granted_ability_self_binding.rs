@@ -2508,12 +2508,14 @@ mod concretizer_seams {
                 player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             },
             GameEvent::PermanentTapped {
                 object_id: other,
                 player: None,
                 caused_by: None,
                 incarnation: None,
+                origin: None,
             },
         ];
         let st = runner.state();
@@ -3498,6 +3500,7 @@ mod concretizer_seams {
             "Human",
         );
         *granted_ability(&mut grant).effect = Effect::CreateEmblem {
+            kind: Default::default(),
             statics: vec![StaticDefinition::new(StaticMode::CantBlock)
                 .affected(TargetFilter::GrantingObject { bound: None })],
             triggers: vec![],
@@ -4790,6 +4793,7 @@ mod granter_stamp {
     /// A creature token named `name` with power and toughness `pt`.
     fn creature_token(name: &str, pt: PtValue) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: name.to_string(),
             power: pt.clone(),
