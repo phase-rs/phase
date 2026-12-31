@@ -2979,10 +2979,7 @@ mod tests {
     /// How often the AI declares the Monolith loop, by the cards it has a use for the mana for.
     mod mana_loop_counts {
         use super::*;
-        use crate::reach::loop_price::{x_end, Work};
-        use crate::search::choose_action_with_session_diagnostic;
         use crate::test_support::shared_integration_card_db;
-        use engine::ai_support::AiDecisionContract;
         use engine::game::effects::attach::attach_to;
         use engine::game::layers::flush_layers;
         use engine::game::scenario::{GameRunner, GameScenario};
@@ -3758,6 +3755,8 @@ mod tests {
                 takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])
                     .against(&["Llanowar Elves", "Llanowar Elves", "Eldrazi Devastator"])
                     .life(4),
+                // Its trigger takes the Shaman, for which the mana of one round is enough.
+                declines(&["Island", "Island"], &["Extraordinary Journey"]),
             ]);
         }
 
@@ -3785,107 +3784,6 @@ mod tests {
                 takes(2, &["Mountain"], &["Heat Ray"]).against(&["Frost Titan"]),
                 takes(18, &["Mountain"], &["Heat Ray"]).against(&["Sedgemoor Witch"]),
             ]);
-        }
-
-        /// P0's X prompt for the spell `name`, cast from a game of no loop with a Forest and `lands`
-        /// more of `land`.
-        fn at_x_prompt(name: &str, land: &str, lands: usize, theirs: &[&str]) -> GameRunner {
-            let db = shared_integration_card_db();
-            let config = create_config(AiDifficulty::Medium, Platform::Native);
-            let mut scenario = GameScenario::new();
-            scenario.at_phase(Phase::PreCombatMain);
-            for land in [land].repeat(lands).iter().chain(&["Forest"]) {
-                scenario.add_real_card(P0, land, Zone::Battlefield, db);
-            }
-            for card in theirs {
-                scenario.add_real_card(P1, card, Zone::Battlefield, db);
-            }
-            let spell = scenario.add_real_card(P0, name, Zone::Hand, db);
-            let mut run = scenario.build();
-            run.act(GameAction::CastSpell {
-                object_id: spell,
-                card_id: run.state().objects[&spell].card_id,
-                targets: Vec::new(),
-                payment_mode: CastPaymentMode::Auto,
-            })
-            .expect("the cast");
-            while !matches!(run.state().waiting_for, WaitingFor::ChooseXValue { .. }) {
-                let mut rng = SmallRng::seed_from_u64(0);
-                let action = choose_action(run.state(), P0, &config, &mut rng);
-                run.act(action.expect("a target")).expect("a legal action");
-            }
-            run
-        }
-
-        #[test]
-        fn x_outside_a_loop_stops_where_a_greater_one_does_no_more() {
-            let config = create_config(AiDifficulty::Medium, Platform::Native);
-            const ELVES: Cards = &["Leyline of Sanctity", "Llanowar Elves"];
-            const RAFFINE: Cards = &["Raffine, Scheming Seer", "Baneslayer Angel"];
-            for (name, (land, lands), theirs, greatest, x) in [
-                ("Blaze", ("Mountain", 15), WALL, 15, 9),
-                (
-                    "Torch Breath",
-                    ("Mountain", 15),
-                    &["Ugin, the Spirit Dragon"],
-                    15,
-                    7,
-                ),
-                ("Goblin Negotiation", ("Mountain", 15), WALL, 14, 14),
-                // A target chosen after X is still open, whatever a smaller one would do.
-                (
-                    "Worldsoul's Rage",
-                    ("Mountain", 15),
-                    &["Llanowar Elves"],
-                    14,
-                    14,
-                ),
-                ("Fireball", ("Mountain", 15), ELVES, 15, 15),
-                ("Blue Sun's Twilight", ("Island", 6), RAFFINE, 5, 5),
-            ] {
-                let run = at_x_prompt(name, land, lands, theirs);
-                let WaitingFor::ChooseXValue { max, .. } = run.state().waiting_for else {
-                    unreachable!("at the prompt");
-                };
-                let state = run.state();
-                assert_eq!(max, greatest, "{name}");
-                let picked = choose_action_with_session_diagnostic(
-                    state,
-                    &config,
-                    &mut SmallRng::seed_from_u64(0),
-                    &AiSession::arc_from_game(state),
-                    &AiDecisionContract::issue(state, P0),
-                );
-                let played = GameAction::ChooseX { value: x };
-                assert_eq!(picked.action.as_ref(), Some(&played), "{name}");
-                let receipt = picked.receipt.expect("a receipt");
-                let marked: Vec<_> = (receipt.candidates.iter())
-                    .filter(|row| row.is_selected)
-                    .map(|row| &row.action)
-                    .collect();
-                assert_eq!(marked, [&played], "{name}");
-                assert_eq!(
-                    (receipt.selection_explanation).contains(&format!("from {greatest}")),
-                    x < greatest,
-                    "{name}: {}",
-                    receipt.selection_explanation
-                );
-            }
-        }
-
-        // CR 601.2c + CR 603.3d: a spell's only target is chosen without a prompt, a trigger's once
-        // the spell has resolved.
-        #[test]
-        fn an_x_is_only_lowered_before_its_targets_are_chosen_in_a_loop() {
-            for (name, lands, theirs, greatest, x) in [
-                ("Blue Sun's Twilight", 6, "Raffine, Scheming Seer", 5, 3),
-                ("Extraordinary Journey", 5, "Grizzly Bears", 2, 1),
-            ] {
-                let run = at_x_prompt(name, "Island", lands, &[theirs]);
-                let lowered = [Work::of_an_offer(), Work::beside_search()]
-                    .map(|work| x_end(run.state(), P0, greatest, &work).ok());
-                assert_eq!(lowered, [Some(x), None], "{name}");
-            }
         }
     }
 

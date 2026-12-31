@@ -56,9 +56,6 @@ const MOST_MATCHED: u32 = 20;
 /// The work one offer may cost. An action on a copy of a small game costs twenty.
 const MOST_WORK: u32 = 76_000;
 
-/// The work an X outside a loop may cost: a quarter, as it comes on top of the search's own time.
-const MOST_WORK_BESIDE_SEARCH: u32 = 19_000;
-
 /// How many frames before the last one walked are kept.
 const KEPT: usize = 8;
 
@@ -72,37 +69,21 @@ const FIRST_MADE: u64 = 1 << 32;
 /// An offer has something that can't be tried in full; [`priced_count`] says what it gets.
 struct NotInFull;
 
-/// How far a trial may go.
-pub(crate) struct Work {
-    /// What is left of the work allowed; `None` once something cost more than was left.
-    left: Cell<Option<u32>>,
-    /// Whether it may choose a target after an X. Beside the search it can't: the search may choose
-    /// another one.
-    aims: bool,
-}
+/// What is left of the work one offer may cost; `None` once something cost more than was left.
+struct Work(Cell<Option<u32>>);
 
 impl Work {
-    pub(crate) fn of_an_offer() -> Self {
-        Work {
-            left: Cell::new(Some(MOST_WORK)),
-            aims: true,
-        }
-    }
-
-    pub(crate) fn beside_search() -> Self {
-        Work {
-            left: Cell::new(Some(MOST_WORK_BESIDE_SEARCH)),
-            aims: false,
-        }
+    fn new() -> Self {
+        Work(Cell::new(Some(MOST_WORK)))
     }
 
     fn is_out(&self) -> bool {
-        self.left.get().is_none()
+        self.0.get().is_none()
     }
 
     fn spend(&self, cost: usize) {
-        let left = self.left.get();
-        self.left
+        let left = self.0.get();
+        self.0
             .set(left.and_then(|left| left.checked_sub(cost as u32)));
     }
 
@@ -128,7 +109,7 @@ impl Work {
 /// The count at which `player` declares its offer of `most` repetitions, or `None` when it has no
 /// use for one.
 pub(crate) fn priced_count(offer: &GameState, player: PlayerId, most: u32) -> Option<u32> {
-    let work = Work::of_an_offer();
+    let work = Work::new();
     let mut goals = Goals::default();
     let table = Table::of(offer, player, most as usize, &work, &mut goals);
     let count = match table.and_then(|table| table.count()) {
@@ -724,7 +705,7 @@ fn shows_hidden_cards(before: &GameState, after: &GameState) -> bool {
 }
 
 /// Why a play was not made.
-pub(crate) enum Stop {
+enum Stop {
     /// The engine doesn't take it.
     Refused,
     /// It leaves too little mana for what an opponent's effect asks.
@@ -845,9 +826,7 @@ fn answer(
         }),
         prompt if prompt.acting_player() != Some(player) => None,
         WaitingFor::TargetSelection { selection, .. }
-        | WaitingFor::TriggerTargetSelection { selection, .. }
-            if work.aims =>
-        {
+        | WaitingFor::TriggerTargetSelection { selection, .. } => {
             aim(state, player, selection, answers)
         }
         WaitingFor::ChooseXValue { max, .. } => {
@@ -1160,24 +1139,10 @@ fn awaits_life(line: &[Rc<Played>], player: PlayerId) -> bool {
 /// The least X that takes out as many opposing permanents and players as `greatest` does, asked at
 /// `player`'s own X prompt. Refused when `greatest` takes out none; unknown when anything but
 /// damage and life already lost still grows with X.
-pub(crate) fn x_end(
-    state: &GameState,
-    player: PlayerId,
-    greatest: u32,
-    work: &Work,
-) -> Result<u32, Stop> {
-    let WaitingFor::ChooseXValue {
-        min,
-        ref pending_cast,
-        ..
-    } = state.waiting_for
-    else {
+fn x_end(state: &GameState, player: PlayerId, greatest: u32, work: &Work) -> Result<u32, Stop> {
+    let WaitingFor::ChooseXValue { min, .. } = state.waiting_for else {
         return Err(Stop::Unknown);
     };
-    // CR 601.2c: a single legal target is chosen without a prompt.
-    if pending_cast.deferred_target_selection && !work.aims {
-        return Err(Stop::Unknown);
-    }
     let ends = |x: u32| ends_of(x, state, player, work);
     // CR 601.2f + CR 118.12a: a target chosen after X may cost more, or be taxed, which the
     // greatest X leaves no mana for.

@@ -59,7 +59,7 @@ use crate::policies::strategy_helpers::{cmp_sacrifice, sacrifice_key};
 
 use crate::policies::tutor::score_search_choice_selection;
 use crate::policies::{x_payment, PolicyId, PolicyRegistry, PolicyVerdict, XPayment};
-use crate::reach::loop_price::{self, Work};
+use crate::reach::loop_price::priced_count;
 use crate::session::{AiSession, OwedSteps};
 use crate::tactical_gate::{gate_candidates_in_sweep, gate_prepared_candidates};
 use crate::threat_profile::{
@@ -823,14 +823,7 @@ fn choose_action_with_session_inner(
                 .filter(in_contract),
         );
     };
-    let mut chosen = scored[index].0.clone();
-    // Mana past the X that takes out all it can buys nothing; life is weighed by the score.
-    if ranks_x(&chosen) {
-        if let GameAction::ChooseX { value } = &mut chosen {
-            let work = Work::beside_search();
-            *value = loop_price::x_end(state, ai_player, *value, &work).unwrap_or(*value);
-        }
-    }
+    let chosen = scored[index].0.clone();
     arm_certified_fetch_prompt(&chosen, ai_player, session);
     if durable_pact_routes {
         arm_certified_pact_route(state, &chosen, ai_player, session);
@@ -841,7 +834,7 @@ fn choose_action_with_session_inner(
         receipt: diagnostics
             .then(|| {
                 action.as_ref().map(|selected| {
-                    let mut receipt = crate::decision_receipt::chooser_receipt(
+                    crate::decision_receipt::chooser_receipt(
                         contract,
                         &scored,
                         sampled,
@@ -849,14 +842,7 @@ fn choose_action_with_session_inner(
                         &preference,
                         config.temperature,
                         selected.clone(),
-                    );
-                    match &scored[index].0 {
-                        GameAction::ChooseX { value } if scored[index].0 != *selected => {
-                            receipt.lower_x(*value);
-                        }
-                        _ => {}
-                    }
-                    receipt
+                    )
                 })
             })
             .flatten(),
@@ -1918,7 +1904,7 @@ fn proposer_loop_answer(
             ..
         } = &mut candidate.action
         {
-            *count = loop_price::priced_count(state, ai_player, *count)?;
+            *count = priced_count(state, ai_player, *count)?;
         }
         Some(candidate)
     });
