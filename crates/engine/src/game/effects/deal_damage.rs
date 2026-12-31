@@ -7853,7 +7853,12 @@ fn damage_shares<'a>(
 fn share_per_recipient(ability: &ResolvedAbility, amount: u32, recipients: usize) -> u32 {
     match ability.distribute {
         Some(DistributionUnit::EvenSplitDamage) => DistributionUnit::even_share(amount, recipients),
-        Some(DistributionUnit::Damage | DistributionUnit::Counters(_) | DistributionUnit::Life)
+        Some(
+            DistributionUnit::Damage
+            | DistributionUnit::Prevention
+            | DistributionUnit::Counters(_)
+            | DistributionUnit::Life,
+        )
         | None => amount,
     }
 }

@@ -8,8 +8,9 @@ use crate::types::player::PlayerId;
 
 use super::ability_utils::{
     assign_selected_slots_in_chain, assign_targets_in_chain, choose_target_for_ability,
-    declared_targets_in_chain, distribution_targets, require_pristine_target_selection,
-    validate_selected_targets_for_ability, TargetSelectionAdvance,
+    declared_targets_in_chain, distribution_targets, record_announced_division,
+    require_pristine_target_selection, validate_selected_targets_for_ability,
+    TargetSelectionAdvance,
 };
 use super::casting_targets::extract_distribution_total;
 use super::effects;
@@ -167,8 +168,10 @@ fn place_trigger_targets(
             extract_distribution_total(state, &trigger.ability, &trigger.ability.effect)
         {
             match dist_targets.as_slice() {
-                [] => trigger.ability.distribution = Some(Vec::new()),
-                [target] => trigger.ability.distribution = Some(vec![(target.clone(), total)]),
+                [] => record_announced_division(&mut trigger.ability, Vec::new()),
+                [target] => {
+                    record_announced_division(&mut trigger.ability, vec![(target.clone(), total)]);
+                }
                 _ => {
                     // CR 601.2d: Distribution still outstanding. Entry is already
                     // on the stack with empty `distribution`; mutate the on-stack

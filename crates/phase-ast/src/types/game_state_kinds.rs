@@ -122,7 +122,7 @@ fn default_legacy_object_controllers_relation() -> SharedQualityRelation {
     SharedQualityRelation::DoesNotShare
 }
 
-/// CR 601.2d: What is being distributed (damage, counters, life).
+/// CR 601.2d: What is being distributed (damage, damage prevention, counters, life).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum DistributionUnit {
@@ -131,6 +131,8 @@ pub enum DistributionUnit {
     /// the damage is dealt (CR 608.2h). It leaves the player nothing to divide, so no
     /// division is announced ([`Self::is_announced`]).
     EvenSplitDamage,
+    /// CR 615.7: shares of a counted prevention, each a shield for its target (Remedy).
+    Prevention,
     Counters(String),
     Life,
 }
@@ -140,7 +142,7 @@ impl DistributionUnit {
     /// one. "Divided evenly" requires no choice of the player.
     pub fn is_announced(&self) -> bool {
         match self {
-            Self::Damage | Self::Counters(_) | Self::Life => true,
+            Self::Damage | Self::Prevention | Self::Counters(_) | Self::Life => true,
             Self::EvenSplitDamage => false,
         }
     }

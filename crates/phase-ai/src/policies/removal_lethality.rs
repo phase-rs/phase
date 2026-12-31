@@ -552,7 +552,10 @@ pub(super) fn declared_targets_share_damage(ctx: &PolicyContext<'_>) -> bool {
     match pending_division(ctx) {
         Some(DistributionUnit::Damage) => true,
         Some(DistributionUnit::EvenSplitDamage) => !bound_target_slice(ctx).is_empty(),
-        Some(DistributionUnit::Counters(_) | DistributionUnit::Life) | None => false,
+        Some(
+            DistributionUnit::Prevention | DistributionUnit::Counters(_) | DistributionUnit::Life,
+        )
+        | None => false,
     }
 }
 
