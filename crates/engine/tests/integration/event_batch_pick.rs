@@ -562,17 +562,44 @@ fn godsend_pick_ends_when_every_blocker_left_with_its_owner() {
     pass_until(runner, |r| r.state().active_player == P2);
 }
 
-/// Control: the choosing player leaves. The pick goes with them, nothing is
-/// exiled, and the game goes on.
+/// CR 608.2m + CR 800.4g + CR 800.4h: the choosing player leaves with every blocker
+/// still there. The ability that started to resolve goes on: the next player in turn
+/// order names who chooses instead, and the blocker that player chooses is exiled.
 #[test]
-fn godsend_pick_ends_when_its_chooser_left() {
+fn godsend_pick_passes_to_a_substitute_when_its_chooser_left() {
     let mut board = godsend_blocked_by_three();
     let runner = &mut board.runner;
     answer_may(runner, true);
     assert_eq!(open_pool(runner), sorted(board.blockers), "reach");
     concede(runner, P0);
+    let WaitingFor::ChooseFromZoneOpponentChooser {
+        player: P1,
+        candidates,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("P1 names who chooses, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(*candidates, [P1, P2]);
+    runner
+        .act(GameAction::ChooseZoneOpponentChooser { opponent: P2 })
+        .expect("any player still in the game can be named");
+    let WaitingFor::ChooseFromZoneChoice {
+        player: P2, cards, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("P2 chooses, got {:?}", runner.state().waiting_for);
+    };
+    assert_eq!(sorted(cards.iter().copied()), sorted(board.blockers));
+    let [first, chosen, third] = board.blockers;
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![chosen],
+        })
+        .expect("the substitute chooses a blocker");
     assert_complete(runner.state());
-    for id in board.blockers {
+    assert_eq!(zone(runner, chosen), Zone::Exile);
+    for id in [first, third] {
         assert_eq!(zone(runner, id), Zone::Battlefield);
     }
     pass_until(runner, |r| {

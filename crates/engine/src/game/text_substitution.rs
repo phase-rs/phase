@@ -289,6 +289,7 @@ fn rewrite_resolved_ability(
         controller: _,
         original_controller: _,
         scoped_player: _,
+        scoped_player_target_slot: _, // CR 608.2b which declared slot named the bound player
         kind: _,
         context: _,
         optional_targeting: _,
@@ -308,6 +309,7 @@ fn rewrite_resolved_ability(
         forward_result: _,
         partition_complement: _,
         distribution: _,
+        distribution_order: _,
         distribute: _,
         starting_with: _,
         chosen_x: _,

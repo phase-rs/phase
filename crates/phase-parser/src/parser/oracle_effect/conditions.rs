@@ -6977,8 +6977,11 @@ fn parse_target_controller_poisoned_condition(input: &str) -> OracleResult<'_, A
         rest,
         AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref {
-                qty: QuantityRef::TargetControllerCounter {
+                qty: QuantityRef::SinglePlayerCounter {
                     kind: crate::types::player::PlayerCounterKind::Poison,
+                    player: PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
                 },
             },
             comparator: Comparator::GE,
@@ -14318,8 +14321,11 @@ mod tests {
 
         let expected = AbilityCondition::QuantityCheck {
             lhs: QuantityExpr::Ref {
-                qty: QuantityRef::TargetControllerCounter {
+                qty: QuantityRef::SinglePlayerCounter {
                     kind: PlayerCounterKind::Poison,
+                    player: PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
                 },
             },
             comparator: Comparator::GE,
