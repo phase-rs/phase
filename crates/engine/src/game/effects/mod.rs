@@ -11319,8 +11319,11 @@ fn declined_search_quantity_ref_dependency(
         | QuantityRef::TargetObjectManaValue { filter } => {
             !information || declined_search_filter_dependency(state, filter, information, context)
         }
-        QuantityRef::TargetControllerCounter { .. } => !context
-            .is_some_and(|ability| declined_search_parent_controller_available(state, ability)),
+        // Explicit, not left to the wildcard: the `player_scope()` pre-check
+        // above is skipped when `candidate_attribute_owner` is `Some`.
+        QuantityRef::SinglePlayerCounter { player, .. } => {
+            declined_search_player_scope_dependency(state, player, context)
+        }
         // CR 123.6d + CR 608.2h: name letters require the actual live sticker subject.
         QuantityRef::NameStickerLetterCount {
             stickers:
@@ -12441,6 +12444,7 @@ fn instruction_outlives_declined_gate(
         announced_x,
         distribute,
         distribution,
+        distribution_order: _,
         target_chooser,
         target_constraints,
         force_block_attacker,
@@ -12480,6 +12484,7 @@ fn instruction_outlives_declined_gate(
         // resolves (a resolving trigger's nodes already carry `scoped_player`);
         // the printed referents are the effect's filters, audited below.
         scoped_player: _,
+        scoped_player_target_slot: _, // CR 608.2b which declared slot named the bound player
         targets: _,
         source_id: _,
         cast_occurrence: _,
@@ -17639,6 +17644,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         multi_target: _,  // announce-time target-count bounds
         target_constraints: _, // announce-time cross-target legality
         distribution: _,  // announce-time portions
+        distribution_order: _, // announce-time portions
         distribute: _,    // announce-time division
         targets: _,       // announced targets, already resolved
         declares_chosen_group: _, // announce-time identity
@@ -17668,6 +17674,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         controller: _,                   // player id
         original_controller: _,          // player id
         scoped_player: _,                // the seat's binding
+        scoped_player_target_slot: _,    // CR 608.2b which declared slot named the bound player
         kind: _,                         // AbilityKind tag
         context: _,                      // cast-time fact snapshot
         description: _,                  // display string
@@ -18815,6 +18822,18 @@ fn resolve_joined_step(
     )
 }
 
+/// CR 608.2b: "If part of the effect requires information about an illegal
+/// target, it fails to determine any such information. Any part of the effect that
+/// requires that information won't happen." True when this instruction names the
+/// player its mode announced ("a card from their graveyard") and that target was
+/// illegal as the resolution began. An instruction that announced a target of its
+/// own is left to that target's own verdict.
+fn instruction_needs_illegal_scoped_player(state: &GameState, ability: &ResolvedAbility) -> bool {
+    crate::game::targeting::scoped_player_target_is_illegal(state, ability)
+        && !crate::game::ability_utils::node_has_stack_target_declaration(ability)
+        && node_references_scoped_player(ability)
+}
+
 fn resolve_effect_node(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -18825,6 +18844,23 @@ fn resolve_effect_node(
     )>,
     events: &mut Vec<GameEvent>,
 ) -> Result<EffectStep, EffectError> {
+    if instruction_needs_illegal_scoped_player(state, ability) {
+        state.last_effect_count = Some(0);
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::from(&ability.effect),
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(EffectStep {
+            sacrifice: None,
+            private_look: None,
+            progress: ResolutionProgress::Complete,
+            result: None,
+            battlefield_arrivals: None,
+            parked_zone_group: None,
+            tail: TailOwnership::Caller,
+        });
+    }
     let component_bound = bind_merge_component_recipients(state, ability);
     let ability = component_bound.as_ref().unwrap_or(ability);
     match &ability.effect {
@@ -19989,7 +20025,7 @@ pub(crate) fn resolution_choice_head_publishes_on_resume(head: &ResolvedAbility)
 /// Experiment's non-modal chain puts a live tracked-set consumer two
 /// `SequentialSibling` hops below its producer). See the `SubAbilityLink` doc:
 /// "Do not add a consumer that infers a sentence boundary from this field."
-fn crosses_modal_boundary(node: &ResolvedAbility) -> bool {
+pub(crate) fn crosses_modal_boundary(node: &ResolvedAbility) -> bool {
     node.modal_instruction_ordinal.is_some()
 }
 
@@ -32070,7 +32106,10 @@ fn resolve_announced_damage_preview(
     let _lifecycle = super::lifecycle::enter_action_frame();
     let _capture = DamageDeliveryScope::enter(None);
     let activation = if let Some(mut cast) = board.pending_cast.take() {
-        cast.ability.distribution = Some(distribution.to_vec());
+        crate::game::ability_utils::record_announced_division(
+            &mut cast.ability,
+            distribution.to_vec(),
+        );
         if cast.activation_ability_index.is_some() {
             // CR 602.2b: the source of an activation isn't a spell and
             // doesn't change zones when the ability finishes resolving.
@@ -32101,7 +32140,10 @@ fn resolve_announced_damage_preview(
         {
             return None;
         }
-        trigger.ability.distribution = Some(distribution.to_vec());
+        crate::game::ability_utils::record_announced_division(
+            &mut trigger.ability,
+            distribution.to_vec(),
+        );
         if !super::triggers::finalize_pending_trigger_entry(&mut board, &trigger.ability) {
             return None;
         }
@@ -47277,8 +47319,11 @@ mod tests {
                     possession: PossessionAxis::Controller,
                 },
             },
-            QuantityRef::TargetControllerCounter {
+            QuantityRef::SinglePlayerCounter {
                 kind: crate::types::player::PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         ] {
             let mut scalar = declined_search_test_ability(Effect::GainLife {
@@ -48244,8 +48289,11 @@ mod tests {
         state.players[0].poison_counters = 1;
         state.players[1].poison_counters = 2;
         let scalar = QuantityExpr::Ref {
-            qty: QuantityRef::TargetControllerCounter {
+            qty: QuantityRef::SinglePlayerCounter {
                 kind: crate::types::player::PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         };
         let nested = QuantityExpr::Ref {
@@ -48547,8 +48595,11 @@ mod tests {
             player: TargetFilter::Controller,
         });
         let scalar = QuantityExpr::Ref {
-            qty: QuantityRef::TargetControllerCounter {
+            qty: QuantityRef::SinglePlayerCounter {
                 kind: crate::types::player::PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         };
         let mut child = declined_search_test_ability(Effect::GainLife {

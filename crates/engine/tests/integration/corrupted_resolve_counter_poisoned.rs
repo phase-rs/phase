@@ -2,7 +2,8 @@
 //!
 //! Drives the real cast->resolve pipeline: the counter fires iff the *target
 //! spell's controller* is poisoned (CR 122.1f: one or more poison counters),
-//! read via the target-relative `QuantityRef::TargetControllerCounter`.
+//! read via `QuantityRef::SinglePlayerCounter` scoped to the parent target's
+//! controller.
 
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;

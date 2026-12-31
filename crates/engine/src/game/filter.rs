@@ -3908,7 +3908,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -16002,7 +16002,7 @@ struct SharedQualitySource<'a> {
 /// with no name." Every name comparison, value-set or pairwise, reads this one
 /// function, so the rule has exactly one home. `FilterProp::SameName` still
 /// compares raw names (see its arm).
-fn name_value(name: &str) -> Option<&str> {
+pub(super) fn name_value(name: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
@@ -17593,8 +17593,11 @@ mod tests {
             },
             PlayerFilter::PlayerAttribute {
                 relation: crate::types::ability::PlayerRelation::All,
-                attr: Box::new(QuantityRef::TargetControllerCounter {
+                attr: Box::new(QuantityRef::SinglePlayerCounter {
                     kind: crate::types::player::PlayerCounterKind::Poison,
+                    player: crate::types::ability::PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
                 }),
                 comparator: Comparator::GE,
                 value: Box::new(QuantityExpr::Fixed { value: 0 }),
@@ -17624,7 +17627,7 @@ mod tests {
                     visits.set(visits.get() + 1);
                     matches!(
                         reference,
-                        QuantityRef::TrackedSetSize | QuantityRef::TargetControllerCounter { .. }
+                        QuantityRef::TrackedSetSize | QuantityRef::SinglePlayerCounter { .. }
                     )
                 },
                 &|_, information, context| {
