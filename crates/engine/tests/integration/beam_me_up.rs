@@ -23,7 +23,8 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
-    CastPaymentMode, CastingVariant, ManaChoice, PayCostKind, StackEntryKind, WaitingFor,
+    CastPaymentMode, CastingVariant, ManaChoice, ManaChoicePrompt, PayCostKind, StackEntryKind,
+    WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -2347,4 +2348,430 @@ fn ironworks_used_twice_pays_beside_the_emerge_sacrifice() {
     confirm_payment(&mut runner);
     assert_eq!(zone(&runner, ids[2]), Zone::Graveyard);
     assert_eq!(zone(&runner, spell), Zone::Stack);
+}
+
+/// `spell` in P0's graveyard with `yard`, `hand` in P0's hand, `permanents` under P0's
+/// control and `theirs` under P1's.
+struct FuelBoard {
+    runner: GameRunner,
+    spell: ObjectId,
+    permanents: Vec<ObjectId>,
+    hand: Vec<ObjectId>,
+    yard: Vec<ObjectId>,
+}
+
+impl FuelBoard {
+    fn new(spell: &str, permanents: &[&str]) -> Self {
+        Self::with(spell, permanents, &[], &[], &[])
+    }
+
+    fn with(spell: &str, own: &[&str], theirs: &[&str], hand: &[&str], yard: &[&str]) -> Self {
+        let mut scenario = main_phase();
+        let mut put = |names: &[&str], player, zone| -> Vec<ObjectId> {
+            let names = names.iter();
+            names
+                .map(|name| add(&mut scenario, player, name, zone))
+                .collect()
+        };
+        let permanents = put(own, P0, Zone::Battlefield);
+        put(theirs, P1, Zone::Battlefield);
+        let hand = put(hand, P0, Zone::Hand);
+        let yard = put(yard, P0, Zone::Graveyard);
+        let spell = put(&[spell], P0, Zone::Graveyard)[0];
+        Self {
+            runner: scenario.build(),
+            spell,
+            permanents,
+            hand,
+            yard,
+        }
+    }
+
+    fn offered(&self) -> bool {
+        offered(&self.runner, self.spell)
+    }
+
+    /// Makes P0's permanents at `indices` summoning sick.
+    fn sick(mut self, indices: &[usize]) -> Self {
+        for index in indices {
+            let object = self
+                .runner
+                .state_mut()
+                .objects
+                .get_mut(&self.permanents[*index]);
+            object.expect("the creature exists").summoning_sick = true;
+        }
+        self
+    }
+
+    /// Activates mana ability `index` of `source`, paying with `fuel`, for `color`
+    /// where there is a choice.
+    fn activate(&mut self, source: ObjectId, index: usize, fuel: &[ObjectId], color: ManaType) {
+        let runner = &mut self.runner;
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: source,
+                ability_index: index,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("the mana ability is activated");
+        if matches!(runner.state().waiting_for, WaitingFor::PayCost { .. }) {
+            let cards = fuel.to_vec();
+            runner
+                .act(GameAction::SelectCards { cards })
+                .expect("the cost is paid");
+        }
+        let choice = match &runner.state().waiting_for {
+            WaitingFor::ChooseManaColor {
+                choice: ManaChoicePrompt::Combination { .. },
+                ..
+            } => ManaChoice::Combination(vec![color; 2]),
+            WaitingFor::ChooseManaColor { .. } => ManaChoice::SingleColor(color),
+            _ => return,
+        };
+        runner
+            .act(GameAction::ChooseManaColor { choice, count: 1 })
+            .expect("the color is chosen");
+    }
+
+    /// Taps `lands`, confirms the payment and returns `creature`.
+    fn finish(&mut self, lands: &[ObjectId], creature: ObjectId) {
+        for land in lands {
+            tap_if_untapped(&mut self.runner, *land);
+        }
+        confirm_payment(&mut self.runner);
+        return_one(&mut self.runner, creature, self.spell);
+        assert_eq!(zone(&self.runner, creature), Zone::Hand);
+    }
+}
+
+/// Pentad Prism, cast with mana of one or two colors, has that many counters
+/// (CR 702.44a), and an Island pays the rest of {2}{U}.
+#[test]
+fn pentad_prism_pays_with_each_of_its_counters() {
+    for (second, counters) in [(ManaType::Blue, 1), (ManaType::Red, 2)] {
+        let mut scenario = main_phase();
+        let island = add(&mut scenario, P0, "Island", Zone::Battlefield);
+        let bears = add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
+        let prism = add(&mut scenario, P0, "Pentad Prism", Zone::Hand);
+        let spell = add(&mut scenario, P0, "Open Communications", Zone::Graveyard);
+        let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+        scenario.with_mana_pool(P0, vec![mana(ManaType::Blue), mana(second)]);
+        let mut runner = scenario.build();
+        runner.cast(prism).resolve();
+        assert_eq!(offered(&runner, spell), counters == 2);
+        if counters < 2 {
+            continue;
+        }
+        cast_as_offered(&mut runner, spell);
+        for _ in 0..counters {
+            activate_for_mana(&mut runner, prism);
+            choose_color(&mut runner, ManaType::Blue);
+        }
+        tap_if_untapped(&mut runner, island);
+        confirm_payment(&mut runner);
+        return_only_choice(&mut runner, bears, spell);
+    }
+}
+
+/// Workhorse pays {3} of {3}{W} with three counters and is then returned.
+#[test]
+fn workhorse_pays_with_its_counters_and_is_returned() {
+    for used in [2, 1] {
+        let mut scenario = main_phase();
+        let plains = add(&mut scenario, P0, "Plains", Zone::Battlefield);
+        let horse = add(&mut scenario, P0, "Workhorse", Zone::Hand);
+        let spell = add(&mut scenario, P0, "Federation Resupply", Zone::Graveyard);
+        let colorless = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+        scenario.with_mana_pool(P0, vec![colorless; 6]);
+        let mut runner = scenario.build();
+        runner.cast(horse).resolve();
+        for _ in 0..used {
+            activate_for_mana(&mut runner, horse);
+        }
+        runner.state_mut().players[0].mana_pool.clear();
+        assert_eq!(offered(&runner, spell), used == 1);
+        if used == 2 {
+            continue;
+        }
+        cast_as_offered(&mut runner, spell);
+        for _ in 0..3 {
+            activate_for_mana(&mut runner, horse);
+        }
+        tap_if_untapped(&mut runner, plains);
+        confirm_payment(&mut runner);
+        return_only_choice(&mut runner, horse, spell);
+    }
+}
+
+/// Birchlore Rangers tap two Elves for each mana, summoning sick or not, so an Island
+/// and four Elves pay {2}{U}.
+#[test]
+fn birchlore_rangers_tap_summoning_sick_elves() {
+    let sick_elves = |llanowar: usize| {
+        let elves = vec!["Llanowar Elves"; llanowar];
+        let permanents = [&["Island", "Birchlore Rangers"], &elves[..]].concat();
+        let sick: Vec<usize> = (1..permanents.len()).collect();
+        FuelBoard::new("Open Communications", &permanents).sick(&sick)
+    };
+    assert!(!sick_elves(2).offered());
+
+    let mut board = sick_elves(3);
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    board.activate(ids[1], 0, &ids[1..3], ManaType::Blue);
+    board.activate(ids[1], 0, &ids[3..5], ManaType::Blue);
+    board.finish(&ids[..1], ids[4]);
+}
+
+/// An Elf that taps for its own mana can't also be tapped for the Rangers.
+#[test]
+fn birchlore_rangers_count_no_elf_twice() {
+    let board = FuelBoard::new(
+        "Open Communications",
+        &["Island", "Birchlore Rangers", "Llanowar Elves"],
+    );
+    assert!(!board.offered());
+}
+
+/// Urza taps any artifact for {U}, but Sol Ring's {T} is one tap.
+#[test]
+fn urza_does_not_tap_sol_ring_twice() {
+    let urza = "Urza, Lord High Artificer";
+    let board = FuelBoard::new("Open Communications", &[urza, "Sol Ring"]);
+    assert!(!board.offered());
+
+    let mut board = FuelBoard::new(
+        "Open Communications",
+        &[urza, "Sol Ring", "Darksteel Relic"],
+    );
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    board.activate(ids[0], 0, &ids[2..], ManaType::Blue);
+    if !board.runner.state().objects[&ids[1]].tapped {
+        board.activate(ids[1], 0, &[], ManaType::Colorless);
+    }
+    board.finish(&[], ids[0]);
+}
+
+/// Relic of Legends taps for mana, or taps Urza, or is tapped by Urza: two mana.
+#[test]
+fn urza_and_relic_of_legends_tap_each_permanent_once() {
+    let names = ["Urza, Lord High Artificer", "Relic of Legends", "Island"];
+    let board = FuelBoard::new("Open Communications", &names[..2]);
+    assert!(!board.offered());
+
+    let mut board = FuelBoard::new("Open Communications", &names);
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    board.activate(ids[1], 1, &ids[..1], ManaType::Blue);
+    if !board.runner.state().objects[&ids[1]].tapped {
+        board.activate(ids[0], 0, &ids[1..2], ManaType::Blue);
+    }
+    board.finish(&ids[2..], ids[0]);
+}
+
+/// Skirge Familiar pays {1}{B} with two cards, whose supply a second one shares.
+#[test]
+fn skirge_familiar_discards_each_card_once() {
+    let board = |permanents: &[&str], hand: &[&str]| {
+        FuelBoard::with("Pattern Buffer Preservation", permanents, &[], hand, &[])
+    };
+    assert!(!board(&["Skirge Familiar"], &["Shock"]).offered());
+    assert!(!board(&["Skirge Familiar"; 2], &["Shock"]).offered());
+
+    for familiars in 1..=2 {
+        let mut board = board(&["Skirge Familiar"; 2][..familiars], &["Shock"; 2]);
+        let (ids, hand, spell) = (board.permanents.clone(), board.hand.clone(), board.spell);
+        cast_as_offered(&mut board.runner, spell);
+        for card in hand {
+            board.activate(ids[0], 0, &[card], ManaType::Black);
+        }
+        board.finish(&[], ids[0]);
+    }
+}
+
+/// Cadaverous Bloom exiles two cards for the {4} of {3}{G}, or one short.
+#[test]
+fn cadaverous_bloom_exiles_each_card_once() {
+    let board = |permanents: &[&str], cards: usize| {
+        let hand = vec!["Shock"; cards];
+        FuelBoard::with("Adversary by Algorithm", permanents, &[], &hand, &[])
+    };
+    let permanents = ["Cadaverous Bloom", "Grizzly Bears", "Skirge Familiar"];
+    assert!(!board(&permanents[..2], 1).offered());
+    assert!(
+        !board(&permanents, 1).offered(),
+        "one card is exiled or discarded"
+    );
+
+    let mut board = board(&permanents[..2], 2);
+    let (ids, hand, spell) = (board.permanents.clone(), board.hand.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    if let WaitingFor::TargetSelection { .. } = board.runner.state().waiting_for {
+        choose_target(&mut board.runner, TargetRef::Object(ids[1]));
+    }
+    for card in hand {
+        board.activate(ids[0], 0, &[card], ManaType::Green);
+    }
+    board.finish(&[], ids[1]);
+}
+
+/// Titans' Nest exiles cards from the graveyard, but not the spell being cast.
+#[test]
+fn titans_nest_does_not_exile_the_spell() {
+    let board = |yard: &[&str]| {
+        let permanents = ["Island", "Titans' Nest", "Grizzly Bears"];
+        FuelBoard::with("Open Communications", &permanents, &[], &[], yard)
+    };
+    assert!(!board(&["Shock"]).offered());
+
+    let mut board = board(&["Shock"; 2]);
+    let (ids, yard, spell) = (board.permanents.clone(), board.yard.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    for card in yard {
+        board.activate(ids[1], 0, &[card], ManaType::Colorless);
+    }
+    board.finish(&ids[..1], ids[2]);
+}
+
+/// Two Ironworks have two artifacts between them, and beside Ashnod's Altar an
+/// artifact creature is sacrificed to one of the two. Each board is offered at the most
+/// mana it makes and refused one dearer (Sphere of Resistance).
+#[test]
+fn sacrifice_outlets_share_their_fuel() {
+    let kci = "Krark-Clan Ironworks";
+    let two_ironworks = ["Plains", kci, kci, "Grizzly Bears"];
+    let altar = [
+        "Plains",
+        kci,
+        "Ashnod's Altar",
+        "Ornithopter",
+        "Grizzly Bears",
+    ];
+    for (permanents, spheres) in [(&two_ironworks[..], 1), (&altar[..], 3)] {
+        let board = |spheres: usize| {
+            let theirs = vec!["Sphere of Resistance"; spheres];
+            FuelBoard::with("Federation Resupply", permanents, &theirs, &[], &[])
+        };
+        assert!(!board(spheres + 1).offered(), "{permanents:?}");
+        let mut board = board(spheres);
+        let (ids, spell) = (board.permanents.clone(), board.spell);
+        cast_as_offered(&mut board.runner, spell);
+        for fuel in ids[2..ids.len() - 1].iter().chain([&ids[1]]) {
+            sacrifice_to(&mut board.runner, ids[1], *fuel);
+        }
+        board.finish(&ids[..1], ids[ids.len() - 1]);
+    }
+}
+
+/// {3}{R} beside Ashnod's Altar and Phyrexian Altar: one creature for {R}, two for {3}.
+#[test]
+fn two_altars_split_their_creatures_by_color() {
+    let altars = ["Ashnod's Altar", "Phyrexian Altar"];
+    let board = |bears: usize| {
+        let permanents = [&altars[..], &vec!["Grizzly Bears"; bears]].concat();
+        let theirs = ["Sphere of Resistance"];
+        FuelBoard::with("Boarding Action", &permanents, &theirs, &[], &[])
+    };
+    assert!(!board(3).offered());
+
+    let mut board = board(4);
+    let (ids, spell) = (board.permanents.clone(), board.spell);
+    cast_as_offered(&mut board.runner, spell);
+    sacrifice_to(&mut board.runner, ids[1], ids[2]);
+    choose_color(&mut board.runner, ManaType::Red);
+    sacrifice_to(&mut board.runner, ids[0], ids[3]);
+    sacrifice_to(&mut board.runner, ids[0], ids[4]);
+    board.finish(&[], ids[5]);
+}
+
+/// Two Ogres pay from one life total, and none can be paid beside Platinum Emperion.
+#[test]
+fn treasonous_ogres_share_one_life_total() {
+    let mut board = FuelBoard::new(
+        "Boarding Action",
+        &["Mountain", "Treasonous Ogre", "Treasonous Ogre"],
+    );
+    board.runner.state_mut().players[0].life = 6;
+    assert!(board.offered());
+    board.runner.state_mut().players[0].life = 5;
+    assert!(!board.offered());
+
+    let board = FuelBoard::new(
+        "Boarding Action",
+        &["Mountain", "Treasonous Ogre", "Platinum Emperion"],
+    );
+    assert!(!board.offered());
+}
+
+/// Energize costs {3}{U} and, for Terror of the Peaks, 3 life beside the Ogre's 9.
+#[test]
+fn treasonous_ogre_leaves_the_life_an_imposed_cost_needs() {
+    for life in [11, 13] {
+        let own = ["Island", "Treasonous Ogre"];
+        let mut board = FuelBoard::with("Energize", &own, &["Terror of the Peaks"], &[], &[]);
+        board.runner.state_mut().players[0].life = life;
+        let (ids, spell) = (board.permanents.clone(), board.spell);
+        cast_as_offered(&mut board.runner, spell);
+        for _ in 0..3 {
+            board.activate(ids[1], 0, &[], ManaType::Red);
+        }
+        if life == 13 {
+            board.finish(&ids[..1], ids[1]);
+            assert_eq!(board.runner.state().players[0].life, 1);
+        } else {
+            tap_if_untapped(&mut board.runner, ids[0]);
+            let events = confirm_payment(&mut board.runner);
+            assert_cast_reversed(&board.runner, spell, &events);
+        }
+    }
+}
+
+/// Lands that pay the whole cost are tapped without a payment step.
+#[test]
+fn lands_alone_pay_beside_an_owed_permanent() {
+    let therapy = ["Swamp", "Swamp", "Swamp", "Grizzly Bears"];
+    let communications = ["Island", "Island", "Island", "Grizzly Bears"];
+    for (spell, permanents, theirs, expected) in [
+        (
+            "Cabal Therapy",
+            therapy,
+            &["Trinisphere"][..],
+            &["TargetSelection", "PayCost"][..],
+        ),
+        ("Open Communications", communications, &[], &["PayCost"]),
+    ] {
+        let mut board = FuelBoard::with(spell, &permanents, theirs, &[], &[]);
+        let cast = offered_cast(&board.runner, board.spell).expect("the cast is offered");
+        assert!(matches!(
+            cast,
+            GameAction::CastSpell {
+                payment_mode: CastPaymentMode::Auto,
+                ..
+            }
+        ));
+        board.runner.act(cast).expect("the cast is announced");
+        let mut prompts = Vec::new();
+        while zone(&board.runner, board.spell) != Zone::Stack
+            || !matches!(
+                board.runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            )
+        {
+            prompts.push(board.runner.state().waiting_for.variant_name());
+            assert!(prompts.len() < 6, "{prompts:?}");
+            let answer = match &board.runner.state().waiting_for {
+                WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                },
+                WaitingFor::PayCost { .. } => GameAction::SelectCards {
+                    cards: vec![board.permanents[3]],
+                },
+                _ => GameAction::PassPriority,
+            };
+            board.runner.act(answer).expect("the prompt is answered");
+        }
+        assert_eq!(prompts, expected, "{spell}");
+    }
 }

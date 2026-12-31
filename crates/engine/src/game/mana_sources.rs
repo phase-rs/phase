@@ -3242,10 +3242,8 @@ pub(crate) enum CapacityUse {
     /// Castability: colored shards are assigned first, and a color chosen on
     /// activation is charged for what that color adds.
     Castability,
-    /// CR 601.2g-h: an alternative cost's reservation probe. As `Castability`,
-    /// except that a repeatable mana ability (Ashnod's Altar, Treasonous Ogre) is
-    /// sized by how often its cost can be paid; the probe's held objects can't be
-    /// sacrificed, so they aren't fuel.
+    /// CR 601.2g-h: an alternative cost's reservation probe, whose abilities are
+    /// activated as often as their shared fuel allows ([`planned_mana_covers`]).
     ReservedOffer,
     /// The {X} ceiling sums capacities with no per-color accounting, so a
     /// source whose amount depends on the color it is activated for (Nyx Lotus
@@ -3294,6 +3292,7 @@ pub(crate) fn feasible_mana_capacity(
 /// [`feasible_mana_capacity`] while `casting_spell` is being cast: a
 /// resolution-time reveal choice (Metalworker) is sized without that spell
 /// (CR 601.2a, via [`reveal_eligible_hand_cards`]).
+#[expect(clippy::disallowed_methods, reason = "mana capacity search")]
 pub(crate) fn feasible_mana_capacity_for_cast(
     state: &GameState,
     object_id: ObjectId,
@@ -3301,52 +3300,12 @@ pub(crate) fn feasible_mana_capacity_for_cast(
     payment_context: Option<&PaymentContext<'_>>,
     casting_spell: Option<ObjectId>,
 ) -> u32 {
-    cast_mana_capacity(
-        state,
-        object_id,
-        controller,
-        payment_context,
-        casting_spell,
-        CapacityUse::Castability,
-    )
-}
-
-/// [`feasible_mana_capacity_for_cast`] under the estimate `capacity_use` names.
-pub(crate) fn cast_mana_capacity(
-    state: &GameState,
-    object_id: ObjectId,
-    controller: PlayerId,
-    payment_context: Option<&PaymentContext<'_>>,
-    casting_spell: Option<ObjectId>,
-    capacity_use: CapacityUse,
-) -> u32 {
-    mana_capacity(
-        state,
-        object_id,
-        controller,
-        payment_context,
-        capacity_use,
-        casting_spell,
-    )
-}
-
-/// The most one permanent adds through one of its mana abilities.
-/// [`reserved_offer_coverage`] says when that is all it can add.
-#[expect(clippy::disallowed_methods, reason = "mana capacity search")]
-fn mana_capacity(
-    state: &GameState,
-    object_id: ObjectId,
-    controller: PlayerId,
-    payment_context: Option<&PaymentContext<'_>>,
-    capacity_use: CapacityUse,
-    casting_spell: Option<ObjectId>,
-) -> u32 {
     mana_ability_capacities(
         state,
         object_id,
         controller,
         payment_context,
-        capacity_use,
+        CapacityUse::Castability,
         casting_spell,
     )
     .into_iter()
@@ -3401,12 +3360,7 @@ fn mana_ability_capacities(
                 capacity_use,
                 casting_spell,
             )?;
-            let mana = if capacity_use == CapacityUse::ReservedOffer {
-                net.saturating_mul(payment_activations(state, object_id, controller, ability).times)
-            } else {
-                net
-            };
-            Some((idx, mana))
+            Some((idx, net))
         })
         .collect()
 }
@@ -3446,9 +3400,8 @@ pub(super) fn reserved_offer_coverage(
         _ => 0,
     };
     let complete = sources.iter().all(|(id, _, ability)| {
-        // `mana_capacity` counts one ability per permanent, and not always the
-        // larger one (Crystal Vein). A creature can also tap for mana and then
-        // be sacrificed for more. Two basic land types make one mana either way.
+        // The plan tries only a few orders, so a permanent with two abilities
+        // (Crystal Vein) is left open. Two basic land types make one mana either way.
         let taps_for_one_mana = matches!(&ability.cost, Some(AbilityCost::Tap))
             && matches!(
                 &*ability.effect,
@@ -3739,8 +3692,7 @@ struct PaymentActivations {
 /// CR 601.2g + CR 605.3a: how many times one payment can activate a mana
 /// ability. A repeatable consuming one (Ashnod's Altar's "Sacrifice a creature:
 /// Add {C}{C}.") counts once for each payment its eligible fuel allows, through
-/// the shared sacrifice gate, and one that costs only life (Treasonous Ogre) once
-/// for each payment that allows. Every other ability counts once. That is all of
+/// the shared sacrifice gate. Every other ability counts once. That is all of
 /// them for {T}, alone or with sacrifices, and for Blood Pet's "Sacrifice this
 /// creature". For any other cost, an activation restriction, a follow-up effect
 /// or an amount that reads the game, it may not be.
@@ -3779,21 +3731,6 @@ fn payment_activations(
             .all(|cost| matches!(cost, AbilityCost::Tap | AbilityCost::Sacrifice(_)));
         return counted(1, taps_and_sacrifices);
     }
-    let mut fixed = production.is_some();
-    if let Some(produced) = production {
-        produced.for_each_quantity_expr(&mut |quantity| {
-            fixed &= matches!(quantity, QuantityExpr::Fixed { .. });
-        });
-    }
-    if let [AbilityCost::PayLife {
-        amount: QuantityExpr::Fixed { value },
-    }] = components
-    {
-        let payments = super::players::team_life_total(state, controller) / (*value).max(1);
-        if payments > 1 && fixed {
-            return counted(payments.unsigned_abs(), false);
-        }
-    }
     let mut sacrifice = None;
     let mut pays_mana = false;
     for component in components {
@@ -3813,6 +3750,12 @@ fn payment_activations(
     };
     if sacrifice.target == TargetFilter::SelfRef {
         return counted(1, !pays_mana);
+    }
+    let mut fixed = production.is_some();
+    if let Some(produced) = production {
+        produced.for_each_quantity_expr(&mut |quantity| {
+            fixed &= matches!(quantity, QuantityExpr::Fixed { .. });
+        });
     }
     if !fixed {
         return counted(1, false);
@@ -5051,6 +4994,7 @@ fn activatable_mana_profiles_for_object(
     controller: PlayerId,
     payment_context: Option<&PaymentContext<'_>>,
     casting_spell: Option<ObjectId>,
+    only: Option<&Option<AbilityCost>>,
 ) -> Vec<ActivatableManaProfile> {
     let Some(obj) = state.objects.get(&object_id) else {
         return Vec::new();
@@ -5070,7 +5014,9 @@ fn activatable_mana_profiles_for_object(
         .abilities
         .iter()
         .enumerate()
-        .filter(|(_, ability)| is_payment_mana_ability(ability))
+        .filter(|(_, ability)| {
+            only.is_none_or(|cost| *cost == ability.cost) && is_payment_mana_ability(ability)
+        })
         .partition(|(_, ability)| {
             !(has_tap_component(&ability.cost)
                 && mana_abilities::mana_sub_cost_of(&ability.cost).is_some())
@@ -5297,7 +5243,7 @@ fn collect_activatable_mana_profiles(
         .filter(|id| Some(**id) != exclude)
         .flat_map(|&id| {
             // `exclude` is the spell being cast when payment is planned for a cast.
-            activatable_mana_profiles_for_object(state, id, player, payment_context, exclude)
+            activatable_mana_profiles_for_object(state, id, player, payment_context, exclude, None)
         })
         .collect()
 }
@@ -5523,8 +5469,8 @@ impl<'a> ResidualShardSearch<'a> {
     }
 }
 
-fn assign_objects_to_shards(
-    objects: &[(ObjectId, u32, Vec<ActivatableManaProfileKind>)],
+fn assign_profiles_to_shards(
+    profiles: &[ActivatableManaProfile],
     shards: &[ManaCostShard],
 ) -> Option<u32> {
     let requirements: Vec<Vec<ManaType>> = shards
@@ -5534,7 +5480,8 @@ fn assign_objects_to_shards(
     if requirements.len() != shards.len() {
         return None;
     }
-    ResidualShardSearch::new(objects).min_charge(0, requirements)
+    let grouped = group_profiles_by_object(profiles.to_vec());
+    ResidualShardSearch::new(&grouped).min_charge(0, requirements)
 }
 
 /// CR 117.1d + CR 601.2g: Whether residual mana shards could be paid by
@@ -5546,48 +5493,179 @@ fn assign_objects_to_shards(
 /// activation forgoes against its object's planned capacity). Callers must
 /// subtract it from the summed `feasible_mana_capacity` to avoid counting one
 /// activation twice or crediting a color that was not chosen.
-pub(crate) fn can_cover_shards_for_cast(
+pub(crate) fn can_cover_shards_with_activatable_mana(
     state: &GameState,
     player: PlayerId,
     exclude: Option<ObjectId>,
     payment_context: Option<&PaymentContext<'_>>,
     shards: &[ManaCostShard],
-    capacity_use: CapacityUse,
 ) -> (bool, u32) {
     if shards.is_empty() {
         return (true, 0);
     }
     let profiles = collect_activatable_mana_profiles(state, player, exclude, payment_context);
-    let mut objects = group_profiles_by_object(profiles);
-    if capacity_use == CapacityUse::ReservedOffer {
-        // Each activation is planned for its own color. An object with another mana
-        // ability keeps one entry, which stands for either.
-        let entries = objects.into_iter().flat_map(|object| {
-            let abilities = state.objects[&object.0].abilities.iter();
-            let times = abilities
-                .filter(|ability| is_payment_mana_ability(ability))
-                .map(|ability| payment_activations(state, object.0, player, ability).times)
-                .min();
-            std::iter::repeat_n(object, shards.len().min(times.unwrap_or(1) as usize))
-        });
-        objects = entries.collect();
-    }
-    assign_objects_to_shards(&objects, shards)
+    assign_profiles_to_shards(&profiles, shards)
         .map(|consumed| (true, consumed))
         .unwrap_or((false, 0))
 }
 
-/// [`can_cover_shards_for_cast`] with each ability activated once.
-#[cfg(test)]
-pub(crate) fn can_cover_shards_with_activatable_mana(
+/// CR 118.3 + CR 118.10: something one activation of a mana ability uses up.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Fuel {
+    Tap(ObjectId),
+    /// Sacrificed, discarded or exiled.
+    Object(ObjectId),
+    Counter(ObjectId, u32),
+    Life(u32),
+    /// The one activation counted of an ability whose cost or amount isn't fixed.
+    Once(ObjectId, usize),
+}
+
+/// For each part of the cost of `source`'s mana ability `index`, how much fuel one
+/// activation takes and from which. `cards` are the hand and graveyard cards such costs
+/// can take, and `wanted` is how many activations a payment can need.
+fn activation_fuel(
     state: &GameState,
     player: PlayerId,
-    exclude: Option<ObjectId>,
+    (source, index): (ObjectId, usize),
+    spell: Option<ObjectId>,
+    cards: &std::collections::HashSet<ObjectId>,
+    wanted: u32,
+) -> Vec<(u32, Vec<Fuel>)> {
+    use super::cost_payability::{reservable_battlefield_legs, reservable_card_legs};
+    let object = &state.objects[&source];
+    let ability = &object.abilities[index];
+    let costs = match &ability.cost {
+        Some(AbilityCost::Composite { costs }) => costs.as_slice(),
+        cost => cost.as_slice(),
+    };
+    let mut fuel = Vec::new();
+    let mut fixed = ability.activation_restrictions.is_empty();
+    if let Effect::Mana { produced, .. } = &*ability.effect {
+        produced.for_each_quantity_expr(&mut |quantity| {
+            fixed &= matches!(quantity, QuantityExpr::Fixed { .. });
+        });
+    }
+    for cost in costs {
+        let (count, there, unit): (u32, u32, &dyn Fn(u32) -> Fuel) = match cost {
+            AbilityCost::Tap => (1, 1, &|_| Fuel::Tap(source)),
+            AbilityCost::PayLife {
+                amount: QuantityExpr::Fixed { value },
+            } => {
+                let life = super::players::team_life_total(state, player).max(0);
+                (value.unsigned_abs(), life.unsigned_abs(), &Fuel::Life)
+            }
+            AbilityCost::RemoveCounter {
+                count,
+                counter_type,
+                target: None,
+                ..
+            } => {
+                let there = counter_type.count_in(object.counters(Reader::Ability));
+                (*count, there as u32, &|n| Fuel::Counter(source, n))
+            }
+            _ => continue,
+        };
+        // Bottomless Vault's "any number" is no count.
+        if count <= there {
+            let units = there.min(count.saturating_mul(wanted));
+            fuel.push((count, (0..units).map(unit).collect()));
+        }
+    }
+    let object_legs = reservable_battlefield_legs(state, player, source, costs)
+        .into_iter()
+        .chain(reservable_card_legs(state, player, source, costs, cards));
+    for leg in object_legs {
+        let unit = match leg.reserved_use {
+            super::casting::ReservedUse::Untapped => Fuel::Tap,
+            super::casting::ReservedUse::Present => Fuel::Object,
+        };
+        let candidates = leg.candidates.into_iter().filter(|id| Some(*id) != spell);
+        fuel.push((leg.count as u32, candidates.map(unit).collect()));
+    }
+    let priced = |cost: &&AbilityCost| !matches!(cost, AbilityCost::Mana { .. });
+    if !fixed || fuel.is_empty() || fuel.len() < costs.iter().filter(priced).count() {
+        fuel.push((1, vec![Fuel::Once(source, index)]));
+    }
+    fuel
+}
+
+/// CR 601.2g + CR 605.3a: whether mana abilities `player` can activate while casting
+/// `spell` pay `shards` and `generic`, with each piece of fuel used once. It tries a few
+/// orders of activation, so it can miss a payment but doesn't share fuel to find one.
+pub(super) fn planned_mana_covers(
+    state: &GameState,
+    player: PlayerId,
+    spell: Option<ObjectId>,
     context: Option<&PaymentContext<'_>>,
-    shards: &[ManaCostShard],
-) -> (bool, u32) {
-    let once = CapacityUse::Castability;
-    can_cover_shards_for_cast(state, player, exclude, context, shards, once)
+    (shards, generic): (&[ManaCostShard], u32),
+) -> bool {
+    let symbols = shards.iter().map(|shard| shard_payment_options(*shard));
+    let Some(symbols) = symbols.collect::<Option<Vec<_>>>() else {
+        return false;
+    };
+    let wanted = generic.saturating_add(symbols.len() as u32);
+    let cards = mana_ability_card_fodder(state, player);
+    let mut abilities = Vec::new();
+    for &id in state.battlefield.iter().filter(|id| Some(**id) != spell) {
+        let use_ = CapacityUse::ReservedOffer;
+        for (index, net) in mana_ability_capacities(state, id, player, context, use_, spell) {
+            let fuel = activation_fuel(state, player, (id, index), spell, &cards, wanted);
+            // The one {T} of a painland is planned before its color is known.
+            let cost = Some(&state.objects[&id].abilities[index].cost);
+            let kinds =
+                activatable_mana_profiles_for_object(state, id, player, context, spell, cost);
+            let kinds: Vec<_> = kinds.into_iter().map(|profile| profile.kind).collect();
+            abilities.push(((id, net, kinds), fuel));
+        }
+    }
+    // The most mana per activation first, or the most per object used.
+    [false, true].into_iter().any(|per_object| {
+        abilities.sort_by_key(|((_, net, _), fuel)| {
+            let size = fuel.iter().fold(1, |size, leg| leg.0.max(size));
+            let (net, size) = (i64::from(*net) * 60, i64::from(size));
+            if per_object {
+                (-net / size, size)
+            } else {
+                (-net, -size)
+            }
+        });
+        // The first few symbols are planned first, before other abilities take their fuel.
+        (0..=symbols.len()).any(|first| {
+            let mut spent = std::collections::HashSet::new();
+            let mut plan = Vec::new();
+            let mut activate = |(mana, fuel): &(_, Vec<(u32, Vec<Fuel>)>)| {
+                let mut taken: Vec<Fuel> = Vec::new();
+                for (count, there) in fuel {
+                    let free = |unit: &&Fuel| !spent.contains(*unit) && !taken.contains(unit);
+                    let free: Vec<_> = there.iter().filter(free).take(*count as usize).collect();
+                    if free.len() < *count as usize {
+                        return false;
+                    }
+                    taken.extend(free);
+                }
+                spent.extend(taken);
+                plan.push(Clone::clone(mana));
+                true
+            };
+            for symbol in symbols[..first].chunks(1) {
+                let (alone, others): (Vec<_>, Vec<_>) = (abilities.iter())
+                    .filter(|((_, _, kinds), _)| {
+                        let mut kinds = kinds.iter();
+                        kinds.any(|kind| !profile_applications(kind, symbol).is_empty())
+                    })
+                    .partition(|((id, ..), fuel)| *fuel == [(1, vec![Fuel::Tap(*id)])]);
+                alone.into_iter().chain(others).any(&mut activate);
+            }
+            for ability in &abilities {
+                (0..wanted).all(|_| activate(ability));
+            }
+            let capacity: u32 = plan.iter().map(|(_, net, _)| net).sum();
+            ResidualShardSearch::new(&plan)
+                .min_charge(0, symbols.clone())
+                .is_some_and(|charge| capacity >= charge + generic)
+        })
+    })
 }
 
 fn land_mana_options(
@@ -10063,7 +10141,7 @@ mod paid_object_label_tests {
     /// battlefield before it.
     fn profiles(member: &str, others: &[&str]) -> Vec<ActivatableManaProfileKind> {
         let (runner, id) = board(member, others);
-        activatable_mana_profiles_for_object(runner.state(), id, P0, None, None)
+        activatable_mana_profiles_for_object(runner.state(), id, P0, None, None, None)
             .into_iter()
             .map(|profile| profile.kind)
             .collect()

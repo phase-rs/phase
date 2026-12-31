@@ -30615,7 +30615,7 @@ fn feasibly_payable_with_tap_payment_mode_in_context(
 /// "manual is reachable."
 ///
 /// Colored-shard feasibility under non-tap sources is evaluated via
-/// [`super::mana_sources::can_cover_shards_for_cast`], which
+/// [`super::mana_sources::can_cover_shards_with_activatable_mana`], which
 /// respects CR 106.6 spend restrictions and avoids double-counting the same
 /// activation toward both shard and generic coverage (issues #583, #2011).
 //
@@ -31442,16 +31442,27 @@ fn manual_mana_payment_route(
         crate::types::mana::ManaCost::Cost { shards, generic } => (shards, *generic),
     };
 
+    if capacity_use == super::mana_sources::CapacityUse::ReservedOffer {
+        let context = spell_ctx.as_ref();
+        let cost = (residual_shards.as_slice(), residual_generic);
+        return match super::mana_sources::planned_mana_covers(
+            state, player, source_id, context, cost,
+        ) {
+            true => ManualPaymentRoute::Feasible,
+            false => ManualPaymentRoute::Infeasible,
+        };
+    }
+
     // CR 117.1d + CR 601.2g: Residual shard feasibility under non-tap mana
     // sources (issue #583: Vivi Ornitier {0} combination mana; extends #1234).
-    let (shards_covered, shard_charge) = super::mana_sources::can_cover_shards_for_cast(
-        state,
-        player,
-        source_id,
-        spell_ctx.as_ref(),
-        residual_shards,
-        capacity_use,
-    );
+    let (shards_covered, shard_charge) =
+        super::mana_sources::can_cover_shards_with_activatable_mana(
+            state,
+            player,
+            source_id,
+            spell_ctx.as_ref(),
+            residual_shards,
+        );
     if !residual_shards.is_empty() && !shards_covered {
         return ManualPaymentRoute::Infeasible;
     }
@@ -31483,13 +31494,12 @@ fn manual_mana_payment_route(
         .iter()
         .filter(|id| Some(**id) != excluded)
         .map(|&id| {
-            super::mana_sources::cast_mana_capacity(
+            super::mana_sources::feasible_mana_capacity_for_cast(
                 state,
                 id,
                 player,
                 spell_ctx.as_ref(),
                 source_id,
-                capacity_use,
             )
         })
         .sum::<u32>()
