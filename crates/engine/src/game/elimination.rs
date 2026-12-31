@@ -1594,12 +1594,14 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
             };
-        // CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: an open zone choice whose
-        // chooser is still in the game (Expropriate's money ballot whose voter
-        // left) loses the candidates this departure moved out of their zone. It
-        // is re-offered with the rest, or, with none left, answered with nothing
-        // chosen so the resolution goes on (the next ballot). Placed with the
-        // departed-seat settlements above, for the same reasons.
+        // CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: an open zone choice
+        // (Expropriate's money ballot whose voter left) loses the candidates this
+        // departure moved out of their zone. It is re-offered with the rest, or, with
+        // none left, answered with nothing chosen so the resolution goes on (the next
+        // ballot). A pick whose chooser had only taken control of the spell passes to
+        // its controller first (CR 109.5), and an open election of a substitute chooser
+        // is settled or held anew (CR 800.4h). Placed with the departed-seat settlements
+        // above, for the same reasons.
         let zone_choice_candidates =
             match super::engine_resolution_choices::settle_zone_choice_candidates_after_departure(
                 state,

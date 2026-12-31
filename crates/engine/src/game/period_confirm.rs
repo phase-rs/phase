@@ -10840,6 +10840,7 @@ mod tests {
             optional: false,
             decline_runs_continuation: false,
             cardinality,
+            purpose: crate::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         };
         state
