@@ -492,6 +492,7 @@ mod mixed_type_relative_clause;
 mod mizzixs_mastery;
 mod modal_enters_becomes_choice;
 mod modal_mode_labels;
+mod modal_modes_bind_their_own_player;
 mod modal_no_repeat_resets_on_zone_change;
 mod modal_saga_chapter_runtime;
 mod modal_spell_without_legal_mode;
