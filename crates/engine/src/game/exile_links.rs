@@ -740,9 +740,13 @@ pub(crate) fn resolving_exile_supplier(
     match ability.source_ability_provenance()? {
         // CR 400.7 + CR 113.7a: the push-time capture names the object that
         // put the ability on the stack even after it changed zones.
-        AbilityProvenance::Characteristic(_) => ability
-            .linked_ability_source(state)
-            .map(|link| ExileSupplier::Paired(link.into())),
+        AbilityProvenance::Characteristic(characteristic_set) => Some(ExileSupplier::Paired(
+            LinkedAbilitySource {
+                creator: ability.source_ref(state)?,
+                characteristic_set,
+            }
+            .into(),
+        )),
         AbilityProvenance::Granted => Some(ExileSupplier::Granted),
     }
 }

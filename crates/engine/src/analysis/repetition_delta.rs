@@ -675,6 +675,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         touch_receipt: _,
         transient_continuous_effects,
         next_continuous_effect_id,
+        merge_survivor_triggers,
         next_end_effect_group_id,
         // CR 613.1: display attribution, rebuilt by `layers::evaluate_layers`.
         attribution: _,
@@ -1087,7 +1088,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         staged_population_parent, deferred_entry_events,
         unsettled_entry_batch_events, pending_token_battlefield_entry, layers_read_current_step,
         static_mode_presence, loop_decision_tally, next_timestamp, public_state_dirty,
-        transient_continuous_effects, next_continuous_effect_id, next_end_effect_group_id,
+        transient_continuous_effects, next_continuous_effect_id, merge_survivor_triggers,
+        next_end_effect_group_id,
         day_night, spells_cast_this_turn, most_spells_cast_by_one_previous_active_player,
         cancelled_casts, pending_activations, pending_trigger, pending_trigger_firing,
         pending_trigger_event_batch, pending_trigger_entry, deferred_triggers,

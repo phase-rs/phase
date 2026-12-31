@@ -6957,7 +6957,8 @@ impl ResolvedAbility {
     /// copiable ability set, this ability is linked within. A delayed triggered
     /// ability reads its creator's (CR 603.7e). `None` for an ability granted to
     /// its source, which is linked to none of the source's own abilities, and
-    /// when the ability's provenance is unknown.
+    /// when the ability's provenance is unknown. A merged permanent's own
+    /// abilities stay in the set they had before the merge (CR 702.140e).
     pub(crate) fn linked_ability_source(
         &self,
         state: &crate::types::game_state::GameState,
@@ -6968,7 +6969,11 @@ impl ResolvedAbility {
                 AbilityProvenance::Characteristic(characteristic_set) => {
                     Some(crate::game::game_object::LinkedAbilitySource {
                         creator: self.source_ref(state)?,
-                        characteristic_set,
+                        characteristic_set: crate::game::merge::linked_characteristic_set(
+                            state,
+                            self,
+                            characteristic_set,
+                        ),
                     })
                 }
                 AbilityProvenance::Granted => None,

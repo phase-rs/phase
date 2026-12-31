@@ -131699,7 +131699,10 @@ fn created_with_source_clauses_keep_their_qualifier() {
                     + items.iter().map(linked_token_filters).sum::<usize>()
             }
             serde_json::Value::Object(fields) => fields.values().map(linked_token_filters).sum(),
-            _ => 0,
+            serde_json::Value::Null
+            | serde_json::Value::Bool(_)
+            | serde_json::Value::Number(_)
+            | serde_json::Value::String(_) => 0,
         }
     }
     for (name, core_type, clauses, text) in [

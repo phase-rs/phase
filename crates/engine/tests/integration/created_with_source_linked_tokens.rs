@@ -7,14 +7,15 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::{GameObject, ObjectIncarnationRefExt};
+use engine::game::merge::MergeSide;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::TargetRef;
-use engine::types::actions::{GameAction, ResolveAllScope};
+use engine::types::ability::{CharacteristicSetRef, TargetRef};
+use engine::types::actions::{AlternativeCastDecision, GameAction, ResolveAllScope};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{GameState, WaitingFor};
+use engine::types::game_state::{CastingVariant, GameState, WaitingFor};
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -1224,4 +1225,482 @@ fn upkeep(
         runner.act(action).expect("play the upkeep");
     }
     panic!("the upkeep did not end: {:?}", runner.state().waiting_for);
+}
+
+/// `player` casts `spell` for its mutate cost and it merges with `host` on `side`. The triggers the
+/// merge caused wait.
+fn mutate(
+    runner: &mut GameRunner,
+    player: PlayerId,
+    spell: ObjectId,
+    host: ObjectId,
+    side: MergeSide,
+) {
+    give_priority(runner, player);
+    fund(runner, player);
+    runner
+        .cast(spell)
+        .casting_variant(CastingVariant::Mutate)
+        .alternative_cast(AlternativeCastDecision::Alternative)
+        .target_object(host)
+        .commit();
+    runner.pass_both_players();
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::MutateMergeChoice { player: chooser, .. } if chooser == player),
+        "{player:?} places the spell: {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseMutateMergeSide { side })
+        .expect("place the spell");
+    assert!(
+        runner.state().objects[&host]
+            .merged_components
+            .contains(&spell),
+        "reach: the spell merged"
+    );
+}
+
+/// The set of abilities `token` was created within, and the object they were on.
+fn link(runner: &GameRunner, token: ObjectId) -> (ObjectId, CharacteristicSetRef) {
+    let link = runner.state().objects[&token]
+        .linked_ability_source
+        .expect("the token has a linked source");
+    (link.creator.object_id, link.characteristic_set)
+}
+
+fn assert_pile(runner: &GameRunner, host: ObjectId, name: &str, components: usize) {
+    let pile = &runner.state().objects[&host];
+    assert_eq!(pile.name, name, "reach: the topmost component");
+    assert_eq!(pile.merged_components.len(), components);
+}
+
+/// P0's Faerie Artisans with Gemrazer mutated onto it on `side` after it made a Grizzly Bears
+/// token. P1 has priority in their main phase.
+struct MutatedArtisans {
+    runner: GameRunner,
+    artisans: ObjectId,
+    first: ObjectId,
+    giant: ObjectId,
+    piker: ObjectId,
+}
+
+fn mutated_artisans(side: MergeSide) -> MutatedArtisans {
+    let mut scenario = scenario();
+    let artisans = add_faerie_artisans(&mut scenario, P0);
+    let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    let [bears, giant, piker] = p1_creatures(&mut scenario);
+    let mut runner = scenario.build();
+    give_turn(&mut runner, P1);
+    cast(&mut runner, P1, bears, None);
+    let first = only_token(&runner, P0, BEARS);
+    assert_eq!(link(&runner, first), (artisans, CharacteristicSetRef::Own));
+
+    let incarnation = runner.state().objects[&artisans].incarnation;
+    give_turn(&mut runner, P0);
+    mutate(&mut runner, P0, gemrazer, artisans, side);
+    settle(&mut runner);
+    let name = match side {
+        MergeSide::Top => "Gemrazer",
+        MergeSide::Bottom => "Faerie Artisans",
+    };
+    assert_pile(&runner, artisans, name, 2);
+    assert_eq!(runner.state().objects[&artisans].incarnation, incarnation);
+    give_turn(&mut runner, P1);
+    MutatedArtisans {
+        runner,
+        artisans,
+        first,
+        giant,
+        piker,
+    }
+}
+
+fn assert_mutated_artisans_keeps_its_tokens(side: MergeSide) {
+    let MutatedArtisans {
+        mut runner,
+        first,
+        giant,
+        piker,
+        ..
+    } = mutated_artisans(side);
+    cast(&mut runner, P1, giant, None);
+    let second = only_token(&runner, P0, GIANT);
+    assert!(
+        !on_battlefield(&runner, first),
+        "made before the merge by the same object"
+    );
+    cast(&mut runner, P1, piker, None);
+    only_token(&runner, P0, PIKER);
+    assert!(!on_battlefield(&runner, second), "made while merged");
+}
+
+/// CR 702.140e + CR 731.2c + CR 607.2c: the merged permanent is the same object with the same
+/// ability, so the tokens it made before the merge were created with it.
+#[test]
+fn mutate_over_faerie_artisans_keeps_its_tokens() {
+    assert_mutated_artisans_keeps_its_tokens(MergeSide::Top);
+}
+
+#[test]
+fn mutate_under_faerie_artisans_keeps_its_tokens() {
+    assert_mutated_artisans_keeps_its_tokens(MergeSide::Bottom);
+}
+
+/// CR 607.2c: a game saved while the merged permanent's trigger waits keeps which triggers are the
+/// Artisans' own.
+#[test]
+fn a_mutated_artisans_finds_its_tokens_after_a_save() {
+    let MutatedArtisans {
+        mut runner,
+        artisans,
+        first,
+        giant,
+        ..
+    } = mutated_artisans(MergeSide::Top);
+    commit(&mut runner, P1, giant, None);
+    runner.pass_both_players();
+    assert_eq!(runner.state().stack.len(), 1, "the trigger waits");
+    let record = runner.state().merge_survivor_triggers.clone();
+    assert_eq!(record.len(), 1, "one merge");
+
+    let restored = restore(&save(&runner)).expect("the saved game restores");
+    let mut runner = GameRunner::from_state(restored);
+    assert_pile(&runner, artisans, "Gemrazer", 2);
+    assert_eq!(runner.state().merge_survivor_triggers, record);
+    assert!(on_battlefield(&runner, first));
+    settle(&mut runner);
+    only_token(&runner, P0, GIANT);
+    assert!(!on_battlefield(&runner, first));
+}
+
+/// CR 607.2c, ruling: "If you control multiple Faerie Artisans, each one's ability only exiles
+/// tokens created with the ability of that specific Faerie Artisans." It holds through two merges.
+#[test]
+fn a_second_mutate_and_a_second_artisans_keep_their_own_tokens() {
+    let mut scenario = scenario();
+    let a = add_faerie_artisans(&mut scenario, P0);
+    let b = add_faerie_artisans(&mut scenario, P0);
+    let gemrazers = [(); 2].map(|()| scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db()));
+    let [bears, giant, piker] = p1_creatures(&mut scenario);
+    let mut runner = scenario.build();
+    give_turn(&mut runner, P1);
+    cast(&mut runner, P1, bears, None);
+    let made_by = |runner: &GameRunner, creator: ObjectId| {
+        let found = tokens(runner, P0, BEARS);
+        assert_eq!(found.len(), 2, "one token each");
+        found
+            .into_iter()
+            .find(|&token| link(runner, token).0 == creator)
+            .expect("a token of each Artisans")
+    };
+    let (of_a, of_b) = (made_by(&runner, a), made_by(&runner, b));
+
+    give_turn(&mut runner, P0);
+    mutate(&mut runner, P0, gemrazers[0], a, MergeSide::Top);
+    settle(&mut runner);
+    give_turn(&mut runner, P1);
+    commit(&mut runner, P1, giant, None);
+    runner.pass_both_players();
+    order_triggers(&mut runner, |trigger| trigger.source_id == a);
+    let top = runner.state().stack.back().expect("a trigger waits");
+    assert_eq!(top.source_id, a, "reach: A's trigger resolves first");
+    runner.pass_both_players();
+    assert_eq!(runner.state().stack.len(), 1, "B's trigger waits");
+    assert!(!on_battlefield(&runner, of_a), "created with A");
+    assert!(on_battlefield(&runner, of_b), "created with B");
+    settle(&mut runner);
+    assert_eq!(tokens(&runner, P0, BEARS), vec![]);
+    assert_eq!(tokens(&runner, P0, GIANT).len(), 2);
+
+    give_turn(&mut runner, P0);
+    mutate(&mut runner, P0, gemrazers[1], a, MergeSide::Top);
+    settle(&mut runner);
+    assert_pile(&runner, a, "Gemrazer", 3);
+    give_turn(&mut runner, P1);
+    cast(&mut runner, P1, piker, None);
+    assert_eq!(tokens(&runner, P0, GIANT), vec![], "each exiles its own");
+    assert_eq!(tokens(&runner, P0, PIKER).len(), 2);
+}
+
+/// Answers the ordering prompt so that the one trigger `on_top` picks goes on the stack last
+/// (CR 405.3) and resolves first.
+fn order_triggers(
+    runner: &mut GameRunner,
+    on_top: impl Fn(&engine::types::game_state::PendingTriggerSummary) -> bool,
+) {
+    let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for else {
+        panic!("triggers to order: {:?}", runner.state().waiting_for);
+    };
+    let mut order: Vec<usize> = (0..triggers.len()).collect();
+    order.sort_by_key(|&index| on_top(&triggers[index]));
+    assert_eq!(
+        triggers.iter().filter(|trigger| on_top(trigger)).count(),
+        1,
+        "one trigger goes on top: {triggers:?}"
+    );
+    runner
+        .act(GameAction::OrderTriggers { order })
+        .expect("order the triggers");
+}
+
+/// Answers the owner's private arrangement (CR 731.3a) of `pile`'s components on top of P0's
+/// library, which only a merged permanent put into a library asks for.
+fn arrange_components(runner: &mut GameRunner, pile: &[ObjectId]) {
+    assert!(
+        matches!(
+            &runner.state().waiting_for,
+            WaitingFor::DigRestSplitChoice { player: P0, cards, .. }
+                if cards.len() == pile.len() && pile.iter().all(|card| cards.contains(card))
+        ),
+        "P0 arranges the components: {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::SelectCards {
+            cards: pile.to_vec(),
+        })
+        .expect("arrange the components");
+    assert_all_in(runner, pile, Zone::Library);
+}
+
+fn assert_all_in(runner: &GameRunner, ids: &[ObjectId], zone: Zone) {
+    for id in ids {
+        assert_eq!(runner.state().objects[id].zone, zone, "{id:?}");
+    }
+}
+
+/// CR 603.10a + CR 607.2c, ruling: "If Arcane Artisan leaves the battlefield before its activated
+/// ability has resolved, the token that ability creates will still be exiled at the beginning of
+/// the next end step." The ability was activated while the Artisan was merged. Arcane Artisan is a
+/// Human, so Amoeboid Changeling makes it a legal host (CR 702.140a).
+#[test]
+fn a_merged_arcane_artisan_that_dies_still_exiles_the_token_made_later() {
+    let mut scenario = scenario();
+    let artisan = scenario.add_real_card(P0, "Arcane Artisan", Zone::Battlefield, db());
+    let changeling = scenario.add_real_card(P0, "Amoeboid Changeling", Zone::Battlefield, db());
+    let alarm = scenario.add_real_card(P0, "Raise the Alarm", Zone::Hand, db());
+    let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    let murder = scenario.add_real_card(P0, "Murder", Zone::Hand, db());
+    let bears = creature_card(&mut scenario, P0, BEARS, 2, 2);
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db().creature_type_vocabulary().to_vec();
+    let soldiers = cast_bystanders(&mut runner, alarm);
+    let is_human = |runner: &GameRunner| {
+        let types = &runner.state().objects[&artisan].card_types.subtypes;
+        types.iter().any(|subtype| subtype == "Human")
+    };
+    assert!(is_human(&runner));
+    runner
+        .activate(changeling, 1)
+        .target_object(artisan)
+        .resolve();
+    settle(&mut runner);
+    assert!(!is_human(&runner), "the Changeling removes creature types");
+    mutate(&mut runner, P0, gemrazer, artisan, MergeSide::Top);
+    settle(&mut runner);
+    assert_pile(&runner, artisan, "Gemrazer", 2);
+
+    activate_artisan(&mut runner, artisan);
+    commit(&mut runner, P0, murder, Some(artisan));
+    runner.pass_both_players();
+    assert_eq!(runner.state().objects[&artisan].zone, Zone::Graveyard);
+    let token = exile_from_hand(&mut runner, bears, BEARS);
+    play_until(&mut runner, |state| at(state, P0, Phase::End));
+    assert!(!on_battlefield(&runner, token), "the Artisan's token");
+    assert_all_on_battlefield(&runner, &soldiers, "bystander");
+}
+
+/// P0's Dual Nature, a creature through Opalescence, with `rider` mutated over it. It made one
+/// token before the merge and one after, both P1's.
+struct MergedDualNature {
+    runner: GameRunner,
+    pile: [ObjectId; 2],
+    made: [ObjectId; 2],
+    nontokens: [ObjectId; 2],
+    /// P1's Elesh Norn, Grand Cenobite and P0's Griptide, still in hand.
+    elesh_norn: ObjectId,
+    griptide: ObjectId,
+}
+
+fn merged_dual_nature(rider: &str) -> MergedDualNature {
+    let mut scenario = scenario();
+    scenario.add_real_card(P0, "Opalescence", Zone::Battlefield, db());
+    let dual_nature = scenario.add_real_card(P0, "Dual Nature", Zone::Battlefield, db());
+    let spell = scenario.add_real_card(P0, rider, Zone::Hand, db());
+    let griptide = scenario.add_real_card(P0, "Griptide", Zone::Hand, db());
+    let elesh_norn = scenario.add_real_card(P1, "Elesh Norn, Grand Cenobite", Zone::Hand, db());
+    let [bears, giant, _] = p1_creatures(&mut scenario);
+    let mut runner = scenario.build();
+    give_turn(&mut runner, P1);
+    cast(&mut runner, P1, bears, None);
+    let before = only_token(&runner, P1, BEARS);
+    assert_eq!(
+        link(&runner, before),
+        (dual_nature, CharacteristicSetRef::Own)
+    );
+
+    give_turn(&mut runner, P0);
+    mutate(&mut runner, P0, spell, dual_nature, MergeSide::Top);
+    settle(&mut runner);
+    assert_pile(&runner, dual_nature, rider, 2);
+    give_turn(&mut runner, P1);
+    cast(&mut runner, P1, giant, None);
+    let after = only_token(&runner, P1, GIANT);
+    MergedDualNature {
+        runner,
+        pile: [spell, dual_nature],
+        made: [before, after],
+        nontokens: [bears, giant],
+        elesh_norn,
+        griptide,
+    }
+}
+
+/// CR 603.10a + CR 731.3a + CR 607.2c: the leaves trigger is the merged permanent's, and names the
+/// tokens made before the merge as well as after it.
+#[test]
+fn a_merged_dual_nature_put_into_the_library_exiles_every_token_it_made() {
+    let MergedDualNature {
+        mut runner,
+        pile,
+        made: [before, after],
+        nontokens,
+        griptide,
+        ..
+    } = merged_dual_nature("Gemrazer");
+    commit(&mut runner, P0, griptide, Some(pile[1]));
+    runner.pass_both_players();
+    arrange_components(&mut runner, &pile);
+    settle(&mut runner);
+    assert!(!on_battlefield(&runner, before), "made before the merge");
+    assert!(!on_battlefield(&runner, after), "made while merged");
+    assert_all_on_battlefield(&runner, &nontokens, "nontoken");
+}
+
+/// CR 113.7a + CR 607.2c: the enters trigger of a merged Dual Nature that died to state-based
+/// actions still makes a token created with it, which the leaves trigger then exiles.
+#[test]
+fn a_token_made_after_a_merged_dual_nature_died_to_state_based_actions_is_exiled() {
+    let MergedDualNature {
+        mut runner,
+        pile,
+        made,
+        nontokens,
+        elesh_norn,
+        ..
+    } = merged_dual_nature("Sea-Dasher Octopus");
+    commit(&mut runner, P1, elesh_norn, None);
+    runner.pass_both_players();
+    assert_all_in(&runner, &pile, Zone::Graveyard);
+    order_triggers(&mut runner, |trigger| {
+        trigger.description.contains("nontoken creature enters")
+    });
+    runner.pass_both_players();
+    let WaitingFor::ChooseLegend { candidates, .. } = &runner.state().waiting_for else {
+        panic!("the legend rule: {:?}", runner.state().waiting_for);
+    };
+    let token = *candidates
+        .iter()
+        .find(|&&id| id != elesh_norn)
+        .expect("the token copy");
+    runner
+        .act(GameAction::ChooseLegend { keep: token })
+        .expect("keep the token");
+    assert!(on_battlefield(&runner, token));
+    assert_eq!(runner.state().objects[&elesh_norn].zone, Zone::Graveyard);
+    assert_all_on_battlefield(&runner, &made, "until the leaves trigger");
+
+    settle(&mut runner);
+    assert!(!on_battlefield(&runner, token), "made after it died");
+    for id in made {
+        assert!(!on_battlefield(&runner, id), "created with Dual Nature");
+    }
+    assert_all_on_battlefield(&runner, &nontokens, "nontoken");
+}
+
+const CAT: &str = "Cat";
+
+/// CR 607.1 + CR 702.140e: Cubwarden's trigger is another ability of the merged permanent, so the
+/// Cats it makes were not created with Faerie Artisans' ability.
+#[test]
+fn cubwardens_cats_are_not_created_with_faerie_artisans() {
+    let mut scenario = scenario();
+    let artisans = add_faerie_artisans(&mut scenario, P0);
+    let cubwarden = scenario.add_real_card(P0, "Cubwarden", Zone::Hand, db());
+    let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, db());
+    let [bears, giant, piker] = p1_creatures(&mut scenario);
+    let mut runner = scenario.build();
+    give_turn(&mut runner, P1);
+    cast(&mut runner, P1, bears, None);
+    let first = only_token(&runner, P0, BEARS);
+
+    give_turn(&mut runner, P0);
+    mutate(&mut runner, P0, cubwarden, artisans, MergeSide::Top);
+    settle(&mut runner);
+    assert_pile(&runner, artisans, "Cubwarden", 2);
+    let cats = tokens(&runner, P0, CAT);
+    assert_eq!(cats.len(), 2);
+    give_turn(&mut runner, P1);
+    cast(&mut runner, P1, giant, None);
+    let second = only_token(&runner, P0, GIANT);
+    assert!(!on_battlefield(&runner, first), "created with the Artisans");
+    assert_all_on_battlefield(&runner, &cats, "Cat");
+
+    give_turn(&mut runner, P0);
+    mutate(&mut runner, P0, gemrazer, artisans, MergeSide::Top);
+    settle(&mut runner);
+    assert_pile(&runner, artisans, "Gemrazer", 3);
+    let cats = tokens(&runner, P0, CAT);
+    assert_eq!(cats.len(), 4, "Cubwarden's trigger fires at each mutate");
+    give_turn(&mut runner, P1);
+    cast(&mut runner, P1, piker, None);
+    only_token(&runner, P0, PIKER);
+    assert!(
+        !on_battlefield(&runner, second),
+        "created with the Artisans"
+    );
+    assert_all_on_battlefield(&runner, &cats, "Cat");
+}
+
+/// CR 113.7a + CR 607.1 + CR 731.3a: the Artisans' trigger waits from the first merge and
+/// Cubwarden's from the second when the pile is put into its owner's library. Each still belongs
+/// to the component that supplied it.
+#[test]
+fn cats_stay_when_the_pile_is_put_into_the_library_under_two_waiting_triggers() {
+    let mut scenario = scenario();
+    let artisans = add_faerie_artisans(&mut scenario, P0);
+    let cubwarden = scenario.add_real_card(P0, "Cubwarden", Zone::Hand, db());
+    let octopus = scenario.add_real_card(P0, "Sea-Dasher Octopus", Zone::Hand, db());
+    let griptide = scenario.add_real_card(P0, "Griptide", Zone::Hand, db());
+    let [bears, giant, _] = p1_creatures(&mut scenario);
+    let mut runner = scenario.build();
+    give_turn(&mut runner, P1);
+    cast(&mut runner, P1, bears, None);
+    let first = only_token(&runner, P0, BEARS);
+    give_turn(&mut runner, P0);
+    mutate(&mut runner, P0, cubwarden, artisans, MergeSide::Top);
+    settle(&mut runner);
+    assert_eq!(tokens(&runner, P0, CAT).len(), 2);
+
+    give_turn(&mut runner, P1);
+    commit(&mut runner, P1, giant, None);
+    runner.pass_both_players();
+    assert_eq!(runner.state().stack.len(), 1, "the Artisans' trigger waits");
+    mutate(&mut runner, P0, octopus, artisans, MergeSide::Bottom);
+    assert_eq!(runner.state().stack.len(), 2, "Cubwarden's waits above it");
+    commit(&mut runner, P0, griptide, Some(artisans));
+    runner.pass_both_players();
+    arrange_components(&mut runner, &[cubwarden, artisans, octopus]);
+    assert_eq!(runner.state().stack.len(), 2, "both triggers still wait");
+    assert_eq!(tokens(&runner, P0, CAT).len(), 2);
+
+    runner.pass_both_players();
+    let cats = tokens(&runner, P0, CAT);
+    assert_eq!(cats.len(), 4, "Cubwarden's trigger resolves first");
+    assert!(on_battlefield(&runner, first));
+    settle(&mut runner);
+    only_token(&runner, P0, GIANT);
+    assert!(!on_battlefield(&runner, first), "created with the Artisans");
+    assert_all_on_battlefield(&runner, &cats, "Cat");
 }

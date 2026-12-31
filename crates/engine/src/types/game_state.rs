@@ -40788,6 +40788,15 @@ declare_game_state! {
     pub transient_continuous_effects: im::Vector<TransientContinuousEffect>,
     #[serde(default)]
     pub next_continuous_effect_id: u64,
+    /// CR 607.2c + CR 702.140e: for each merge effect of a mutated permanent, by
+    /// continuous effect id, the `copied_slot`s of the triggers its surviving
+    /// component supplies; every other slot belongs to another component. Written by
+    /// `merge::record_survivor_triggers`, read by `merge::linked_characteristic_set`.
+    ///
+    /// Kept after the effect ends: an ability that names it can still be waiting to
+    /// resolve. Effect ids are never reused, so an entry is never read for another effect.
+    #[serde(default, skip_serializing_if = "im::OrdMap::is_empty")]
+    pub merge_survivor_triggers: im::OrdMap<u64, std::ops::Range<usize>>,
     /// CR 116.2c: monotone allocator for [`EndEffectGroupId`]. Starts at 1, so
     /// `0` is never a valid group. A resolution that allocates a group and then
     /// installs zero continuous effects (a false `StaticCondition`) simply burns
@@ -54773,6 +54782,7 @@ impl GameState {
             touch_receipt: None,
             transient_continuous_effects: im::Vector::new(),
             next_continuous_effect_id: 1,
+            merge_survivor_triggers: im::OrdMap::new(),
             // CR 116.2c: 0 is never a valid `EndEffectGroupId`.
             next_end_effect_group_id: 1,
             attribution: im::HashMap::new(),
@@ -59753,6 +59763,7 @@ impl GameState {
             touch_receipt: _,
             transient_continuous_effects: _,
             next_continuous_effect_id: _,
+            merge_survivor_triggers: _,
             next_end_effect_group_id: _,
             attribution: _,
             remote_type_layer_recipients: _,
@@ -61264,6 +61275,10 @@ fn _gamestate_partition_is_total(s: &GameState) {
         touch_receipt: _,
         transient_continuous_effects: _,
         next_continuous_effect_id: _,
+        // EXCLUDED from `impl PartialEq for GameState`: keyed by never-reused effect ids, so comparing
+        // it would split every cycle that contains a merge. An ability that reads an entry names its
+        // effect id, which `stack` compares.
+        merge_survivor_triggers: _,
         next_end_effect_group_id: _,
         attribution: _,
         remote_type_layer_recipients: _,
@@ -83543,6 +83558,26 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             loop_states_equal(&a, &b),
             "loop_states_equal (CR 104.4b/733.2a) must exclude pending_trigger_abandons"
         );
+    }
+
+    /// CR 104.4b: the merge record is keyed by never-reused effect ids, so a repeated position
+    /// ignores it, while a proven repetition does not.
+    #[test]
+    fn loop_states_equal_ignores_the_merge_survivor_record() {
+        let a = GameState::new_two_player(7);
+        let mut b = a.clone();
+        b.merge_survivor_triggers.insert(3, 1..2);
+
+        assert!(a == b, "manual PartialEq excludes the merge record");
+        assert!(loop_states_equal(
+            &a.normalize_for_loop(),
+            &b.normalize_for_loop()
+        ));
+        let diff: Vec<String> = crate::analysis::repetition_delta::repetition_state_diff(&a, &b)
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(diff, ["merge_survivor_triggers"]);
     }
 
     /// CR 104.4b confirmation: two states reached at different times (advancing
