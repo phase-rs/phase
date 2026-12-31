@@ -4,8 +4,8 @@ import { BrowserRouter, Route, Routes, useNavigate } from "react-router";
 import "../../i18n";
 import "../../index.css";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
-import { persistedGameStateView, type GameAction, type GameEvent, type PhaseStop, type SubmitResult } from "../../adapter/types";
-import { getSharedAdapter, WasmAdapter } from "../../adapter/wasm-adapter";
+import { persistedGameStateView, type GameAction, type GameEvent, type PersistedGameState, type PhaseStop, type SubmitResult } from "../../adapter/types";
+import { createHostSessionOwner, getHostAdapter, getSharedAdapter, WasmAdapter } from "../../adapter/wasm-adapter";
 import type { AcceptedLimitedRegistrations } from "../../adapter/engine-worker-client";
 import type { GameState } from "../../adapter/types";
 import { formatMetadata } from "../../data/formatRegistry";
@@ -239,6 +239,8 @@ function unmountLocalResumeProof(): void {
   localResumeProofRoot = null;
 }
 
+/** Home stand-in. A refused local save is retried by reopening its URL, or by
+ *  Home once it offers Resume. */
 function ResumeHome() {
   const navigate = useNavigate();
   return createElement("div", null,
@@ -367,6 +369,76 @@ Reflect.set(globalThis, "openLocalResumeProof", async (
     }
   });
 });
+
+function hostFormatConfig() {
+  return { ...formatMetadata("Limited")!.default_config, allow_debug_actions: true };
+}
+
+async function cleanHostPersistence(): Promise<PersistedGameState> {
+  const seed = new WasmAdapter();
+  try {
+    await seed.initialize();
+    await seed.initializeMultiplayerHostGame(
+      { player: deck.player, opponent: deck.player }, hostFormatConfig(), 2, undefined, 0,
+    );
+    return JSON.parse(await seed.exportPersistenceState()) as PersistedGameState;
+  } finally {
+    seed.dispose();
+  }
+}
+
+interface ContinuationHostReport {
+  kind: "start" | "resume";
+  sharedAdapter: boolean;
+  sharedWorker: boolean;
+  installed: boolean;
+  waitingFor: string;
+  error: string;
+}
+
+/** Start or resume a P2P host through the shared worker the refused local
+ *  resume left installed. Failures are returned for the spec to assert on. */
+async function hostAfterContinuationRefusal(kind: "start" | "resume"): Promise<ContinuationHostReport> {
+  const hostAdapter = getHostAdapter();
+  const shared = getSharedAdapter();
+  const report: ContinuationHostReport = {
+    kind,
+    sharedAdapter: hostAdapter === shared,
+    sharedWorker: shared.getEngineClient() !== null,
+    installed: false,
+    waitingFor: "",
+    error: "",
+  };
+  const owner = createHostSessionOwner();
+  let claimed = false;
+  try {
+    if (kind === "start") {
+      await hostAdapter.initializeMultiplayerHostGame(
+        { player: deck.player, opponent: deck.player }, hostFormatConfig(), 2, undefined, 0, owner,
+      );
+    } else {
+      const saved = await cleanHostPersistence();
+      await hostAdapter.resumeMultiplayerHostState(saved, owner);
+    }
+    claimed = true;
+    report.installed = true;
+    report.waitingFor = (await hostAdapter.getState()).waiting_for.type;
+  } catch (error) {
+    report.error = error instanceof Error ? error.message : String(error);
+  } finally {
+    if (claimed) {
+      try {
+        await hostAdapter.releaseHostSession(true, owner);
+      } catch {
+        // Teardown is not the subject; the install assertion above is.
+      }
+    }
+  }
+  return report;
+}
+
+Reflect.set(globalThis, "startHostAfterContinuationRefusal", () => hostAfterContinuationRefusal("start"));
+Reflect.set(globalThis, "resumeHostAfterContinuationRefusal", () => hostAfterContinuationRefusal("resume"));
 
 Reflect.set(globalThis, "openFreshLaunchControl", async () => {
   unmountLocalResumeProof();

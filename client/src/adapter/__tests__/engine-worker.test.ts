@@ -25,6 +25,7 @@ const wasm = vi.hoisted(() => ({
   resume_restored_game_state: vi.fn(),
   resume_multiplayer_host_state: vi.fn(),
   restore_game_state: vi.fn(),
+  clear_game_state: vi.fn(),
   load_card_database: vi.fn(),
   initialize_draft_match_game: vi.fn(),
   initialize_draft_match_host_game: vi.fn(),
@@ -141,6 +142,7 @@ describe("engine worker — requests", () => {
         type: "error", id: id + 1000, message,
         ...(type === "resumeLocalGame" && { restoreRefused: true }),
       });
+      expect(wasm.clear_game_state).not.toHaveBeenCalled();
     });
 
     it("tags a continuation refusal after restore_game_state installed the save", async () => {
@@ -156,6 +158,7 @@ describe("engine worker — requests", () => {
       expect(wasm.resume_restored_game_state).toHaveBeenCalledOnce();
       expect(wasm.capture_local_checkpoint).not.toHaveBeenCalled();
       expect(wasm.eligible_local_checkpoints).not.toHaveBeenCalled();
+      expect(wasm.clear_game_state).toHaveBeenCalledOnce();
       expect(fakeSelf.postMessage).toHaveBeenLastCalledWith({
         type: "error", id: 944, message: continuationMessage, restoreRefused: true,
       });

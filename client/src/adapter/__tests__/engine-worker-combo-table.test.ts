@@ -310,6 +310,7 @@ describe("engine worker local checkpoints", () => {
     expect(wasm.submitAction).toHaveBeenCalledTimes(failure === "lost preference action" ? 1 : 0);
     expect(wasm.resumeRestoredGameState).not.toHaveBeenCalled();
     expect(wasm.captureCheckpoint).not.toHaveBeenCalled();
+    expect(wasm.clearGameState).toHaveBeenCalledOnce();
     expect(scope.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       type: "error", id: 17, message: expect.stringContaining("NOT_INITIALIZED:"),
     }));

@@ -6332,13 +6332,21 @@ function installLocalResumePreferences(
   return false;
 }
 
-/** Run a queued local resume without yielding between install, readback and capture. */
+/**
+ * Run a queued local resume without yielding between install, readback and capture.
+ *
+ * A synchronous `restore()` that returns has installed the game, so any later
+ * throw must clear it before propagating: otherwise an ownerless game stays in
+ * the engine and blocks a P2P host that shares the worker until reload. A
+ * refused `restore()` installs nothing and leaves the old game intact.
+ */
 export function resumeLocalGameInline(
   restore: () => void,
   resume: () => RestoredStackAutomationPresentation,
   snapshotAfterResume: (position?: LocalGamePosition) => LocalSnapshotPair,
   eligibleCheckpoints: () => number[],
   capture: (expectedPosition: string) => LocalCaptureWire,
+  clear: () => void,
   recovery?: {
     intent: LocalRecoveryIntent;
     hasTrustedState: boolean;
@@ -6364,32 +6372,41 @@ export function resumeLocalGameInline(
     if (!recovery.hasTrustedState) return { kind: "failed" };
   }
   restore();
-  const restored = recovery?.position();
-  const preferencesUnchanged = !gameplay || installLocalResumePreferences(
-    snapshotAfterResume(restored ?? undefined), gameplay.viewerId, gameplay.preferences, gameplay.action,
-  );
-  const presentation = resume();
-  const after = recovery?.position();
-  const snapshot = snapshotAfterResume(after ?? undefined);
-  const position = snapshot.localPosition;
-  if (!position) throw new Error("Local engine did not publish its installed position");
-  const eligible = eligibleCheckpoints();
-  const positionUnchanged = recovery
-    ? preferencesUnchanged && !!restored && !!after
-      && restored.installation === after.installation && restored.position === after.position
-    : undefined;
-  if (!position.resumable) return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "skipped" } };
   try {
-    const captured = capture(position.position);
-    if (captured.kind !== "captured") throw new Error("Installed save capture has no matching position");
-    return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "captured", captured } };
+    const restored = recovery?.position();
+    const preferencesUnchanged = !gameplay || installLocalResumePreferences(
+      snapshotAfterResume(restored ?? undefined), gameplay.viewerId, gameplay.preferences, gameplay.action,
+    );
+    const presentation = resume();
+    const after = recovery?.position();
+    const snapshot = snapshotAfterResume(after ?? undefined);
+    const position = snapshot.localPosition;
+    if (!position) throw new Error("Local engine did not publish its installed position");
+    const eligible = eligibleCheckpoints();
+    const positionUnchanged = recovery
+      ? preferencesUnchanged && !!restored && !!after
+        && restored.installation === after.installation && restored.position === after.position
+      : undefined;
+    if (!position.resumable) return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "skipped" } };
+    try {
+      const captured = capture(position.position);
+      if (captured.kind !== "captured") throw new Error("Installed save capture has no matching position");
+      return { snapshot, presentation, eligible, positionUnchanged, persistence: { kind: "captured", captured } };
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (isStateLostMessage(message) || error instanceof WebAssembly.RuntimeError) throw error;
+      return {
+        snapshot, presentation, eligible, positionUnchanged,
+        persistence: { kind: "failed", message },
+      };
+    }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    if (isStateLostMessage(message) || error instanceof WebAssembly.RuntimeError) throw error;
-    return {
-      snapshot, presentation, eligible, positionUnchanged,
-      persistence: { kind: "failed", message },
-    };
+    try {
+      clear();
+    } catch {
+      // The failure being reported owns the throw; a failed clear must not mask it.
+    }
+    throw error;
   }
 }
 

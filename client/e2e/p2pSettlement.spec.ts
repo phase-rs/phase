@@ -160,6 +160,52 @@ test("local continuation refusal shows on setup, keeps the save, and the same de
   });
 });
 
+for (const { kind, result } of [
+  { kind: "start", result: "start a P2P host" },
+  { kind: "resume", result: "resume a P2P host" },
+] as const) {
+  test(`a refused local continuation still lets the shared worker ${result}`, async ({ page }) => {
+    await page.addInitScript(() => {
+      Object.defineProperty(Reflect.get(globalThis, "navigator"), "userAgent", { value: "Android Mobile" });
+    });
+    await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
+    await page.goto(proofUrl);
+    await page.waitForFunction(() => Reflect.has(globalThis, "openLocalResumeProof"));
+    const invalidAbilityKey = "unrecognized ability record ".repeat(16).trim();
+    await page.evaluate(async (key) => {
+      await Reflect.get(globalThis, "openLocalResumeProof")("continuation", key);
+    }, invalidAbilityKey);
+    await page.getByRole("button", { name: "Resume saved game", exact: true }).click();
+
+    await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
+    await expect(page.getByText(
+      "Could not restore saved game: Player-resource change is not representable for player PlayerId(0)",
+      { exact: true },
+    )).toBeVisible();
+    expect(await page.evaluate(() => Reflect.get(globalThis, "retainedLocalResumeProof")())).toMatchObject({
+      save: true, checkpoints: true, otherSave: true, newGames: 0, gameId: null,
+      boardPublished: false, historyLength: 0, turnCheckpoints: 0,
+    });
+
+    const report = await page.evaluate(async (hostKind) => await Reflect.get(globalThis, hostKind === "start"
+      ? "startHostAfterContinuationRefusal" : "resumeHostAfterContinuationRefusal")(), kind) as {
+      kind: string;
+      sharedAdapter: boolean;
+      sharedWorker: boolean;
+      installed: boolean;
+      waitingFor: string;
+      error: string;
+    };
+    expect(report).toMatchObject({
+      kind, sharedAdapter: true, sharedWorker: true, installed: true, error: "",
+    });
+    expect(report.waitingFor).not.toBe("");
+    expect(await page.evaluate(() => Reflect.get(globalThis, "retainedLocalResumeProof")())).toMatchObject({
+      save: true, checkpoints: true, otherSave: true,
+    });
+  });
+}
+
 for (const { title, failure, viewport, unbrokenKey } of [
   { title: "local resume refusal sits at the top of setup at 390x844", failure: "continuation", viewport: { width: 390, height: 844 }, unbrokenKey: false },
   { title: "local resume refusal sits at the top of setup at 1280x720", failure: "continuation", viewport: { width: 1280, height: 720 }, unbrokenKey: false },

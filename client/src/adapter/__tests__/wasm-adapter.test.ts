@@ -1572,6 +1572,61 @@ describe("WasmAdapter", () => {
       expect(observer.settled).toHaveBeenCalledExactlyOnceWith({ kind: "unknown" });
     });
 
+    it.each(["start", "resume"] as const)("clears a refused continuation so a P2P host can %s on the same fallback engine", async (kind) => {
+      mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
+      await adapter.initialize();
+      const continuation = "Player-resource change is not representable for player PlayerId(0)";
+      let gamePresent = false;
+      let installs = 0;
+      restoreGameStateJs.mockImplementation(() => {
+        gamePresent = true;
+        installs += 1;
+      });
+      resumeRestoredGameState.mockImplementation(() => { throw continuation; });
+      clearGameStateJs.mockImplementation(() => { gamePresent = false; });
+      initializeMultiplayerHostGameJs.mockImplementation(() => {
+        if (gamePresent) {
+          return { error: true, engine_occupied: true, reasons: ["engine already holds a game"] };
+        }
+        gamePresent = true;
+        return { events: [], log_entries: [] };
+      });
+      resumeMultiplayerHostState.mockImplementation(() => {
+        if (gamePresent) {
+          throw "resume_multiplayer_host_state refused: engine already initialized; call clear_game_state first";
+        }
+        gamePresent = true;
+        return {
+          presentation: { outcome: "noop", automatedResolutionCount: 0, omittedEventCount: 0, logEntries: [] },
+          snapshot: { state, legalResult: buildLegalActionsResult() },
+        };
+      });
+      try {
+        const refusal = await adapter.resumeLocalGame(state, [], () => true)
+          .then(() => undefined, (error: unknown) => error);
+        expect(refusal).toBeInstanceOf(EngineRestoreRefusal);
+        expect(refusal).toMatchObject({ message: continuation });
+        expect(clearGameStateJs).toHaveBeenCalledOnce();
+        expect(gamePresent).toBe(false);
+
+        const hostFailure = kind === "start"
+          ? await adapter.initializeMultiplayerHostGame({ player: { main_deck: ["Mountain"] } }, undefined, 2)
+            .then(() => undefined, (error: unknown) => error)
+          : await adapter.resumeMultiplayerHostState(state)
+            .then(() => undefined, (error: unknown) => error);
+        expect(hostFailure).toBeUndefined();
+        expect(gamePresent).toBe(true);
+        expect(installs).toBe(1);
+        expect(clearGameStateJs).toHaveBeenCalledOnce();
+      } finally {
+        restoreGameStateJs.mockReset();
+        resumeRestoredGameState.mockReset();
+        clearGameStateJs.mockReset();
+        initializeMultiplayerHostGameJs.mockReset();
+        resumeMultiplayerHostState.mockReset();
+      }
+    });
+
     it("checks the proven fallback installation in the reset queue before clearing", async () => {
       mockWorkerClient.initialize.mockRejectedValueOnce(new Error("worker unavailable"));
       await adapter.initialize();
