@@ -343,6 +343,19 @@ fn departed_voter_and_recipient_do_not_end_the_round() {
     concede(&mut r, P0);
     assert_eq!(draws(&vote(&mut r, P3, 2)), [P2, P3]);
     assert_complete(r.state());
+
+    // CR 800.4i: the vote of a player who has left still counts.
+    let mut r = enter(board(4));
+    vote(&mut r, P0, 2);
+    concede(&mut r, P0);
+    vote(&mut r, P1, 2);
+    vote(&mut r, P2, 3);
+    let events = vote(&mut r, P3, 1);
+    assert!(events.iter().any(
+        |e| matches!(e, GameEvent::VoteCast { voter: P0, choice, .. } if choice == "Player 3")
+    ));
+    assert_eq!(draws(&events), [P1, P2, P2, P3]);
+    assert_complete(r.state());
 }
 
 #[test]
