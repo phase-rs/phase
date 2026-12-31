@@ -91,7 +91,8 @@ fn is_tapped(runner: &GameRunner, id: ObjectId) -> bool {
 
 /// Passes priority until `done` holds, declaring no blockers and no attacks for
 /// the other players. Panics at a declaration prompt for P0 that `done` does not
-/// accept, so an unexpected extra combat cannot be skipped over.
+/// accept. The engine opens no such prompt when P0 has no creature able to
+/// attack, so callers also check `begin_combats`.
 fn drive_until(runner: &mut GameRunner, done: impl Fn(&GameRunner) -> bool) {
     for _ in 0..300 {
         if done(runner) {
@@ -128,7 +129,8 @@ fn drive_to_declaration(runner: &mut GameRunner) {
     });
 }
 
-/// Drives to the postcombat main phase, which no further combat may precede.
+/// Drives to the postcombat main phase, panicking if P0 is asked to declare
+/// attackers first.
 fn drive_to_postcombat_main(runner: &mut GameRunner) {
     drive_until(runner, |r| r.state().phase == Phase::PostCombatMain);
 }
@@ -189,8 +191,12 @@ fn added_combat_offers_only_players_not_yet_attacked() {
     let bystander = scenario.add_vanilla(P0, 1, 1);
     let land = scenario.add_basic_land(P0, ManaColor::Red);
     let opposing = scenario.add_vanilla(P1, 1, 1);
+    let borrowed = scenario.add_vanilla(P1, 1, 1);
     let mut runner = scenario.build();
-    tap_by_hand(&mut runner, &[bystander, land, opposing]);
+    let object = runner.state_mut().objects.get_mut(&borrowed).unwrap();
+    object.base_controller = Some(P0);
+    object.controller = P0;
+    tap_by_hand(&mut runner, &[bystander, land, opposing, borrowed]);
 
     drive_to_declaration(&mut runner);
     assert_eq!(begin_combats(&runner), 1);
@@ -226,7 +232,9 @@ fn added_combat_offers_only_players_not_yet_attacked() {
         runner.state().extra_phases.is_empty(),
         "\"this creature\": the ally's combat damage added no combat"
     );
-    for id in [razer, ally, bystander] {
+    let object = &runner.state().objects[&borrowed];
+    assert_eq!((object.owner, object.controller), (P1, P0));
+    for id in [razer, ally, bystander, borrowed] {
         assert!(!is_tapped(&runner, id), "each creature P0 controls untaps");
     }
     assert!(is_tapped(&runner, land), "\"each creature\": not a land");
@@ -265,9 +273,9 @@ fn added_combat_offers_only_players_not_yet_attacked() {
     );
 }
 
-/// CR 120.2b: damage Razer deals because of a spell is not combat damage, so it
-/// neither untaps nor adds a combat; and it is not an attack, so P1 can still be
-/// attacked.
+/// CR 120.2a + CR 120.2b: damage Razer deals because of a spell is not combat
+/// damage, so it neither untaps nor adds a combat; and it is not an attack, so P1
+/// can still be attacked.
 #[test]
 fn noncombat_damage_neither_triggers_nor_counts_as_an_attack() {
     let mut scenario = three_player_scenario();
