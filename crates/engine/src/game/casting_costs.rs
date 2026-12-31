@@ -24960,6 +24960,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
             resume_pending
                 .linked_exile
                 .clone_from(&pending.linked_exile);
+            resume_pending.assist_state = pending.assist_state;
         }
         return finish_cost_object_moves(
             state,

@@ -4,6 +4,7 @@
 
 use engine::ai_support::legal_actions_full;
 use engine::database::card_db::CardDatabase;
+use engine::game::combat::AttackTarget;
 use engine::game::derived_views::ClientGameStateRef;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::object_reads::Reader;
@@ -611,6 +612,11 @@ fn start_cast(runner: &mut GameRunner, spell: ObjectId) {
 /// P0 casts `spell`, and P1 commits to pay `generic` of its cost.
 fn ask_for_help(runner: &mut GameRunner, spell: ObjectId, generic: u32) {
     start_cast(runner, spell);
+    answer_cast_prompts(runner, generic);
+}
+
+/// P1 commits to pay `generic` of the cost of the spell being cast.
+fn answer_cast_prompts(runner: &mut GameRunner, generic: u32) {
     loop {
         let action = match &runner.state().waiting_for {
             WaitingFor::AssistChoosePlayer { .. } => {
@@ -673,6 +679,63 @@ fn an_escaped_spell_counts_an_assisting_players_mana() {
     });
     assert_eq!(spent, Some(3));
     assert_eq!(state.mana_spent_on_spells_this_turn.get(&P0), Some(&1));
+}
+
+/// Bobby, Another Dwarf: "Dwarf creature cards, legendary creature cards, and Equipment cards
+/// in your hand have sneak {2}." CR 700.14: what P1 pays of it isn't mana P0 expends for
+/// Wandertale Mentor's "Whenever you expend 4".
+#[test]
+fn a_sneaked_spell_counts_each_players_mana() {
+    for (helped, expended, counters) in [(2, 3, None), (1, 4, Some(&1))] {
+        let mut scenario = board(3);
+        scenario.add_real_card(P0, "Plains", Zone::Battlefield, db());
+        let mentor = scenario.add_real_card(P0, "Wandertale Mentor", Zone::Battlefield, db());
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+        let bobby = hand(&mut scenario, P0, "Bobby, Another Dwarf");
+        let lightsmith = hand(&mut scenario, P0, "Dwarven Lightsmith");
+        let mut runner = scenario.build();
+        let plains = untapped(&runner, P0, "Plains")[0];
+        tap(&mut runner, plains);
+        tap_mountains(&mut runner, P0, 2);
+        runner.cast(bobby).resolve();
+        assert_eq!(runner.state().mana_spent_on_spells_this_turn[&P0], 3);
+
+        while !matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            pass(&mut runner);
+        }
+        runner
+            .act(GameAction::DeclareAttackers {
+                attacks: vec![(bears, AttackTarget::Player(P1))],
+                bands: vec![],
+            })
+            .expect("Grizzly Bears attacks");
+        advance_to_phase(&mut runner, Phase::DeclareBlockers);
+        let card_id = runner.state().objects[&lightsmith].card_id;
+        runner
+            .act(GameAction::CastSpellAsSneak {
+                hand_object: lightsmith,
+                card_id,
+                creature_to_return: bears,
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("Grizzly Bears is unblocked");
+        answer_cast_prompts(&mut runner, helped);
+
+        assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+        assert_eq!(mana_recorded(&runner, lightsmith), (2, 2));
+        assert_eq!(untapped(&runner, P1, "Mountain").len(), 3 - helped as usize);
+        assert_eq!(runner.state().mana_spent_on_spells_this_turn[&P0], expended);
+        settle(&mut runner);
+        assert_eq!(
+            runner.state().objects[&mentor]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1),
+            counters
+        );
+    }
 }
 
 /// The helper's mana is looked up in the helper's pool, where Upwelling kept it since P1's turn.
