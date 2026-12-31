@@ -42,13 +42,14 @@ const STUB_LENGTH = 56;
 /** How far an arrow bends, as a share of its length, and in pixels for a long one. */
 const BOW = 0.15;
 const LONGEST_BOW = 80;
-/** The shares of that bend an arrow may take to keep clear of things; below 0 on the other side. */
-const BOW_CHOICES = [1, -1, 0.8, -0.8, 0.6, -0.6, 1.2, -1.2, 0.3, -0.3, 0];
+/** The shares of that bend an arrow may take to keep clear of things, straight first; below
+ *  0 on the other side. */
+const BOW_CHOICES = [0, 0.3, -0.3, 0.6, -0.6, 1, -1];
 const BOW_SAMPLES = 60;
 const CROSSING_SAMPLES = 10;
 /** What a bow costs, next to crossing one name: leaving the screen, crossing another arrow,
- *  bending to the other side, and each unit of depth more or less than it should have. */
-const COST = { edge: 100, arrow: 1.5, side: 0.5, depth: 6 };
+ *  and each share of the bend it takes. */
+const COST = { edge: 100, arrow: 1.5, bend: 0.35 };
 const SCREEN_MARGIN = 4;
 
 export function boxOf(rect: LiveRect): Box {
@@ -343,7 +344,7 @@ export function drawnPart(curve: Curve, share: number): Curve {
   };
 }
 
-/** The bend a new arrow should have, before it makes way for anything. */
+/** The full bend an arrow's choices are shares of, before it makes way for anything. */
 export function fullBow(length: number): number {
   return Math.min(BOW, LONGEST_BOW / Math.max(1, length));
 }
@@ -369,8 +370,9 @@ function cross(one: readonly Point[], other: readonly Point[]): boolean {
   return false;
 }
 
-/** How a new arrow bends: as far as it should, or a bit more, less or to the other side if
- *  that keeps it clear of `drawn` arrows and other cards' names, power boxes and counts. */
+/** How a new arrow bends: the choice in BOW_CHOICES with the least cost for the names, the
+ *  screen edge and `drawn` arrows it meets, straight unless something is in the way. On a tie
+ *  the earlier choice stays, so an arrow that can go straight does. */
 export function chooseBow(
   from: Point,
   tip: Point,
@@ -380,8 +382,8 @@ export function chooseBow(
 ): number {
   const length = Math.hypot(tip.x - from.x, tip.y - from.y);
   const full = fullBow(length);
-  // The deepest bow leaves the straight line by half its depth.
-  const reach = length * full * 0.6;
+  // The full bow, the deepest choice, leaves the straight line by half its depth.
+  const reach = length * full / 2;
   const drawnMiddles = drawn.map(middleOf);
   const others = labels
     .filter(({ ids, x, y, width, height }) => {
@@ -417,8 +419,7 @@ export function chooseBow(
     const cost = crossed.size
       + (leaves ? COST.edge : 0)
       + drawnMiddles.filter((other) => cross(middle, other)).length * COST.arrow
-      + (choice < 0 ? COST.side : 0)
-      + Math.abs(Math.abs(choice) - 1) * full * COST.depth;
+      + COST.bend * Math.abs(choice);
     if (cost < best.cost) best = { bow, cost };
   }
   return best.bow;

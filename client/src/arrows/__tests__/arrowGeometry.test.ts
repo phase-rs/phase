@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  boxOf, cardTipPoint, chooseBow, contains, curveOf, drawnPart, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
+  boxOf, cardTipPoint, chooseBow, contains, curveOf, drawnPart, fullBow, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
   covers, tailPoint, uncovered, type Box, type Label,
 } from "../arrowGeometry.ts";
 import type { LiveRect } from "../../hooks/useLiveElementRects.ts";
@@ -209,35 +209,79 @@ describe("chooseBow", () => {
   const crossed = (bow: number, labels: readonly Label[]) => labels.filter((label) =>
     Array.from({ length: 100 }, (_, i) => pointOn(curveOf(from, tip, bow), i / 99)).some((point) => contains(label, point)));
 
-  it("bends gently with nothing in the way, a long arrow for its length a little less", () => {
-    expect(chooseBow(from, { x: 200, y: 400 }, [], [], [])).toBeCloseTo(0.15);
-    expect(chooseBow(from, tip, [], [], [])).toBeCloseTo(80 / 600);
+  it("goes exactly straight with nothing in the way, short and long arrows", () => {
+    expect(chooseBow(from, { x: 200, y: 400 }, [], [], [])).toBe(0);
+    expect(chooseBow(from, tip, [], [], [])).toBe(0);
   });
 
-  it("bends two arrows from one place to two targets apart when they would cross", () => {
-    const [start, left, right] = [{ x: 215, y: 700 }, { x: 150, y: 100 }, { x: 260, y: 100 }];
-    const first = curveOf(from, left, chooseBow(from, left, [], [], []));
-    const at = (curve: typeof first, y: number) => Array.from({ length: 200 }, (_, i) => pointOn(curve, i / 199))
+  it("takes the smallest step round a narrow name on its straight line", () => {
+    const label: Label = { x: 200, y: 400, width: 10, height: 10, turn: 0, ids: ["7"] };
+    const chosen = chooseBow(from, tip, [label], [], []);
+    expect(chosen).toBeCloseTo(0.3 * fullBow(600));
+    expect(crossed(0, [label])).not.toHaveLength(0);
+    expect(crossed(chosen, [label])).toHaveLength(0);
+  });
+
+  it("needs the deeper step when the first one still crosses the name", () => {
+    const label: Label = { x: 200, y: 400, width: 30, height: 10, turn: 0, ids: ["7"] };
+    const chosen = chooseBow(from, tip, [label], [], []);
+    expect(chosen).toBeCloseTo(0.6 * fullBow(600));
+    expect(crossed(0.3 * fullBow(600), [label])).not.toHaveLength(0);
+    expect(crossed(chosen, [label])).toHaveLength(0);
+  });
+
+  it("stays straight when no bend crosses fewer names", () => {
+    const start: Label = { x: 200, y: 700, width: 40, height: 40, turn: 0, ids: ["7"] };
+    expect(crossed(0, [start])).not.toHaveLength(0);
+    expect(crossed(fullBow(600), [start])).not.toHaveLength(0);
+    expect(chooseBow(from, tip, [start], ["9"], [])).toBe(0);
+  });
+
+  it("prefers a bend that crosses fewer names, even if some remain", () => {
+    const start: Label = { x: 200, y: 700, width: 40, height: 40, turn: 0, ids: ["7"] };
+    const narrow: Label = { x: 200, y: 400, width: 10, height: 10, turn: 0, ids: ["7"] };
+    const chosen = chooseBow(from, tip, [start, narrow], [], []);
+    expect(chosen).toBeCloseTo(0.3 * fullBow(600));
+    expect(crossed(0, [start, narrow])).toHaveLength(2);
+    expect(crossed(chosen, [start, narrow])).toHaveLength(1);
+  });
+
+  it("bends two arrows apart when their straight routes would cross", () => {
+    const [aFrom, aTip] = [{ x: 200, y: 300 }, { x: 350, y: 300 }];
+    const [bFrom, bTip] = [{ x: 100, y: 500 }, { x: 500, y: 100 }];
+    expect(chooseBow(aFrom, aTip, [], [], [])).toBe(0);
+    expect(chooseBow(bFrom, bTip, [], [], [])).toBe(0);
+    const first = curveOf(aFrom, aTip, 0);
+    const at = (curve: typeof first, y: number) => Array.from({ length: 400 }, (_, i) => pointOn(curve, i / 399))
       .reduce((best, point) => (Math.abs(point.y - y) < Math.abs(best.y - y) ? point : best)).x;
-    const unaware = curveOf(start, right, chooseBow(start, right, [], [], []));
-    expect(at(unaware, 400), "on its own the second one crosses the first").toBeLessThan(at(first, 400));
-    const second = curveOf(start, right, chooseBow(start, right, [], [], [first]));
-    for (const y of [650, 550, 450, 400, 300, 200, 130]) expect(at(second, y), `at ${y}`).toBeGreaterThan(at(first, y));
+    const straight = curveOf(bFrom, bTip, 0);
+    expect(at(straight, 300), "the straight route crosses the first").toBeGreaterThan(aFrom.x);
+    expect(at(straight, 300), "the straight route crosses the first").toBeLessThan(aTip.x);
+    const bow = chooseBow(bFrom, bTip, [], [], [first]);
+    expect(bow).toBeCloseTo(-fullBow(Math.hypot(400, 400)));
+    const second = curveOf(bFrom, bTip, bow);
+    expect(at(second, 300), "the second bends past the end of the first").toBeGreaterThan(aTip.x);
   });
 
-  it("bends the other way rather than off the screen", () => {
-    const edge = [{ x: 20, y: 700 }, { x: 24, y: 100 }] as const;
-    const curve = curveOf(...edge, chooseBow(...edge, [], [], []));
+  it("takes the side that stays on screen when a name would pull it off", () => {
+    const [nearFrom, nearTip] = [{ x: 20, y: 700 }, { x: 24, y: 100 }];
+    const length = Math.hypot(nearTip.x - nearFrom.x, nearTip.y - nearFrom.y);
+    const label: Label = { x: 22, y: 400, width: 30, height: 10, turn: 0, ids: ["7"] };
+    expect(pointOn(curveOf(nearFrom, nearTip, 0.6 * fullBow(length)), 0.5).x, "the nearer side leaves the screen").toBeLessThan(4);
+    const chosen = chooseBow(nearFrom, nearTip, [label], [], []);
+    expect(chosen).toBeCloseTo(-0.6 * fullBow(length));
+    const curve = curveOf(nearFrom, nearTip, chosen);
     for (let i = 0; i <= 20; i++) expect(pointOn(curve, i / 20).x).toBeGreaterThanOrEqual(4);
   });
 
   it("goes round another card's name, but not round its own", () => {
-    const free = chooseBow(from, tip, [], [], []);
-    const middle = pointOn(curveOf(from, tip, free), 0.5);
-    const labels = [{ x: middle.x, y: middle.y, width: 110, height: 14, turn: 0, ids: ["7"] }];
-    expect(crossed(free, labels)).not.toHaveLength(0);
-    expect(crossed(chooseBow(from, tip, labels, ["9"], []), labels)).toHaveLength(0);
-    expect(chooseBow(from, tip, labels, ["7"], [])).toBe(free);
+    const middle = pointOn(curveOf(from, tip, 0), 0.5);
+    const labels: Label[] = [{ x: middle.x, y: middle.y, width: 40, height: 14, turn: 0, ids: ["7"] }];
+    const bends = chooseBow(from, tip, labels, ["9"], []);
+    expect(crossed(0, labels)).not.toHaveLength(0);
+    expect(crossed(bends, labels)).toHaveLength(0);
+    expect(bends).not.toBe(0);
+    expect(chooseBow(from, tip, labels, ["7"], [])).toBe(0);
   });
 });
 

@@ -173,6 +173,10 @@ describe("ArrowLayer", () => {
     const [x, y] = arrow(key)!.querySelector("[data-arrow-head]")!.getAttribute("transform")!.match(/-?[\d.]+/g)!.map(Number);
     return { x, y };
   };
+  const bend = (key: string) => {
+    const [x0, y0, x1, y1, x2, y2] = arrow(key)!.querySelectorAll("path")[1].getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+    return ((x2 - x0) * (y1 - y0) - (y2 - y0) * (x1 - x0)) / Math.hypot(x2 - x0, y2 - y0) ** 2;
+  };
   const inside = ({ x, y }: { x: number; y: number }, box: DOMRect) =>
     x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
 
@@ -258,24 +262,26 @@ describe("ArrowLayer", () => {
 
   it("keeps an arrow's curve while others come and go, and through a new target", () => {
     twoAttackers();
-    const bend = (key: string) => {
-      const [x0, y0, x1, y1, x2, y2] = arrow(key)!.querySelectorAll("path")[1].getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
-      return ((x2 - x0) * (y1 - y0) - (y2 - y0) * (x1 - x0)) / Math.hypot(x2 - x0, y2 - y0) ** 2;
-    };
+    const host = place("objectId", 20, 150, 260);
+    const name = host.appendChild(document.createElement("span"));
+    name.dataset.cardLabel = "";
+    boxes.set(name, new DOMRect(205, 305, 50, 14));
     show(game({ [HILL_GIANT]: ON_SEAT_1 }));
     settle();
     const alone = bend("100->p1");
     expect(Math.abs(alone)).toBeGreaterThan(0.1);
-    const blockers = Array.from({ length: 8 }, (_, index) => {
-      place("objectId", 40 + index, 40 + index * 100, 250);
-      return 40 + index;
-    });
-    show(game({ [HILL_GIANT]: ON_SEAT_1 }, { blocks: blockers.map((id) => [id, HILL_GIANT]) }));
+    // Another name on the curved line would change the bow if it were chosen again.
+    const other = place("objectId", 21, 187, 244);
+    const otherName = other.appendChild(document.createElement("span"));
+    otherName.dataset.cardLabel = "";
+    boxes.set(otherName, new DOMRect(242, 297, 50, 14));
+    moved();
     for (let count = 0; count < 20; count++) {
       frame();
       expect(bend("100->p1"), `frame ${count}`).toBeCloseTo(alone, 2);
     }
-    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
+    other.remove();
+    moved();
     settle();
     expect(bend("100->p1")).toBeCloseTo(alone, 2);
     show(game({ [HILL_GIANT]: ON_JACE }));
@@ -863,6 +869,41 @@ describe("ArrowLayer", () => {
       settle();
       expect(inside(tip("7-0"), new DOMRect(500, 500, 60, 120))).toBe(true);
       uncover();
+    });
+  });
+
+  describe("a spell's arrow", () => {
+    const BOLT = 7;
+    const TARGET = SERRA_ANGEL;
+
+    function spell() {
+      const row = document.createElement("div");
+      row.dataset.stackEntry = String(BOLT);
+      boxes.set(row, new DOMRect(1000, 100, 160, 40));
+      document.body.append(row);
+      place("objectId", TARGET, 500, 500);
+      const relations = targetRelations([buildStackEntry({ id: BOLT, source_id: BOLT })], {
+        details: { [BOLT]: { source_name: "Lightning Bolt", kind_label: "Spell", targets: [{ target: { Object: TARGET }, label: "Serra Angel" }] } },
+        objects: buildObjectMap(buildGameObject({ name: "Serra Angel", id: TARGET, controller: 0, zone: "Battlefield" })),
+        activeEntryId: BOLT, held: new Set(), representatives: new Map(),
+      });
+      render(<ArrowPlane level="z-10" cover="[data-stack-panel]" relations={relations} focus={null} striking={false} run={null} damageDone={false} />);
+    }
+
+    it("is straight when nothing is in its way", () => {
+      spell();
+      settle();
+      expect(bend("7-0")).toBeCloseTo(0, 5);
+    });
+
+    it("bends round a name in its way", () => {
+      const host = place("objectId", 20, 760, 280);
+      const name = host.appendChild(document.createElement("span"));
+      name.dataset.cardLabel = "";
+      boxes.set(name, new DOMRect(830, 335, 20, 10));
+      spell();
+      settle();
+      expect(Math.abs(bend("7-0"))).toBeGreaterThan(0.01);
     });
   });
 
