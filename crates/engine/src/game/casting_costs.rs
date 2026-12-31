@@ -4539,6 +4539,7 @@ fn plain_damage_node(a: &ResolvedAbility, def: &AbilityDefinition) -> bool {
         && a.player_scope.is_none()
         && a.starting_with.is_none()
         && a.scoped_player.is_none()
+        && a.scoped_player_target_slot.is_none()
         && !a.optional
         && !a.optional_targeting
         && a.optional_for.is_none()

@@ -3024,6 +3024,13 @@
       "lookAtTopPlayer_many": "{{player}}のライブラリーの一番上から{{count}}枚を見る",
       "lookAtTopPlayer_other": "{{player}}のライブラリーの一番上から{{count}}枚を見る"
     },
+    "searchQuestion": "あなたのライブラリーを探しますか？",
+    "searchPlayerQuestion": "{{player}}のライブラリーを探しますか？",
+    "searchBasicQuestion": "あなたのライブラリーから基本土地を探しますか？",
+    "searchBasicPlayerQuestion": "{{player}}のライブラリーから基本土地を探しますか？",
+    "search": "あなたのライブラリーを探す",
+    "searchPlayer": "{{player}}のライブラリーを探す",
+    "dontSearch": "探さない",
     "shuffleQuestion": "あなたのライブラリーを切り直しますか？",
     "shufflePlayerQuestion": "{{player}}のライブラリーを切り直しますか？",
     "keepOrder": "この順番を維持する",
