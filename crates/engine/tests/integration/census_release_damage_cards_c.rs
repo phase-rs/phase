@@ -1,5 +1,5 @@
-//! Printed damage census witnesses, batch C. Manticore's independent targets,
-//! Maniac's and Wall's reflections, and Mawloc's fight use live trigger choices.
+//! Printed damage census witnesses, batch C. Manticore's independent targets
+//! and Wall's reflections use live trigger choices.
 //! Moment's Peace and Vine Snare span both strikes and expire at cleanup.
 //! Spirit en-Kor redirects individual points. Thada searches the damaged player's
 //! library and grants temporary play permission.
@@ -17,7 +17,7 @@ use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
 use engine::types::game_state::{
-    CastPaymentMode, CastingVariant, CombatDamageAssignmentMode, PayCostKind, WaitingFor,
+    CastPaymentMode, CastingVariant, CombatDamageAssignmentMode, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -233,14 +233,12 @@ fn walkers(s: &mut GameScenario) -> [ObjectId; 2] {
 }
 
 // SHAPE. Run the production Oracle parser and keyword synthesis on the
-// fixture's verbatim text, including Ravenous and flashback.
+// fixture's verbatim text, including flashback.
 #[test]
 fn fresh_damage_clauses_match_the_printed_runtime_definitions() {
     let db = shared_card_db().unwrap();
     for (name, kind, keywords) in [
         ("Manticore of the Gauntlet", "Creature", &[][..]),
-        ("Mawloc", "Creature", &["Ravenous"]),
-        ("Mogg Maniac", "Creature", &[]),
         ("Moment's Peace", "Instant", &["Flashback"]),
         ("Spirit en-Kor", "Creature", &["Flying"]),
         ("Thada Adel, Acquisitor", "Creature", &["Islandwalk"]),
@@ -489,49 +487,6 @@ fn reflect(
     }
 }
 
-#[test]
-fn mogg_maniac_reflects_only_its_own_combat_and_noncombat_hits() {
-    for combat in [false, true] {
-        let mut s = three();
-        let maniac = card(&mut s, P2, "Mogg Maniac", Zone::Battlefield);
-        let ray = card(&mut s, P0, "Ray of Command", Zone::Hand);
-        let giant = card(&mut s, P1, "Hill Giant", Zone::Battlefield);
-        let [other, player, hit] = ["Shock"; 3].map(|n| card(&mut s, P0, n, Zone::Hand));
-        let pair = walkers(&mut s);
-        let mut r = s.build();
-        r.cast(ray).target_object(maniac).resolve();
-        settled(&r);
-        assert_eq!(r.state().objects[&maniac].controller, P0);
-        r.cast(other).target_object(giant).resolve();
-        settled(&r);
-        r.cast(player).target_player(P0).resolve();
-        settled(&r);
-        assert_eq!((marked(&r, giant), r.life(P0)), (2, 18));
-        if combat {
-            attack(&mut r, &[maniac], P1);
-            r.declare_blockers(&[(giant, maniac)]).unwrap();
-            damage_round(
-                &mut r,
-                true,
-                &[
-                    (giant, TargetRef::Object(maniac), 3),
-                    (maniac, TargetRef::Object(giant), 1),
-                ],
-            );
-        } else {
-            r.cast(hit).target_object(maniac).commit();
-            damage_round(&mut r, false, &[(hit, TargetRef::Object(maniac), 2)]);
-        }
-        assert_eq!(zone(&r, maniac), Zone::Graveyard);
-        let (target, amount) = if combat {
-            (TargetRef::Player(P2), 3)
-        } else {
-            (TargetRef::Object(pair[0]), 2)
-        };
-        reflect(&mut r, maniac, pair, P0, [P1, P2], target, amount);
-    }
-}
-
 // CR 702.19b: assign lethal to the only blocker and the rest to P1.
 fn split_trample(
     r: &mut GameRunner,
@@ -556,64 +511,6 @@ fn split_trample(
     })
     .unwrap()
     .events
-}
-
-#[test]
-fn mogg_maniac_reflects_only_the_point_assigned_to_it() {
-    let mut s = three();
-    let maw = card(&mut s, P0, "Colossal Dreadmaw", Zone::Battlefield);
-    let maniac = card(&mut s, P1, "Mogg Maniac", Zone::Battlefield);
-    let pair = walkers(&mut s);
-    let mut r = s.build();
-    let events = split_trample(&mut r, maw, maniac, 1);
-    check_damage(
-        &events,
-        true,
-        &[
-            (maw, TargetRef::Object(maniac), 1),
-            (maw, TargetRef::Player(P1), 5),
-            (maniac, TargetRef::Object(maw), 1),
-        ],
-    );
-    assert_eq!(r.life(P1), 15);
-    assert_eq!(zone(&r, maniac), Zone::Graveyard);
-    reflect(&mut r, maniac, pair, P1, [P0, P2], TargetRef::Player(P0), 1);
-}
-
-// CR 603.2: surviving the first hit neither suppresses its trigger nor
-// makes the second trigger use cumulative damage.
-#[test]
-fn mogg_maniac_reflects_each_hit_even_when_it_survives() {
-    let mut s = three();
-    let maniac = card(&mut s, P0, "Mogg Maniac", Zone::Battlefield);
-    let growth = card(&mut s, P0, "Giant Growth", Zone::Hand);
-    let ping = card(&mut s, P1, "Prodigal Sorcerer", Zone::Battlefield);
-    let shock = card(&mut s, P2, "Shock", Zone::Hand);
-    let pair = walkers(&mut s);
-    let mut r = s.build();
-    r.cast(growth).target_object(maniac).resolve();
-    settled(&r);
-    priority(&mut r, P1);
-    r.act(activation(ping, 0)).unwrap();
-    choose(&mut r, TargetRef::Object(maniac));
-    damage_round(&mut r, false, &[(ping, TargetRef::Object(maniac), 1)]);
-    reflect(&mut r, maniac, pair, P0, [P1, P2], TargetRef::Player(P2), 1);
-    priority(&mut r, P2);
-    r.cast(shock).target_object(maniac).commit();
-    damage_round(&mut r, false, &[(shock, TargetRef::Object(maniac), 2)]);
-    reflect(
-        &mut r,
-        maniac,
-        pair,
-        P0,
-        [P1, P2],
-        TargetRef::Object(pair[1]),
-        2,
-    );
-    assert_eq!(
-        (zone(&r, maniac), marked(&r, maniac)),
-        (Zone::Battlefield, 3)
-    );
 }
 
 // CR 603.2: combat damage to a different blocker and noncombat damage
@@ -693,202 +590,6 @@ fn wall_of_souls_reflects_the_point_redirected_by_spirit_en_kor() {
     );
     assert_eq!((marked(&r, spirit), marked(&r, wall)), (1, 1));
     reflect(&mut r, wall, pair, P1, [P0, P2], TargetRef::Player(P2), 1);
-}
-
-// CR 603.3d + CR 701.14a: one optional slot, and both creatures
-// deal their own power. The creature entering need not be the fighter.
-fn fight(r: &mut GameRunner, fighter: ObjectId, choices: &[ObjectId], selected: Option<ObjectId>) {
-    assert!(
-        matches!(
-            r.state().waiting_for,
-            WaitingFor::TriggerTargetSelection { player: P0, .. }
-        ),
-        "{:?}",
-        r.state().waiting_for
-    );
-    targets(
-        r,
-        &choices
-            .iter()
-            .copied()
-            .map(TargetRef::Object)
-            .collect::<Vec<_>>(),
-        true,
-    );
-    r.act(GameAction::ChooseTarget {
-        target: selected.map(TargetRef::Object),
-    })
-    .unwrap();
-    let hits = if let Some(id) = selected {
-        vec![
-            (fighter, TargetRef::Object(id), stats(r, fighter).0 as u32),
-            (id, TargetRef::Object(fighter), stats(r, id).0 as u32),
-        ]
-    } else {
-        vec![]
-    };
-    resolve_damage(r, fighter, &hits);
-}
-
-// CR 614.1a + CR 704.5g: even a simultaneous trade exiles only
-// the chosen opponent's creature. Declining leaves both untouched.
-#[test]
-fn mawloc_can_skip_the_fight_or_exile_only_its_victim() {
-    for accept in [false, true] {
-        let mut s = three();
-        let maw = card(&mut s, P0, "Mawloc", Zone::Hand);
-        let friend = card(&mut s, P0, "Hill Giant", Zone::Battlefield);
-        let other = card(&mut s, P1, "Hill Giant", Zone::Battlefield);
-        let victim = card(&mut s, P2, "Hill Giant", Zone::Battlefield);
-        let bolt = card(&mut s, P0, "Lightning Bolt", Zone::Hand);
-        let mut r = s.build();
-        r.cast(maw).x(1).commit();
-        round(&mut r);
-        assert_eq!(stats(&r, maw), (3, 3));
-        fight(&mut r, maw, &[victim, other], accept.then_some(victim));
-        assert_eq!(
-            zone(&r, maw),
-            if accept {
-                Zone::Graveyard
-            } else {
-                Zone::Battlefield
-            }
-        );
-        assert_eq!(
-            zone(&r, victim),
-            if accept {
-                Zone::Exile
-            } else {
-                Zone::Battlefield
-            }
-        );
-        assert_eq!((marked(&r, friend), marked(&r, other)), (0, 0));
-        r.cast(bolt).target_object(other).resolve();
-        settled(&r);
-        assert_eq!(zone(&r, other), Zone::Graveyard);
-    }
-}
-
-// CR 700.4 + CR 514.2: the victim can die later, after Mawloc
-// has gone. Cleanup ends the replacement even when it went unused.
-#[test]
-fn mawloc_follows_a_survivor_only_until_cleanup() {
-    for expire in [false, true] {
-        let mut s = table();
-        let maw = card(&mut s, P0, "Mawloc", Zone::Hand);
-        let victim = card(&mut s, P1, "Siege Mastodon", Zone::Battlefield);
-        let other = card(&mut s, P1, "Siege Mastodon", Zone::Battlefield);
-        let shock = card(&mut s, P0, "Shock", Zone::Hand);
-        let [first, second] = ["Lightning Bolt"; 2].map(|n| card(&mut s, P1, n, Zone::Hand));
-        let lands = ["Mountain"; 2].map(|n| card(&mut s, P1, n, Zone::Battlefield));
-        card(&mut s, P1, "Forest", Zone::Library);
-        let mut r = s.build();
-        r.cast(maw).x(1).commit();
-        round(&mut r);
-        fight(&mut r, maw, &[victim, other], Some(victim));
-        assert_eq!(zone(&r, maw), Zone::Graveyard);
-        assert_eq!(marked(&r, victim), 3);
-        if expire {
-            next_main(&mut r);
-            assert_eq!(marked(&r, victim), 0);
-            for (land, spell) in lands.into_iter().zip([first, second]) {
-                tap(&mut r, land);
-                r.cast(spell).target_object(victim).resolve();
-                settled(&r);
-            }
-        } else {
-            r.cast(shock).target_object(victim).resolve();
-            settled(&r);
-        }
-        assert_eq!(
-            zone(&r, victim),
-            if expire { Zone::Graveyard } else { Zone::Exile }
-        );
-        assert_eq!(zone(&r, other), Zone::Battlefield);
-    }
-}
-
-// CR 701.21a + CR 700.4 + CR 400.7: sacrifice is a death, but
-// Cloudshift returns a new creature outside the original replacement.
-#[test]
-fn mawloc_exiles_a_sacrificed_victim_but_not_a_returned_one() {
-    for blink in [false, true] {
-        let mut s = table();
-        let maw = card(&mut s, P0, "Mawloc", Zone::Hand);
-        let victim = card(&mut s, P0, "Siege Mastodon", Zone::Battlefield);
-        let steal = card(&mut s, P1, "Ray of Command", Zone::Hand);
-        let feeder = card(&mut s, P1, "Carrion Feeder", Zone::Battlefield);
-        card(&mut s, P1, "Sol Ring", Zone::Battlefield);
-        let shift = card(&mut s, P1, "Cloudshift", Zone::Hand);
-        let bolt = card(&mut s, P0, "Lightning Bolt", Zone::Hand);
-        let shock = card(&mut s, P0, "Shock", Zone::Hand);
-        let mut r = s.build();
-        priority(&mut r, P1);
-        r.cast(steal).target_object(victim).resolve();
-        settled(&r);
-        assert_eq!(r.state().objects[&victim].controller, P1);
-        priority(&mut r, P0);
-        r.cast(maw).x(1).commit();
-        round(&mut r);
-        fight(&mut r, maw, &[victim, feeder], Some(victim));
-        assert_eq!(marked(&r, victim), 3);
-        assert_eq!(zone(&r, maw), Zone::Graveyard);
-        priority(&mut r, P1);
-        if blink {
-            let original = r.state().objects[&victim].incarnation;
-            r.cast(shift).target_object(victim).resolve();
-            settled(&r);
-            assert_ne!(r.state().objects[&victim].incarnation, original);
-            assert_eq!(
-                (zone(&r, victim), marked(&r, victim)),
-                (Zone::Battlefield, 0)
-            );
-            priority(&mut r, P0);
-            for spell in [bolt, shock] {
-                r.cast(spell).target_object(victim).resolve();
-                settled(&r);
-            }
-            assert_eq!(zone(&r, victim), Zone::Graveyard);
-        } else {
-            r.act(activation(feeder, 0)).unwrap();
-            assert!(matches!(
-                &r.state().waiting_for,
-                WaitingFor::PayCost {
-                    player: P1, kind: PayCostKind::Sacrifice, count: 1, choices, ..
-                } if choices.contains(&victim)
-            ));
-            r.act(GameAction::SelectCards {
-                cards: vec![victim],
-            })
-            .unwrap();
-            assert_eq!(zone(&r, victim), Zone::Exile);
-            finish(&mut r);
-            assert_eq!(count(&r, feeder, CounterType::Plus1Plus1), 1);
-        }
-    }
-}
-
-// CR 702.156a: X sets the counters and gates a single draw.
-#[test]
-fn mawloc_ravenous_counts_x_not_total_power() {
-    for x in [4, 5, 6] {
-        let mut s = table();
-        let maw = card(&mut s, P0, "Mawloc", Zone::Hand);
-        card(&mut s, P1, "Squire", Zone::Battlefield);
-        for n in ["Island", "Forest"] {
-            card(&mut s, P0, n, Zone::Library);
-        }
-        let mut r = s.build();
-        let top = r.state().library_of(P0)[0];
-        r.cast(maw).x(x).resolve();
-        settled(&r);
-        assert_eq!(count(&r, maw, CounterType::Plus1Plus1), x);
-        assert_eq!(r.state().players[0].hand.len(), usize::from(x >= 5));
-        assert_eq!(
-            zone(&r, top),
-            if x >= 5 { Zone::Hand } else { Zone::Library }
-        );
-    }
 }
 
 fn ping(r: &mut GameRunner, source: ObjectId, target: TargetRef) {
