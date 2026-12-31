@@ -804,6 +804,13 @@ fn mana_for_the_life_total_is_counted_before_a_tax_is_paid() {
     let mut dismember = board_with_sanctum("Dismember", 5, "Terror of the Peaks");
     let paid = cast_beside_trinisphere(&mut dismember, &[ManaOrLife; 2], &[PayMana; 2]);
     assert_eq!(paid, (3, 3));
+    // Tapped, it makes none.
+    let mut shot = board_with_sanctum("Gut Shot", 20, "Grizzly Bears");
+    assert!(shot.offer().is_some());
+    for (_, object) in shot.runner.state_mut().objects.iter_mut() {
+        object.tapped |= object.name == "Sanctum of the Sun";
+    }
+    assert!(shot.offer().is_none());
 }
 
 #[test]

@@ -3638,16 +3638,16 @@ pub(super) fn sources_only_tap(state: &GameState, player: PlayerId, spell: Objec
             })
 }
 
-/// Whether `player` has a mana ability that counts a life total (Sanctum of the Sun).
+/// Whether `player` can still make mana for a life total (Sanctum of the Sun, untapped).
 pub(super) fn makes_mana_for_life_total(state: &GameState, player: PlayerId) -> bool {
     use crate::types::ability::QuantityRef;
     let sources = super::casting::witness_mana_ability_candidates(state, player);
-    sources.iter().any(|(_, _, ability)| {
+    sources.iter().any(|(id, _, ability)| {
         let mut counts_life = false;
         ability.effect.for_each_quantity_expr(&mut |amount| {
             counts_life |= amount.any_ref(&mut |of| matches!(of, QuantityRef::LifeTotal { .. }));
         });
-        counts_life
+        counts_life && !(has_tap_component(&ability.cost) && state.objects[id].tapped)
     })
 }
 
