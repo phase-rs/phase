@@ -419,6 +419,7 @@ jobs:
         run: |
           cargo build -p probe-pin
           cargo build -p phase-ai --bin ai-commander --bin ai-duel --bin ai-gate
+          cargo build -p phase-server --bin phase-server
 
       - name: Upload test archive
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -437,6 +438,7 @@ jobs:
             target/debug/ai-commander
             target/debug/ai-duel
             target/debug/ai-gate
+            target/debug/phase-server
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
@@ -502,7 +504,7 @@ jobs:
 
       - name: Restore test runtime binary permissions
         # Actions artifacts preserve file contents but not executable bits.
-        run: chmod +x target/debug/probe-pin target/debug/ai-commander target/debug/ai-duel target/debug/ai-gate
+        run: chmod +x target/debug/probe-pin target/debug/ai-commander target/debug/ai-duel target/debug/ai-gate target/debug/phase-server
 
       - name: Run tests
         # The archive retains build options. Each shard only extracts it and
