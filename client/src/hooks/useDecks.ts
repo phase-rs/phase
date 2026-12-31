@@ -44,11 +44,11 @@ export function preconFormat(deck: DeckEntry): GameFormat | undefined {
 
 /** The published decks as downloaded, kept so that only the set list is requested again. */
 let published: DeckMap | null = null;
-/** The complete catalog. Stays `null` while the set list, and so every Duel Deck, is missing. */
+/** The complete catalog. Stays `null` while any published Duel Deck is waiting for its title. */
 let cached: DeckMap | null = null;
 let fetchPromise: Promise<DeckMap | null> | null = null;
-/** What the last load to settle had to offer; `null` before the first one. Only ever grows. */
-let lastOffered: PreconCatalogNeed | "nothing" | null = null;
+/** The most decks any load so far had to offer; `null` before the first one settles. */
+let mostOffered: number | null = null;
 
 function isDeckMap(value: unknown): value is DeckMap {
   if (!value || typeof value !== "object" || Array.isArray(value) || !Object.keys(value).length) {
@@ -78,9 +78,9 @@ function isDeckMap(value: unknown): value is DeckMap {
 }
 
 /**
- * What a caller can use when the set list could not be loaded, which leaves the Duel Decks
- * without their titles: `"available"` takes the other decks, `"complete"` takes only the
- * whole catalog.
+ * What a caller can use while Duel Decks wait for their titles, because the set list could not
+ * be loaded or does not name their set yet: `"available"` takes the other decks, `"complete"`
+ * takes only the whole catalog.
  */
 export type PreconCatalogNeed = "available" | "complete";
 
@@ -95,18 +95,18 @@ export function loadPreconDeckMap(need: PreconCatalogNeed = "available"): Promis
         if (!isDeckMap(data)) return null;
         published = data;
       }
-      const sets = await loadSetList();
+      const sets = await loadSetList(mostOffered === null ? "cached" : "refresh");
       const decks = withDuelDeckProducts(published, sets);
-      if (sets) cached = decks;
+      if (Object.keys(decks).length === Object.keys(published).length) cached = decks;
       return decks;
     })()
       .catch(() => null);
     fetchPromise = pending;
-    void pending.then(() => {
+    void pending.then((decks) => {
       if (!cached && fetchPromise === pending) fetchPromise = null;
-      const offered = cached ? "complete" : published ? "available" : "nothing";
-      const grew = lastOffered !== null && lastOffered !== offered;
-      lastOffered = offered;
+      const offered = Object.keys(decks ?? {}).length;
+      const grew = mostOffered !== null && offered > mostOffered;
+      mostOffered = Math.max(mostOffered ?? 0, offered);
       // The deck grid and the AI deck catalog were built without the decks this load
       // added; have both read them again.
       if (grew) window.dispatchEvent(new Event(DECKS_CHANGED_EVENT));
@@ -121,6 +121,11 @@ export interface UseDecksResult {
   /** Catalog entries keyed by MTGJSON filename stem; `null` until the first fetch settles. */
   decks: DeckMap | null;
   status: UseDecksStatus;
+  /**
+   * How loading the Duel Decks still waiting for their titles stands; `null` once `decks` is
+   * the whole catalog.
+   */
+  missing: "loading" | "error" | null;
 }
 
 /**
@@ -135,7 +140,7 @@ export interface UseDecksResult {
  * tries again after an incomplete load each time it is opened. Decks already
  * loaded stay listed meanwhile.
  */
-export function useDecks(active: boolean, need: PreconCatalogNeed = "available"): UseDecksResult {
+export function useDecks(active: boolean): UseDecksResult {
   const [loaded, setLoaded] = useState<DeckMap | null>(null);
   const [status, setStatus] = useState<UseDecksStatus>("loading");
   const complete = cached !== null;
@@ -145,7 +150,7 @@ export function useDecks(active: boolean, need: PreconCatalogNeed = "available")
     if (!active || complete) return;
     let current = true;
     setStatus("loading");
-    void loadPreconDeckMap(need).then((d) => {
+    void loadPreconDeckMap().then((d) => {
       if (!current) return;
       if (d) setLoaded(d);
       setStatus(d ? "success" : "error");
@@ -153,7 +158,11 @@ export function useDecks(active: boolean, need: PreconCatalogNeed = "available")
     return () => {
       current = false;
     };
-  }, [active, complete, need]);
+  }, [active, complete]);
 
-  return { decks, status: decks ? "success" : status };
+  return {
+    decks,
+    status: decks ? "success" : status,
+    missing: complete ? null : status === "loading" ? "loading" : "error",
+  };
 }

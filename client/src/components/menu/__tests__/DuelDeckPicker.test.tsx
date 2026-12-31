@@ -41,7 +41,7 @@ vi.mock("../../../hooks/useDecks", async (importOriginal) => ({
 
 beforeEach(() => {
   localStorage.clear();
-  catalog.useDecks.mockReturnValue({ decks, status: "success" });
+  catalog.useDecks.mockReturnValue({ decks, status: "success", missing: null });
 });
 afterEach(cleanup);
 
@@ -90,12 +90,21 @@ describe("DuelDeckPicker", () => {
       .toHaveAccessibleDescription("Elves vs. Goblins");
   });
 
+  it("lists the matchups it has while others are missing", () => {
+    catalog.useDecks.mockReturnValue({ decks, status: "success", missing: "error" });
+    render(<DuelDeckPicker open eyebrow="Match Setup" onClose={vi.fn()} onPick={vi.fn()} />);
+
+    expect(screen.getByRole("button", { name: /^Play Elves/ })).toBeInTheDocument();
+  });
+
   it.each([
-    ["loading", null, "Loading deck catalog…"],
-    ["error", null, /Could not load the preconstructed deck catalog/],
-    ["success", {}, "No Duel Decks are available."],
-  ] as const)("explains a catalog that is %s with nothing to list", (status, listed, message) => {
-    catalog.useDecks.mockReturnValue({ decks: listed, status });
+    ["the catalog is loading", { decks: null, status: "loading", missing: "loading" }, "Loading deck catalog…"],
+    ["the catalog failed", { decks: null, status: "error", missing: "error" }, /Could not load the preconstructed deck catalog/],
+    ["only the Duel Decks are loading", { decks: {}, status: "success", missing: "loading" }, "Loading deck catalog…"],
+    ["only the Duel Decks failed", { decks: {}, status: "success", missing: "error" }, /Could not load the preconstructed deck catalog/],
+    ["the catalog has no Duel Decks", { decks: {}, status: "success", missing: null }, "No Duel Decks are available."],
+  ] satisfies [string, UseDecksResult, string | RegExp][])("explains having nothing to list when %s", (_when, result, message) => {
+    catalog.useDecks.mockReturnValue(result);
     render(<DuelDeckPicker open eyebrow="Match Setup" onClose={vi.fn()} onPick={vi.fn()} />);
 
     expect(screen.getByText(message)).toBeInTheDocument();

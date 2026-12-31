@@ -118,11 +118,14 @@ describe("loadPreconDeckMap", () => {
   it.each([
     ["is refused", () => new Response("", { status: 503 })],
     ["is not a set list", () => new Response(JSON.stringify({ error: "unavailable" }))],
+    ["does not name their set yet", () => new Response(JSON.stringify({
+      S1: { code: "S1", name: "Starter Set", isOnlineOnly: false },
+    }))],
   ])("holds the Duel Decks back while the set list %s, and asks only for it again", async (_when, failure) => {
     const changed = vi.fn();
     window.addEventListener(DECKS_CHANGED_EVENT, changed);
     let setListAnswer = failure;
-    const fetchMock = vi.fn(async (url: string) => (url === "/set-list.json"
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => (url === "/set-list.json"
       ? setListAnswer()
       : new Response(JSON.stringify({
         ...validDeckMap(),
@@ -139,6 +142,8 @@ describe("loadPreconDeckMap", () => {
     expect((await loadPreconDeckMap("complete"))?.Elves_DD1.product).toBe("Elves vs. Goblins");
     await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
     expect(fetchMock.mock.calls.filter(([url]) => url === "/decks.json")).toHaveLength(1);
+    // Past the browser's cache, which could answer with the list that fell short.
+    expect(fetchMock).toHaveBeenLastCalledWith("/set-list.json", { cache: "no-cache" });
     window.removeEventListener(DECKS_CHANGED_EVENT, changed);
   });
 
@@ -148,7 +153,10 @@ describe("loadPreconDeckMap", () => {
     let online: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string) => {
       if (!online.includes(url)) return new Response("", { status: 503 });
-      return url === "/set-list.json" ? setList() : new Response(JSON.stringify(validDeckMap()));
+      return url === "/set-list.json" ? setList() : new Response(JSON.stringify({
+        ...validDeckMap(),
+        Elves_DD1: { ...validDeckMap().starter, code: "DD1", name: "Elves", type: "Duel Deck" },
+      }));
     }));
     const { loadPreconDeckMap } = await loadDecksModule();
     const load = async () => {
@@ -171,6 +179,31 @@ describe("loadPreconDeckMap", () => {
     expect(changed).toHaveBeenCalledTimes(2);
     await load();
     expect(changed).toHaveBeenCalledTimes(2);
+    window.removeEventListener(DECKS_CHANGED_EVENT, changed);
+  });
+
+  it("keeps the Duel Decks it could title while it waits for the others", async () => {
+    const changed = vi.fn();
+    window.addEventListener(DECKS_CHANGED_EVENT, changed);
+    const duelDeck = (code: string, name: string) => ({ ...validDeckMap().starter, code, name, type: "Duel Deck" });
+    let setListAnswer: () => Response = setList;
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => (url === "/set-list.json"
+      ? setListAnswer()
+      : new Response(JSON.stringify({ Elves_DD1: duelDeck("DD1", "Elves"), Jace_DD2: duelDeck("DD2", "Jace") })))));
+    const { loadPreconDeckMap } = await loadDecksModule();
+
+    expect(Object.keys((await loadPreconDeckMap()) ?? {})).toEqual(["Elves_DD1"]);
+    setListAnswer = () => new Response("", { status: 503 });
+    expect(Object.keys((await loadPreconDeckMap()) ?? {})).toEqual(["Elves_DD1"]);
+    await expect(loadPreconDeckMap("complete")).resolves.toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+
+    setListAnswer = () => new Response(JSON.stringify({
+      DD1: { code: "DD1", name: "Duel Decks: Elves vs. Goblins", isOnlineOnly: false },
+      DD2: { code: "DD2", name: "Duel Decks: Jace vs. Chandra", isOnlineOnly: false },
+    }));
+    expect(Object.keys((await loadPreconDeckMap("complete")) ?? {})).toEqual(["Elves_DD1", "Jace_DD2"]);
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
     window.removeEventListener(DECKS_CHANGED_EVENT, changed);
   });
 });

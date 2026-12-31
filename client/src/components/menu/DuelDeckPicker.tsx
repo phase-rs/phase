@@ -30,7 +30,7 @@ interface DuelDeckPickerProps {
  */
 export function DuelDeckPicker({ open, eyebrow, onClose, onPick, returnFocusRef }: DuelDeckPickerProps) {
   const { t } = useTranslation("menu");
-  const { decks, status } = useDecks(open, "complete");
+  const { decks, missing } = useDecks(open);
   const matchups = useMemo(() => (decks ? duelDeckMatchups(decks) : []), [decks]);
 
   return (
@@ -44,18 +44,18 @@ export function DuelDeckPicker({ open, eyebrow, onClose, onPick, returnFocusRef 
       maxWidthClassName="max-w-3xl"
       bodyClassName="overflow-y-auto px-4 pt-4 lg:px-6 lg:pt-6"
     >
-      {status === "loading" ? (
-        <p className="p-8 text-center text-sm text-slate-500">{t("precon.loadingCatalog")}</p>
-      ) : status === "error" ? (
-        <p className="p-8 text-center text-sm text-rose-300/90">{t("precon.loadFailed")}</p>
-      ) : matchups.length === 0 ? (
-        <p className="p-8 text-center text-sm text-slate-500">{t("duelDecks.empty")}</p>
-      ) : (
+      {matchups.length > 0 ? (
         <ul className="flex flex-col gap-2.5 pb-4 lg:pb-6">
           {matchups.map((matchup) => (
             <MatchupRow key={matchup.code} matchup={matchup} onPick={onPick} />
           ))}
         </ul>
+      ) : missing === "loading" ? (
+        <p className="p-8 text-center text-sm text-slate-500">{t("precon.loadingCatalog")}</p>
+      ) : missing === "error" ? (
+        <p className="p-8 text-center text-sm text-rose-300/90">{t("precon.loadFailed")}</p>
+      ) : (
+        <p className="p-8 text-center text-sm text-slate-500">{t("duelDecks.empty")}</p>
       )}
     </ModalPanelShell>
   );

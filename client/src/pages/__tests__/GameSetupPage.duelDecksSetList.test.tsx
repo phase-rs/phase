@@ -1,6 +1,6 @@
 /**
  * GameSetupPage: a Duel Deck keeps the name its saved copy is found by when the set list,
- * which its title comes from, fails to load.
+ * which its title comes from, fails to load or does not name its set yet.
  *
  * Uses the real `useDecks` and set-list loaders over a stubbed `fetch`.
  */
@@ -10,13 +10,11 @@ import { MemoryRouter } from "react-router";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import { ACTIVE_DECK_KEY, STORAGE_KEY_PREFIX, listSavedDeckNames } from "../../constants/storage";
-import { usePreferencesStore } from "../../stores/preferencesStore";
 import {
   installFifoWebLocks,
   resetSavedDeckLibraryForTests,
   uninstallWebLocks,
 } from "../../test/helpers/webLocks";
-import { GameSetupPage } from "../GameSetupPage";
 
 vi.mock("../../components/menu/MenuParticles", () => ({ MenuParticles: () => null }));
 vi.mock("../../hooks/useCardImage", () => ({ useCardImage: () => ({ src: null, isLoading: false }) }));
@@ -53,7 +51,6 @@ beforeEach(async () => {
   localStorage.clear();
   installFifoWebLocks();
   await resetSavedDeckLibraryForTests();
-  usePreferencesStore.setState({ lastFormat: "Commander" });
 });
 
 afterEach(() => {
@@ -62,7 +59,12 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("finds and reuses an edited copy after the set list failed to load the first time", async () => {
+it.each([
+  ["failed to load", () => new Response("", { status: 503 })],
+  ["did not name the set", () => new Response(JSON.stringify({
+    DD1: { code: "DD1", name: "Duel Decks: Elves vs. Goblins", isOnlineOnly: false },
+  }))],
+])("finds and reuses an edited copy after the set list %s the first time", async (_when, failure) => {
   const user = userEvent.setup();
   const name = "[Pre-built] Elves vs. Inventors - Woodland Warriors (DDU)";
   const edited = JSON.stringify({ main: [{ name: "Island", count: 60 }], sideboard: [], format: "Freeform" });
@@ -72,7 +74,7 @@ it("finds and reuses an edited copy after the set list failed to load the first 
     requests.push(url);
     if (url === "/set-list.json") {
       return requests.filter((request) => request === url).length === 1
-        ? new Response("", { status: 503 })
+        ? failure()
         : new Response(JSON.stringify({ DDU: { code: "DDU", name: "Duel Decks: Elves vs. Inventors", isOnlineOnly: false } }));
     }
     return url === "/decks.json"
@@ -86,6 +88,11 @@ it("finds and reuses an edited copy after the set list failed to load the first 
     await user.click(await screen.findByRole("button", { name: /^Format:/ }));
     await user.click(await screen.findByRole("button", { name: /^Duel Decks/ }));
   };
+  // The loaders keep what they loaded for the page's lifetime; each case starts without it.
+  vi.resetModules();
+  const { GameSetupPage } = await import("../GameSetupPage");
+  const { usePreferencesStore } = await import("../../stores/preferencesStore");
+  usePreferencesStore.setState({ lastFormat: "Commander" });
   render(<MemoryRouter initialEntries={["/setup"]}><GameSetupPage /></MemoryRouter>);
 
   // Untitled, a half would be looked up and saved under another name, so none is offered.

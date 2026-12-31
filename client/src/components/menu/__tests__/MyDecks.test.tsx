@@ -2442,7 +2442,7 @@ describe("MyDecks", () => {
     beforeEach(async () => {
       installFifoWebLocks();
       await resetSavedDeckLibraryForTests();
-      vi.mocked(useDecks).mockReturnValue({ decks: catalogDecks, status: "success" as const });
+      vi.mocked(useDecks).mockReturnValue({ decks: catalogDecks, status: "success", missing: null });
       // A different deck from a different catalog: it keeps MyDecks' own legal-precon
       // listing (and hence the "Preconstructed" CTA) non-empty without also
       // rendering "Aggro Deck" outside the modal under test.
@@ -2451,7 +2451,7 @@ describe("MyDecks", () => {
     });
     afterEach(() => {
       uninstallWebLocks();
-      vi.mocked(useDecks).mockReturnValue({ decks: null, status: "loading" as const });
+      vi.mocked(useDecks).mockReturnValue({ decks: null, status: "loading", missing: "loading" });
     });
 
     it("a precon imported after its modal was dismissed is listed but not selected", async () => {

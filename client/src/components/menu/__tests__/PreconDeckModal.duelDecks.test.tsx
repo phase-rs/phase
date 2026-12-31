@@ -45,13 +45,16 @@ it("finds both halves of a product whose title is not made of their names", asyn
   expect(screen.getByRole("button", { name: /^Play Woodland Warriors/ })).toBeInTheDocument();
 });
 
-it("keeps offering the other precons while the Duel Decks have no titles, and adds them on reopening", async () => {
+it.each([
+  ["cannot be loaded", () => new Response("", { status: 503 })],
+  ["does not name their set yet", () => new Response(JSON.stringify({ SOS: { code: "SOS", name: "Secrets", isOnlineOnly: false } }))],
+])("keeps offering the other precons while the set list %s, and adds the Duel Decks on reopening", async (_when, failure) => {
   let setListAvailable = false;
   vi.stubGlobal("fetch", vi.fn(async (url: string) => {
     if (url === "/set-list.json") {
       return setListAvailable
         ? new Response(JSON.stringify({ DDT: { code: "DDT", name: "Duel Decks: Merfolk vs. Goblins", isOnlineOnly: false } }))
-        : new Response("", { status: 503 });
+        : failure();
     }
     return new Response(JSON.stringify({
       Goblins_DDT: deck("Goblins", "DDT", "Mountain"),

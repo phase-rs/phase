@@ -392,17 +392,22 @@ describe("prepareOfflineAssets", () => {
         coveragePct: 100,
         mainBoard: [{ name: "Lightning Bolt", count: 1 }],
       },
+      Goblins_DD1: {
+        code: "DD1",
+        name: "Goblins",
+        type: "Duel Deck",
+        coveragePct: 100,
+        mainBoard: [{ name: "Lightning Bolt", count: 60 }],
+      },
     };
-    let setListAvailable = false;
+    const sets: Record<string, unknown> = { TST: { code: "TST", name: "Test Set", isOnlineOnly: false } };
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
       if (url === "/card-data.json") return Promise.resolve(new Response(minimalCardDataExport, { status: 200 }));
       if (url === "/scryfall-data.json") return Promise.resolve(new Response(JSON.stringify(scryfallData), { status: 200 }));
       if (url === "/decks.json") return Promise.resolve(new Response(JSON.stringify(precons), { status: 200 }));
       if (url === "/set-list.json") {
-        return Promise.resolve(setListAvailable
-          ? new Response(JSON.stringify({ TST: { code: "TST", name: "Test Set", isOnlineOnly: false } }))
-          : new Response("", { status: 503 }));
+        return Promise.resolve(new Response(JSON.stringify(sets), { status: 200 }));
       }
       return Promise.reject(new Error(`Unexpected fetch: ${url}`));
     });
@@ -438,12 +443,12 @@ describe("prepareOfflineAssets", () => {
     dependencies.prepareDeckLibraryForOffline.mockResolvedValue("not-installed");
     const { prepareOfflineAssets } = await loadOfflineAssets();
 
-    // Without the set list the Duel Decks are missing, so the decks are not ready for offline play.
+    // The Commander deck loaded, but the set list does not name the Duel Deck's set yet.
     await expect(prepareOfflineAssets()).resolves.toMatchObject({
       status: "not-ready",
       capabilities: { preconCatalog: { status: "not-ready" }, bundledAiCatalog: { status: "ready" } },
     });
-    setListAvailable = true;
+    sets.DD1 = { code: "DD1", name: "Duel Decks: Elves vs. Goblins", isOnlineOnly: false };
 
     await expect(prepareOfflineAssets()).resolves.toEqual({
       status: "ready",
@@ -469,7 +474,10 @@ describe("prepareOfflineAssets", () => {
       cards: [{ name: "Lightning Bolt" }],
       total: 1,
     });
-    await expect(decks.loadPreconDeckMap()).resolves.toEqual(precons);
+    await expect(decks.loadPreconDeckMap()).resolves.toEqual({
+      ...precons,
+      Goblins_DD1: { ...precons.Goblins_DD1, product: "Elves vs. Goblins" },
+    });
     const catalog = await catalogService.buildDeckCatalog();
 
     expect(catalog.some((candidate) => candidate.source.type === "precon"
