@@ -6,10 +6,11 @@ use std::collections::{HashMap, HashSet};
 use rand::seq::SliceRandom;
 
 use crate::types::ability::{
-    AbilityCost, ChoiceType, ChosenAttribute, CoinFlipResult, CostPaidObjectSnapshot, DigRestOrder,
-    DigRestSplitScope, Effect, EffectKind, ForwardedResultContext, GuessOutcome, LibraryPosition,
-    ParentTargetMissingReason, PendingDamageRiderChoices, QuantityExpr, QuantityRef,
-    ReciprocalZoneChoiceRole, ResolvedAbility, TapCreaturesSelectionMode, TargetRef,
+    AbilityCost, ChoiceType, ChosenAttribute, CoinFlipResult, ControllerRef,
+    CostPaidObjectSnapshot, DigRestOrder, DigRestSplitScope, Effect, EffectKind,
+    ForwardedResultContext, GuessOutcome, LibraryPosition, ParentTargetMissingReason,
+    PendingDamageRiderChoices, QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole,
+    ResolvedAbility, TapCreaturesSelectionMode, TargetRef,
 };
 use crate::types::actions::{GameAction, LearnOption, OutsideGameSelection};
 use crate::types::events::GameEvent;
@@ -1802,13 +1803,16 @@ pub(crate) fn settle_departed_seat_optional_offer_after_departure(
 }
 
 /// CR 800.4a + CR 101.4 + CR 608.2m + CR 102.1: after a player leaves, settle
-/// the open "up to" zone choice of an "each player" seat that player held
-/// (Sail into the West's "each player returns up to two cards from their
-/// graveyard to their hand"). Every candidate left the game with its owner, so
-/// the departed seat's prompt admits only the empty answer; answering it
-/// continues the walk for the players still in the game. Reports whether it
-/// settled, so a departed controller's spell the walk continued is not retired
-/// as eliminated.
+/// the open zone choice that player held: an "each player" seat's (Sail into the
+/// West's "each player returns up to two cards from their graveyard to their
+/// hand") or a target opponent's (Tasha, Unholy Archmage's "target opponent puts
+/// a creature card of their choice from their graveyard onto the battlefield").
+/// When every candidate left the game with its owner, nothing can be chosen, even
+/// by a mandatory choice (CR 609.3); answering with nothing continues the
+/// resolution for the players still in the game. A choice with a candidate that
+/// stays (a creature the departed player controlled but didn't own) is not
+/// settled here. Reports whether it settled, so a departed controller's spell the
+/// walk continued is not retired as eliminated.
 pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -1817,8 +1821,6 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     let WaitingFor::EffectZoneChoice {
         player,
         cards,
-        min_count: 0,
-        up_to: true,
         effect_kind: EffectKind::ChangeZone,
         is_cost_payment: false,
         mass_library_order: None,
@@ -1838,6 +1840,21 @@ pub(crate) fn settle_departed_seat_zone_choice_after_departure(
     {
         return Ok(DepartureSettlement::NotSettled);
     }
+    state.edit_waiting_for(|waiting| {
+        if let WaitingFor::EffectZoneChoice {
+            cards,
+            count,
+            min_count,
+            entry_withheld,
+            ..
+        } = waiting
+        {
+            cards.clear();
+            *count = 0;
+            *min_count = 0;
+            *entry_withheld = None;
+        }
+    });
     let waiting_for = state.waiting_for.clone();
     let event_start = events.len();
     let outcome = handle_resolution_choice(
@@ -2061,6 +2078,52 @@ fn moved_by_departure(events: &[GameEvent]) -> HashSet<ObjectId> {
         .collect()
 }
 
+/// CR 109.5 + CR 110.2a + CR 800.4a: the player an open pick's cards enter under
+/// now. `recorded` was read when the choice opened. When that player leaves, a
+/// control effect they had over the resolving spell (Commandeer) ends with them,
+/// so "under your control" names whoever controls the spell again. An ability's
+/// controller is fixed (CR 113.8), so its pick keeps the departed player and can
+/// put nothing onto the battlefield (CR 800.4b). An entry under any other named
+/// player, or one made for each of several players, keeps its recorded player.
+fn live_pick_entry_controller(
+    state: &GameState,
+    source_id: ObjectId,
+    recorded: Option<crate::types::player::PlayerId>,
+) -> Option<crate::types::player::PlayerId> {
+    /// Whether every battlefield entry below `node` that names a controller names
+    /// "you", the spell's controller. Under a `player_scope`, "you" is each player
+    /// in turn instead. `None` when there is no such entry.
+    fn enters_under_you(node: &ResolvedAbility) -> Option<bool> {
+        let own = match &node.effect {
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                enters_under: Some(controller),
+                ..
+            } => Some(*controller == ControllerRef::You),
+            _ => None,
+        };
+        own.into_iter()
+            .chain(
+                node.child_links()
+                    .filter_map(|(_, child)| enters_under_you(child)),
+            )
+            .reduce(|all, next| all && next)
+            .map(|all| all && node.player_scope.is_none())
+    }
+
+    let player = recorded?;
+    if super::players::is_alive(state, player) {
+        return recorded;
+    }
+    let live = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| entry.source_id == source_id)
+        .filter(|entry| entry.ability().and_then(enters_under_you) == Some(true))
+        .map(|entry| super::stack::resolving_object_controller(state, entry));
+    live.or(recorded)
+}
+
 /// CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: re-judge an open `ChangeZone` `EffectZoneChoice`'s offered and entry-withheld candidates the departure did not move, offering those that can now be put onto the battlefield within the pick's bounds and answering it with nothing when none remain.
 fn settle_zone_pick_candidates_after_departure(
     state: &mut GameState,
@@ -2102,12 +2165,14 @@ fn settle_zone_pick_candidates_after_departure(
         .chain(old_withheld)
         .copied()
         .filter(|id| !departed.contains(id));
+    let entry_controller = live_pick_entry_controller(state, *source_id, *enters_under_player);
     // CR 608.2d: the departure may have taken the only host of an offered Aura,
-    // or the source of the entry ban that withheld a candidate.
+    // the source of the entry ban that withheld a candidate, or the player the
+    // cards would enter under (CR 800.4b).
     let (live, live_withheld) = if *destination == Some(Zone::Battlefield) {
         crate::game::zone_pipeline::BattlefieldPickGate::new(
             state,
-            *enters_under_player,
+            entry_controller,
             *enter_transformed,
             effects::change_zone::paused_pick_attach_host(state, *source_id),
         )
@@ -2115,7 +2180,7 @@ fn settle_zone_pick_candidates_after_departure(
     } else {
         (candidates.collect(), Vec::new())
     };
-    if live == *cards && live_withheld == old_withheld {
+    if live == *cards && live_withheld == old_withheld && entry_controller == *enters_under_player {
         return Ok(DepartureSettlement::NotSettled);
     }
     // CR 609.3: the pick is bounded by its bounds with every withheld candidate offered.
@@ -2129,9 +2194,12 @@ fn settle_zone_pick_candidates_after_departure(
             count,
             min_count,
             entry_withheld,
+            enters_under_player,
             ..
         } = waiting
         {
+            // CR 110.2a: delivery puts the chosen cards under this player.
+            *enters_under_player = entry_controller;
             *count = count_bound.min(live.len());
             *min_count = min_bound.min(live.len());
             *cards = live;
