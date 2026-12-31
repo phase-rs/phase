@@ -468,14 +468,15 @@ fn obosh_does_not_double_a_channeled_card_you_once_controlled() {
 #[test]
 fn energy_field_prevents_channel_damage_from_everyone_but_its_controller() {
     let db = shared_card_db().expect("the committed integration card fixture is required");
-    let (thief, protected) = (PlayerId(2), P0);
-    for channeler in [P1, thief, P0] {
+    let thief = PlayerId(2);
+    // P0 and P1 are a team, whose priority P0 holds.
+    for (protected, channeler) in [(P1, P0), (P0, thief), (P0, P0)] {
         let mut scenario =
             GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 13190);
         scenario.at_phase(Phase::PreCombatMain);
         let field = scenario.add_real_card(protected, "Energy Field", Zone::Battlefield, db);
-        let pyromancer = add_pyromancer(&mut scenario, protected);
-        let stolen = channeler == P1;
+        let pyromancer = add_pyromancer(&mut scenario, P0);
+        let stolen = protected == P1;
         let zone = if stolen {
             Zone::Battlefield
         } else {
@@ -518,14 +519,17 @@ fn energy_field_prevents_channel_damage_from_everyone_but_its_controller() {
         );
 
         if !own {
-            // The controller's own source is not prevented while the Field is in play.
-            pass_team_to(&mut runner, protected);
+            // P0's Pyromancer is a teammate's source for P1, and P0's own is not prevented.
+            pass_team_to(&mut runner, P0);
             runner
                 .activate(pyromancer, 0)
                 .target_player(protected)
                 .resolve();
             assert!(runner.state().battlefield.contains(&field));
-            assert_eq!(before - team_life_total(runner.state(), protected), 1);
+            assert_eq!(
+                before - team_life_total(runner.state(), protected),
+                i32::from(protected == P0)
+            );
         }
     }
 }
@@ -680,7 +684,15 @@ fn reflexive_damage_keeps_the_lifelink_granted_to_its_spell() {
     let mut runner = scenario.build();
     fund(&mut runner, P0, ManaType::Red, 3);
     let before = (runner.life(P0), runner.life(P1));
-    drop(runner.cast(blast).commit());
+    let card_id = runner.state().objects[&blast].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: blast,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Calibrated Blast can be cast");
 
     let (mut chosen, mut targeted) = (0, 0);
     for _ in 0..40 {
