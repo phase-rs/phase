@@ -1211,6 +1211,30 @@ fn released_save_while_paying() -> serde_json::Value {
     ))
 }
 
+/// The save the released v0.153.0 wrote after P1 paid {1} of Huddle Up and before P0 paid
+/// the rest. P0 had spent two mana on Grizzly Bears.
+fn released_save_after_a_helper_paid() -> serde_json::Value {
+    unpack(include_bytes!(
+        "../fixtures/rain_of_riches_v0_153_helper_paid_save.json.gz"
+    ))
+}
+
+/// The save the released v0.153.0 wrote while P0 pays the flashback cost of Memory Deluge,
+/// which P0 had cast from hand for four mana.
+fn released_save_while_casting_again() -> serde_json::Value {
+    unpack(include_bytes!(
+        "../fixtures/rain_of_riches_v0_153_recast_save.json.gz"
+    ))
+}
+
+/// The save the released v0.153.0 wrote after P1 paid {1} of a Huddle Up that Narset's
+/// Reversal had returned. P0 had spent three mana on its first cast and two on the Reversal.
+fn released_save_while_casting_again_after_a_helper_paid() -> serde_json::Value {
+    unpack(include_bytes!(
+        "../fixtures/rain_of_riches_v0_153_recast_helper_paid_save.json.gz"
+    ))
+}
+
 fn unpack(packed: &[u8]) -> serde_json::Value {
     serde_json::from_reader(flate2::read::GzDecoder::new(packed)).expect("the save is JSON")
 }
@@ -1367,15 +1391,188 @@ fn a_save_made_after_a_helper_paid_keeps_what_made_the_mana() {
 
     assert_refused_without_sources(state);
     for mut runner in reload(state) {
-        runner
-            .act(GameAction::ChooseReplacement { index: 0 })
-            .expect("P0 chooses what exiles Buried Treasure");
-        while runner.state().pending_cast.is_some() {
-            runner
-                .act(GameAction::PassPriority)
-                .expect("finish the payment");
-        }
+        finish_paying(&mut runner);
         assert_eq!(cascade_triggers(&runner, huddle), 1);
+    }
+}
+
+fn named(runner: &GameRunner, name: &str) -> ObjectId {
+    let objects = &runner.state().objects;
+    let mut ids = objects.iter().filter(|(_, object)| object.name == name);
+    *ids.next().expect("the card is in the game").0
+}
+
+/// P0 chooses what exiles Buried Treasure, and pays the rest of the cost.
+fn finish_paying(runner: &mut GameRunner) {
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("P0 chooses what exiles Buried Treasure");
+    while runner.state().pending_cast.is_some() {
+        runner
+            .act(GameAction::PassPriority)
+            .expect("finish the payment");
+    }
+}
+
+/// The record of the mana spent on `spell`: how much, and how many sources it names.
+fn mana_recorded(runner: &GameRunner, spell: ObjectId) -> (u32, usize) {
+    let spell = &runner.state().objects[&spell];
+    assert_eq!(spell.zone, Zone::Stack);
+    let sources = spell.mana_spent_source_snapshots.len();
+    (spell.mana_spent_to_cast_amount, sources)
+}
+
+/// Wandertale Mentor: "Whenever you expend 4, put a +1/+1 counter on this creature." CR 700.14:
+/// P1's mana isn't mana P0 spent. CR 702.132a: it was spent to cast the spell, which
+/// Smoldering Egg counts.
+#[test]
+fn a_save_made_after_a_helper_paid_counts_each_players_mana() {
+    let mut scenario = board(2);
+    for (player, name) in [
+        (P0, "Buried Treasure"),
+        (P0, "Rest in Peace"),
+        (P0, "Wandertale Mentor"),
+        (P0, "Smoldering Egg"),
+        (P1, "Dauthi Voidwalker"),
+    ] {
+        scenario.add_real_card(player, name, Zone::Battlefield, db());
+    }
+    let forest = scenario.add_real_card(P0, "Forest", Zone::Battlefield, db());
+    let bears = hand(&mut scenario, P0, "Grizzly Bears");
+    let huddle = hand(&mut scenario, P0, "Huddle Up");
+    let mut runner = scenario.build();
+    tap(&mut runner, forest);
+    tap_mountains(&mut runner, P0, 1);
+    runner.cast(bears).resolve();
+    ask_for_help(&mut runner, huddle, 1);
+
+    let old = restore(released_save_after_a_helper_paid()).expect("no card asks for sources");
+    let [written, captured] = reload(runner.state());
+    for (mut runner, sources) in [
+        (GameRunner::from_state(old), 2),
+        (written, 3),
+        (captured, 3),
+    ] {
+        let huddle = named(&runner, "Huddle Up");
+        finish_paying(&mut runner);
+        assert_eq!(mana_recorded(&runner, huddle), (3, sources));
+        assert_eq!(runner.state().mana_spent_on_spells_this_turn[&P0], 4);
+        settle(&mut runner);
+        for (name, kind, amount) in [
+            ("Wandertale Mentor", CounterType::Plus1Plus1, 1),
+            ("Smoldering Egg", CounterType::Generic("ember".into()), 3),
+        ] {
+            let counters = runner.state().objects[&named(&runner, name)].counters(Reader::Outside);
+            assert_eq!(counters.get(&kind), Some(&amount), "{name}");
+        }
+    }
+}
+
+/// Memory Deluge: "Look at the top X cards of your library, where X is the amount of mana
+/// spent to cast this spell."
+#[test]
+fn a_save_made_while_a_card_is_cast_again_counts_only_the_second_cast() {
+    let mut scenario = board(0);
+    for _ in 0..11 {
+        scenario.add_real_card(P0, "Island", Zone::Battlefield, db());
+    }
+    let deluge = hand(&mut scenario, P0, "Memory Deluge");
+    let mut runner = scenario.build();
+    let islands = untapped(&runner, P0, "Island");
+    for land in &islands[..4] {
+        tap(&mut runner, *land);
+    }
+    runner.cast(deluge).resolve();
+    let WaitingFor::DigChoice { cards, .. } = &runner.state().waiting_for else {
+        panic!("{:?}", runner.state().waiting_for);
+    };
+    let cards = cards[..2].to_vec();
+    runner
+        .act(GameAction::SelectCards { cards })
+        .expect("take two cards");
+    for land in &islands[4..] {
+        tap(&mut runner, *land);
+    }
+    let card_id = runner.state().objects[&deluge].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: deluge,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .expect("cast Memory Deluge with flashback");
+
+    let old = restore(released_save_while_casting_again()).expect("no card asks for sources");
+    let current = reload(runner.state());
+    for mut runner in [GameRunner::from_state(old)].into_iter().chain(current) {
+        let deluge = named(&runner, "Memory Deluge");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ManaPayment { .. }
+        ));
+        runner.act(GameAction::PassPriority).expect("pay");
+        assert_eq!(mana_recorded(&runner, deluge), (7, 7));
+        assert_eq!(runner.state().mana_spent_on_spells_this_turn[&P0], 11);
+        while !matches!(runner.state().waiting_for, WaitingFor::DigChoice { .. }) {
+            pass(&mut runner);
+        }
+        let WaitingFor::DigChoice { cards, .. } = &runner.state().waiting_for else {
+            unreachable!()
+        };
+        assert_eq!(cards.len(), 7);
+    }
+}
+
+/// P0's payment replaces the record of the first cast only while no mana of P1's is in it.
+#[test]
+fn a_save_made_after_a_helper_paid_for_a_card_cast_again_counts_only_the_second_cast() {
+    let mut scenario = board(2);
+    let islands = [(); 4].map(|_| scenario.add_real_card(P0, "Island", Zone::Battlefield, db()));
+    for (player, name) in [
+        (P0, "Buried Treasure"),
+        (P0, "Rest in Peace"),
+        (P1, "Dauthi Voidwalker"),
+    ] {
+        scenario.add_real_card(player, name, Zone::Battlefield, db());
+    }
+    let huddle = hand(&mut scenario, P0, "Huddle Up");
+    let reversal = hand(&mut scenario, P0, "Narset's Reversal");
+    let mut runner = scenario.build();
+    for land in &islands[..2] {
+        tap(&mut runner, *land);
+    }
+    ask_for_help(&mut runner, huddle, 1);
+    assert_eq!(mana_recorded(&runner, huddle), (3, 3));
+    for land in &islands[2..] {
+        tap(&mut runner, *land);
+    }
+    runner.cast(reversal).target_object(huddle).commit();
+    while !runner.state().stack.is_empty()
+        || !matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+    {
+        let action = match runner.state().waiting_for {
+            WaitingFor::CopyRetarget { .. } => GameAction::KeepAllCopyTargets,
+            WaitingFor::ReplacementChoice { .. } => GameAction::ChooseReplacement { index: 0 },
+            _ => GameAction::PassPriority,
+        };
+        runner.act(action).expect("resolve Narset's Reversal");
+    }
+    assert_eq!(runner.state().objects[&huddle].zone, Zone::Hand);
+    ask_for_help(&mut runner, huddle, 1);
+
+    let old = restore(released_save_while_casting_again_after_a_helper_paid())
+        .expect("no card asks for sources");
+    let [written, captured] = reload(runner.state());
+    for (mut runner, sources, spent) in [
+        (GameRunner::from_state(old), 2, 7),
+        (written, 3, 6),
+        (captured, 3, 6),
+    ] {
+        let huddle = named(&runner, "Huddle Up");
+        finish_paying(&mut runner);
+        assert_eq!(mana_recorded(&runner, huddle), (3, sources));
+        assert_eq!(runner.state().mana_spent_on_spells_this_turn[&P0], spent);
     }
 }
 

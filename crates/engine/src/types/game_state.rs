@@ -1247,7 +1247,29 @@ pub enum AssistState {
     /// The committed helper contribution has been paid. This checkpoint is
     /// retained if the caster's later mana payment pauses on a replacement
     /// choice, so the helper is never charged again on resume.
-    Paid { helper: PlayerId, generic: u32 },
+    Paid {
+        helper: PlayerId,
+        generic: u32,
+        /// How much of `generic` the spell's record of mana spent holds: none in a save
+        /// written before that record included the helper's mana.
+        #[serde(default)]
+        recorded: u32,
+    },
+}
+
+impl AssistState {
+    /// CR 702.132a: the mana the helper has paid, and how much of it the spell's record holds.
+    pub(crate) fn helper_mana(self) -> (u32, u32) {
+        match self {
+            Self::Paid {
+                generic, recorded, ..
+            } => (generic, recorded),
+            Self::NotOffered
+            | Self::Offered
+            | Self::Committed { .. }
+            | Self::PaymentStarted { .. } => (0, 0),
+        }
+    }
 }
 
 /// CR 500.11 + CR 614.10a: One pending "[player] skips their next combat phase"

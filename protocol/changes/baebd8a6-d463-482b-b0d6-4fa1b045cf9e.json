@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "FilterProp gains CastWithManaFrom, SpellCastRecord gains mana_source_types and ManaPool gains sources; an older peer rejects the filter, and an older build forgets which spells a saved game paid for with a Treasure and what made the mana still in its pools"
+  "reason": "FilterProp gains CastWithManaFrom, SpellCastRecord gains mana_source_types, ManaPool gains sources and AssistState::Paid gains recorded; an older peer rejects the filter, and an older build forgets which spells a saved game paid for with a Treasure, what made the mana still in its pools and whether a helper's mana is on a spell being cast"
 }

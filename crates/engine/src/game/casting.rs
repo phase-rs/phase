@@ -25546,11 +25546,6 @@ fn announce_spell_on_stack(
     let announcement = state.mint_spell_announcement();
     crate::game::zones::stamp_cast(state, prepared.object_id, |stamp| {
         stamp.spell_announcement = Some(announcement);
-        // CR 601.2h: each payment adds to this record, so a new cast starts it empty.
-        stamp.mana_spent_to_cast = false;
-        stamp.mana_spent_to_cast_amount = 0;
-        stamp.colors_spent_to_cast = crate::types::mana::ColoredManaCount::default();
-        stamp.mana_spent_source_snapshots.clear();
     });
 
     // CR 601.2a + CR 611.3a: the provisional stack entry changes the zone
@@ -32199,6 +32194,7 @@ pub(super) fn pay_mana_cost_with_choices(
         source_id,
         cost,
         phyrexian_choices,
+        0,
         None,
         events,
     )? {
@@ -32258,12 +32254,14 @@ fn pay_life_components(
 /// CR 107.4f + CR 601.2f-h + CR 605.3b + CR 616.1: A submitted Phyrexian
 /// payment can be interrupted by a costed auto-tapped mana source. Preserve
 /// the finalization root rather than deriving a generic priority resume.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn pay_mana_cost_with_choices_and_resume(
     state: &mut GameState,
     player: PlayerId,
     source_id: ObjectId,
     cost: &crate::types::mana::ManaCost,
     phyrexian_choices: Option<&[crate::types::game_state::ShardChoice]>,
+    helper_recorded: u32,
     resume: Option<&ManaAbilityResume>,
     events: &mut Vec<GameEvent>,
 ) -> Result<ManaCostPayment<()>, EngineError> {
@@ -32312,7 +32310,7 @@ pub(super) fn pay_mana_cost_with_choices_and_resume(
     // CR 601.2h: Track whether mana was actually spent to cast this spell,
     // the per-color breakdown for Adamant-style intervening-if checks
     // (CR 207.2c), and source snapshots for "mana from <source>" queries.
-    stamp_mana_spent_to_cast(state, player, source_id, &mana_spent_units);
+    stamp_mana_spent_to_cast(state, player, source_id, &mana_spent_units, helper_recorded);
 
     Ok(match remaining_life_payments {
         Some(remaining_life_payments) => ManaCostPayment::Paused {
@@ -32331,6 +32329,7 @@ pub(super) fn pay_mana_cost_from_pool_with_choices(
     source_id: ObjectId,
     cost: &crate::types::mana::ManaCost,
     phyrexian_choices: Option<&[crate::types::game_state::ShardChoice]>,
+    helper_recorded: u32,
     events: &mut Vec<GameEvent>,
 ) -> Result<ManaCostPayment<u32>, EngineError> {
     super::layers::flush_layers(state);
@@ -32417,7 +32416,7 @@ pub(super) fn pay_mana_cost_from_pool_with_choices(
 
     apply_mana_spell_grants(state, source_id, &mana_spent_units);
 
-    stamp_mana_spent_to_cast(state, player, source_id, &mana_spent_units);
+    stamp_mana_spent_to_cast(state, player, source_id, &mana_spent_units, helper_recorded);
 
     let actual_mana_spent = mana_spent_units.len() as u32;
     Ok(match remaining_life_payments {
@@ -32479,21 +32478,29 @@ fn cleanup_unused_convoke_payments(
     release_unspent_tap_markers(state, player, &unused_sources);
 }
 
-/// CR 601.2h + CR 702.132a: adds the mana `payer` spent to the spell's record:
-/// whether mana was spent to cast it, the per-color breakdown for Adamant-style
+/// CR 601.2h + CR 702.132a: records the mana `payer` spent on the spell: whether
+/// mana was spent to cast it, the per-color breakdown for Adamant-style
 /// intervening-if checks (CR 207.2c), and source snapshots for "mana from
-/// <source>" queries.
+/// <source>" queries. The record already holds `helper_recorded` mana of an
+/// assisting player's; if none, what it holds is from an earlier cast of the card.
 pub(super) fn stamp_mana_spent_to_cast(
     state: &mut GameState,
     payer: PlayerId,
     source_id: ObjectId,
     spent: &[ManaUnit],
+    helper_recorded: u32,
 ) {
     let source_snapshots: Vec<_> = spent
         .iter()
         .filter_map(|unit| mana_spent_source_snapshot(state, payer, unit))
         .collect();
     crate::game::zones::stamp_cast(state, source_id, |stamp| {
+        if helper_recorded == 0 {
+            stamp.mana_spent_to_cast = false;
+            stamp.mana_spent_to_cast_amount = 0;
+            stamp.colors_spent_to_cast = crate::types::mana::ColoredManaCount::default();
+            stamp.mana_spent_source_snapshots.clear();
+        }
         stamp.mana_spent_to_cast |= !spent.is_empty();
         stamp.mana_spent_to_cast_amount += spent.len() as u32;
         for unit in spent {
