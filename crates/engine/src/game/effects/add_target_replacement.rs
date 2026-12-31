@@ -403,6 +403,7 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
             | PlayerFilter::HasLostTheGame
             | PlayerFilter::OpponentAttacked { .. }
             | PlayerFilter::OpponentAttackingEnchantedPlayer
+            | PlayerFilter::BeingAttacked
             | PlayerFilter::All
             | PlayerFilter::AllExcept { .. }
             | PlayerFilter::HighestSpeed
@@ -424,7 +425,8 @@ fn entry_counter_reference_is_deferred(qty: &QuantityRef) -> bool {
             | PlayerFilter::OpponentDealtDamage { .. }
             | PlayerFilter::ControlsCount { .. }
             | PlayerFilter::TrackedSetPossessor { .. }
-            | PlayerFilter::AnyOf { .. } => false,
+            | PlayerFilter::AnyOf { .. }
+            | PlayerFilter::AllOf { .. } => false,
         },
         // CR 611.2d + CR 608.2h: these player/population reads are fixed now.
         // FilterContext receives only ctx.recipient (absent at install AND entry);

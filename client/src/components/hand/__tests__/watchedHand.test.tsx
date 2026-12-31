@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameEvent, GameObject, GameState, ManaCost, Player, TargetRef, WaitingFor } from "../../../adapter/types.ts";
+import type { GameState, Player } from "../../../adapter/types.ts";
 import { dispatchAction, dispatchActionWithOutcome } from "../../../game/dispatch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { SPECTATOR_PLAYER_ID } from "../../../constants/game.ts";
@@ -11,9 +11,6 @@ import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import {
-  buildPendingCast,
-  buildTargetSelectionProgress,
-  buildTargetSelectionSlot,
   chooseXValueWaitingForFactory,
   gameStateFactory,
   payAmountChoiceWaitingForFactory,
@@ -62,10 +59,11 @@ const bears = (id: number) => gameObjectFactory.withId(id).inHand().named("Grizz
   display_visible_to_viewer: true, entered_battlefield_turn: null,
 });
 
-/** Seat 0 holds two private cards and one public one, seat 1 a private one. */
-function setHands(gameMode: GameMode) {
+/** Seat 0 holds two private cards and one public one, seat 1 a private one. Each seat sees its own. */
+function setHands(gameMode: GameMode, seat: 0 | 1 = 0) {
   const watching = gameMode === "spectate";
-  const privateCards = HIDDEN.map((id) => watching ? hiddenHandCard(id) : bears(id));
+  const privateCards = HIDDEN.map((id) => watching || seat !== 0 ? hiddenHandCard(id) : bears(id));
+  const seat1Card = watching || seat !== 1 ? hiddenHandCard(501, 1) : { ...bears(501), owner: 1, controller: 1 };
   setGameStoreForTest({
     gameMode,
     gameState: gameStateFactory
@@ -73,11 +71,11 @@ function setHands(gameMode: GameMode) {
         playerFactory.withId(0).build({ hand: [...HIDDEN, REVEALED], library: [404] }),
         playerFactory.withId(1).build({ hand: [501], library: [502] }),
       )
-      .withObjects(...privateCards, bears(REVEALED), hiddenHandCard(501, 1), hiddenLibraryCard(404), hiddenLibraryCard(502, 1))
+      .withObjects(...privateCards, bears(REVEALED), seat1Card, hiddenLibraryCard(404), hiddenLibraryCard(502, 1))
       .build({ public_revealed_cards: [REVEALED] }),
     legalActionsByObject: {},
   });
-  useMultiplayerStore.setState({ isSpectator: watching, activePlayerId: watching ? SPECTATOR_PLAYER_ID : 0 });
+  useMultiplayerStore.setState({ isSpectator: watching, activePlayerId: watching ? SPECTATOR_PLAYER_ID : seat });
 }
 
 type HandProjection = Pick<GameState, "objects" | "battlefield" | "stack" | "waiting_for" | "priority_player" | "next_object_id"> & {
@@ -111,88 +109,26 @@ function handProjection(snapshot: HandProjection) {
   });
 }
 
-const drawerPromptTypes = ["TargetSelection", "TriggerTargetSelection", "ChooseXValue", "PayAmountChoice"] as const;
-
-type DrawerPrompt = {
-  waitingFor: WaitingFor;
-  permanents: GameObject[];
-  currentTriggerEvent?: GameEvent;
-  life?: number;
+const drawerPrompts = {
+  TargetSelection: targetSelectionWaitingForFactory,
+  TriggerTargetSelection: triggerTargetSelectionWaitingForFactory,
+  ChooseXValue: chooseXValueWaitingForFactory,
+  PayAmountChoice: payAmountChoiceWaitingForFactory,
 };
+const drawerPromptTypes = Object.keys(drawerPrompts) as (keyof typeof drawerPrompts)[];
 
-function drawerPrompt(type: typeof drawerPromptTypes[number]): DrawerPrompt {
-  const source = gameObjectFactory.withId(601).ownedBy(1);
-  const xCost = { type: "Cost", generic: 0, shards: ["X"] } satisfies ManaCost;
-  const pending = buildPendingCast({ object_id: 601, card_id: 601, activation_ability_index: 0 });
-  const targetFields = (legalTargets: TargetRef[]) => ({
-    target_slots: [buildTargetSelectionSlot({ legal_targets: legalTargets })],
-    selection: buildTargetSelectionProgress({ current_legal_targets: legalTargets }),
-  });
-  // Seat 1 is on turn 10: its five lands entered on its turns 2, 4, 6, 8 and 10.
-  const lands = ["Swamp", "Swamp", "Mountain", "Mountain", "Mountain"].map((name, index) =>
-    gameObjectFactory.withId(610 + index).land().named(name).ownedBy(1).build({
-      card_types: { supertypes: ["Basic"], core_types: ["Land"], subtypes: [name] },
-      entered_battlefield_turn: [2, 4, 6, 8, 10][index],
-      tapped: type === "TriggerTargetSelection" && index < 4,
-    }));
-  switch (type) {
-    case "TargetSelection": {
-      const pyromancer = source.creature(1, 1).named("Prodigal Pyromancer").withCost(["Red"], 2).colored("Red").build({
-        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Human", "Wizard"] },
-        entered_battlefield_turn: 6,
-      });
-      return {
-        waitingFor: targetSelectionWaitingForFactory.forPlayer(1).withData({
-          pending_cast: pending, ...targetFields([{ Player: 0 }, { Player: 1 }, { Object: pyromancer.id }]),
-        }).build(),
-        permanents: [pyromancer, ...lands],
-      };
-    }
-    case "TriggerTargetSelection": {
-      const chupacabra = source.creature(2, 2).named("Ravenous Chupacabra").withCost(["Black", "Black"], 2).colored("Black").build({
-        card_types: { supertypes: [], core_types: ["Creature"], subtypes: ["Beast", "Horror"] },
-        entered_battlefield_turn: 10,
-      });
-      const targets = [602, 603].map((id, index) => ({
-        ...bears(id), zone: "Battlefield" as const, entered_battlefield_turn: index === 0 ? 3 : 5,
-      }));
-      return {
-        waitingFor: triggerTargetSelectionWaitingForFactory.forPlayer(1).withData({
-          trigger_controller: 1, source_id: chupacabra.id,
-          description: "When this creature enters, destroy target creature an opponent controls.",
-          ...targetFields(targets.map((target) => ({ Object: target.id }))),
-        }).build(),
-        permanents: [chupacabra, ...targets, ...lands],
-      };
-    }
-    case "ChooseXValue": {
-      const candelabra = source.named("Candelabra of Tawnos").withCost([], 1).build({
-        card_types: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
-        entered_battlefield_turn: 2,
-      });
-      // Both viewers are outside the choosing seat, so the X range collapses to its minimum.
-      return {
-        waitingFor: chooseXValueWaitingForFactory.forPlayer(1).withData({
-          min: 0, max: 0, pending_cast: { ...pending, cost: xCost, activation_residual: "XMana" },
-        }).build(),
-        permanents: [candelabra, ...lands],
-      };
-    }
-    case "PayAmountChoice": {
-      const well = source.named("Well of Lost Dreams").withCost([], 4).build({
-        card_types: { supertypes: [], core_types: ["Artifact"], subtypes: [] },
-        entered_battlefield_turn: 8,
-      });
-      return {
-        waitingFor: payAmountChoiceWaitingForFactory.forPlayer(1).withData({
-          resource: { type: "ManaGeneric", data: { base_cost: xCost } }, min: 0, max: 3, source_id: well.id,
-        }).build(),
-        permanents: [well, ...lands],
-        life: 23,
-        currentTriggerEvent: { type: "LifeChanged", data: { player_id: 1, amount: 3 } },
-      };
-    }
-  }
+/** The drawer reads a prompt's type and who may answer it, so only these change: no card or board state stands behind it. */
+function deliverPrompt(type: keyof typeof drawerPrompts, player: 0 | 1, submitter: 0 | 1 = player) {
+  const waitingFor = drawerPrompts[type].forPlayer(player).build();
+  act(() => useGameStore.setState((s) => ({
+    waitingFor,
+    gameState: s.gameState && {
+      ...s.gameState,
+      waiting_for: waitingFor,
+      priority_player: submitter,
+      derived: { ...s.gameState.derived, unique_authorized_submitter: submitter },
+    },
+  })));
 }
 
 const handCard = (id: number) => document.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${id}"]`)!;
@@ -375,40 +311,46 @@ describe("the hand of a player who is being watched", () => {
     expect(document.querySelector("select")).not.toBeNull();
   });
 
-  it.each(drawerPromptTypes)("keeps the watcher's drawer open for %s and closes the seated player's", (type) => {
-    const { waitingFor, permanents, currentTriggerEvent, life } = drawerPrompt(type);
-    const extras = currentTriggerEvent ? { current_trigger_event: currentTriggerEvent } : {};
-    const playerExtras = life === undefined ? {} : { life, life_gained_this_turn: 3 };
-    for (const mode of ["spectate", "online"] as const) {
-      setHands(mode);
+  it.each(drawerPromptTypes)("keeps a watcher's or another seat's drawer open for %s and closes the answering seat's", (type) => {
+    for (const viewer of ["spectate", 0, 1] as const) {
+      if (viewer === "spectate") setHands("spectate");
+      else setHands("online", viewer);
       useUiStore.getState().setMobileHandOpen(true);
       const view = render(<MobileHandDrawer />);
-      expect(drawerCard(REVEALED)).toBeInTheDocument();
+      expect(useUiStore.getState().mobileHandOpen).toBe(true);
 
-      act(() => useGameStore.setState((s) => ({
-        waitingFor,
-        gameState: s.gameState && ({
-          ...s.gameState,
-          ...extras,
-          waiting_for: waitingFor,
-          active_player: 1,
-          priority_player: 1,
-          turn_number: 10,
-          players: s.gameState.players.map((player) =>
-            player.id === 1 && life !== undefined ? ({ ...player, ...playerExtras } as Player) : player),
-          battlefield: permanents.map((card) => card.id),
-          objects: {
-            ...s.gameState.objects,
-            ...Object.fromEntries(permanents.map((card) => [card.id, { ...card, display_visible_to_viewer: true }])),
-          },
-          next_object_id: 615,
-        } as GameState),
-      })));
+      deliverPrompt(type, 1);
 
-      expect(useUiStore.getState().mobileHandOpen).toBe(mode === "spectate");
-      if (mode === "spectate") expect(drawerCard(REVEALED)).toBeInTheDocument();
+      expect(useUiStore.getState().mobileHandOpen).toBe(viewer !== 1);
+      if (viewer !== 1) expect(drawerCard(REVEALED)).toBeInTheDocument();
       view.unmount();
     }
+  });
+
+  it("closes the controller's drawer but not the controlled player's drawer", () => {
+    for (const viewer of [0, 1] as const) {
+      setHands("online", viewer);
+      useUiStore.getState().setMobileHandOpen(true);
+      const view = render(<MobileHandDrawer />);
+
+      // CR 724.5: the prompt names the controlled player, and its controller answers it.
+      deliverPrompt("TriggerTargetSelection", 1, 0);
+      expect(useUiStore.getState().mobileHandOpen).toBe(viewer === 1);
+      view.unmount();
+    }
+  });
+
+  it("closes the drawer when a prompt of the same type passes to this seat", () => {
+    setHands("online");
+    useUiStore.getState().setMobileHandOpen(true);
+    render(<MobileHandDrawer />);
+
+    // CR 601.2c covers announcing targets. CR 601.7 and 601.7b cover choices
+    // made by an opponent in the caster's place and the order of those choices.
+    deliverPrompt("TargetSelection", 1);
+    expect(useUiStore.getState().mobileHandOpen).toBe(true);
+    deliverPrompt("TargetSelection", 0);
+    expect(useUiStore.getState().mobileHandOpen).toBe(false);
   });
 
   it("shows a seated player their own cards and reorder controls", () => {
