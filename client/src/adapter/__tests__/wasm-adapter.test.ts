@@ -1544,7 +1544,8 @@ describe("WasmAdapter", () => {
       await expect(adapter.restoreState(state)).rejects.toMatchObject(refusal);
 
       restoreGameStateJs.mockImplementationOnce(() => { throw message; });
-      await expect(adapter.resumeLocalGame(state, [], () => true)).rejects.toBeInstanceOf(EngineRestoreRefusal);
+      const failure: unknown = await adapter.resumeLocalGame(state, [], () => true).catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(EngineRestoreRefusal);
     });
 
     it("types a fallback continuation refusal after restore by the engine's code", async () => {

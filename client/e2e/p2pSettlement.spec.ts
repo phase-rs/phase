@@ -131,6 +131,34 @@ test("local continuation refusal shows on setup, keeps the save, and the same de
   });
 });
 
+for (const { title, failure, viewport } of [
+  { title: "local resume refusal sits at the top of setup at 390x844", failure: "continuation", viewport: { width: 390, height: 844 } },
+  { title: "local resume refusal sits at the top of setup at 1280x720", failure: "continuation", viewport: { width: 1280, height: 720 } },
+  { title: "local resume long engine refusal sits at the top of setup at 390x844", failure: "engine", viewport: { width: 390, height: 844 } },
+] as const) {
+  test(title, async ({ page }) => {
+    await page.setViewportSize(viewport);
+    await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
+    await page.goto(proofUrl);
+    await page.waitForFunction(() => Reflect.has(globalThis, "openLocalResumeProof"));
+    const invalidAbilityKey = "unrecognized ability record ".repeat(16).trim();
+    await page.evaluate(async ({ failure, invalidAbilityKey }) => {
+      await Reflect.get(globalThis, "openLocalResumeProof")(failure, invalidAbilityKey);
+    }, { failure, invalidAbilityKey });
+
+    await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
+    const expected = failure === "engine"
+      ? `Could not restore saved game: Failed to deserialize GameState: invalid ability usage key: ${invalidAbilityKey}`
+      : "Could not restore saved game: Player-resource change is not representable for player PlayerId(0)";
+    const banner = page.getByText(expected, { exact: true });
+    await expect(banner).toBeVisible();
+    const bannerBox = (await banner.boundingBox())!;
+    const startBox = (await page.getByRole("button", { name: /^Start Match/ }).boundingBox())!;
+    expect.soft(bannerBox.y + bannerBox.height).toBeLessThanOrEqual(startBox.y);
+    await expect.soft(banner).toBeInViewport({ ratio: 1 });
+  });
+}
+
 test("an inferred-local Rematch skips a failing read and a marker-preserving revisit still refuses", async ({ page }) => {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
   await page.goto(proofUrl);
