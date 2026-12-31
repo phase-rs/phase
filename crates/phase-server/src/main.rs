@@ -467,16 +467,19 @@ async fn run_background_reaper(
 }
 
 /// The Full reconnect-grace sweep: observes every game with a lapsed seat,
-/// reads each draft match game's lapse rule (under the draft guard alone,
-/// saving nothing), then commits each started game's terminal (a draft match
-/// game's naming the winner its lapse decides, under the game's lease),
-/// removes and delivers, and finally settles each retired lifetime's draft
-/// pairing by its key from the terminal that lifetime committed. A started
-/// game's lease is held from its terminal's decision through its commit, so
-/// a return either reaches it before the decision or is refused after it.
-/// Its two halves are extracted for the same stated reason
-/// [`reap_expired_disconnects`] is: the sweep and its regression tests must
-/// share the production code path, not a description of it.
+/// reads each draft match game's lapse rule and recorded bindings (under the
+/// draft guard alone, saving nothing), then commits each started game's
+/// terminal (a draft match game's naming the winner its lapse decides, under
+/// the game's lease), removes and delivers, and finally settles each retired
+/// lifetime's draft pairing by its key from the terminal that lifetime
+/// committed. A live draft-bound game releases its lease before the commit
+/// and keeps the draft guard through the terminal's decision and artifact;
+/// every other started game's lease is held from its terminal's decision
+/// through its commit and failure branches, so a return either reaches it
+/// before the decision or is refused after it. Its two halves are extracted
+/// for the same stated reason [`reap_expired_disconnects`] is: the sweep and
+/// its regression tests must share the production code path, not a
+/// description of it.
 #[allow(clippy::too_many_arguments)]
 async fn sweep_full_disconnect_expiry(
     state: &SharedState,
@@ -660,16 +663,26 @@ struct LapseRule {
     both_absent: Option<PlayerId>,
 }
 
+/// For a game code the draft manager binds to some lifetime: every binding in
+/// the manager that names the code (all sessions), beside the game's lapse
+/// rule when one can be derived.
+struct DraftBound {
+    bindings: Vec<server_core::persist::MatchBinding>,
+    rule: Option<LapseRule>,
+}
+
 /// The sweep's rule step, under the draft guard alone: for each expired game
-/// a draft pairing is bound to, an entry whose value is that game's lapse
-/// rule when one can be derived, by game code. A present entry with no value
-/// still records the game as draft-bound, so the sweep takes the draft guard
-/// before deciding it. It saves nothing: the lapse itself is read under the
-/// game's lease, where the terminal that records it is built.
+/// a draft pairing is bound to, an entry by game code recording every binding
+/// in the manager that names the code and, when one can be derived, the lapse
+/// rule of the pairing [`DraftSessionManager::binding_for_game_code`] names.
+/// A present entry with no rule still records the game as draft-bound,
+/// so the sweep can judge whether a recorded binding names the game's live
+/// lifetime. It saves nothing: the lapse itself is read under the game's lease,
+/// where the terminal that records it is built.
 async fn draft_match_lapse_rules(
     draft: &DraftSettlement,
     expired: &[ExpiredDisconnect],
-) -> HashMap<String, Option<LapseRule>> {
+) -> HashMap<String, DraftBound> {
     let manager = draft.scheduler.draft_state.lock().await;
     expired
         .iter()
@@ -677,6 +690,12 @@ async fn draft_match_lapse_rules(
             manager
                 .binding_for_game_code(&expired.game_code)
                 .map(|(draft_code, match_id)| {
+                    let bindings = manager
+                        .sessions
+                        .values()
+                        .flat_map(|session| session.active_matches.values().cloned())
+                        .filter(|binding| binding.game_code() == expired.game_code.as_str())
+                        .collect();
                     let rule = manager.sessions.get(&draft_code).and_then(|session| {
                         let binding = session.active_matches.get(&match_id)?.clone();
                         let both_absent = lapse_rule_for(session, &match_id)?;
@@ -685,7 +704,7 @@ async fn draft_match_lapse_rules(
                             both_absent,
                         })
                     });
-                    (expired.game_code.clone(), rule)
+                    (expired.game_code.clone(), DraftBound { bindings, rule })
                 })
         })
         .collect()
@@ -8700,29 +8719,38 @@ fn a_seat_still_in_has_lapsed(
 
 /// Commits the disconnect terminal of every expired started game it can lock
 /// without waiting, for `reap_expired_disconnects` to deliver, one game at a
-/// time. The game's lease is held from the decision through the commit, and
-/// the registry guard is released before the commit, so no other game guard
-/// is ever held and a return either reaches the lease before the decision or
-/// is refused after it. A game a draft pairing is bound to takes the draft
-/// guard without waiting after the game's lease, and is skipped for this tick
-/// when the draft is held. A game a draft pairing is bound to has its
-/// terminal name the winner its lapse decides ([`grace_terminal_winner`],
-/// under `rules`), read under the game lease that builds the terminal's
-/// artifact, so the terminal is the lapse's durable record. A lifetime bound
-/// to a server-hosted tournament that the store no longer holds active, with
-/// no terminal, is recorded for its rehost.
+/// time. After taking the game's lease it decides once whether the game is
+/// bound to a live draft match: some binding recorded for its code
+/// ([`DraftBound`]) names the lease's Full lifetime. A retired or reused
+/// binding, naming another lifetime, counts as an ordinary game. The registry
+/// guard is released before the commit, so no other game guard is ever held
+/// and a return either reaches the lease before the decision or is refused
+/// after it.
+///
+/// A live draft-bound game takes the draft guard without waiting, is skipped
+/// for this tick when the draft is held, keeps that guard until the block that
+/// judges the lapse and builds the terminal's artifact ends, and releases its
+/// game lease before the terminal commit. A draft operation holds the shared
+/// draft guard while it waits for a game, so a draft match's game held across
+/// a store write would stall every pod. Its terminal names the winner its
+/// lapse decides ([`grace_terminal_winner`], under `rules`), read under the
+/// game lease that builds the artifact, so the terminal is the lapse's
+/// durable record. Every other game takes no draft guard and holds its lease
+/// across the commit and its failure branches as before. A lifetime bound to
+/// a server-hosted tournament that the store no longer holds active, with no
+/// terminal, is recorded for its rehost.
 async fn prepare_disconnect_terminals(
     state: &SharedState,
     game_db: &SharedGameDb,
     tournament_hosting: &SharedTournamentHosting,
     draft: Option<&DraftSettlement>,
     expired: &[ExpiredDisconnect],
-    rules: &HashMap<String, Option<LapseRule>>,
+    rules: &HashMap<String, DraftBound>,
 ) -> DisconnectTerminals {
     let mut terminals = DisconnectTerminals::default();
     for expired in expired {
         let game_code = &expired.game_code;
-        let (session, artifact) = {
+        let (lease, artifact) = {
             let mgr = state.lock().await;
             let Some(expected) = expired.session.as_ref() else {
                 continue;
@@ -8738,15 +8766,30 @@ async fn prepare_disconnect_terminals(
             let Ok(session) = expected.clone().try_lock_owned() else {
                 continue;
             };
-            if rules.contains_key(game_code) {
+            // Decided once, here: only a binding that names this lease's own
+            // Full lifetime makes the game a live draft match. A binding left
+            // from a retired or reused lifetime leaves it an ordinary game.
+            let live_draft_bound = rules.get(game_code).is_some_and(|bound| {
+                bound.bindings.iter().any(|binding| {
+                    session
+                        .full_runtime
+                        .as_ref()
+                        .is_some_and(|runtime| binding.names(&runtime.key))
+                })
+            });
+            // Kept until this block ends, so the lapse is judged and the
+            // artifact built under it; dropped before the commit await.
+            let _draft_guard = if live_draft_bound {
                 let Some(draft) = draft else {
                     continue;
                 };
-                let Ok(draft_guard) = draft.scheduler.draft_state.try_lock() else {
-                    continue;
-                };
-                drop(draft_guard);
-            }
+                match draft.scheduler.draft_state.try_lock() {
+                    Ok(guard) => Some(guard),
+                    Err(_) => continue,
+                }
+            } else {
+                None
+            };
             if !session.game_started {
                 continue;
             }
@@ -8754,7 +8797,7 @@ async fn prepare_disconnect_terminals(
             if !a_seat_still_in_has_lapsed(&mgr.reconnect, &session, as_of) {
                 continue;
             }
-            let rule = rules.get(game_code).and_then(Option::as_ref);
+            let rule = rules.get(game_code).and_then(|bound| bound.rule.as_ref());
             let Some(winner) = grace_terminal_winner(&mgr, &session, rule, as_of) else {
                 continue;
             };
@@ -8772,7 +8815,14 @@ async fn prepare_disconnect_terminals(
             ) else {
                 continue;
             };
-            (session, artifact)
+            // A live draft-bound game does not hold its lease across the
+            // commit: a draft operation waiting for it would stall every pod.
+            let lease = if live_draft_bound {
+                None
+            } else {
+                Some(session)
+            };
+            (lease, artifact)
         };
         let game_code = game_code.clone();
         let key = artifact.key.clone();
@@ -8848,7 +8898,7 @@ async fn prepare_disconnect_terminals(
                 }
             }
         }
-        drop(session);
+        drop(lease);
     }
     terminals
 }
@@ -47464,21 +47514,31 @@ mod issue_4548_full_create_tests {
             }
         }
 
-        async fn two_human_game(url: &str) -> (HostedRoom, TestWs) {
+        /// Two human seats in a started ordinary game: the host room, the
+        /// guest's socket, and the guest's player token.
+        async fn two_human_game(url: &str) -> (HostedRoom, TestWs, String) {
             let mut room = host_room(url, 2, true, None).await;
             let mut guest = connect_and_hello(url.to_string()).await;
             let reply = send_and_reply(&mut guest, &password_join(&room.code, None, None)).await;
-            assert!(
-                matches!(reply, ServerMessage::GameStarted { .. }),
-                "{reply:?}"
-            );
+            let guest_token = match reply {
+                ServerMessage::GameStarted {
+                    player_token: Some(token),
+                    ..
+                } => token,
+                other => panic!("expected the guest's GameStarted with its token, got {other:?}"),
+            };
             let host = room.host.as_mut().expect("host socket");
             loop {
-                if let ServerMessage::GameStarted { .. } = recv_server_message(host).await {
-                    break;
+                match recv_server_message(host).await {
+                    // Queued by the host's own creation after GameCreated.
+                    ServerMessage::SessionAttached { .. } => {}
+                    // The creator's initial slot broadcast.
+                    ServerMessage::PlayerSlotsUpdate { .. } => {}
+                    ServerMessage::GameStarted { .. } => break,
+                    other => panic!("expected the host's GameStarted, got {other:?}"),
                 }
             }
-            (room, guest)
+            (room, guest, guest_token)
         }
 
         fn match_refusal(message: ServerMessage) -> String {
@@ -47550,7 +47610,7 @@ mod issue_4548_full_create_tests {
         async fn p1_return_waits_for_the_sweeps_commit_and_is_refused() {
             let (url, server, _dir, app) = spawn_full_mode_server().await;
             timed(server, async {
-                let (mut room, guest) = two_human_game(&url).await;
+                let (mut room, guest, _) = two_human_game(&url).await;
                 drop(guest);
                 await_seat_departed(&app, &room.code, 1).await;
                 lapse_full_seat(&app, &room.code, PlayerId(1)).await;
@@ -47613,7 +47673,7 @@ mod issue_4548_full_create_tests {
         async fn p2_sweep_defers_while_indexed_return_holds_the_game_before_its_identity_read() {
             let (url, server, _dir, app) = spawn_full_mode_server().await;
             timed(server, async {
-                let (mut room, guest) = two_human_game(&url).await;
+                let (mut room, guest, _) = two_human_game(&url).await;
                 drop(guest);
                 await_seat_departed(&app, &room.code, 1).await;
                 lapse_full_seat(&app, &room.code, PlayerId(1)).await;
@@ -47687,7 +47747,7 @@ mod issue_4548_full_create_tests {
         async fn p2k_sweep_defers_to_a_return_queued_when_the_holder_drops() {
             let (url, server, _dir, app) = spawn_full_mode_server().await;
             timed(server, async {
-                let (mut room, guest) = two_human_game(&url).await;
+                let (mut room, guest, _) = two_human_game(&url).await;
                 drop(guest);
                 await_seat_departed(&app, &room.code, 1).await;
                 lapse_full_seat(&app, &room.code, PlayerId(1)).await;
@@ -48116,6 +48176,270 @@ mod issue_4548_full_create_tests {
             .await;
         }
 
+        /// A retired-only binding leaves the game ordinary: no draft guard is
+        /// taken, so the game ends even while the test holds the draft guard,
+        /// and its lease is held across the terminal commit.
+        #[tokio::test]
+        async fn p6_a_retired_only_binding_is_an_ordinary_game_under_the_draft_guard() {
+            let (url, server, _dir, app) = spawn_fifo_server().await;
+            timed(server, async {
+                let (_pod, code, pairing, game, key) = pod_with_match_game(&url, &app).await;
+                {
+                    let mut drafts = app.draft_sessions.lock().await;
+                    let session = drafts.sessions.get_mut(&code).expect("pod");
+                    session.active_matches.insert(
+                        pairing.match_id.clone(),
+                        server_core::persist::MatchBinding::Lifetime(stale_key(&key)),
+                    );
+                }
+                let selected = app
+                    .draft_sessions
+                    .lock()
+                    .await
+                    .binding_for_game_code(&game)
+                    .expect("the retired binding still names the code");
+                assert_eq!(selected.1, pairing.match_id);
+                assert!(
+                    !app.draft_sessions.lock().await.sessions[&selected.0].active_matches
+                        [&selected.1]
+                        .names(&key),
+                    "reach: the binding names another lifetime"
+                );
+
+                lapse_full_seat(&app, &game, PlayerId(0)).await;
+
+                let entered = Arc::new(tokio::sync::Notify::new());
+                let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+                let release = std::sync::Mutex::new(Some(release_rx));
+                let entered_hook = entered.clone();
+                app.game_db.set_terminal_prepare_hook(Arc::new(
+                    move |_key: &server_core::FullSessionKey| {
+                        entered_hook.notify_one();
+                        if let Some(rx) = release.lock().unwrap().take() {
+                            let _ = rx.recv();
+                        }
+                    },
+                ));
+
+                let first = app.draft_sessions.clone().lock_owned().await;
+                let mut tick = std::pin::pin!(tokio::task::unconstrained(full_grace_sweep(&app)));
+                let parked =
+                    std::future::poll_fn(|cx| Poll::Ready(Future::poll(tick.as_mut(), cx))).await;
+                assert!(
+                    parked.is_pending(),
+                    "reach: the sweep waits for the draft rules"
+                );
+                let mut guard = std::pin::pin!(tokio::task::unconstrained(
+                    app.draft_sessions.clone().lock_owned()
+                ));
+                let queued =
+                    std::future::poll_fn(|cx| Poll::Ready(Future::poll(guard.as_mut(), cx))).await;
+                assert!(
+                    queued.is_pending(),
+                    "reach: a later draft taker waits behind the rules read"
+                );
+                drop(first);
+                // One poll runs the rules read and hands the draft guard to
+                // the waiting test future; the retired-only game takes no
+                // draft guard, so the sweep reaches its parked commit while
+                // the test holds it.
+                let running =
+                    std::future::poll_fn(|cx| Poll::Ready(Future::poll(tick.as_mut(), cx))).await;
+                assert!(
+                    running.is_pending(),
+                    "reach: the sweep reached its parked commit"
+                );
+                let held = within("the test's draft guard", guard).await;
+                within("the sweep's parked commit", entered.notified()).await;
+                {
+                    let handle = app.sessions.lock().await.session(&game).expect("session");
+                    assert!(
+                        handle.try_lock().is_err(),
+                        "reach: the ordinary game's lease is held across its commit"
+                    );
+                }
+                let _ = release_tx.send(());
+                // The sweep is polled here, not spawned, so it is driven while
+                // waiting for the removal; its later draft settlement waits for
+                // the guard the test holds.
+                let finished = within("the game's removal under the held draft guard", async {
+                    tokio::select! {
+                        () = &mut tick => true,
+                        () = async {
+                            while app.sessions.lock().await.contains_game(&game) {
+                                tokio::task::yield_now().await;
+                            }
+                        } => false,
+                    }
+                })
+                .await;
+                assert!(!app.sessions.lock().await.contains_game(&game));
+                drop(held);
+                if !finished {
+                    within("the sweep", tick).await;
+                }
+            })
+            .await;
+        }
+
+        /// A draft match's game releases its lease before the terminal commit
+        /// (holding only the draft guard until the artifact is built), so a
+        /// blocked store does not stall another pod's draft operations.
+        #[tokio::test]
+        async fn p6_a_blocked_draft_match_commit_does_not_delay_another_pod() {
+            let (url, server, _dir, app) = spawn_fifo_server().await;
+            timed(server, async {
+                let (mut pod_a, code_a, pairing_a, game_a, _key_a) =
+                    pod_with_match_game(&url, &app).await;
+                let (mut pod_b, code_b, pairing_b, _game_b, _key_b) =
+                    pod_with_match_game(&url, &app).await;
+                lapse_full_seat(&app, &game_a, PlayerId(0)).await;
+
+                let entered = Arc::new(tokio::sync::Notify::new());
+                let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+                let release = std::sync::Mutex::new(Some(release_rx));
+                let entered_hook = entered.clone();
+                app.game_db.set_terminal_prepare_hook(Arc::new(
+                    move |_key: &server_core::FullSessionKey| {
+                        entered_hook.notify_one();
+                        if let Some(rx) = release.lock().unwrap().take() {
+                            let _ = rx.recv();
+                        }
+                    },
+                ));
+                let sweep_task = tokio::spawn({
+                    let app = app.clone();
+                    async move { full_grace_sweep(&app).await }
+                });
+                within("the sweep's parked commit", entered.notified()).await;
+
+                let seat_a = seat_index(&pod_a, pairing_a.players[0]);
+                let frame_a = reattach(&code_a, &pod_a.seats[seat_a].token, None);
+                let frames_a = within(
+                    "pod A's draft reconnect answer while its commit is parked",
+                    exchange(&mut pod_a.seats[seat_a].sock, &frame_a),
+                )
+                .await;
+                assert!(
+                    matches!(
+                        answer(&frames_a),
+                        ServerMessage::DraftCommandAccepted { .. }
+                            | ServerMessage::DraftCommandRefused { .. }
+                    ),
+                    "{:?}",
+                    answer(&frames_a)
+                );
+
+                let seat_b = seat_index(&pod_b, pairing_b.players[0]);
+                let frame_b = reattach(&code_b, &pod_b.seats[seat_b].token, None);
+                let frames_b = within(
+                    "pod B's draft reconnect answer while pod A's commit is parked",
+                    exchange(&mut pod_b.seats[seat_b].sock, &frame_b),
+                )
+                .await;
+                assert!(
+                    matches!(
+                        answer(&frames_b),
+                        ServerMessage::DraftCommandAccepted { .. }
+                    ),
+                    "{:?}",
+                    answer(&frames_b)
+                );
+                assert!(
+                    app.game_db
+                        .full_terminal_display(&game_a, None)
+                        .unwrap()
+                        .is_none(),
+                    "reach: pod A's terminal commit is still parked"
+                );
+
+                let _ = release_tx.send(());
+                within("the sweep's commit", sweep_task).await.unwrap();
+            })
+            .await;
+        }
+
+        /// An ordinary game holds its lease across the terminal commit and
+        /// delays only returns into itself; another game answers while it is
+        /// parked.
+        #[tokio::test]
+        async fn p7_an_ordinary_games_blocked_commit_delays_only_its_own_return() {
+            let (url, server, _dir, app) = spawn_full_mode_server().await;
+            timed(server, async {
+                let (mut room_a, guest_a, _) = two_human_game(&url).await;
+                drop(guest_a);
+                await_seat_departed(&app, &room_a.code, 1).await;
+                lapse_full_seat(&app, &room_a.code, PlayerId(1)).await;
+                drop(room_a.host.take().expect("host socket"));
+                await_seat_departed(&app, &room_a.code, 0).await;
+
+                let (room_b, guest_b, guest_b_token) = two_human_game(&url).await;
+                drop(guest_b);
+                await_seat_departed(&app, &room_b.code, 1).await;
+
+                let entered = Arc::new(tokio::sync::Notify::new());
+                let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+                let release = std::sync::Mutex::new(Some(release_rx));
+                let entered_hook = entered.clone();
+                app.game_db.set_terminal_prepare_hook(Arc::new(
+                    move |_key: &server_core::FullSessionKey| {
+                        entered_hook.notify_one();
+                        if let Some(rx) = release.lock().unwrap().take() {
+                            let _ = rx.recv();
+                        }
+                    },
+                ));
+                let sweep_task = tokio::spawn({
+                    let app = app.clone();
+                    async move { full_grace_sweep(&app).await }
+                });
+                within("the sweep's parked commit", entered.notified()).await;
+
+                let mut returning_b = connect_and_hello(url.clone()).await;
+                let reply = within(
+                    "game B's return while game A's commit is parked",
+                    send_and_reply(
+                        &mut returning_b,
+                        &reconnect_frame(&room_b.code, &guest_b_token, &room_b.full_key),
+                    ),
+                )
+                .await;
+                assert!(
+                    matches!(reply, ServerMessage::GameStarted { .. }),
+                    "{reply:?}"
+                );
+
+                let queued = app.context.socket_hooks.arm_reconnect_queued();
+                let mut returning_a = connect_and_hello(url.clone()).await;
+                send_test_message(&mut returning_a, &room_a.reconnect(), false).await;
+                within("the queued return", queued.entered.notified()).await;
+                assert!(
+                    tokio::time::timeout(
+                        Duration::from_millis(50),
+                        recv_server_message(&mut returning_a)
+                    )
+                    .await
+                    .is_err(),
+                    "the return into the committing game must stay pending"
+                );
+
+                let _ = release_tx.send(());
+                within("the sweep", sweep_task).await.unwrap();
+                queued.release.notify_one();
+                let reply = within(
+                    "the return's refusal",
+                    recv_server_message(&mut returning_a),
+                )
+                .await;
+                assert_eq!(
+                    refusal(reply),
+                    "Reconnect session identity is no longer current"
+                );
+                assert!(!app.sessions.lock().await.contains_game(&room_a.code));
+            })
+            .await;
+        }
+
         #[tokio::test]
         async fn p7_a_draft_return_after_the_commit_before_removal_leaves_full_state_unchanged() {
             let (url, server, _dir, app) = spawn_fifo_server().await;
@@ -48311,6 +48635,156 @@ mod issue_4548_full_create_tests {
                 assert!(app.sessions.lock().await.contains_game(&game_a));
             })
             .await;
+        }
+
+        /// A socket holding a seat in an ordinary game G whose terminal write
+        /// is parked reconnects to a draft match: the route handoff waits for
+        /// G's lease until the write ends, then completes whether the write
+        /// committed or failed, and the pod still serves another operation.
+        async fn route_handoff_ends_when_terminal_write_ends(
+            url: &str,
+            app: &AppState,
+            dir: &tempfile::TempDir,
+            commit_succeeds: bool,
+        ) {
+            let (mut pod, code, pairing, _game, _key) = pod_with_match_game(url, app).await;
+            // The pod's seats connected as `build-a`; the ordinary room's
+            // host must share that build for the pod seat's join to pass the
+            // lobby's build gate.
+            let mut host = connect_as(url, "build-a").await;
+            let room = created_code(create_outcome(&mut host, &room_frame(2, true, None)).await);
+            let seat = seat_index(&pod, pairing.players[0]);
+            let draft_token = pod.seats[seat].token.clone();
+            let reply =
+                send_and_reply(&mut pod.seats[seat].sock, &password_join(&room, None, None)).await;
+            assert!(
+                matches!(reply, ServerMessage::GameStarted { .. }),
+                "{reply:?}"
+            );
+            drop(host);
+            await_seat_departed(app, &room, 0).await;
+            lapse_full_seat(app, &room, PlayerId(0)).await;
+
+            super::super::game_submission_tests::no_save_pending(app).await;
+            let path = db_path(dir);
+            let rename = |from: &str, to: &str| {
+                rusqlite::Connection::open(&path)
+                    .unwrap()
+                    .execute_batch(&format!("ALTER TABLE {from} RENAME TO {to};"))
+                    .unwrap();
+            };
+            if !commit_succeeds {
+                rename("terminal_match_results", "terminal_match_results_away");
+            }
+
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+            let release = std::sync::Mutex::new(Some(release_rx));
+            let entered_hook = entered.clone();
+            app.game_db.set_terminal_prepare_hook(Arc::new(
+                move |_key: &server_core::FullSessionKey| {
+                    entered_hook.notify_one();
+                    if let Some(rx) = release.lock().unwrap().take() {
+                        let _ = rx.recv();
+                    }
+                },
+            ));
+            let sweep_task = tokio::spawn({
+                let app = app.clone();
+                async move { full_grace_sweep(&app).await }
+            });
+            within("the sweep's parked commit", entered.notified()).await;
+
+            let gate = app.context.socket_hooks.arm_cutover();
+            let frame = reattach(&code, &draft_token, None);
+            send_test_message(&mut pod.seats[seat].sock, &frame, false).await;
+            let request_id = draft_command_id(&frame);
+            within("the handoff's cutover gate", gate.entered.notified()).await;
+            gate.release.notify_one();
+            // The socket may still see lobby frames; only a draft answer here
+            // means the handoff did not wait for the parked write.
+            let answered_early = tokio::time::timeout(Duration::from_secs(2), async {
+                loop {
+                    let message = recv_server_message(&mut pod.seats[seat].sock).await;
+                    if matches!(
+                        &message,
+                        ServerMessage::DraftCommandAccepted {
+                            request_id: answered,
+                            ..
+                        }
+                        | ServerMessage::DraftCommandRefused {
+                            request_id: answered,
+                            ..
+                        } if *answered == request_id
+                    ) {
+                        return message;
+                    }
+                }
+            })
+            .await;
+            assert!(
+                answered_early.is_err(),
+                "the route handoff answered while the lapsed game's terminal write was parked: {:?}",
+                answered_early.ok()
+            );
+
+            let _ = release_tx.send(());
+            within("the sweep's commit", sweep_task).await.unwrap();
+            let frames = within("the handoff's answer", async {
+                let mut frames = Vec::new();
+                loop {
+                    let message = recv_server_message(&mut pod.seats[seat].sock).await;
+                    let answered = matches!(
+                        &message,
+                        ServerMessage::DraftCommandAccepted {
+                            request_id: answered,
+                            ..
+                        }
+                        | ServerMessage::DraftCommandRefused {
+                            request_id: answered,
+                            ..
+                        } if *answered == request_id
+                    );
+                    frames.push(message);
+                    if answered {
+                        return frames;
+                    }
+                }
+            })
+            .await;
+            assert!(
+                matches!(answer(&frames), ServerMessage::DraftCommandAccepted { .. }),
+                "{:?}",
+                answer(&frames)
+            );
+
+            let other = seat_index(&pod, pairing.players[1]);
+            let other_token = pod.seats[other].token.clone();
+            let frames = within(
+                "the pod's second operation",
+                exchange(
+                    &mut pod.seats[other].sock,
+                    &reattach(&code, &other_token, None),
+                ),
+            )
+            .await;
+            assert!(
+                matches!(answer(&frames), ServerMessage::DraftCommandAccepted { .. }),
+                "{:?}",
+                answer(&frames)
+            );
+        }
+
+        #[tokio::test]
+        async fn p8_a_route_handoff_waits_for_a_lapsed_games_terminal_write() {
+            for commit_succeeds in [true, false] {
+                let (url, server, dir, app) = spawn_fifo_server().await;
+                timed(server, async {
+                    route_handoff_ends_when_terminal_write_ends(&url, &app, &dir, commit_succeeds)
+                        .await;
+                })
+                .await;
+            }
         }
     }
 }
