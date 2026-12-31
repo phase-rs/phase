@@ -276,12 +276,18 @@ describe("ArrowLayer", () => {
     const otherName = other.appendChild(document.createElement("span"));
     otherName.dataset.cardLabel = "";
     boxes.set(otherName, new DOMRect(242, 297, 50, 14));
+    const blockers = Array.from({ length: 8 }, (_, index) => {
+      place("objectId", 40 + index, 40 + index * 100, 250);
+      return 40 + index;
+    });
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }, { blocks: blockers.map((id) => [id, HILL_GIANT]) }));
     moved();
     for (let count = 0; count < 20; count++) {
       frame();
       expect(bend("100->p1"), `frame ${count}`).toBeCloseTo(alone, 2);
     }
     other.remove();
+    show(game({ [HILL_GIANT]: ON_SEAT_1 }));
     moved();
     settle();
     expect(bend("100->p1")).toBeCloseTo(alone, 2);

@@ -396,14 +396,13 @@ function reachesSide(
   return false;
 }
 
-/** Whether a curve meets the box from `-hw` to `hw` across and `-hh` to `hh` down, its three
- *  points given in the box's own frame: it starts inside, or reaches one of the sides. */
-function curveMeetsBox(
-  x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, hw: number, hh: number,
-): boolean {
-  return (Math.abs(x0) <= hw && Math.abs(y0) <= hh)
-    || reachesSide(x0, x1, x2, hw, y0, y1, y2, hh)
-    || reachesSide(y0, y1, y2, hh, x0, x1, x2, hw);
+/** Whether a curve meets `box`: it starts inside, or reaches one of the sides. */
+function curveMeetsBox(box: Box, { from, bend, tip }: Curve): boolean {
+  const [a, b, c] = [from, bend, tip].map((point) => within(box, point));
+  const [hw, hh] = [box.width / 2, box.height / 2];
+  return contains(box, from)
+    || reachesSide(a.x, b.x, c.x, hw, a.y, b.y, c.y, hh)
+    || reachesSide(a.y, b.y, c.y, hh, a.x, b.x, c.x, hw);
 }
 
 /** How a new arrow bends: the choice in BOW_CHOICES with the least cost for the names, the
@@ -421,23 +420,18 @@ export function chooseBow(
   // The deepest bow, 1.2 of the full one, leaves the straight line by half its depth.
   const reach = length * full * 0.6;
   const drawnMiddles = drawn.map(middleOf);
-  const others = labels
-    .filter(({ ids, x, y, width, height }) => {
-      const near = reach + (width + height) / 2;
-      return x > Math.min(from.x, tip.x) - near && x < Math.max(from.x, tip.x) + near
-        && y > Math.min(from.y, tip.y) - near && y < Math.max(from.y, tip.y) + near
-        && !ids.some((id) => ownIds.includes(id));
-    })
-    .map(({ x, y, width, height, turn }) => ({
-      x, y, halfWidth: width / 2, halfHeight: height / 2, cos: Math.cos(turn), sin: Math.sin(turn),
-    }));
+  const others = labels.filter(({ ids, x, y, width, height }) => {
+    const near = reach + (width + height) / 2;
+    return x > Math.min(from.x, tip.x) - near && x < Math.max(from.x, tip.x) + near
+      && y > Math.min(from.y, tip.y) - near && y < Math.max(from.y, tip.y) + near
+      && !ids.some((id) => ownIds.includes(id));
+  });
   const side = tip.x >= from.x ? 1 : -1;
   const samples = Math.max(BOW_SAMPLES, Math.ceil(length / BOW_SAMPLE_GAP));
   let best = { bow: 0, cost: Infinity };
   for (const choice of BOW_CHOICES) {
     const bow = choice * full * side;
     const curve = curveOf(from, tip, bow);
-    const crossed = new Set<unknown>();
     let leaves = false;
     for (let i = 1; i < samples; i++) {
       const point = pointOn(curve, i / samples);
@@ -446,20 +440,9 @@ export function chooseBow(
         leaves = true;
       }
     }
-    for (const label of others) {
-      const { cos, sin } = label;
-      const [x0, y0] = [curve.from.x - label.x, curve.from.y - label.y];
-      const [x1, y1] = [curve.bend.x - label.x, curve.bend.y - label.y];
-      const [x2, y2] = [curve.tip.x - label.x, curve.tip.y - label.y];
-      if (curveMeetsBox(
-        x0 * cos + y0 * sin, y0 * cos - x0 * sin,
-        x1 * cos + y1 * sin, y1 * cos - x1 * sin,
-        x2 * cos + y2 * sin, y2 * cos - x2 * sin,
-        label.halfWidth, label.halfHeight,
-      )) crossed.add(label);
-    }
+    const crossed = others.filter((label) => curveMeetsBox(label, curve)).length;
     const middle = middleOf(curve);
-    const cost = crossed.size
+    const cost = crossed
       + (leaves ? COST.edge : 0)
       + drawnMiddles.filter((other) => cross(middle, other)).length * COST.arrow;
     if (cost < best.cost) best = { bow, cost };

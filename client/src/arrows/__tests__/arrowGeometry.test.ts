@@ -258,6 +258,7 @@ describe("chooseBow", () => {
     const label: Label = { x: 230, y: 400, width: 10, height: 100, turn: Math.PI / 2, ids: ["7"] };
     const chosen = chooseBow(from, tip, [label], [], []);
     expect(chosen).toBeCloseTo(0.6 * fullBow(600));
+    expect(crossed(0, [label])).toHaveLength(1);
     expect(crossed(chosen, [label])).toHaveLength(0);
   });
 
@@ -268,6 +269,7 @@ describe("chooseBow", () => {
     const beside: Label = { x: 190.067, y: 418.75, width: 4, height: 1, turn: 0, ids: ["8"] };
     const chosen = chooseBow(from, tip, [narrow, beside], [], []);
     expect(chosen).toBeCloseTo(0.3 * fullBow(600));
+    expect(crossed(0, [narrow, beside])).toEqual([narrow]);
     expect(crossed(chosen, [narrow, beside])).toHaveLength(0);
   });
 
