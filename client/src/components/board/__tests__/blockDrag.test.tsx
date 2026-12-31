@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -370,7 +370,7 @@ describe("the long-press timer and the drag", () => {
     expect(mainLine()).not.toBeNull();
 
     // Red if useLongPress's onPointerMove stops clearing its live timer when
-    // onDrag starts a drag.
+    // a drag starts.
     act(() => { vi.advanceTimersByTime(600); });
     expect(useUiStore.getState().inspectedObjectId).toBeNull();
     expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
@@ -388,7 +388,7 @@ describe("the long-press timer and the drag", () => {
     expect(useUiStore.getState().inspectedObjectId).toBe(BLOCKER);
 
     // Red if useLongPress's onPointerMove loses its `holdRef.current` guard and
-    // calls onDrag after inspection already fired.
+    // starts the drag after inspection already fired.
     act(() => { move(blocker, 200); });
     expect(mainLine()).toBeNull();
     expect(useUiStore.getState().pendingBlocker).toBeNull();
@@ -397,7 +397,7 @@ describe("the long-press timer and the drag", () => {
   });
 });
 
-describe("the drag swallows only its own click", () => {
+describe("the drag uses up only its own click", () => {
   it("swallows the click after lostpointercapture, then an ordinary click reaches the card", () => {
     setupBoard();
     const clickHandler = vi.fn();
@@ -416,7 +416,7 @@ describe("the drag swallows only its own click", () => {
     expect(useUiStore.getState().pendingBlocker).toBeNull();
 
     // The browser's click after pointerup lands on the source card.
-    // Red if BlockDrag stops swallowing it.
+    // Red if useLongPress stops marking the drag's click as used.
     fireEvent.click(blocker, { detail: 1 });
     expect(clickHandler).not.toHaveBeenCalled();
 
@@ -447,7 +447,7 @@ describe("the drag swallows only its own click", () => {
     expect(clickHandler).toHaveBeenCalledTimes(1);
     act(() => { click(-1, 0); });
     expect(clickHandler).toHaveBeenCalledTimes(2);
-    // Red if the swallow is a card-wide bit: the finger's press would have cleared it.
+    // Red if another pointer's press gives up the drag's click.
     act(() => { click(1, 1); });
     expect(clickHandler).toHaveBeenCalledTimes(2);
   });
@@ -484,7 +484,12 @@ describe("declaring blockers while a drag is held", () => {
     move(blocker, 40);
     act(() => { move(window, 200); });
     expect(mainLine()?.getAttribute("stroke")).toBe("#38bdf8");
-    screen.getByRole("button", { name: button }).focus();
+    const tabTo = async () => {
+      const target = screen.getByRole("button", { name: button });
+      for (let step = 0; step < 20 && document.activeElement !== target; step++) await user.tab();
+      expect(document.activeElement).toBe(target);
+    };
+    await tabTo();
     await user.keyboard("{Enter}");
     expect(submitAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: pairs } }, 0);
     // Red if dispatchBlockers does not mark the offer before it dispatches.
@@ -493,7 +498,7 @@ describe("declaring blockers while a drag is held", () => {
     act(() => { release(window, 200); });
     expect(held(BLOCKER)).toEqual(draft);
 
-    // Red if a press is armed while the declaration is being sent.
+    // Red if a press made while the declaration is being sent is judged open.
     press(blocker);
     act(() => { move(blocker, 40); });
     expect(mainLine()).toBeNull();
@@ -502,10 +507,41 @@ describe("declaring blockers while a drag is held", () => {
     // Red if dispatchBlockers' finally does not clear the mark.
     await act(async () => { reject(new Error("Worker refused the declaration")); });
     expect(held(BLOCKER)).toEqual(draft);
-    if (!staged) fireEvent.click(screen.getByRole("button", { name: "Block with None" }), { detail: 0 });
-    await act(async () => { fireEvent.click(screen.getByRole("button", { name: button }), { detail: 0 }); });
+    if (!staged) {
+      screen.getByRole("button", { name: "Block with None" }).focus();
+      await user.keyboard("{Enter}");
+    }
+    await tabTo();
+    await user.keyboard("{Enter}");
     expect(submitAction).toHaveBeenCalledTimes(2);
     expect(submitAction).toHaveBeenLastCalledWith({ type: "DeclareBlockers", data: { assignments: pairs } }, 0);
+    // The second send is accepted: the game moves on from the declaration.
+    await waitFor(() => expect(useGameStore.getState().gameState?.phase).toBe("CombatDamage"));
+  });
+
+  it("a press made during a send never drags, even once the send has failed", async () => {
+    setupBoard();
+    const { submitAction } = adapter();
+    let reject!: (error: Error) => void;
+    submitAction.mockReturnValueOnce(new Promise<SubmitResult>((_, fail) => { reject = fail; }));
+    renderBoard();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+
+    fireEvent.click(screen.getByRole("button", { name: "Block with None" }), { detail: 0 });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Tap Again: Block with None" }), { detail: 0 }); });
+    press(blocker);
+    await act(async () => { reject(new Error("Worker refused the declaration")); });
+    // Red if BlockDrag's press() stops asking boardOpen as the button goes down.
+    act(() => { move(blocker, 40); });
+    expect(mainLine()).toBeNull();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    act(() => { release(window, 40); });
+
+    // A fresh press drags.
+    press(blocker);
+    act(() => { move(blocker, 40); });
+    expect(mainLine()).not.toBeNull();
   });
 
   it("refuses a second send of the same offer while the first is out", async () => {
@@ -544,7 +580,7 @@ describe("presses and pointers that never drag", () => {
     stubUnder(() => cardEl(ATTACKER_A));
 
     press(attached);
-    // Red if BlockDrag.arm stops checking that the press's closest
+    // Red if BlockDrag's press() stops checking that the press's closest
     // [data-permanent-card] is its own currentTarget.
     act(() => { move(attached, 40); });
     expect(useUiStore.getState().pendingBlocker).toBeNull();
@@ -561,7 +597,7 @@ describe("presses and pointers that never drag", () => {
     const pointer = { ...mouse, pointerId: 7, pointerType };
 
     press(blocker, pointer);
-    // Red if BlockDrag.arm stops requiring pointerType === "mouse".
+    // Red if BlockDrag's press() stops requiring pointerType === "mouse".
     move(blocker, 60, 10, pointer);
     expect(useUiStore.getState().pendingBlocker).toBeNull();
     expect(mainLine()).toBeNull();
@@ -582,7 +618,7 @@ describe("presses and pointers that never drag", () => {
     stubUnder(() => cardEl(ATTACKER_A));
 
     press(blocker);
-    // Red if BlockDrag.begin stops requiring the primary button.
+    // Red if useLongPress stops ending a press whose primary button is gone.
     fireEvent.pointerMove(blocker, { ...mouse, clientX: 40, clientY: 10, buttons: 2 });
     expect(mainLine()).toBeNull();
     expect(useUiStore.getState().pendingBlocker).toBeNull();
@@ -616,7 +652,7 @@ describe("presses and pointers that never drag", () => {
 
     press(blocker);
     act(() => { useUiStore.setState({ blockOffer: offer }); });
-    // Red if BlockDrag.begin accepts a press it did not arm.
+    // Red if a drag can start from a press BlockDrag did not judge.
     act(() => { move(blocker, 40); });
     expect(mainLine()).toBeNull();
     expect(useUiStore.getState().pendingBlocker).toBeNull();
@@ -640,6 +676,73 @@ describe("presses and pointers that never drag", () => {
     expect(mainLine()).toBeNull();
     expect(useUiStore.getState().pendingBlocker).toBeNull();
     act(() => { useUiStore.setState({ debugInteractionMode: false }); });
+  });
+
+  it.each([
+    { name: "Escape", close: () => fireEvent.keyDown(window, { key: "Escape" }), reopen: () => {} },
+    { name: "a window blur", close: () => fireEvent.blur(window), reopen: () => {} },
+    { name: "a hidden tab", close: () => fireEvent(document, new Event("visibilitychange")), reopen: () => {} },
+    {
+      name: "debug mode on and off",
+      close: () => useUiStore.setState({ debugInteractionMode: true }),
+      reopen: () => useUiStore.setState({ debugInteractionMode: false }),
+    },
+    {
+      name: "layout edit on and off",
+      close: () => useUiStore.setState({ flexEditMode: true }),
+      reopen: () => useUiStore.setState({ flexEditMode: false }),
+    },
+  ])("$name while the button is down ends the press's chance to drag", ({ close, reopen }) => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+
+    press(blocker);
+    // Red if the press stops watching for it until the threshold.
+    act(() => { close(); });
+    act(() => { reopen(); });
+    act(() => { move(blocker, 40); });
+    expect(mainLine()).toBeNull();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
+  it("a left lift under a held right button ends the press, also when the left goes down again", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+    const chord = (buttons: number, clientX: number) =>
+      fireEvent.pointerMove(blocker, { ...mouse, clientX, clientY: 10, buttons });
+
+    press(blocker);
+    // Right down, left up, left down again: moves only, none past the threshold.
+    act(() => { chord(3, 12); chord(2, 12); chord(3, 12); });
+    // Red if useLongPress stops ending the press when the primary button is gone.
+    act(() => { chord(3, 40); });
+    expect(mainLine()).toBeNull();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
+  it("a finger's click with no pointer id passes while the mouse drag's click is still to come", () => {
+    setupBoard();
+    const clickHandler = vi.fn();
+    useUiStore.setState({ combatClickHandler: clickHandler });
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+    const touch = { ...mouse, pointerId: 2, pointerType: "touch" };
+
+    press(blocker);
+    move(blocker, 40);
+    act(() => { press(blocker, touch); });
+    act(() => { fireEvent.pointerUp(blocker, { ...touch, clientX: 10, clientY: 10 }); });
+    // Red if the card stops telling consumeClick which pointer lifted.
+    act(() => { fireEvent.click(blocker, { detail: 1 }); });
+    expect(clickHandler).toHaveBeenCalledTimes(1);
+    act(() => { fireEvent.pointerUp(blocker, { ...mouse, clientX: 40, clientY: 10 }); });
+    act(() => { fireEvent.click(blocker, { detail: 1 }); });
+    expect(clickHandler).toHaveBeenCalledTimes(1);
   });
 
   it("plain clicks still pick a blocker, stage a block, and remove it", () => {
@@ -764,7 +867,7 @@ describe("piles, exile ghosts and replayed presses", () => {
 
     press(ghost);
     // The host captured the pointer, so the move is the host's own.
-    // Red if BlockDrag.arm stops refusing a press inside [data-exile-ghost].
+    // Red if BlockDrag's press() stops refusing a press inside [data-exile-ghost].
     act(() => { move(cardEl(BLOCKER), 40); });
     expect(useUiStore.getState().pendingBlocker).toBeNull();
     expect(mainLine()).toBeNull();
@@ -778,7 +881,7 @@ describe("piles, exile ghosts and replayed presses", () => {
     const replayed = new PointerEvent("pointerdown", { ...mouse, clientX: 10, clientY: 10, bubbles: true });
     markSeatReplay(replayed, replayed);
 
-    // Red if BlockDrag.arm stops refusing a seat replay.
+    // Red if BlockDrag's press() stops refusing a seat replay.
     act(() => { fireEvent(blocker, replayed); });
     act(() => { move(blocker, 40); });
     expect(useUiStore.getState().pendingBlocker).toBeNull();

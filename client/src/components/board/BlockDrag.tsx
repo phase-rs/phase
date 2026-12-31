@@ -4,14 +4,14 @@ import type { ObjectId } from "../../adapter/types.ts";
 import { canToggleBlock, isLiveBlockOffer, toggleBlock, type BlockOffer } from "../../game/choiceDraft.ts";
 import { ATTACHMENT_CONTROL_ATTRIBUTE } from "../../game/unTouch.ts";
 import { useAimDrag, type AimPoint } from "../../hooks/useAimDrag.ts";
+import type { DragPress } from "../../hooks/useLongPress.ts";
 import { blockOfferIsSubmitting, useUiStore } from "../../stores/uiStore.ts";
 import { AimDragArrow, BLOCK_AIM_PAINT } from "../targeting/AimDragArrow.tsx";
 import { seatReplayOf } from "./seatActivation.ts";
 
 export interface BlockDragHandle {
   /** Records a press that may become a drag, judged as it goes down. */
-  arm(event: ReactPointerEvent): void;
-  begin(event: ReactPointerEvent): void;
+  press(event: ReactPointerEvent): DragPress | null;
 }
 
 const PERMANENT_CARD = "[data-permanent-card]";
@@ -39,24 +39,10 @@ function blockTargetAt(point: AimPoint, blocker: ObjectId): ObjectId | null {
   return canToggleBlock(blockOffer, blockerAssignments, blocker, attacker) ? attacker : null;
 }
 
-/**
- * Takes the click a drag's own lift sends, and no other: another pointer's and
- * the keyboard's pass, and the same mouse's next press ends the watch.
- */
-function swallowClickOf(pointerId: number): void {
-  const click = (event: MouseEvent) => {
-    if (event.detail === 0 || ("pointerId" in event && event.pointerId !== pointerId)) return;
-    done();
-    event.preventDefault();
-    event.stopPropagation();
-  };
-  const press = (event: PointerEvent) => { if (event.pointerId === pointerId) done(); };
-  const done = () => {
-    window.removeEventListener("click", click, true);
-    window.removeEventListener("pointerdown", press, true);
-  };
-  window.addEventListener("click", click, true);
-  window.addEventListener("pointerdown", press, true);
+/** Whether a press or a drag made under `offer` may still act on the board. */
+function boardOpen(ui: ReturnType<typeof useUiStore.getState>, offer: BlockOffer): boolean {
+  return ui.blockOffer === offer && isLiveBlockOffer(offer) && !ui.debugInteractionMode && !ui.flexEditMode
+    && !blockOfferIsSubmitting(offer);
 }
 
 interface BlockDragProps {
@@ -69,8 +55,7 @@ interface BlockDragProps {
  * child alone. The card starts the drag from its long-press move.
  */
 export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function BlockDrag({ objectId }, ref) {
-  // The press as it went down, and the offer the running drag belongs to.
-  const armed = useRef<{ pointerId: number; offer: BlockOffer } | null>(null);
+  // The offer the running drag belongs to.
   const dragged = useRef<BlockOffer | null>(null);
   const identity = useUiStore((s) => s.blockOffer?.key ?? null);
   const { begin: beginTracking, line } = useAimDrag({
@@ -87,8 +72,7 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
     // The offer is the decision: an equal re-issue of its prompt keeps the drag.
     live: () => {
       const ui = useUiStore.getState();
-      return ui.pendingBlocker === objectId && ui.blockOffer === dragged.current && isLiveBlockOffer(ui.blockOffer)
-        && !ui.debugInteractionMode && !blockOfferIsSubmitting(ui.blockOffer);
+      return ui.pendingBlocker === objectId && dragged.current !== null && boardOpen(ui, dragged.current);
     },
     onEnd: () => {
       const ui = useUiStore.getState();
@@ -96,37 +80,49 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
     },
   });
 
-  const arm = useCallback((event: ReactPointerEvent) => {
-    armed.current = null;
+  const press = useCallback((event: ReactPointerEvent): DragPress | null => {
     const offer = useUiStore.getState().blockOffer;
-    if (!offer || event.pointerType !== "mouse" || event.button !== 0 || seatReplayOf(event.nativeEvent)) return;
+    if (!offer || event.pointerType !== "mouse" || event.button !== 0 || seatReplayOf(event.nativeEvent)) return null;
     // Read the target now: once the card captures the pointer, every move is its own.
     const target = event.target instanceof Element ? event.target : null;
-    if (!target || target.closest(PERMANENT_CARD) !== event.currentTarget || target.closest(EXILE_GHOST)) return;
-    armed.current = { pointerId: event.pointerId, offer };
-  }, []);
+    if (!target || target.closest(PERMANENT_CARD) !== event.currentTarget || target.closest(EXILE_GHOST)) return null;
+    if (!boardOpen(useUiStore.getState(), offer)) return null;
 
-  const begin = useCallback((event: ReactPointerEvent) => {
-    const press = armed.current;
-    armed.current = null;
-    if (!press || press.pointerId !== event.pointerId || !(event.buttons & 1)) return;
-    const ui = useUiStore.getState();
-    if (ui.blockOffer !== press.offer) return;
-    const card = event.currentTarget;
-    const rect = card.getBoundingClientRect();
-    const origin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
-    const previous = ui.pendingBlocker;
-    dragged.current = press.offer;
-    ui.setPendingBlocker(objectId);
-    if (!beginTracking(origin, event.nativeEvent, card)) {
+    // Whatever closes the board while the button is down ends this press's chance to drag, for good.
+    let open = true;
+    const end = () => {
+      open = false;
+      unsubscribe();
+      window.removeEventListener("keydown", escape, true);
+      window.removeEventListener("blur", end);
+      document.removeEventListener("visibilitychange", end);
+    };
+    const escape = (key: KeyboardEvent) => { if (key.key === "Escape") end(); };
+    const unsubscribe = useUiStore.subscribe((ui) => { if (!boardOpen(ui, offer)) end(); });
+    window.addEventListener("keydown", escape, true);
+    window.addEventListener("blur", end);
+    document.addEventListener("visibilitychange", end);
+
+    const start = (move: ReactPointerEvent): boolean => {
+      const allowed = open;
+      end();
+      const ui = useUiStore.getState();
+      if (!allowed || !boardOpen(ui, offer)) return false;
+      const card = move.currentTarget;
+      const rect = card.getBoundingClientRect();
+      const origin = { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 };
+      const previous = ui.pendingBlocker;
+      dragged.current = offer;
+      ui.setPendingBlocker(objectId);
+      if (beginTracking(origin, move.nativeEvent, card)) return true;
       const now = useUiStore.getState();
       if (now.pendingBlocker === objectId) now.setPendingBlocker(previous);
-      return;
-    }
-    swallowClickOf(event.pointerId);
+      return false;
+    };
+    return { start, end };
   }, [beginTracking, objectId]);
 
-  useImperativeHandle(ref, () => ({ arm, begin }), [arm, begin]);
+  useImperativeHandle(ref, () => ({ press }), [press]);
 
   return <AimDragArrow line={line} paint={BLOCK_AIM_PAINT} />;
 });

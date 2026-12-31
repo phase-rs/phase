@@ -15,16 +15,21 @@ export const LONG_PRESS_DELAY_MS = 500;
  */
 export const OWNS_TAP_ATTRIBUTE = "data-owns-tap";
 
+/** A press that may turn into a drag. The press's owner starts it at the threshold, or ends it. */
+export interface DragPress {
+  /** Returns whether a drag began: its lift's click is then used up, like a fired hold's. */
+  start: (event: React.PointerEvent) => boolean;
+  end: () => void;
+}
+
 interface UseLongPressOptions {
   delay?: number;
   /** Called on lift/cancel of a press that already fired, with the pointer
    *  type that started it. Lets a touch-only surface close what the long press
    *  opened without touching mouse behaviour. */
   onRelease?: (pointerType: string) => void;
-  /** Called instead of letting the hold keep waiting when a mouse press moves
-   *  past the move threshold while its timer is still live. Returning true
-   *  makes the click that ends this press swallowed, like a fired hold. */
-  onDrag?: (event: React.PointerEvent) => void;
+  /** Judges a press as it goes down; a drag can begin only from what it returns. */
+  drag?: (event: React.PointerEvent) => DragPress | null;
 }
 
 /**
@@ -39,7 +44,7 @@ export function useLongPress(
   callback: (pointerType: string) => void,
   options?: UseLongPressOptions,
 ) {
-  const { delay = LONG_PRESS_DELAY_MS, onRelease, onDrag } = options ?? {};
+  const { delay = LONG_PRESS_DELAY_MS, onRelease, drag } = options ?? {};
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const firedRef = useRef(false);
   const firedPointer = useRef<number | null>(null);
@@ -53,14 +58,23 @@ export function useLongPress(
   // Kept past `clear()` so the release knows whether a mouse or a finger
   // started the press whose timer fired.
   const pointerTypeRef = useRef("mouse");
+  const dragRef = useRef<DragPress | null>(null);
+  // A drag's click is still to come: another pointer's press must not give it up.
+  const dragClick = useRef(false);
+
+  const endDrag = useCallback(() => {
+    dragRef.current?.end();
+    dragRef.current = null;
+  }, []);
 
   const clear = useCallback(() => {
+    endDrag();
     if (timerRef.current) {
       clearTimeout(timerRef.current);
       timerRef.current = null;
     }
     pointerIdRef.current = null;
-  }, []);
+  }, [endDrag]);
 
   useEffect(() => clear, [clear]);
 
@@ -71,8 +85,12 @@ export function useLongPress(
       // taking over (a mouse beside the finger) would swallow that lift.
       const held = holdRef.current && pointerIdRef.current !== null && pointerTypeRef.current !== "mouse";
       if (held && pointerIdRef.current !== e.pointerId) return;
-      firedRef.current = false;
+      if (!(dragClick.current && firedRef.current && firedPointer.current !== e.pointerId)) {
+        firedRef.current = false;
+        dragClick.current = false;
+      }
       holdRef.current = false;
+      endDrag();
       // A second contact before the first ended takes over: the first press's timer must not fire.
       if (timerRef.current) clearTimeout(timerRef.current);
       pointerIdRef.current = e.pointerId;
@@ -103,6 +121,7 @@ export function useLongPress(
         firedRef.current = true;
         firedPointer.current = e.pointerId;
         holdRef.current = true;
+        dragClick.current = false;
         callback(pointerTypeRef.current);
       };
       // A seat's still picture can deliver the press late: the hold counts from when the picture handled the press.
@@ -110,8 +129,9 @@ export function useLongPress(
       const late = seatReplayOf(e.nativeEvent) ? performance.now() - startedAt : 0;
       fireRef.current = { startedAt, fire };
       timerRef.current = setTimeout(fire, Math.max(0, delay - late));
+      dragRef.current = drag?.(e) ?? null;
     },
-    [callback, delay],
+    [callback, delay, drag, endDrag],
   );
 
   const onPointerMove = useCallback(
@@ -121,14 +141,21 @@ export function useLongPress(
       // move must not clear it, or the release never reaches `onRelease` and a
       // centred touch hold stays up.
       if (holdRef.current || !startPos.current || !timerRef.current) return;
+      // A lift under another held button is only a move: it still ends the press's chance to drag.
+      if (!(e.buttons & 1)) endDrag();
       const dx = e.clientX - startPos.current.x;
       const dy = e.clientY - startPos.current.y;
       if (dx * dx + dy * dy > MOVE_THRESHOLD * MOVE_THRESHOLD) {
+        const press = dragRef.current;
+        dragRef.current = null;
         clear();
-        onDrag?.(e);
+        if (press?.start(e)) {
+          firedRef.current = dragClick.current = true;
+          firedPointer.current = e.pointerId;
+        }
       }
     },
-    [clear, onDrag],
+    [clear, endDrag],
   );
 
   const onPointerUp = useCallback((e: React.PointerEvent) => {

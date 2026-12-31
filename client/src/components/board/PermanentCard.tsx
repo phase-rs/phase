@@ -574,14 +574,14 @@ export const PermanentCard = memo(function PermanentCard({
   const inspectObjectSticky = useUiStore((s) => s.inspectObjectSticky);
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const retainTouchPreview = useUiStore((s) => s.retainTouchPreview);
-  const { handlers: clickHandlers, takePointerType } = useClickPointerType();
+  const { handlers: clickHandlers, takePointerType, releasedPointer } = useClickPointerType();
   const blockDragRef = useRef<BlockDragHandle | null>(null);
-  const startBlockDrag = (event: React.PointerEvent) => blockDragRef.current?.begin(event);
-  const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
+  const pressBlockDrag = (event: React.PointerEvent) => blockDragRef.current?.press(event) ?? null;
+  const { handlers: longPressHandlers, firedRef: longPressFired, consumeClick } = useLongPress(
     useCallback((pointerType: string) => {
       inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
     }, [inspectObjectSticky, objectId]),
-    { onDrag: startBlockDrag },
+    { drag: pressBlockDrag },
   );
 
   // Gate on the event's own `pointerType`, not on a `(any-hover: hover)` media
@@ -1162,7 +1162,11 @@ export const PermanentCard = memo(function PermanentCard({
 
   const handleClick = (e: React.MouseEvent) => {
     const pointerType = takePointerType(e);
-    if (longPressFired.current) { longPressFired.current = false; return; }
+    // A card that can drag to block takes only its own press's click; another pointer's passes.
+    if (blockDragRef.current ? consumeClick(e, releasedPointer()) : longPressFired.current) {
+      longPressFired.current = false;
+      return;
+    }
     if (useUiStore.getState().debugInteractionMode) {
       e.stopPropagation();
       useUiStore.getState().openDebugContextMenu({
@@ -1389,10 +1393,6 @@ export const PermanentCard = memo(function PermanentCard({
       {...clickHandlers}
       onClick={handleClick}
       {...longPressHandlers}
-      onPointerDown={(event) => {
-        blockDragRef.current?.arm(event);
-        longPressHandlers.onPointerDown(event);
-      }}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
     >
