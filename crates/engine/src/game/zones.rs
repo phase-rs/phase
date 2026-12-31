@@ -270,10 +270,8 @@ pub(super) fn capture_exit_lki(
         subtypes: obj.card_types.subtypes.clone(),
         supertypes: obj.card_types.supertypes.clone(),
         // CR 608.2h + CR 702.15c: a spell keeps the keywords it was granted (Firesong and
-        // Sunspeaker, Judith), which its own keyword list need not hold. A spell whose entry was
-        // removed first has them there (`stack::remove_nonresolving_stack_entry_at`).
-        keywords: if obj.zone == Zone::Stack && super::stack::spell_entry_is_live(state, object_id)
-        {
+        // Sunspeaker, Judith), which its own keyword list need not hold.
+        keywords: if obj.zone == Zone::Stack {
             super::off_zone_characteristics::effective_off_zone_keywords(state, object_id)
         } else {
             obj.keywords.clone()
@@ -306,6 +304,26 @@ pub(super) fn capture_exit_lki(
         },
     )
     .expect("a last-known-information capture has no replay precondition");
+}
+
+fn exit_lki_is_recorded(state: &GameState, occurrence: ObjectIncarnationRef) -> bool {
+    state
+        .lki_by_incarnation
+        .get(&occurrence.object_id)
+        .is_some_and(|history| history.contains_key(&occurrence.incarnation))
+}
+
+/// CR 608.2h: records a spell that is about to leave the stack, unless this departure already
+/// has its record.
+pub(super) fn capture_spell_exit_lki(state: &mut GameState, spell: ObjectId) {
+    let on_stack = state
+        .objects
+        .get(&spell)
+        .filter(|object| object.zone == Zone::Stack)
+        .map(ObjectIncarnationRef::from_object);
+    if on_stack.is_some_and(|occurrence| !exit_lki_is_recorded(state, occurrence)) {
+        capture_exit_lki(state, spell, Vec::new(), ExitLkiScope::Latest, None);
+    }
 }
 
 /// CR 400.7: the whole exit cleanup, for the raw paths that move an object
@@ -487,11 +505,7 @@ fn apply_zone_exit_cleanup(
     // normal face before zone delivery, it already captured this incarnation
     // while it still had its stack face. Do not replace that data.
     if matches!(from, Zone::Battlefield | Zone::Exile)
-        || (from == Zone::Stack
-            && !state
-                .lki_by_incarnation
-                .get(&object_id)
-                .is_some_and(|history| history.contains_key(&occurrence.incarnation)))
+        || (from == Zone::Stack && !exit_lki_is_recorded(state, occurrence))
     {
         capture_exit_lki(
             state,

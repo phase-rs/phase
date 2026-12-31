@@ -1029,29 +1029,11 @@ fn record_departed_stack_entry(
     }
 }
 
-/// Whether a spell's entry is on the stack or resolving.
-pub(super) fn spell_entry_is_live(state: &GameState, spell: ObjectId) -> bool {
-    state
-        .stack
-        .iter()
-        .chain(state.resolving_stack_entry.iter())
-        .any(|entry| entry.id == spell)
-}
-
-/// CR 608.2h: an effect that grants spells a keyword finds them through their entries, so the
-/// spell takes its granted keywords along before a counter removes its entry.
-fn hold_departing_spell_keywords(state: &mut GameState, index: usize) {
-    let Some(spell) = state.stack.get(index).map(|entry| entry.id).filter(|id| {
-        state
-            .objects
-            .get(id)
-            .is_some_and(|object| object.zone == Zone::Stack)
-    }) else {
-        return;
-    };
-    let keywords = super::off_zone_characteristics::effective_off_zone_keywords(state, spell);
-    if let Some(object) = state.objects.get_mut(&spell) {
-        object.keywords = keywords;
+/// CR 608.2h + CR 702.15c: a spell taken off the stack is recorded while its entry is there,
+/// because an effect that grants spells a keyword finds them through their entries.
+fn capture_departing_spell(state: &mut GameState, index: usize) {
+    if let Some(entry) = state.stack.get(index) {
+        super::zones::capture_spell_exit_lki(state, entry.id);
     }
 }
 
@@ -1062,7 +1044,7 @@ pub(super) fn remove_nonresolving_stack_entry_at(
     index: usize,
     disposition: super::lifecycle::DelayedTerminalDisposition,
 ) -> Option<PoppedStackEntry> {
-    hold_departing_spell_keywords(state, index);
+    capture_departing_spell(state, index);
     let popped = remove_stack_entry_at_unobserved(state, index)?;
     release_departed_entry_reveals(state, &popped);
     record_departed_stack_entry(state, &popped.entry, disposition);
@@ -1101,6 +1083,9 @@ pub(super) fn pop_nonresolving_top_stack_entry(
     state: &mut GameState,
     disposition: super::lifecycle::DelayedTerminalDisposition,
 ) -> Option<PoppedStackEntry> {
+    if let Some(top) = state.stack.len().checked_sub(1) {
+        capture_departing_spell(state, top);
+    }
     let popped = pop_top_stack_entry(state)?;
     release_departed_entry_reveals(state, &popped);
     if let Some(firing) = popped.trigger_firing {
@@ -1386,13 +1371,7 @@ pub(super) fn restore_alternative_spell_face_before_zone_delivery(
     object_id: ObjectId,
     casting_variant: CastingVariant,
 ) {
-    super::zones::capture_exit_lki(
-        state,
-        object_id,
-        Vec::new(),
-        super::zones::ExitLkiScope::Latest,
-        None,
-    );
+    super::zones::capture_spell_exit_lki(state, object_id);
     restore_alternative_spell_normal_face(state, object_id, casting_variant);
 }
 
