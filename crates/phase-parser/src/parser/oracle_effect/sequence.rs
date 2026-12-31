@@ -490,6 +490,9 @@ fn has_conditional_search_result_destination(lower: &str) -> bool {
                     tag("into your hand"),
                 ),
             ),
+            // CR 608.2c: the complementary "if it's greater" branch gives the
+            // same found card a second, paid route (Transmute Artifact).
+            value((), tag(". if it's greater, ")),
         ))
         .parse(input)
     }
@@ -4413,6 +4416,18 @@ fn starts_each_player_predicate_clause_lower(s: &str) -> OracleResult<'_, ()> {
 /// exiling (CR 701.13a) — so ending a bare-`" and "` conjunct with one of them is
 /// unambiguous: a player-subject predicate, never a noun-phrase continuation.
 fn parse_conjugated_player_action_verb(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        parse_conjugated_counted_player_action_verb,
+        value((), alt((tag("sacrifices "), tag("exiles ")))),
+    ))
+    .parse(input)
+}
+
+/// CR 119.3 + CR 121.1 + CR 701.9a + CR 701.17a: the verbs of
+/// `parse_conjugated_player_action_verb` that take a count of life or cards.
+/// `starts_bare_and_clause_lower` uses this subset with an elided subject, where
+/// `next_token_is_player_action_count` must also accept the operand.
+fn parse_conjugated_counted_player_action_verb(input: &str) -> OracleResult<'_, ()> {
     value(
         (),
         alt((
@@ -4421,8 +4436,6 @@ fn parse_conjugated_player_action_verb(input: &str) -> OracleResult<'_, ()> {
             tag("draws "),
             tag("discards "),
             tag("mills "),
-            tag("sacrifices "),
-            tag("exiles "),
         )),
     )
     .parse(input)
@@ -5158,26 +5171,37 @@ fn starts_bare_and_clause_lower(s: &str) -> bool {
     // Shadrix Silverquill mode), the second conjunct's verb appears in the
     // singular conjugation with the player subject elided. The verb axis is
     // restricted to player-only actions: "draws N cards" (CR 121.1), "loses
-    // N life" (CR 119.3), "gains N life" (CR 119.3). These verbs never apply
-    // to non-player subjects in Magic — life is a player-only attribute (CR
-    // 119) and drawing is a player-only action (CR 121) — so the split is
-    // safe regardless of prior subject. The count+noun discriminator keeps
+    // N life" (CR 119.3), "gains N life" (CR 119.3), "discards N cards" (CR
+    // 701.9a; Gibbering Descent), "mills N cards" (CR 701.17a; Krydle of
+    // Baldur's Gate, Lich Lord of Unx). These verbs never apply to non-player
+    // subjects in Magic — life is a player-only attribute (CR 119), and only
+    // players draw (CR 121), discard (CR 701.9a) and mill (CR 701.17a) — so the
+    // split is safe regardless of prior subject. The count+noun discriminator keeps
     // conjugated continuous-modifier forms ("gains flying", "loses all
     // abilities") on the un-split path: those are never followed by a player
     // action count such as "a card" or "1 life". Sibling-clause X-binding
     // (`compute_sentence_where_x`) and player-subject inheritance
     // (`CarriedPlayerSubject`) handle the rest once both chunks
     // reach the chain loop.
-    if let Ok((rest, _)) = alt((
-        tag::<_, _, OracleError<'_>>("draws "),
-        tag("loses "),
-        tag("gains "),
-    ))
-    .parse(s)
-    {
+    if let Ok((rest, ())) = parse_conjugated_counted_player_action_verb(s) {
         if next_token_is_player_action_count(rest) {
             return true;
         }
+    }
+    // CR 701.20a + CR 608.2c: "reveals their hand" is the countless member of the
+    // same class (Thoughtcutter Agent: "Target player loses 1 life and reveals their
+    // hand."). Only a player has a hand, so the phrase is never a noun continuation.
+    if terminated(
+        preceded(
+            tag::<_, _, OracleError<'_>>("reveals "),
+            parse_subject_hand_owner,
+        ),
+        peek(alt((value((), eof), value((), one_of(" .,;"))))),
+    )
+    .parse(s)
+    .is_ok()
+    {
+        return true;
     }
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("get ").parse(s) {
         let rest = rest.trim_start();
@@ -5480,11 +5504,12 @@ fn next_token_is_count(s: &str) -> bool {
     false
 }
 
-/// CR 121.1 / CR 119.3: Returns true when a conjugated player-action verb is
-/// followed by a count plus the matching player-action noun (`card(s)` or
-/// `life`). Unlike the imperative `gain`/`lose` heuristic above, this accepts
-/// article counts ("draws a card") without false-splitting continuous keyword
-/// grants such as "gains flying" or "loses all abilities".
+/// CR 121.1 / CR 119.3 / CR 701.9a / CR 701.17a: Returns true when a conjugated
+/// player-action verb (draw, gain/lose life, discard, mill) is followed by a
+/// count plus the matching player-action noun (`card(s)` or `life`). Unlike the
+/// imperative `gain`/`lose` heuristic above, this accepts article counts ("draws
+/// a card") without false-splitting continuous keyword grants such as "gains
+/// flying" or "loses all abilities".
 fn next_token_is_player_action_count(s: &str) -> bool {
     let trimmed = s.trim_start();
     // CR 107.1a + CR 121.1 + CR 119.3: a fraction-led amount ("half their life")
@@ -13354,6 +13379,72 @@ mod tests {
         assert!(has_conditional_search_result_destination(
             "search your library for a creature or land card and reveal it. put it onto the battlefield tapped if it's a land card. then shuffle."
         ), "the existing trailing type tail does not require otherwise");
+        assert!(has_conditional_search_result_destination(
+            "search your library for an artifact card. if that card's mana value is less than or equal to the sacrificed artifact's mana value, put it onto the battlefield. if it's greater, you may pay {x}, where x is the difference. then shuffle."
+        ), "a complementary greater branch owns the other outcome");
+    }
+
+    /// SHAPE: CR 608.2c + CR 608.2g: the greater branch is gated, its payment
+    /// is the difference, and both riders stay inside that gate.
+    #[test]
+    fn difference_payment_is_gated_scaled_and_keeps_its_riders() {
+        let parsed = super::super::parse_effect_chain(
+            "Sacrifice an artifact. If you do, search your library for an artifact card. If that card's mana value is less than or equal to the sacrificed artifact's mana value, put it onto the battlefield. If it's greater, you may pay {X}, where X is the difference. If you do, put it onto the battlefield. If you don't, put it into its owner's graveyard. Then shuffle.",
+            AbilityKind::Spell,
+        );
+        let free = parsed
+            .sub_ability
+            .as_deref()
+            .and_then(|search| search.sub_ability.as_deref())
+            .expect("sacrifice, search, free put");
+        assert!(
+            matches!(
+                &free.condition,
+                Some(AbilityCondition::QuantityCheck {
+                    comparator: Comparator::LE,
+                    ..
+                })
+            ),
+            "no ungated default put: {parsed:?}"
+        );
+        let tail = free.sub_ability.as_deref().expect("shuffle after free put");
+        assert!(matches!(tail.effect.as_ref(), Effect::Shuffle { .. }));
+        assert!(tail.sub_ability.is_none());
+
+        let mut nodes = vec![free.else_ability.as_deref().expect("greater branch")];
+        while let Some(next) = nodes.last().and_then(|node| node.sub_ability.as_deref()) {
+            nodes.push(next);
+        }
+        assert_eq!(nodes.len(), 4, "pay, put, graveyard, shuffle: {parsed:?}");
+        let Some(AbilityCondition::QuantityCheck { comparator, .. }) = &nodes[0].condition else {
+            panic!("greater gate: {parsed:?}");
+        };
+        assert_eq!(*comparator, Comparator::GT);
+        assert!(nodes[0].optional);
+        assert!(matches!(
+            nodes[0].effect.as_ref(),
+            Effect::PayCost {
+                scale: Some(QuantityExpr::Difference { .. }),
+                ..
+            }
+        ));
+        for rider in &nodes[1..3] {
+            assert!(
+                matches!(&rider.condition, Some(AbilityCondition::And { conditions }) if conditions.len() == 2),
+                "{rider:?}"
+            );
+        }
+        assert!(matches!(nodes[3].effect.as_ref(), Effect::Shuffle { .. }));
+        for unbound in [
+            "You may pay {X}, where X is the difference.",
+            "Draw a card. If it's greater, you may pay {1}.",
+        ] {
+            let parsed = super::super::parse_effect_chain(unbound, AbilityKind::Spell);
+            assert!(
+                crate::parser::oracle::has_unimplemented(&parsed),
+                "{parsed:?}"
+            );
+        }
     }
 
     /// SHAPE: negatives have a real search head and a retained legitimate
@@ -13385,6 +13476,8 @@ mod tests {
             "put a counter onto the battlefield. otherwise, put it into your hand",
             "put it into your hand. otherwise, put it into your hand",
             "otherwise, put it into your hand",
+            "if you control an artifact, put it onto the battlefield. then shuffle",
+            "put it onto the battlefield. if you do, you gain 1 life",
             "put the card onto the battlefield. otherwise, put the card into your hand",
         ] {
             assert!(!has_conditional_search_result_destination(text), "{text}");
@@ -20942,6 +21035,30 @@ mod tests {
         // Genuine noun-phrase continuation — "target land" with no CM verb.
         assert!(!starts_bare_and_clause("target land"));
         assert!(!starts_bare_and_clause("target creature you control"));
+    }
+
+    /// CR 608.2c + CR 701.9a + CR 701.17a + CR 701.20a: a subject-elided mill,
+    /// discard or whole-hand reveal after a bare " and " is its own instruction.
+    #[test]
+    fn bare_and_clause_starts_on_conjugated_mill_discard_reveal_hand() {
+        for clause in [
+            "mills a card",
+            "mills x cards, where x is the number of zombies you control",
+            "discards a card",
+            "discards two cards",
+            "reveals their hand",
+            "reveals their hand.",
+        ] {
+            assert!(starts_bare_and_clause(clause), "{clause}");
+        }
+        for clause in [
+            "discards all nonland cards", // Amnesia
+            "discards the rest",          // Monomania
+            "discards cards equal to the number of permanents they control", // Blim
+            "reveals it",                 // Break Expectations
+        ] {
+            assert!(!starts_bare_and_clause(clause), "{clause}");
+        }
     }
 
     /// CR 601.2c + CR 115.6 — H-3a.1 (H-3 case map: COMMA JOIN + the
