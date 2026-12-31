@@ -18,6 +18,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
     AbilityDefinition, Effect, TargetChoiceTiming, TargetFilter, TargetRef,
 };

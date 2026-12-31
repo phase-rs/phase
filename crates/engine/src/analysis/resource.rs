@@ -8307,17 +8307,31 @@ fn ability_acts_only_on(
     );
     let acts_only_on = to_exile_or_hand
         && crate::types::ability::battlefield_departure_slot(&ability.effect).is_some_and(
-            |target| match filter_referent(target) {
-                FilterReferent::Targets | FilterReferent::Created => targets_disregarded,
-                FilterReferent::TrackedSet(id) => set_disregarded(id),
-                FilterReferent::All(_) | FilterReferent::Other => false,
-            },
+            |target| names_only_disregarded(target, targets_disregarded, &set_disregarded),
         );
     acts_only_on
         && [&ability.sub_ability, &ability.else_ability]
             .into_iter()
             .flatten()
             .all(|next| ability_acts_only_on(next, disregarded, sets))
+}
+
+/// Every object `filter` can name is disregarded. A conjunction names no more than each of its
+/// legs does ("Sacrifice it", conjoined with the player who acts, CR 701.21a), so one such leg is
+/// enough.
+fn names_only_disregarded(
+    filter: &crate::types::ability::TargetFilter,
+    targets_disregarded: bool,
+    set_disregarded: &impl Fn(crate::types::identifiers::TrackedSetId) -> bool,
+) -> bool {
+    match filter_referent(filter) {
+        FilterReferent::Targets | FilterReferent::Created => targets_disregarded,
+        FilterReferent::TrackedSet(id) => set_disregarded(id),
+        FilterReferent::All(legs) => legs
+            .iter()
+            .any(|leg| names_only_disregarded(leg, targets_disregarded, set_disregarded)),
+        FilterReferent::Other => false,
+    }
 }
 
 /// CR 603.7c + CR 608.2c: what an instruction's object filter names, as the covers read it.
