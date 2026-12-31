@@ -8,22 +8,28 @@
 //!    with this creature without paying their mana costs."
 //!
 //! CR 607.2a + CR 406.6: the second ability is linked to the first and reads
-//! the source's durable exiled-with pool. CR 113.7a: sacrificing the Chemister
-//! as a cost does not sever that link; the ability still sees the cards the
-//! departed object exiled. CR 608.2g + CR 118.9: the cards are cast during the
-//! ability's resolution, without paying their mana costs.
+//! only cards exiled by that printed ability — not cards exiled with the same
+//! creature by an ability granted to it (here Intrepid Paleontologist's
+//! "{2}: Exile target card from a graveyard", granted by Agatha's Soul
+//! Cauldron). CR 113.7a: sacrificing the Chemister as a cost does not sever the
+//! link; the ability still sees the cards the departed printed ability exiled.
+//! CR 608.2g + CR 118.9: the cards are cast during the ability's resolution,
+//! without paying their mana costs.
 
+use crate::support::shared_card_db;
+use engine::game::game_object::ExileSupplier;
 use engine::game::players::linked_exile_cards_for_source;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
-use engine::types::ability::Effect;
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{AbilityProvenance, Effect};
 use engine::types::actions::GameAction;
-use engine::types::game_state::{CastOfferKind, ExileLink, ExileLinkKind, WaitingFor};
+use engine::types::game_state::{CastOfferKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
 
-const CHEMNISTER_ORACLE: &str = "Haste\n{R}, {T}: Exile target instant or sorcery card from your \
+const CHEMISTER_ORACLE: &str = "Haste\n{R}, {T}: Exile target instant or sorcery card from your \
      graveyard.\n{1}{R}, {T}, Sacrifice this creature: Cast any number of cards exiled with this \
      creature without paying their mana costs.";
 
@@ -34,12 +40,16 @@ fn zone_of(runner: &GameRunner, id: ObjectId) -> Zone {
 fn ability_index(
     runner: &GameRunner,
     source: ObjectId,
-    matches: impl Fn(&Effect) -> bool,
+    matches: impl Fn(&Effect, AbilityProvenance) -> bool,
 ) -> usize {
-    runner.state().objects[&source]
-        .abilities
-        .iter()
-        .position(|def| matches(&def.effect))
+    let object = &runner.state().objects[&source];
+    (0..object.abilities.len())
+        .find(|&index| {
+            matches(
+                &object.abilities[index].effect,
+                object.activated_ability_provenance(index),
+            )
+        })
         .expect("the expected activated ability must exist")
 }
 
@@ -48,75 +58,72 @@ fn red_mana() -> ManaUnit {
 }
 
 #[test]
-fn chemister_activation_offers_and_free_casts_its_exiled_cards() {
+fn chemister_offers_only_its_printed_exiles_and_free_casts_them() {
+    let db = shared_card_db().expect("the integration card fixture");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    // {R} for the exile ability, then {1}{R} for the sacrifice ability, with
-    // one red left over to observe that the free casts spend no mana.
-    scenario.with_mana_pool(P0, vec![red_mana(), red_mana(), red_mana(), red_mana()]);
+    // Two {R} exiles, {2} for the granted Paleontologist ability, and {1}{R}
+    // for the sacrifice ability, with one red left over to observe that the
+    // free casts spend no mana.
+    scenario.with_mana_pool(P0, vec![red_mana(); 7]);
     let chemister = scenario
-        .add_creature_from_oracle(P0, "Izzet Chemister", 1, 3, CHEMNISTER_ORACLE)
+        .add_creature_from_oracle(P0, "Izzet Chemister", 1, 3, CHEMISTER_ORACLE)
         .with_mana_cost(ManaCost::generic(3))
         .id();
-    let exiled_by_first_ability = scenario
-        .add_spell_to_graveyard(P0, "Exiled Bolt", true)
-        .with_mana_cost(ManaCost::generic(2))
-        .from_oracle_text("You gain 1 life.")
-        .id();
-    let linked_second = scenario
-        .add_spell_to_exile(P0, "Linked Second", true)
-        .with_mana_cost(ManaCost::generic(2))
-        .from_oracle_text("You gain 1 life.")
-        .id();
-    let unrelated_exile = scenario
-        .add_spell_to_exile(P0, "Unrelated Exile Card", true)
-        .with_mana_cost(ManaCost::generic(2))
-        .from_oracle_text("You gain 1 life.")
-        .id();
+    let cauldron = scenario.add_real_card(P0, "Agatha's Soul Cauldron", Zone::Battlefield, db);
+    let paleontologist = scenario.add_real_card(P0, "Intrepid Paleontologist", Zone::Graveyard, db);
+    let divination = scenario.add_real_card(P0, "Divination", Zone::Graveyard, db);
+    let concentrate = scenario.add_real_card(P0, "Concentrate", Zone::Graveyard, db);
+    let nourish = scenario.add_real_card(P0, "Nourish", Zone::Graveyard, db);
+    // Divination draws two and Concentrate draws three.
+    for index in 0..5 {
+        scenario.add_card_to_library_top(P0, &format!("Filler {index}"));
+    }
     let mut runner = scenario.build();
 
-    // Seed the second card's linked-exile record on Chemister; the first is
-    // linked by exercising Chemister's own exile ability below.
-    runner.state_mut().exile_links.push(ExileLink {
-        exiled_id: linked_second,
-        source_id: chemister,
-        kind: ExileLinkKind::TrackedBySource,
-        supplier: None,
-    });
-
-    let exile_ability = ability_index(&runner, chemister, |effect| {
+    // Exile Intrepid Paleontologist with Agatha's Soul Cauldron and put a
+    // +1/+1 counter on Chemister, granting it "{2}: Exile target card from a
+    // graveyard."
+    runner
+        .activate(cauldron, 0)
+        .target_objects(&[paleontologist, chemister])
+        .resolve();
+    assert_eq!(zone_of(&runner, paleontologist), Zone::Exile);
+    let is_graveyard_exile = |effect: &Effect| {
         matches!(
             effect,
             Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
                 destination: Zone::Exile,
                 ..
             }
         )
+    };
+    let printed_exile_ability = ability_index(&runner, chemister, |effect, provenance| {
+        is_graveyard_exile(effect) && matches!(provenance, AbilityProvenance::Characteristic(_))
     });
-    runner
-        .activate(chemister, exile_ability)
-        .target_object(exiled_by_first_ability)
-        .resolve();
-    assert_eq!(
-        zone_of(&runner, exiled_by_first_ability),
-        Zone::Exile,
-        "Chemister's first ability must exile its graveyard target"
-    );
-    let linked: Vec<ObjectId> = linked_exile_cards_for_source(runner.state(), chemister)
-        .into_iter()
-        .map(|snapshot| snapshot.exiled_id)
-        .collect();
-    assert!(
-        linked.contains(&exiled_by_first_ability),
-        "the exiled card must be linked to Chemister, got {linked:?}"
-    );
-    assert!(
-        linked.contains(&linked_second),
-        "the seeded second card must be linked to Chemister, got {linked:?}"
-    );
+    let granted_exile_ability = ability_index(&runner, chemister, |effect, provenance| {
+        is_graveyard_exile(effect) && provenance == AbilityProvenance::Granted
+    });
 
-    // The first ability tapped Chemister; untap it so the sacrifice ability can
-    // be activated this turn.
+    // Both eligible cards are exiled through Chemister's own printed ability
+    // (untapping between activations so it can be used twice this turn).
+    runner
+        .activate(chemister, printed_exile_ability)
+        .target_object(divination)
+        .resolve();
+    assert_eq!(zone_of(&runner, divination), Zone::Exile);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&chemister)
+        .expect("Chemister")
+        .tapped = false;
+    runner
+        .activate(chemister, printed_exile_ability)
+        .target_object(concentrate)
+        .resolve();
+    assert_eq!(zone_of(&runner, concentrate), Zone::Exile);
     runner
         .state_mut()
         .objects
@@ -124,7 +131,31 @@ fn chemister_activation_offers_and_free_casts_its_exiled_cards() {
         .expect("Chemister")
         .tapped = false;
 
-    let cast_ability = ability_index(&runner, chemister, |effect| {
+    // The foreign card is exiled with the same object's granted ability; it
+    // is recorded under Chemister as source, but with `Granted` supplier
+    // provenance.
+    runner
+        .activate(chemister, granted_exile_ability)
+        .target_object(nourish)
+        .resolve();
+    assert_eq!(zone_of(&runner, nourish), Zone::Exile);
+    let nourish_link = runner
+        .state()
+        .exile_links
+        .iter()
+        .find(|link| link.exiled_id == nourish && link.source_id == chemister)
+        .expect("reach-guard: the granted exile is linked to Chemister");
+    assert_eq!(nourish_link.supplier, Some(ExileSupplier::Granted));
+    let raw_linked: Vec<ObjectId> = linked_exile_cards_for_source(runner.state(), chemister)
+        .into_iter()
+        .map(|snapshot| snapshot.exiled_id)
+        .collect();
+    assert!(
+        raw_linked.contains(&nourish),
+        "reach-guard: the raw source pile includes the granted exile, got {raw_linked:?}"
+    );
+
+    let cast_ability = ability_index(&runner, chemister, |effect, _| {
         matches!(effect, Effect::CastFromZone { .. })
     });
     let outcome = runner.activate(chemister, cast_ability).resolve();
@@ -134,8 +165,8 @@ fn chemister_activation_offers_and_free_casts_its_exiled_cards() {
         "Chemister is sacrificed as part of the activation cost"
     );
 
-    // The ability opens an unbounded free-cast window over exactly Chemister's
-    // linked exile pool — not the unrelated exiled card.
+    // The ability opens an unbounded free-cast window over exactly the cards
+    // exiled by Chemister's printed ability — never the granted ability's card.
     let WaitingFor::CastOffer {
         player,
         kind:
@@ -153,25 +184,30 @@ fn chemister_activation_offers_and_free_casts_its_exiled_cards() {
     };
     assert_eq!(*player, P0);
     assert_eq!(*remaining_casts, None, "\"any number\" is unbounded");
-    assert!(candidates.contains(&exiled_by_first_ability));
-    assert!(candidates.contains(&linked_second));
-    assert!(!candidates.contains(&unrelated_exile));
+    assert!(candidates.contains(&divination));
+    assert!(candidates.contains(&concentrate));
+    assert!(
+        !candidates.contains(&nourish),
+        "Nourish was exiled by a granted ability, not Chemister's printed ability (CR 607.2a); \
+         candidates: {candidates:?}"
+    );
     assert_eq!(
         candidates.len(),
         2,
-        "exactly the linked cards: {candidates:?}"
+        "exactly the printed-ability exiles: {candidates:?}"
     );
 
     let mana_before_free_casts = runner.state().players[0].mana_pool.total();
+    let hand_before_free_casts = runner.state().players[0].hand.len();
 
     // Cast both linked cards for free, one after the other; the window
     // re-offers the remaining card after the first cast.
     runner
         .act(GameAction::FreeCastWindowChoice {
-            selection: Some(exiled_by_first_ability),
+            selection: Some(divination),
         })
         .expect("first free cast must succeed");
-    assert_eq!(zone_of(&runner, exiled_by_first_ability), Zone::Stack);
+    assert_eq!(zone_of(&runner, divination), Zone::Stack);
     match runner.state().waiting_for.clone() {
         WaitingFor::CastOffer {
             kind: CastOfferKind::FreeCastWindow { candidates, .. },
@@ -179,7 +215,7 @@ fn chemister_activation_offers_and_free_casts_its_exiled_cards() {
         } => {
             assert_eq!(
                 candidates,
-                vec![linked_second],
+                vec![concentrate],
                 "only the uncast linked card is re-offered"
             );
         }
@@ -187,11 +223,11 @@ fn chemister_activation_offers_and_free_casts_its_exiled_cards() {
     }
     runner
         .act(GameAction::FreeCastWindowChoice {
-            selection: Some(linked_second),
+            selection: Some(concentrate),
         })
         .expect("second free cast must succeed");
-    assert_eq!(zone_of(&runner, exiled_by_first_ability), Zone::Stack);
-    assert_eq!(zone_of(&runner, linked_second), Zone::Stack);
+    assert_eq!(zone_of(&runner, divination), Zone::Stack);
+    assert_eq!(zone_of(&runner, concentrate), Zone::Stack);
     assert_eq!(
         runner.state().players[0].mana_pool.total(),
         mana_before_free_casts,
@@ -205,19 +241,23 @@ fn chemister_activation_offers_and_free_casts_its_exiled_cards() {
 
     runner.advance_until_stack_empty();
     assert_eq!(
-        zone_of(&runner, exiled_by_first_ability),
+        zone_of(&runner, divination),
         Zone::Graveyard,
         "the free-cast spell resolves to the graveyard"
     );
     assert_eq!(
-        zone_of(&runner, linked_second),
+        zone_of(&runner, concentrate),
         Zone::Graveyard,
         "the free-cast spell resolves to the graveyard"
     );
     assert_eq!(
-        zone_of(&runner, unrelated_exile),
+        zone_of(&runner, nourish),
         Zone::Exile,
-        "an unrelated exiled card is never offered"
+        "the granted-ability exile is left in exile"
     );
-    assert_eq!(runner.life(P0), 22, "both resolved spells gained 1 life");
+    assert_eq!(
+        runner.state().players[0].hand.len(),
+        hand_before_free_casts + 5,
+        "Divination and Concentrate each resolved their draw"
+    );
 }

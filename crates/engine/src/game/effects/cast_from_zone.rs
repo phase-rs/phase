@@ -1775,7 +1775,19 @@ pub(crate) fn exiled_by_source_fallback_binding(
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
 ) -> ExiledBySourceBinding {
-    let linked = crate::game::players::linked_exile_cards_for_source(state, ability.source_id);
+    // CR 607.2a + CR 607.5: the resolving cast ability reads only the cards
+    // exiled by its own linked ability pair, never a card exiled by an ability
+    // granted to the same source (e.g. Agatha's Soul Cauldron granting
+    // Intrepid Paleontologist's exile ability to Izzet Chemister). The link
+    // store records each exile's supplier, so filter the source pile through
+    // the same pairing authority `casting::exile_permission_pool` uses, with
+    // the resolving ability's supplier as the reader.
+    let reader_supplier = cast_ability_exile_reader_supplier(state, ability);
+    let linked: Vec<_> =
+        crate::game::players::linked_exile_cards_for_source(state, ability.source_id)
+            .into_iter()
+            .filter(|link| crate::game::players::pair_compatible(link.supplier, reader_supplier))
+            .collect();
     let current_linked_ids: Vec<_> = state
         .last_zone_changed_ids
         .iter()
@@ -1851,6 +1863,38 @@ pub(crate) fn exiled_by_source_fallback_binding(
         );
     }
     ExiledBySourceBinding::LinkedExile(linked_ids)
+}
+
+/// CR 607.2a + CR 607.5 + CR 113.7a: The exile-supplier pair a resolving
+/// ability's linked-exile read is made for. An activated ability that moved its
+/// source while paying a cost (Izzet Chemister sacrificing itself) still reads
+/// the linked pool of the object that was on the battlefield at announcement
+/// (`announced_source_incarnation`), matching the supplier written when that
+/// object's printed ability exiled the cards.
+fn cast_ability_exile_reader_supplier(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<crate::game::game_object::ExileSupplier> {
+    use crate::game::game_object::{ExileSupplier, LinkedAbilitySource};
+    use crate::types::ability::AbilityProvenance;
+
+    let creator = crate::types::identifiers::ObjectIncarnationRef::of(
+        ability.source_id,
+        ability
+            .announced_source_incarnation
+            .or(ability.source_incarnation)
+            .or_else(|| ability.source_ref(state).map(|source| source.incarnation))?,
+    );
+    match ability.source_ability_provenance()? {
+        AbilityProvenance::Characteristic(characteristic_set) => Some(ExileSupplier::Paired(
+            LinkedAbilitySource {
+                creator,
+                characteristic_set,
+            }
+            .into(),
+        )),
+        AbilityProvenance::Granted => Some(ExileSupplier::Granted),
+    }
 }
 
 /// CR 406.6 + CR 607.2a + CR 400.7 + CR 608.2d + CR 609.3: an unbound singular

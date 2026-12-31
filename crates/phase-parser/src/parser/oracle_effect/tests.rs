@@ -73233,7 +73233,13 @@ fn cast_any_number_of_cards_exiled_with_self_opens_source_linked_window() {
     assert_eq!(bounds.max_casts, None);
     assert_eq!(bounds.max_total_mv, None);
 
-    // The same axis with a printed cap and a card-type gate: both survive.
+    // Synthetic finite-creature clause: no printed card prints this bounded
+    // typed form. The closest printed cards are Izzet Chemister's unbounded
+    // "any number of cards exiled with this creature", Forger's Foundry's
+    // "any number of spells from among cards exiled with this artifact", and
+    // Rod of Absorption's budgeted "any number of spells from among cards
+    // exiled with this artifact with total mana value X or less". Keep the
+    // bounded/card-type axes covered so a future regression cannot drop them.
     let bounded =
         parse_effect("cast up to two creature cards exiled with ~ without paying their mana costs");
     let Effect::CastFromZone {
