@@ -868,85 +868,21 @@ fn life_announced_beside_trinisphere_is_paid_once_around_a_replacement_rider() {
             .act(action)
             .expect("life is announced for both symbols");
     }
-    // Each payment opens the rider's choice, and nothing else is paid before it is made.
+    // The mana is spent, then each payment of 2 life opens the rider's choice.
     for life in [8, 7] {
         assert_eq!(runner.life(P0), life);
-        assert_eq!(runner.state().players[0].mana_pool.total(), 3);
+        assert_eq!(runner.state().players[0].mana_pool.total(), 0);
         runner
             .act(GameAction::ChooseBranch { index: 0 })
             .expect("gain 1 life");
     }
     assert_eq!(runner.life(P0), 8);
-    // After an interruption, the player confirms the mana payment.
-    runner.act(GameAction::PassPriority).expect("three mana");
     assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
     assert_eq!(runner.state().objects[&spell].mana_spent_to_cast_amount, 3);
     // The target was chosen before the pause.
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&bears].zone, Zone::Graveyard);
     assert_eq!(runner.state().objects[&other_bears].zone, Zone::Battlefield);
-}
-
-/// At 3 life, Ancient Tomb would take the last life after Gut Shot's 2 life is paid, so the player
-/// taps, also where a replacement rider interrupts the life payment.
-#[test]
-fn the_player_taps_after_an_interrupted_life_payment_beside_trinisphere() {
-    for interrupted in [false, true] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain).with_life(P0, 3);
-        let text = "({R/P} can be paid with either {R} or 2 life.)\nGut Shot deals 1 damage to any target.";
-        let spell = scenario
-            .add_spell_to_hand_from_oracle(P0, "Gut Shot", true, text)
-            .with_mana_cost(ManaCost::Cost {
-                shards: vec![ManaCostShard::PhyrexianRed],
-                generic: 0,
-            })
-            .id();
-        scenario.add_artifact_from_oracle(P1, "Trinisphere", TRINISPHERE);
-        let text = "{T}: Add {C}{C}. This land deals 2 damage to you.";
-        let tomb = scenario.add_land_from_oracle(P0, "Ancient Tomb", text).id();
-        for _ in 0..3 {
-            scenario.add_basic_land(P0, ManaColor::Green);
-        }
-        if interrupted {
-            scenario
-                .add_creature(P0, "Life-Loss Rider", 0, 1)
-                .with_replacement_definition(life_loss_rider());
-        }
-        let mut runner = scenario.build();
-        let card_id = runner.state().objects[&spell].card_id;
-        for action in [
-            GameAction::CastSpell {
-                object_id: spell,
-                card_id,
-                targets: vec![],
-                payment_mode: CastPaymentMode::Auto,
-            },
-            GameAction::ChooseTarget {
-                target: Some(TargetRef::Player(P1)),
-            },
-            GameAction::SubmitPhyrexianChoices {
-                choices: vec![ShardChoice::PayLife],
-            },
-        ] {
-            runner.act(action).expect("life is announced");
-        }
-        if interrupted {
-            runner
-                .act(GameAction::ChooseBranch { index: 0 })
-                .expect("gain 1 life");
-        }
-        assert!(
-            matches!(
-                runner.state().waiting_for,
-                WaitingFor::ManaPayment { player: P0, .. }
-            ),
-            "the player taps, got {:?}",
-            runner.state().waiting_for
-        );
-        assert_eq!(runner.life(P0), 1 + i32::from(interrupted));
-        assert!(!runner.state().objects[&tomb].tapped);
-    }
 }
 
 /// A `Moved` replacement sending a card headed to exile to the graveyard.

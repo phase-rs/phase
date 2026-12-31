@@ -30379,21 +30379,31 @@ pub(super) fn life_counts_under_minimum<'a>(
     use super::mana_sources::{usable_mana_coverage, ManaCoverage};
 
     let most = life_payments_under_minimum(state, player, spell_id, cost)?;
+    // CR 601.2g: mana abilities are activated before the life is paid, so what depends on the
+    // life total (Death's Shadow) is derived before that life is set aside.
+    let before_payment = std::cell::OnceCell::new();
     let is_payable = move |by_life: usize, total: &ManaCost| {
+        let before_payment = before_payment.get_or_init(|| {
+            let mut settled = state.clone();
+            settled.set_waiting_for(WaitingFor::Priority { player });
+            super::layers::flush_layers(&mut settled);
+            settled
+        });
         let life = PaymentReservation::life(2 * by_life as u32);
-        let mut scratch =
-            reserved_payment_state(state, player, &life).unwrap_or_else(|| state.clone());
-        // CR 601.2g: mana abilities can be activated before the payment.
-        scratch.set_waiting_for(WaitingFor::Priority { player });
-        super::layers::flush_layers(&mut scratch);
-        match life_after_auto_tap(&scratch, player, spell_id, total, &HashSet::new()) {
+        let reserved = reserved_payment_state(before_payment, player, &life);
+        let scratch = reserved.as_ref().unwrap_or(before_payment);
+        let life_after_auto_tap = |left_out: &HashSet<ObjectId>| {
+            after_auto_tap(scratch, player, spell_id, total, left_out)
+                .map(|tapped| super::players::team_life_total(&tapped, player))
+        };
+        match life_after_auto_tap(&HashSet::new()) {
             // CR 119.4: Ancient Tomb would take the life set aside, so other sources have to do.
             // Those that damage most are left out first, and those with a harmless ability as
             // well (Karplusan Forest) last.
             Some(..0) if by_life > 0 => {
                 use super::mana_sources::ManaSourcePenalty as Penalty;
                 let sources =
-                    super::mana_sources::activatable_mana_source_selections(&scratch, player);
+                    super::mana_sources::activatable_mana_source_selections(scratch, player);
                 let harm = |source: &ManaSourceSelection| match source.penalty {
                     Penalty::DealsDamageOnResolution { fixed_amount }
                     | Penalty::PaysLifeOnActivation { fixed_amount } => Some(fixed_amount),
@@ -30419,12 +30429,11 @@ pub(super) fn life_counts_under_minimum<'a>(
                 let mut left_out = HashSet::new();
                 harmful.into_iter().any(|(.., id)| {
                     left_out.insert(id);
-                    life_after_auto_tap(&scratch, player, spell_id, total, &left_out)
-                        .is_some_and(|life| life >= 0)
+                    life_after_auto_tap(&left_out).is_some_and(|life| life >= 0)
                 })
             }
             Some(_) => true,
-            None => payable(&scratch, total),
+            None => payable(scratch, total),
         }
     };
     let may_pay_by_hand = std::cell::OnceCell::new();
@@ -30466,15 +30475,15 @@ fn mana_with_every_source_tapped(
     is_all.then(|| tapped.players[player.0 as usize].mana_pool.total())
 }
 
-/// The life total of `player` after auto-tap has made the mana for `cost` without the `excluded`
-/// sources, or `None` if it can't.
-pub(super) fn life_after_auto_tap(
+/// The game after auto-tap has made the mana for `cost` without the `excluded` sources, or `None`
+/// if it can't.
+pub(super) fn after_auto_tap(
     state: &GameState,
     player: PlayerId,
     spell_id: ObjectId,
     cost: &ManaCost,
     excluded: &HashSet<ObjectId>,
-) -> Option<i32> {
+) -> Option<GameState> {
     let mut tapped = state.clone();
     let spell_meta = build_spell_meta(state, player, spell_id);
     can_pay_mana_cost_after_auto_tap_with_context_in_place(
@@ -30485,7 +30494,7 @@ pub(super) fn life_after_auto_tap(
         spell_meta.as_ref().map(PaymentContext::Spell).as_ref(),
         excluded,
     )
-    .then(|| super::players::team_life_total(&tapped, player))
+    .then_some(tapped)
 }
 
 fn auto_tap_probe(
@@ -32414,7 +32423,7 @@ pub(super) enum ManaCostPayment<T> {
 /// CR 107.4f + CR 118.3b + CR 119.4 + CR 616.1: Pay the selected life
 /// components in order and return the suffix that remains after either kind of
 /// replacement pause. The caller owns the surrounding mana-payment root.
-pub(super) fn pay_life_components(
+fn pay_life_components(
     state: &mut GameState,
     player: PlayerId,
     amounts: &[u32],

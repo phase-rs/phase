@@ -23860,7 +23860,7 @@ fn announces_life_under_minimum(state: &GameState, player: PlayerId) -> bool {
 }
 
 /// CR 601.2f-h: Continue the cast whose player has announced to pay `by_life` Phyrexian symbols
-/// with life. That life is paid, and the total is mana.
+/// with life. The total is mana, and that life waits with it for the end of the mana window.
 fn pay_with_life_announced(
     state: &mut GameState,
     player: PlayerId,
@@ -23874,31 +23874,26 @@ fn pay_with_life_announced(
     // The total is final: nothing recomputes it from the cost with its Phyrexian symbols.
     pending.base_cost = None;
     pending.accepted_cost_reductions.clear();
-    let resume_at_resolution_depth = state.resolution_stack.len();
-    if let Some(remaining_life_payments) = super::casting::pay_life_components(
-        state,
-        player,
-        &vec![2; by_life],
-        events,
-        super::life_costs::pay_life_as_cast_or_activation_cost,
-    )? {
-        // What life auto-tap would leave can't be known yet: the player taps.
-        pending.payment_mode = CastPaymentMode::Manual;
-        state.pending_deferred_life_cost_resume =
-            Some(crate::types::game_state::DeferredLifeCostResume::Cast {
-                player,
-                pending: Some(Box::new(pending)),
-                remaining_life_payments,
-                resume_at_resolution_depth,
-            });
-        return Ok(state.waiting_for.clone());
-    }
+    let life_for_a_symbol = UnpaidSpellCost {
+        origin: AdditionalCostOrigin::Other,
+        cost: AbilityCost::PayLife {
+            amount: QuantityExpr::Fixed { value: 2 },
+        },
+        source: SpellCostSource::Other,
+    };
+    let announced = std::iter::repeat_n(life_for_a_symbol, by_life);
+    pending.unpaid_spell_costs.extend(announced);
     if pending.payment_mode != CastPaymentMode::Manual {
         let (cost, none) = (&pending.cost, HashSet::new());
-        let life = super::players::team_life_total(state, player);
-        match super::casting::life_after_auto_tap(state, player, spell_id, cost, &none) {
+        let survives = |state: &GameState| {
+            let mut state = state.clone();
+            let pay = super::life_costs::pay_life_as_cast_or_activation_cost;
+            (0..by_life).all(|_| !pay(&mut state, player, 2, &mut Vec::new()).is_unpayable())
+                && super::players::team_life_total(&state, player) > 0
+        };
+        match super::casting::after_auto_tap(state, player, spell_id, cost, &none) {
             // Auto-tap would take the player's last life, or finds no way: the player taps.
-            Some(left) if by_life > 0 && left <= 0 && left < life => {
+            Some(tapped) if by_life > 0 && !survives(&tapped) && survives(state) => {
                 pending.payment_mode = CastPaymentMode::Manual;
             }
             None if !super::casting::can_feasibly_pay_mana_cost(

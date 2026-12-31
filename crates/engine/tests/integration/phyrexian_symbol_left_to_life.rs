@@ -676,7 +676,38 @@ fn a_source_that_is_sacrificed_beside_trinisphere_is_the_players_choice() {
         WaitingFor::ManaSourceSelection { player: P0, .. }
     ));
     assert_eq!(probe.count(Zone::Battlefield, "Lotus Petal"), 1);
-    assert_eq!(probe.runner.life(P0), 18);
+    assert_eq!(probe.runner.life(P0), 20);
+}
+
+#[test]
+fn the_announced_life_is_paid_after_the_mana_abilities() {
+    // CR 601.2g: "Mana abilities must be activated before costs are paid."
+    // Pristine Talisman: "{T}: Add {C}. You gain 1 life." Phial of Galadriel: "If you would gain
+    // life while you have 5 or less life, you gain twice that much life instead." At 6 life the
+    // Talisman makes it 7, and Gut Shot's 2 life leave 5.
+    let sources = [
+        "Trinisphere",
+        "Pristine Talisman",
+        "Phial of Galadriel",
+        "Wastes",
+    ];
+    let mut shot = board("Gut Shot", &sources, 6);
+    assert_eq!(shot.cast(&[ManaOrLife], &[PayLife]), 1);
+    assert_eq!((shot.mana_spent(), shot.runner.life(P0)), (3, 5));
+
+    // Death's Shadow: "This creature gets -X/-X, where X is your life total." It is 13/13.
+    // Selvala, Heart of the Wilds (2/3): "{G}, {T}: Add X mana in any combination of colors,
+    // where X is the greatest power among creatures you control." At 10 life that is three mana,
+    // at 12 life two. Life for both symbols of Dismember would make the Shadow larger too late.
+    let sources = [
+        "Trinisphere",
+        "Death's Shadow",
+        "Selvala, Heart of the Wilds",
+        "Forest",
+    ];
+    assert_eq!(board("Dismember", &sources, 10).least_life(), Some(0));
+    let too_little = board("Dismember", &sources, 12);
+    assert!(too_little.offer().is_none() || too_little.least_life().is_none());
 }
 
 #[test]
@@ -699,7 +730,7 @@ fn a_source_that_deals_damage_does_not_take_the_announced_life() {
             dismember.answer(GameAction::SubmitPhyrexianChoices {
                 choices: choices.to_vec(),
             });
-            assert_eq!(dismember.runner.life(P0), life - 4);
+            assert_eq!(dismember.runner.life(P0), life);
             if canceled {
                 dismember.answer(GameAction::CancelCast);
                 assert_eq!(dismember.resources(), before);
