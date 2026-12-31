@@ -938,15 +938,6 @@ fn self_grant_refused_name_demotes_its_grant() {
             "Whenever you cast a spell that targets a creature you control, draw a card. Until \
              end of turn, ~ gains \"~'s base power is equal to the number of cards in your hand.\"",
         ),
-        (
-            NECROMANCY,
-            "Necromancy",
-            "Enchantment",
-            "When ~ enters, if it's on the battlefield, it becomes an Aura with \"enchant \
-             creature put onto the battlefield with ~.\" Put target creature card from a graveyard \
-             onto the battlefield under your control and attach ~ to it. When ~ leaves the \
-             battlefield, that creature's controller sacrifices it.",
-        ),
     ] {
         assert!(
             !normalize_card_name_refs_reporting(oracle, name)
@@ -1048,13 +1039,6 @@ const QUICKSILVER_ELEMENTAL: &str = "{U}: This creature gains all activated abil
 creature until end of turn. (If any of the abilities use that creature's name, use this \
 creature's name instead.)\nYou may spend blue mana as though it were mana of any color to pay the \
 activation costs of this creature's abilities.";
-const NECROMANCY: &str = "You may cast this spell as though it had flash. If you cast it any \
-time a sorcery couldn't have been cast, the controller of the permanent it becomes sacrifices it \
-at the beginning of the next cleanup step.\nWhen this enchantment enters, if it's on the \
-battlefield, it becomes an Aura with \"enchant creature put onto the battlefield with \
-Necromancy.\" Put target creature card from a graveyard onto the battlefield under your control \
-and attach this enchantment to it. When this enchantment leaves the battlefield, that creature's \
-controller sacrifices it.";
 const IRON_FIST: &str = "Whenever you cast a spell that targets a creature you control, Iron Fist \
 gains \"{T}: Iron Fist deals damage equal to his power to any other target\" until end of turn.";
 const MS_MARVEL: &str = "Reach, vigilance\nYou have no maximum hand size.\nEmbiggen Fist \u{2014} \

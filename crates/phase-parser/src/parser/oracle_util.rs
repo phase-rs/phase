@@ -2947,6 +2947,8 @@ const GRANTER_SELF_REF_VERB_PREFIXES: &[&str] = &[
     "tap ",           // Tap cost ("tap <name>")
     "other than ",    // DistinctFrom exclusion ("an artifact other than <name>")
     "who cast ",      // Caster reference ("the player who cast <name>")
+    // CR 201.5a: the object the granter put there ("put onto the battlefield with <name>").
+    "onto the battlefield with ",
 ];
 // Refused positions, which stay `~`:
 // - `by `: a damage source ("dealt … by <name>").

@@ -21392,6 +21392,9 @@ pub enum CastTimingPermission {
     /// The spell was cast using an effect that allowed it to be cast as though
     /// it had flash.
     AsThoughHadFlash,
+    /// CR 601.3b: The spell was cast using its own "you may cast this spell as
+    /// though it had flash" option, not a permission another effect granted.
+    OwnFlashOption,
     /// CR 702.48a: The spell was cast at instant speed by paying an Offering
     /// additional cost. When this permission is set, the Offering sacrifice is
     /// required (the player used the offering to unlock instant-speed timing).

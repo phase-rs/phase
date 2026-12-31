@@ -15557,9 +15557,8 @@ impl CastTimingRoute {
     pub fn permission(self) -> CastTimingPermission {
         match self {
             Self::Offering => CastTimingPermission::Offering,
-            Self::Permission | Self::SpellOption | Self::AlternativeCost => {
-                CastTimingPermission::AsThoughHadFlash
-            }
+            Self::SpellOption => CastTimingPermission::OwnFlashOption,
+            Self::Permission | Self::AlternativeCost => CastTimingPermission::AsThoughHadFlash,
         }
     }
 }

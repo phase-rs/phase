@@ -3450,9 +3450,9 @@ pub(super) fn subject_player_antecedent(subject: &SubjectPhraseAst) -> Option<Co
 /// `try_parse_put_on_top_or_bottom` (Tolarian Contempt). Animate Dead and
 /// Dance of the Dead are built by `try_parse_reanimator_aura_etb_effect_ir`,
 /// which hard-codes `Sacrifice { ParentTarget }` in `build_aura_attach_clause`;
-/// Necromancy prints the same sentence but is NOT claimed by that recognizer's
-/// grant-shape sibling — its whole ETB line is a `granter_reference_unreached`
-/// gap at base and at head, so its possessive never reaches this seam either.
+/// Necromancy prints the same sentence and is claimed by that recognizer's
+/// grant-shape sibling, which builds the same clause, so its possessive never
+/// reaches this seam either.
 /// Two further rungs would reach the same `ParentTarget` value if a card
 /// arrived through them, which is why the pin is idempotent rather than
 /// additive — an earlier clause's declared referent via `prior_typed_referent`,

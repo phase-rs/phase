@@ -16143,7 +16143,7 @@ fn flash_permission_option_allows_sorcery_outside_normal_window() {
     assert_eq!(state.stack.len(), 1);
     assert_eq!(
         state.objects.get(&obj_id).unwrap().cast_timing_permission,
-        Some((CastTimingPermission::AsThoughHadFlash, state.turn_number))
+        Some((CastTimingPermission::OwnFlashOption, state.turn_number))
     );
 }
 
@@ -46365,16 +46365,15 @@ fn animate_dead_delayed_sacrifice_follows_new_controller() {
 /// Verbatim Necromancy Oracle text.
 const NECROMANCY_ORACLE_FULL: &str = "You may cast this spell as though it had flash. If you cast it any time a sorcery couldn't have been cast, the controller of the permanent it becomes sacrifices it at the beginning of the next cleanup step.\nWhen this enchantment enters, if it's on the battlefield, it becomes an Aura with \"enchant creature put onto the battlefield with Necromancy.\" Put target creature card from a graveyard onto the battlefield under your control and attach this enchantment to it. When this enchantment leaves the battlefield, that creature's controller sacrifices it.";
 
-/// CR 201.5a: Necromancy's granted enchant restriction names Necromancy where the masker
-/// refuses the name, so its ETB line lowers to the granter residual instead of a
-/// reanimation trigger.
+/// CR 201.5a: Necromancy's granted enchant restriction names Necromancy, the object that put
+/// the creature onto the battlefield, so its ETB line lowers to the reanimation chain.
 #[test]
-fn necromancy_etb_grant_line_lowers_to_the_granter_residual() {
+fn necromancy_etb_grant_line_lowers_to_the_reanimator_chain() {
     assert!(
-        !normalize_card_name_refs_reporting(NECROMANCY_ORACLE_FULL, "Necromancy")
+        normalize_card_name_refs_reporting(NECROMANCY_ORACLE_FULL, "Necromancy")
             .1
             .is_empty(),
-        "reach-guard: the masker refuses Necromancy's quoted name"
+        "the masker accepts Necromancy's quoted name"
     );
     let parsed = parse_oracle_text(
         NECROMANCY_ORACLE_FULL,
@@ -46384,28 +46383,17 @@ fn necromancy_etb_grant_line_lowers_to_the_granter_residual() {
         &[],
     );
     assert!(
-        !parsed.triggers.iter().any(|t| matches!(
+        parsed.triggers.iter().any(|t| matches!(
             t.execute.as_deref().map(|d| d.effect.as_ref()),
             Some(Effect::ChangeZone { .. })
         )),
         "{parsed:#?}"
     );
-    let residuals: Vec<_> = parsed
-        .abilities
-        .iter()
-        .filter(|def| {
-            matches!(&*def.effect, Effect::Unimplemented { name, .. } if name == "granter_reference_unreached")
-        })
-        .filter_map(|def| def.description.as_deref())
-        .collect();
-    assert_eq!(
-        residuals,
-        vec![
-            "When ~ enters, if it's on the battlefield, it becomes an Aura with \"enchant \
-             creature put onto the battlefield with ~.\" Put target creature card from a \
-             graveyard onto the battlefield under your control and attach ~ to it. When ~ leaves \
-             the battlefield, that creature's controller sacrifices it."
-        ],
+    assert!(
+        !parsed
+            .abilities
+            .iter()
+            .any(|def| matches!(&*def.effect, Effect::Unimplemented { .. })),
         "{parsed:#?}"
     );
 }
