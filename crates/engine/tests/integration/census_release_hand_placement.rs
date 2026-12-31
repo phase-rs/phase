@@ -1,7 +1,10 @@
 //! A private hand choice supplies the library placement in the controller's order.
 
-use crate::support::{assert_complete, shared_card_db};
+use crate::support::{assert_complete, shared_card_db, submit_cards};
 use engine::ai_support::AiDecisionContract;
+use engine::game::interaction::{
+    bind_interaction_authority, derive_viewer_interaction, submit_interaction,
+};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::{filter_events_for_viewer, filter_state_for_viewer};
@@ -11,6 +14,10 @@ use engine::types::confirmed_misparse::ConfirmedMisparses;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::interaction::{
+    InteractionOpportunityResponse, InteractionPresentationSurface, InteractionResponse,
+    InteractionSessionId, InteractionSubmission,
+};
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -600,4 +607,106 @@ fn painful_memories_targets_only_opponents_and_places_one_chosen_card() {
     cast(&mut r, spell, P1, &hand, 1);
     assert_eq!(issued_selections(&r), [vec![hand[0]], vec![hand[1]]]);
     finish(&mut r, spell, P1, tops, &hand[1..], &hand[..1]);
+}
+
+/// CR 608.2d: nine cards make 72 ordered pairs, more than the AI's bounded list
+/// holds. The player can still submit the last two cards in either order.
+#[test]
+fn agonizing_memories_accepts_every_ordered_pair_from_a_nine_card_hand() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let mana = |color, n| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); n];
+    s.with_mana_pool(P0, mana(ManaType::Blue, 4));
+    s.with_mana_pool(P0, mana(ManaType::Black, 6));
+    let braingeyser = hand_card(&mut s, P0, "Braingeyser");
+    let (name, cost, text) = AGONIZING;
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, name, false, text)
+        .with_mana_cost(parse_mtgjson_mana_cost(cost))
+        .id();
+    for name in [
+        "Swamp",
+        "Murder",
+        "Lightning Bolt",
+        "Grizzly Bears",
+        "Shock",
+        "Cancel",
+        "Fog",
+    ] {
+        hand_card(&mut s, P1, name);
+    }
+    let sentinel = s.add_land_to_library_top(P1, "Forest").id();
+    for name in ["Island", "Plains"] {
+        s.add_land_to_library_top(P1, name);
+    }
+    let mut paused = s.build();
+    paused.cast(braingeyser).x(2).target_player(P1).resolve();
+    let target = &paused.state().players[1];
+    let hand: Vec<_> = target.hand.iter().copied().collect();
+    assert_eq!(hand.len(), 9);
+    assert!(target.library.iter().eq([&sentinel]));
+
+    cast(&mut paused, spell, P1, &hand, 2);
+    assert_eq!(issued_selections(&paused).len(), 64);
+    for pair in [[hand[7], hand[8]], [hand[8], hand[7]]] {
+        let mut r = GameRunner::from_state(paused.state().clone());
+        let repeated = [hand[7]; 2];
+        assert!(!submit_cards(&mut r, P0, (2, 2), &hand, &repeated));
+        assert!(submit_cards(&mut r, P0, (2, 2), &hand, &pair));
+        let state = r.state();
+        assert_complete(state);
+        assert!(state.players[0].graveyard.contains(&spell));
+        assert!(state.players[1]
+            .library
+            .iter()
+            .eq(pair.iter().chain([&sentinel])));
+        assert!(state.players[1].hand.iter().eq(&hand[..7]));
+    }
+}
+
+/// CR 608.2d: every card in a hand larger than the AI's selection pool is an
+/// exact choice, and the last one can be submitted.
+#[test]
+fn painful_memories_accepts_the_last_card_of_a_fourteen_card_hand() {
+    let (mut s, spell, tops) = table(PAINFUL);
+    let hand: Vec<_> = (0..14).map(|_| hand_card(&mut s, P1, "Swamp")).collect();
+    let mut r = s.build();
+    cast(&mut r, spell, P1, &hand, 1);
+
+    bind_interaction_authority(
+        r.state_mut(),
+        InteractionSessionId("painful-memories".into()),
+    )
+    .expect("the interaction authority binds");
+    let filtered = filter_state_for_viewer(r.state(), P0);
+    let view = derive_viewer_interaction(r.state(), &filtered, P0);
+    let [opportunity] = view.opportunities.as_slice() else {
+        panic!("expected one interaction, got {:?}", view.opportunities);
+    };
+    let InteractionOpportunityResponse::ExactChoices { choices } = &opportunity.response else {
+        panic!("expected exact choices, got {:?}", opportunity.response);
+    };
+    assert_eq!(choices.len(), 14);
+    let last = hand[13].0.to_string();
+    let choice = choices
+        .iter()
+        .find(|choice| {
+            choice.surfaces.iter().any(|surface| {
+                matches!(surface, InteractionPresentationSurface::Object { reference, .. }
+                    if *reference == last)
+            })
+        })
+        .expect("the last card is offered");
+    let submission = InteractionSubmission {
+        interaction_id: opportunity.interaction_id.clone(),
+        response: InteractionResponse::Choose {
+            choice_id: choice.id.clone(),
+        },
+    };
+    submit_interaction(r.state_mut(), P0, submission).expect("the last card is accepted");
+
+    assert_settled(&r, spell, tops[0]);
+    let target = &r.state().players[1];
+    assert!(target.library.iter().eq([&hand[13], &tops[1]]));
+    assert!(target.hand.iter().eq(&hand[..13]));
 }

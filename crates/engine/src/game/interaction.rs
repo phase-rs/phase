@@ -195,6 +195,21 @@ fn tap_payment_prompt_has_no_payers(waiting_for: &WaitingFor) -> bool {
     )
 }
 
+/// CR 608.2d: whether a `RevealChoice` is answered by selecting from its whole
+/// card list. The AI's bounded candidates can omit legal answers to a mandatory
+/// pick of two or more cards, and to a selection that is itself the reveal
+/// (CR 701.20a). An optional pick stays a list of exact answers, because a
+/// count range can't express "none or exactly n".
+fn reveal_choice_is_card_selection(waiting_for: &WaitingFor) -> bool {
+    matches!(
+        waiting_for,
+        WaitingFor::RevealChoice { optional, cardinality, purpose, .. }
+            if purpose.selection_is_the_reveal(*cardinality)
+                || (!*optional
+                    && matches!(cardinality, ObjectSelectionCardinality::Exactly { count } if *count >= 2))
+    )
+}
+
 /// Exhaustive authority boundary for human responses. Only variants in
 /// `ExactCandidates` may consult the AI candidate generator; every family
 /// whose AI producer intentionally prunes its search space is either projected
@@ -286,14 +301,10 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::SeparatePilesPartition { .. }
         | WaitingFor::DiscardChoice { .. }
         | WaitingFor::HeroEventChoice { .. } => HumanResponseModel::Select,
-        // CR 701.20a: a selection that is itself the reveal is a pick of n cards,
-        // so its schema is the whole candidate list, not the bounded actions
-        // enumerated for the AI.
-        WaitingFor::RevealChoice {
-            cardinality,
-            purpose,
-            ..
-        } if purpose.selection_is_the_reveal(*cardinality) => HumanResponseModel::Select,
+        // See `reveal_choice_is_card_selection`.
+        WaitingFor::RevealChoice { .. } if reveal_choice_is_card_selection(waiting_for) => {
+            HumanResponseModel::Select
+        }
         WaitingFor::DeclareAttackers { .. } => {
             HumanResponseModel::CombatRelations(CombatRelationAction::Attackers)
         }
@@ -615,11 +626,7 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
             None,
             Some(InteractionSlotKind::Single),
         ),
-        WaitingFor::RevealChoice {
-            cardinality,
-            purpose,
-            ..
-        } if purpose.selection_is_the_reveal(*cardinality) => (
+        WaitingFor::RevealChoice { .. } if reveal_choice_is_card_selection(waiting_for) => (
             InteractionWaitingForCode::Select,
             None,
             Some(InteractionSlotKind::Single),
@@ -5317,12 +5324,9 @@ fn selection_projection(
         | WaitingFor::DiscardToHandSize { cards, .. }
         | WaitingFor::WardDiscardChoice { cards, .. }
         | WaitingFor::CollectEvidenceChoice { cards, .. } => cards.len(),
-        WaitingFor::RevealChoice {
-            cards,
-            cardinality,
-            purpose,
-            ..
-        } if purpose.selection_is_the_reveal(*cardinality) => cards.len(),
+        WaitingFor::RevealChoice { cards, .. } if reveal_choice_is_card_selection(waiting_for) => {
+            cards.len()
+        }
         WaitingFor::DigChoice {
             selectable_cards, ..
         } => selectable_cards.len(),
@@ -5774,11 +5778,8 @@ fn selection_projection(
             source_id: Some(*source_id),
         }),
         WaitingFor::RevealChoice {
-            cards,
-            cardinality,
-            purpose,
-            ..
-        } if purpose.selection_is_the_reveal(*cardinality) => Some(SelectionProjection {
+            cards, cardinality, ..
+        } if reveal_choice_is_card_selection(waiting_for) => Some(SelectionProjection {
             object_ids: cards.clone(),
             constraint: match cardinality {
                 ObjectSelectionCardinality::Exactly { count } => {
