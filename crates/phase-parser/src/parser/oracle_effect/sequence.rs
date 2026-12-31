@@ -19,6 +19,7 @@ use super::super::oracle_nom::enters_under::{
 use super::super::oracle_nom::filter::parse_not_chosen_this_way;
 use super::super::oracle_nom::primitives as nom_primitives;
 use super::super::oracle_nom::primitives::parse_keyword_name;
+use super::super::oracle_nom::quantity::parse_counter_kind_word;
 use super::super::oracle_nom::target::controller_phrase_among;
 use super::super::oracle_target::{parse_target, parse_target_with_ctx, parse_type_phrase_folding};
 use super::super::oracle_util::{contains_possessive, parse_count_expr, parse_subtype, TextPair};
@@ -3359,7 +3360,8 @@ fn split_comma_clause_boundary(current: &str, remainder: &str) -> Option<(Clause
         {
             return None;
         }
-        if starts_clause_text_or_conjugated(after_then)
+        if starts_for_each_counter_clause(after_then_lower)
+            || starts_clause_text_or_conjugated(after_then)
             || starts_you_control_subject_predicate(after_then_lower)
             || starts_with_damage_clause(after_then_lower)
             || starts_target_players_subject_clause(after_then_lower)
@@ -3870,6 +3872,17 @@ fn starts_you_control_subject_predicate(s: &str) -> bool {
         tag("has "),
     ))
     .parse(predicate)
+    .is_ok()
+}
+
+/// CR 608.2c: "then for each [kind] counter on …" opens the next instruction (Treizeci, Sun of Serra).
+fn starts_for_each_counter_clause(s: &str) -> bool {
+    delimited(
+        tag::<_, _, OracleError<'_>>("for each "),
+        parse_counter_kind_word,
+        tag(" on "),
+    )
+    .parse(s)
     .is_ok()
 }
 
