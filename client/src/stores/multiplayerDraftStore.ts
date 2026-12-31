@@ -4385,10 +4385,15 @@ export const useMultiplayerDraftStore = create<
       // See hostDraft: only the current owner is allowed to project errors.
     } finally {
       attemptSignal?.removeEventListener("abort", abortInitialization);
-      if (!isCurrentOwner()) {
+      if (installedDraftOwner !== owner) {
         owner.lifetime.route?.signal.removeEventListener("abort", owner.lifetime.route.listener);
         await disposeGuestAdapter(adapter);
-      } else if (!initialized || adapter.status === "error") {
+      } else if (!initialized || adapter.status === "error"
+        || (generation !== lifecycleGeneration && !closingOwners.has(owner))) {
+        // A seat without a connection never stays installed, also while a start
+        // waits to replace it. A connected seat stays for that start to retire,
+        // or to go on when the start gives up. After a reset nothing shows the
+        // seat, so it stays only while an unfinished Leave needs its connection.
         detachInstalledDraftOwner();
         await disposeGuestAdapter(adapter);
         if (epoch === draftAdapterEpoch && generation === lifecycleGeneration && getEffectiveOffline()) {

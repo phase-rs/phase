@@ -26,6 +26,8 @@ type GuestInstance = {
   dispose: ReturnType<typeof vi.fn>;
   initialize: ReturnType<typeof vi.fn>;
   leave: ReturnType<typeof vi.fn>;
+  /** What the protocol object says of its seat, for a test to change. */
+  seat: { token: string | null; noLeaveSession: boolean; revoked: boolean };
 };
 const guests = vi.hoisted(() => ({
   instances: [] as GuestInstance[],
@@ -36,6 +38,7 @@ vi.mock("../../adapter/p2p-draft-guest", () => ({
   P2PDraftGuest: vi.fn().mockImplementation(function () {
     let listener: ((event: unknown) => void) | null = null;
     const init = guests.nextInitialize.shift() ?? (async () => {});
+    const seat = { token: null as string | null, noLeaveSession: false, revoked: false };
     const instance = {
       onEvent: (l: (event: unknown) => void) => {
         listener = l;
@@ -47,17 +50,23 @@ vi.mock("../../adapter/p2p-draft-guest", () => ({
       leave: vi.fn(guests.nextLeave.shift() ?? (async () => {})),
       dispose: vi.fn(),
       get isRecoveryRevoked() {
-        return false;
+        return seat.revoked;
+      },
+      get hasNoLeaveSession() {
+        return seat.noLeaveSession;
       },
       view: null,
       seat: null,
-      token: null,
+      get token() {
+        return seat.token;
+      },
     };
     guests.instances.push({
       emit: (e) => listener?.(e),
       dispose: instance.dispose,
       initialize: instance.initialize,
       leave: instance.leave,
+      seat,
     });
     return instance;
   }),
@@ -132,6 +141,8 @@ const persist = vi.hoisted(() => ({
   loadDraftGuestSession: vi.fn(),
   clearActiveDraftGuestIfCurrent: vi.fn(),
   clearActiveDraftPod: vi.fn(),
+  loadDraftRoomLaunch: vi.fn(async (): Promise<unknown> => null),
+  clearDraftRoomLaunch: vi.fn(async (): Promise<void> => {}),
 }));
 vi.mock("../../services/draftPersistence", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../services/draftPersistence")>()),
@@ -139,6 +150,8 @@ vi.mock("../../services/draftPersistence", async (importOriginal) => ({
   loadDraftGuestSession: persist.loadDraftGuestSession,
   clearActiveDraftGuestIfCurrent: persist.clearActiveDraftGuestIfCurrent,
   clearActiveDraftPod: persist.clearActiveDraftPod,
+  loadDraftRoomLaunch: persist.loadDraftRoomLaunch,
+  clearDraftRoomLaunch: persist.clearDraftRoomLaunch,
 }));
 
 import { currentOwnerResumeOutcome, useMultiplayerDraftStore } from "../multiplayerDraftStore";
@@ -255,6 +268,7 @@ describe("session-open outcome of a superseded attempt", () => {
     hosts.preflight = { type: "admitted" };
     hosts.preflightGate = null;
     persist.inspectActiveDraftGuest.mockReturnValue({ type: "absent" });
+    persist.loadDraftRoomLaunch.mockResolvedValue(null);
     net.joinRoom.mockImplementation((code: string, signal?: AbortSignal) => {
       const next = net.plan.shift();
       return next ? next(code, signal) : Promise.resolve(joinResult(code));
@@ -849,6 +863,267 @@ describe("session-open outcome of a superseded attempt", () => {
     expect(guests.instances[0]!.leave).toHaveBeenCalledTimes(1);
   });
 
+  describe("a guest whose connection settles under a start that has not replaced it", () => {
+    const store = () => useMultiplayerDraftStore.getState();
+    const capture = { ...savedSeat, capabilityId: "capability" };
+    const room = { capabilityId: "capability", gameId: "draft-match-1", lifetime: "lifetime" };
+    /** Lets everything the test holds go, so a failed row does not hold up the next one. */
+    let letGo = () => {};
+    afterEach(() => letGo());
+
+    /**
+     * A saved seat reconnects, a recovery holds its installation, the seat's
+     * Leave with its match room waits for that, and a host start overtakes the
+     * Leave. The connection has admitted the seat but has not settled.
+     */
+    async function overtakeLeaveOfConnectingGuest() {
+      persist.inspectActiveDraftGuest.mockReturnValue({ type: "present", meta: capture, capture });
+      persist.loadDraftGuestSession.mockResolvedValue({ draftToken: "tok", capabilityId: "capability", seatIndex: 2 });
+      persist.loadDraftRoomLaunch.mockResolvedValue({ roomAdmission: { binding: { lifetime: "lifetime" } } });
+      const connecting = held();
+      guests.nextInitialize.push(() => connecting.promise);
+      const resuming = store().resumeDraft();
+      await vi.waitFor(() => expect(guests.instances).toHaveLength(1));
+      const guest = guests.instances[0]!;
+      guest.seat.token = "tok";
+      guest.emit({ type: "reconnected", seatIndex: 2 });
+
+      const turn = held();
+      hosts.nextInitialize.push(async (_config, installation) => {
+        const release = await installation.enter();
+        await turn.promise;
+        release();
+        throw new Error("Draft host installation superseded");
+      });
+      const recovering = store().resumeHostedDraft(recoveryOf("R-POD"));
+      await flush();
+      const leave = track(store().leave(false, room));
+      await flush();
+      // Reach: the Leave has checked its room and waits for the installation.
+      expect(persist.loadDraftRoomLaunch).toHaveBeenCalledTimes(1);
+      expect(leave.state()).toBe("pending");
+      const controller = new AbortController();
+      const starting = store().hostDraft({ ...hostConfig, persistenceId: "C-POD", signal: controller.signal });
+      await flush();
+      expect(leave.state()).toBe("resolved");
+      letGo = () => {
+        controller.abort();
+        connecting.resolve();
+        turn.resolve();
+      };
+      const letStartGoOn = async () => {
+        turn.resolve();
+        await recovering;
+        const outcome = await starting;
+        await flush();
+        return outcome;
+      };
+      const cancelStart = async () => {
+        controller.abort();
+        expect(await letStartGoOn()).toEqual({ status: "superseded" });
+      };
+      return { guest, connecting, resuming, letStartGoOn, cancelStart };
+    }
+
+    it("sends the Leave over that connection once the start gives up, and cleans the room up", async () => {
+      const { guest, connecting, resuming, cancelStart } = await overtakeLeaveOfConnectingGuest();
+      connecting.resolve();
+      await expect(resuming).resolves.toBe("superseded");
+      await flush();
+      expect(guest.dispose).not.toHaveBeenCalled();
+      expect(guest.leave).not.toHaveBeenCalled();
+      expect(persist.clearDraftRoomLaunch).not.toHaveBeenCalled();
+
+      await cancelStart();
+
+      expect(guest.leave).toHaveBeenCalledTimes(1);
+      expect(persist.clearDraftRoomLaunch).toHaveBeenCalledExactlyOnceWith(room, room.gameId, room.lifetime);
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+    });
+
+    it("keeps the seat and its room when the host does not acknowledge that Leave, and a further Leave ends both", async () => {
+      const { guest, connecting, cancelStart } = await overtakeLeaveOfConnectingGuest();
+      guest.leave.mockRejectedValueOnce(new Error(LEAVE_UNACKNOWLEDGED));
+      connecting.resolve();
+      await cancelStart();
+
+      expect(guest.leave).toHaveBeenCalledTimes(1);
+      expect(persist.clearDraftRoomLaunch).not.toHaveBeenCalled();
+      expect(guest.dispose).not.toHaveBeenCalled();
+      expect(store()).toMatchObject({ role: "guest", phase: "lobby" });
+      expect(currentOwnerResumeOutcome()).toBe("resumed");
+
+      await store().leave(false, room);
+      expect(guest.leave).toHaveBeenCalledTimes(2);
+      expect(persist.clearDraftRoomLaunch).toHaveBeenCalledTimes(1);
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+    });
+
+    it("leaves the seat usable when the start gave up before the connection could carry the Leave", async () => {
+      const { guest, connecting, cancelStart } = await overtakeLeaveOfConnectingGuest();
+      guest.seat.noLeaveSession = true;
+      await cancelStart();
+      expect(guest.leave).not.toHaveBeenCalled();
+      expect(persist.clearDraftRoomLaunch).not.toHaveBeenCalled();
+
+      guest.seat.noLeaveSession = false;
+      connecting.resolve();
+      await flush();
+      expect(guest.dispose).not.toHaveBeenCalled();
+      expect(store()).toMatchObject({ role: "guest", phase: "lobby" });
+      await store().leave(false, room);
+      expect(guest.leave).toHaveBeenCalledTimes(1);
+      expect(persist.clearDraftRoomLaunch).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the saved seat and its room when the connection fails, so a reconnected seat can be left", async () => {
+      const { guest, connecting, cancelStart } = await overtakeLeaveOfConnectingGuest();
+      connecting.reject(new Error("handshake refused"));
+      await flush();
+      expect(guest.dispose).toHaveBeenCalledTimes(1);
+      await cancelStart();
+      expect(guest.leave).not.toHaveBeenCalled();
+      expect(persist.clearDraftRoomLaunch).not.toHaveBeenCalled();
+      expect(persist.clearActiveDraftGuestIfCurrent).not.toHaveBeenCalled();
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+
+      await expect(store().resumeDraft()).resolves.toBe("resumed");
+      const reconnected = guests.instances[1]!;
+      reconnected.seat.token = "tok";
+      reconnected.emit({ type: "reconnected", seatIndex: 2 });
+      await store().leave(false, room);
+      expect(reconnected.leave).toHaveBeenCalledTimes(1);
+      expect(persist.clearDraftRoomLaunch).toHaveBeenCalledTimes(1);
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+    });
+
+    it("detaches the seat when its own attempt is cancelled while the start waits", async () => {
+      const connecting = held();
+      const attempt = new AbortController();
+      const route = new AbortController();
+      guests.nextInitialize.push(() => connecting.promise);
+      const joining = store().joinDraft(
+        { kind: "new", roomCode: "OWN", displayName: "A", signal: attempt.signal },
+        { ownerSignal: route.signal },
+      );
+      await vi.waitFor(() => expect(guests.instances).toHaveLength(1));
+      const turn = held();
+      hosts.nextInitialize.push(async (_config, installation) => {
+        const release = await installation.enter();
+        await turn.promise;
+        release();
+        throw new Error("Draft host installation superseded");
+      });
+      const recovering = store().resumeHostedDraft(recoveryOf("R-POD"));
+      await flush();
+      const controller = new AbortController();
+      const starting = store().hostDraft({ ...hostConfig, persistenceId: "C-POD", signal: controller.signal });
+      await flush();
+      attempt.abort();
+      connecting.reject(new DOMException("Aborted", "AbortError"));
+      await joining;
+      controller.abort();
+      turn.resolve();
+      await Promise.all([starting, recovering]);
+      expect(guests.instances[0]!.dispose).toHaveBeenCalledTimes(1);
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+    });
+
+    it("sends a Leave that a reset overtook as well over that connection", async () => {
+      const { guest, connecting, letStartGoOn } = await overtakeLeaveOfConnectingGuest();
+      store().reset();
+      connecting.resolve();
+      await flush();
+      expect(guest.dispose).not.toHaveBeenCalled();
+
+      await expect(letStartGoOn()).resolves.toEqual({ status: "superseded" });
+
+      expect(guest.leave).toHaveBeenCalledTimes(1);
+      expect(persist.clearDraftRoomLaunch).toHaveBeenCalledTimes(1);
+      expect(store()).toMatchObject({ role: null, phase: "idle" });
+    });
+
+    it("closes the connection without a Leave when the start goes on", async () => {
+      const { guest, connecting, letStartGoOn } = await overtakeLeaveOfConnectingGuest();
+      connecting.resolve();
+      await flush();
+      expect(guest.dispose).not.toHaveBeenCalled();
+
+      await expect(letStartGoOn()).resolves.toEqual({ status: "opened" });
+
+      expect(guest.dispose).toHaveBeenCalledTimes(1);
+      expect(guest.leave).not.toHaveBeenCalled();
+      expect(persist.clearDraftRoomLaunch).not.toHaveBeenCalled();
+      expect(store()).toMatchObject({ role: "host", hostPersistenceId: "C-POD" });
+    });
+  });
+
+  it("a reset during a guest's connection closes it and leaves no seat behind", async () => {
+    const store = () => useMultiplayerDraftStore.getState();
+    const connecting = held();
+    guests.nextInitialize.push(() => connecting.promise);
+    const joining = store().joinDraft({ kind: "new", roomCode: "OWN", displayName: "A" });
+    await vi.waitFor(() => expect(guests.instances).toHaveLength(1));
+    store().reset();
+    connecting.resolve();
+    await expect(joining).resolves.toEqual({ status: "superseded" });
+    expect(guests.instances[0]!.dispose).toHaveBeenCalledTimes(1);
+    expect(store()).toMatchObject({ role: null, phase: "idle" });
+    await expect(store().leave(false, { capabilityId: "capability", gameId: "draft-match-1", lifetime: "lifetime" }))
+      .resolves.toBeUndefined();
+    expect(guests.instances[0]!.leave).not.toHaveBeenCalled();
+  });
+
+  describe("a guest adapter's answer to a Leave with a room to clean up", () => {
+    const cleanup = { preserveRecovery: false, onDisconnected: "retain" } as const;
+    async function connected() {
+      const adapter = new DraftPodGuestAdapter();
+      await adapter.initialize({ kind: "new", roomCode: "OWN", displayName: "A" });
+      return { adapter, guest: guests.instances[0]! };
+    }
+
+    it("repeats an acknowledged Leave's outcome without sending it again", async () => {
+      const { adapter, guest } = await connected();
+      await expect(adapter.dispose(cleanup)).resolves.toBe("acknowledged");
+      await expect(adapter.dispose(cleanup)).resolves.toBe("acknowledged");
+      expect(guest.leave).toHaveBeenCalledTimes(1);
+    });
+
+    it("says disconnected after only its transport was closed", async () => {
+      const { adapter, guest } = await connected();
+      await expect(adapter.dispose()).resolves.toBe("disposed");
+      await expect(adapter.dispose(cleanup)).resolves.toBe("disconnected");
+      expect(guest.leave).not.toHaveBeenCalled();
+    });
+
+    it("says disconnected when its transport was closed while a Leave waited, and that Leave then failed", async () => {
+      const ending = held();
+      guests.nextLeave.push(() => ending.promise);
+      const { adapter } = await connected();
+      const leaving = track(adapter.dispose(cleanup));
+      await adapter.dispose();
+      ending.reject(new Error(LEAVE_UNACKNOWLEDGED));
+      await flush();
+      expect(leaving.state()).toBe("rejected");
+      await expect(adapter.dispose(cleanup)).resolves.toBe("disconnected");
+    });
+
+    it("says terminal at once for a seat the host revoked", async () => {
+      const { adapter, guest } = await connected();
+      guest.seat.revoked = true;
+      await expect(adapter.dispose(cleanup)).resolves.toBe("terminal");
+      expect(guest.leave).not.toHaveBeenCalled();
+    });
+
+    it("says terminal after the host revoked the seat, also once its transport was closed", async () => {
+      const { adapter, guest } = await connected();
+      guest.seat.revoked = true;
+      await expect(adapter.dispose()).resolves.toBe("disposed");
+      await expect(adapter.dispose(cleanup)).resolves.toBe("terminal");
+      expect(guest.leave).not.toHaveBeenCalled();
+    });
+  });
+
   it("a host leave waiting for its teardown keeps waiting after a concurrent recovery's restore fails", async () => {
     const teardown = held();
     hosts.nextDispose.push(() => teardown.promise);
@@ -1209,6 +1484,7 @@ describe("a route that waits out a host installation", () => {
     hosts.preflight = { type: "admitted" };
     hosts.preflightGate = null;
     persist.inspectActiveDraftGuest.mockReturnValue({ type: "absent" });
+    persist.loadDraftRoomLaunch.mockResolvedValue(null);
     net.joinRoom.mockImplementation((code: string, signal?: AbortSignal) => {
       const next = net.plan.shift();
       return next ? next(code, signal) : Promise.resolve(joinResult(code));
@@ -1425,6 +1701,7 @@ describe("a resume that a reset overtakes", () => {
     hosts.preflight = { type: "admitted" };
     hosts.preflightGate = null;
     persist.inspectActiveDraftGuest.mockReturnValue({ type: "absent" });
+    persist.loadDraftRoomLaunch.mockResolvedValue(null);
     net.joinRoom.mockImplementation((code: string, signal?: AbortSignal) => {
       const next = net.plan.shift();
       return next ? next(code, signal) : Promise.resolve(joinResult(code));
