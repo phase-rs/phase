@@ -190,12 +190,11 @@ fn plot_carries_no_departure_pin_and_grants_plotted() {
     );
 }
 
-/// CR 608.2h + CR 400.7: a channel activation is announced in hand and its
-/// discard cost moves the source hand-to-graveyard. The pinned incarnation
-/// names the card as it last existed in the hand, which is recorded because an
-/// ability on the stack needs it, and Ghost-Lit Raider's channel deals its 4
-/// damage. Passes with and without the pin — it guards the branch, not the
-/// flip.
+/// CR 400.7j: a channel activation is announced in hand and its discard cost
+/// moves the source hand-to-graveyard. The damage read takes the post-cost
+/// incarnation, the card in the graveyard, and not the pinned one: Ghost-Lit
+/// Raider's channel deals its 4 damage. Passes with and without the pin — it
+/// guards the branch, not the flip.
 #[test]
 fn channel_damage_from_hand_is_dealt_after_the_discard() {
     let mut scenario = GameScenario::new();
@@ -254,6 +253,6 @@ fn channel_damage_from_hand_is_dealt_after_the_discard() {
     assert_eq!(
         runner.state().objects[&victim].zone,
         Zone::Graveyard,
-        "CR 608.2h: the 4 channel damage must land although the source left the hand"
+        "CR 400.7j: the 4 channel damage must land from the discarded card — a fail-closed read would leave the 4/4 alive"
     );
 }

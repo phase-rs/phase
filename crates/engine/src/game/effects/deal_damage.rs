@@ -2366,13 +2366,7 @@ fn emit_damage_dealt_at_recipient(
                 // CR 608.2i + CR 400.7: recover the exact zone this incarnation
                 // exited from (e.g., `Zone::Stack` for a countered spell like
                 // Stomp, `Zone::Battlefield` for a departed permanent).
-                if let Some(zone) = state.zone_changes_this_turn.iter().rev().find_map(|zc| {
-                    let matches_inc = zc.trigger_source_context.as_ref().is_some_and(|ctx| {
-                        ctx.identity.reference.object_id == source_id
-                            && ctx.identity.reference.incarnation == inc
-                    });
-                    matches_inc.then_some(zc.from_zone).flatten()
-                }) {
+                if let Some(zone) = departed_zone(state, ObjectIncarnationRef::of(source_id, inc)) {
                     record.source_zone = zone;
                 } else if lki
                     .card_types
@@ -7968,6 +7962,21 @@ pub fn resolve_post_replacement(
     Ok(())
 }
 
+/// CR 400.7: the zone this exact object left this turn, if it has left one.
+fn departed_zone(state: &GameState, object: ObjectIncarnationRef) -> Option<Zone> {
+    state
+        .zone_changes_this_turn
+        .iter()
+        .rev()
+        .find_map(|change| {
+            change
+                .trigger_source_context
+                .as_ref()
+                .filter(|context| context.identity.reference == object)
+                .and(change.from_zone)
+        })
+}
+
 /// CR 608.2h + CR 702.16 + CR 113.7a: Single authority for resolving the
 /// `DamageContext` of an ability's damage source.
 ///
@@ -7984,18 +7993,28 @@ pub(crate) fn damage_context_from_ability(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> DamageContext {
+    // CR 608.2h + CR 400.7: the pinned announcement epoch first (pre-cost,
+    // the epoch the damage source had as the ability was announced), the
+    // post-cost stack-push epoch second. Plot never stack-pushes, so a
+    // plotted grant carries only the announcement epoch.
+    //
+    // CR 400.7j: where the cost moved a card out of a hidden zone (channel), the ability
+    // finds the object it became, and that object deals the damage. A record of the card as
+    // it last existed in the hand is for the legality of the targets (CR 608.2b).
+    let announced = ability.announced_source_incarnation;
+    let answers = announced.filter(|incarnation| {
+        let object = ObjectIncarnationRef::of(ability.source_id, *incarnation);
+        object.is_current(state)
+            || (filter::exit_lki_for_incarnation(state, object.object_id, object.incarnation)
+                .is_some()
+                && departed_zone(state, object).is_none_or(Zone::is_public))
+    });
     damage_context_for_subject(
         state,
         ability.source_id,
         ability.controller,
         ability.trigger_source.as_ref(),
-        // CR 608.2h + CR 400.7: the pinned announcement epoch first (pre-cost,
-        // the epoch the damage source had as the ability was announced), the
-        // post-cost stack-push epoch second. Plot never stack-pushes, so a
-        // plotted grant carries only the announcement epoch.
-        ability
-            .announced_source_incarnation
-            .or(ability.source_incarnation),
+        answers.or(ability.source_incarnation).or(announced),
     )
 }
 
@@ -19133,6 +19152,49 @@ mod attacked_referent_recipient_tests {
             !live_ctx.has_lifelink,
             "(c) control: the new object has none"
         );
+    }
+
+    /// CR 400.7j + CR 608.2b: a card discarded to pay for its own ability deals the damage
+    /// as the card in the graveyard, also where the card is on record as it last existed in
+    /// the hand, for the legality of the targets. A source its cost moved from a public zone
+    /// deals it as it last existed there (CR 608.2h).
+    #[test]
+    fn a_cost_that_discards_the_source_leaves_the_damage_to_the_graveyard_card() {
+        for (from, dealt_from_graveyard) in [(Zone::Hand, true), (Zone::Battlefield, false)] {
+            let mut state = GameState::new_two_player(42);
+            let source = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                "Source".to_string(),
+                from,
+            );
+            let announced = state.objects[&source].incarnation;
+            crate::game::zones::capture_exit_lki(
+                &mut state,
+                source,
+                Vec::new(),
+                crate::game::zones::ExitLkiScope::IncarnationOnly,
+                None,
+            );
+            crate::game::zones::move_to_zone(&mut state, source, Zone::Graveyard, &mut Vec::new());
+            let discarded = state.objects[&source].incarnation;
+            assert!(filter::exit_lki_for_incarnation(&state, source, announced).is_some());
+
+            let mut ability = ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0));
+            ability.announced_source_incarnation = Some(announced);
+            ability.source_incarnation = Some(discarded);
+            let expected = if dealt_from_graveyard {
+                discarded
+            } else {
+                announced
+            };
+            assert_eq!(
+                damage_context_from_ability(&state, &ability).source_incarnation,
+                Some(expected),
+                "{from:?}"
+            );
+        }
     }
 
     /// CR 113.7a + CR 400.7: the remaining-recipient continuation nodes of an
