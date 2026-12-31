@@ -48693,10 +48693,10 @@ its replicate cost was paid.)\nDraw a card.";
     /// payment is captured before the move and paid on a separate completion
     /// path (`pay_deferred_spell_sacrifices_at_commit`). That path must re-pin
     /// the referent, or the snapshot stays at the pre-sacrifice incarnation
-    /// while the live row has advanced — and every guarded consumer then
-    /// resolves the cost referent to nothing (Endemic Plague / Fatal Grudge
-    /// class: "destroy all creatures that share a creature type with the
-    /// sacrificed creature").
+    /// while the live row has advanced — and every consumer that acts on the
+    /// live object then resolves the cost referent to nothing. Shared-quality
+    /// comparisons (Endemic Plague, Fatal Grudge) read the snapshot's last known
+    /// information (CR 608.2h) and do not depend on the pin.
     ///
     /// SCOPE — read this before trusting the name. This test drives
     /// `settle_cost_paid_provenance_recursive` DIRECTLY. It does NOT enter

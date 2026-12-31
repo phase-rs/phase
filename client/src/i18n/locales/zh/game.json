@@ -1011,6 +1011,10 @@
       "subtitleChooseCount": "选择{{count}}张牌",
       "subtitleReveal": "选择一张牌展示，或拒绝",
       "subtitleRevealAnyNumber": "选择任意数量的牌展示",
+      "subtitleRevealCount_one": "选择{{count}}张牌展示",
+      "subtitleRevealCount_few": "选择{{count}}张牌展示",
+      "subtitleRevealCount_many": "选择{{count}}张牌展示",
+      "subtitleRevealCount_other": "选择{{count}}张牌展示",
       "titleOpponentHand": "对手的手牌",
       "titleReveal": "从手牌展示"
     },
