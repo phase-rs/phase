@@ -215,7 +215,7 @@ pub fn resolve(
         candidate_filter,
         withdrawn_candidates: Vec::new(),
     };
-    // CR 608.2c: with nobody or nothing to vote for, the effect does as much as
+    // CR 608.2d + CR 609.3: with nobody or nothing to vote for, the effect does as much as
     // possible, and no vote occurs.
     if !round.seat_voter(state) {
         events.push(GameEvent::EffectResolved {
