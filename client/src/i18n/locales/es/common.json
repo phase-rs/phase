@@ -349,6 +349,8 @@
     "title": "{{action}} falló",
     "skipTarget": "Omitir objetivo",
     "genericAction": "Acción",
+    "stopUnconfirmed": "No se pudo confirmar «Dejar de pasar»",
+    "stopAgain": "Si el pase automático sigue activo al volver a conectarte, pulsa «Dejar de pasar» otra vez.",
     "unknownEngineError": "Error desconocido del motor"
   },
   "troubleshooting": {

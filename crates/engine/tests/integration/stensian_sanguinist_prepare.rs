@@ -16,7 +16,7 @@
 //! re-parsing): attack → resolve the `YouAttack` trigger choosing the attacker
 //! as "target creature" → deal combat damage to the opponent → assert the
 //! "this combat" delayed trigger fires and Stensian becomes prepared, and that
-//! `CastPreparedCopy` is then a legal action. CR 603.7b/603.7c + CR 722.
+//! `CastPreparedCopy` is then a legal action. CR 603.7b/603.7c + CR 723.
 
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -33,7 +33,7 @@ use engine::types::zones::Zone;
 use super::rules::AttackTarget;
 use crate::support::shared_card_db as load_db;
 
-/// CR 603.7b/603.7c + CR 510 + CR 722: the "this combat" delayed trigger must
+/// CR 603.7b/603.7c + CR 510 + CR 723: the "this combat" delayed trigger must
 /// install on attack and make Stensian prepared once the targeted creature deals
 /// combat damage to a player.
 #[test]
@@ -181,7 +181,7 @@ fn stensian_sanguinist_becomes_prepared_on_combat_damage() {
         "a GameEvent::BecamePrepared for Stensian must have been emitted"
     );
 
-    // CR 722.3c: with Stensian prepared, casting the prepared copy is a legal
+    // CR 723.3c: with Stensian prepared, casting the prepared copy is a legal
     // special action while its controller holds priority at sorcery speed and
     // can pay the prepare spell's cost ({X}{B}{B}, X=0 → {B}{B}). We are at
     // PostCombatMain with P0 priority (their own main phase). Fund two black

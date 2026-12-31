@@ -17,7 +17,9 @@ use super::card_printing::SharedPrinting;
 use super::card_type::{CardType, CoreType, Supertype};
 use super::display_only::DisplayOnly;
 pub use super::event_kinds::{ActivatedAbilityKind, BendingType, ClashResult, PlayerActionKind};
-use super::game_state::{InstructionLead, LKISnapshot, TriggerSourceContext, ZoneChangeRecord};
+use super::game_state::{
+    DamageKind, InstructionLead, LKISnapshot, TriggerSourceContext, ZoneChangeRecord,
+};
 use super::identifiers::{
     CardId, ObjectId, ObjectIdentityBinding, ObjectIncarnationRef, TrackedSetId,
 };
@@ -63,7 +65,59 @@ pub enum Targeter {
     Spell(super::game_state::SpellAnnouncement),
     /// An activated or triggered ability. Its controller is fixed once it is on
     /// the stack (CR 113.8): the event's `source_controller`.
-    Ability(super::ability::StackAbilityKind),
+    Ability(AbilityTargeter),
+}
+
+/// CR 113.1c + CR 113.7a: the ability that announced a target. It is a stack
+/// object of its own, so its source permanent does not name it: the same source
+/// can have several abilities on the stack.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "AbilityTargeterWire")]
+pub struct AbilityTargeter {
+    pub kind: super::ability::StackAbilityKind,
+    /// The ability's `StackEntry` id. An activation declares its targets before
+    /// its costs are paid (CR 602.2b), so its event is `None` until the ability
+    /// is placed (`announcement_triggers::bind_activation_targeting`). `None` on
+    /// a placed ability's event only in a save written before this was recorded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stack_entry: Option<super::identifiers::ObjectId>,
+}
+
+impl AbilityTargeter {
+    /// An activated ability whose costs are still being paid.
+    pub fn announced_activation() -> Self {
+        Self {
+            kind: super::ability::StackAbilityKind::Activated,
+            stack_entry: None,
+        }
+    }
+}
+
+/// Deserialize-only mirror of [`AbilityTargeter`] that also reads the bare
+/// ability kind older saves carry. Tripwired by
+/// `_LEGACY_ABILITY_TARGETER_KIND_2026Q4`; see docs/LEGACY-COMPAT.md.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum AbilityTargeterWire {
+    Recorded {
+        kind: super::ability::StackAbilityKind,
+        #[serde(default)]
+        stack_entry: Option<super::identifiers::ObjectId>,
+    },
+    /// LEGACY_ABILITY_TARGETER_KIND_2026Q4: the shape before `stack_entry`.
+    Kind(super::ability::StackAbilityKind),
+}
+
+impl From<AbilityTargeterWire> for AbilityTargeter {
+    fn from(wire: AbilityTargeterWire) -> Self {
+        match wire {
+            AbilityTargeterWire::Recorded { kind, stack_entry } => Self { kind, stack_entry },
+            AbilityTargeterWire::Kind(kind) => Self {
+                kind,
+                stack_entry: None,
+            },
+        }
+    }
 }
 
 /// A passive, viewer-safe snapshot of one face seen during a hidden-zone search.
@@ -899,6 +953,9 @@ impl EventObjectSnapshot {
             // CR 701.14a: the fight ledger is keyed by the subject's own
             // incarnation, which the snapshot carries (look-back arm in filter.rs).
             FilterProp::FoughtThisTurn => Supported,
+            // CR 506.7: the required-attacker ledger is keyed by the subject's own
+            // incarnation, which the snapshot carries (look-back arm in filter.rs).
+            FilterProp::HadToAttackThisCombat => Supported,
 
             // ---- embedded per-turn history ----
             FilterProp::WasDealtDamageThisTurn
@@ -936,7 +993,7 @@ impl EventObjectSnapshot {
             | FilterProp::Targets { .. }
             | FilterProp::TargetsOnly { .. }
             | FilterProp::Modal
-            // CR 722.3d: a prepare spell is a Stack-zone object by definition, so a
+            // CR 723.3d: a prepare spell is a Stack-zone object by definition, so a
             // permanent subject is a decided false, not a gap.
             | FilterProp::PrepareSpell => PermanentDomainFalse,
 
@@ -951,7 +1008,7 @@ impl EventObjectSnapshot {
             // LOUDLY rather than silently reading an ungoaded snapshot. Deferred follow-up
             // (option a): snapshot goaded onto EventObjectSnapshot + ZoneChangeRecord.
             FilterProp::Goaded
-            // CR 722.3a: prepared is a designation on the LIVE permanent
+            // CR 723.3a: prepared is a designation on the LIVE permanent
             // (`GameObject::prepared`). The departure ledger carries it
             // (`LKISnapshot` / `ZoneChangeRecord::was_prepared`, read by the
             // runtime), but the event-subject projection (`EventObjectSnapshot`)
@@ -968,6 +1025,7 @@ impl EventObjectSnapshot {
             // a nontoken object is a copy, so card representation cannot be reconstructed.
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
+            | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::BlockingSource
             | FilterProp::HasHasteOrControlledSinceTurnBegan
@@ -1162,6 +1220,22 @@ impl<'de> serde::de::Visitor<'de> for ReportedLifeVisitor {
     }
 }
 
+/// CR 119.3 + CR 603.2c: position among this player's gains or losses this turn.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LifeChangePosition {
+    #[default]
+    Unreported,
+    First,
+    Later,
+}
+
+impl LifeChangePosition {
+    /// Older events and zero changes have no position.
+    fn is_unreported(&self) -> bool {
+        *self == Self::Unreported
+    }
+}
+
 /// A life total reported alongside the change that produced it, for display.
 ///
 /// Outside `RenderingStrict` its `PartialEq` is always true, which is what makes it safe to carry
@@ -1251,6 +1325,17 @@ pub enum ExertOrigin {
     AbilityCost,
 }
 
+/// CR 508.1f + CR 701.26a: why a permanent became tapped. Declaring an attacker
+/// taps it, and that tap "isn't a cost".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TapOrigin {
+    /// CR 508.1f: tapped because it was declared as an attacker.
+    AttackDeclaration,
+    /// Tapped to pay a cost or by an effect. A creature tapped to pay a cost to
+    /// attack (CR 508.1j), such as an enlisted one, is here: it isn't declared.
+    CostOrEffect,
+}
+
 /// CR 603.7: whether a triggered ability that triggered is an ability of its
 /// source or a delayed triggered ability an effect created. Public projection
 /// of the scheduler's private firing identity.
@@ -1324,7 +1409,7 @@ pub struct LibraryPileDisclosure {
     pub face_up_names: Vec<String>,
     /// CR 701.20e + CR 401.4: Private membership or order, with public length.
     pub private_cards: Vec<ObjectId>,
-    /// CR 723.4: Captured at emission and removed from viewer projections.
+    /// CR 724.4: Captured at emission and removed from viewer projections.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) audience: Vec<PlayerId>,
 }
@@ -1357,18 +1442,42 @@ impl LibraryPileDisclosure {
     }
 }
 
-/// CR 615.13: one source's share of the damage a [`GameEvent::DamagePrevented`]
+/// One source's share, of one kind, of the damage a [`GameEvent::DamagePrevented`]
 /// reports. Display only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PreventedHit {
     pub source_id: ObjectId,
     pub amount: u32,
+    /// CR 120.2a + CR 120.2b: what this share would have been dealt as. Absent when
+    /// unknown (saved or sent by an older build).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DamageKind>,
+    /// CR 615.6: the portions of this source's damage this shield brought to 0; 0 = the
+    /// rest is reported elsewhere, in combat also when another portion is still dealt to
+    /// this recipient (a noncombat count ignores that one). Absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<u32>,
 }
 
 impl PreventedHit {
-    /// The breakdown of a prevention that stopped one source's damage.
-    pub(crate) fn alone(source_id: ObjectId, amount: u32) -> DisplayOnly<im::Vector<Self>> {
-        DisplayOnly::new(im::vector![Self { source_id, amount }])
+    /// One debit of `amount`; `rest` is what the hit still has after it.
+    pub(crate) fn of(source_id: ObjectId, amount: u32, rest: u32, is_combat: bool) -> Self {
+        Self {
+            source_id,
+            amount,
+            kind: Some(DamageKind::from_combat(is_combat)),
+            ended: Some(u32::from(amount > 0 && rest == 0)),
+        }
+    }
+
+    /// The breakdown of a prevention that is one debit.
+    pub(crate) fn alone(
+        source_id: ObjectId,
+        amount: u32,
+        rest: u32,
+        is_combat: bool,
+    ) -> DisplayOnly<im::Vector<Self>> {
+        DisplayOnly::new(im::vector![Self::of(source_id, amount, rest, is_combat)])
     }
 }
 
@@ -1529,10 +1638,10 @@ pub enum GameEvent {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         linked_exile: Vec<LinkedAbilitySource>,
     },
-    /// CR 702.140c + CR 730.2: A mutating creature spell merged with a target
+    /// CR 702.140c + CR 731.2: A mutating creature spell merged with a target
     /// creature, forming a mutated permanent. Emitted by
     /// `merge::merge_object_onto`. `merged_id` is the surviving permanent's
-    /// `ObjectId` (the target creature's, kept per CR 730.2c); `merging_id` is the
+    /// `ObjectId` (the target creature's, kept per CR 731.2c); `merging_id` is the
     /// component card/token that merged onto it; `controller` is the merging
     /// spell's controller. "Whenever this creature mutates" triggers (CR 702.140d)
     /// listen here — downstream condition handling is deferred (no Phase-1 card
@@ -1555,7 +1664,7 @@ pub enum GameEvent {
         augmenting_id: ObjectId,
         controller: PlayerId,
     },
-    /// CR 701.42a + CR 712.4a: The two cards of a meld pair were put onto the
+    /// CR 701.42a + CR 713.1a: The two cards of a meld pair were put onto the
     /// battlefield back faces up and combined, as a single permanent represented
     /// by both cards. Emitted only once the melded permanent has entered the
     /// battlefield — never for a meld that fails (CR 701.42c). `object_id` is the
@@ -1563,7 +1672,7 @@ pub enum GameEvent {
     /// `partner_id` is the other card of the pair, now its second component.
     ///
     /// Distinct from `Mutated`: melding enters a new object onto the battlefield
-    /// (CR 701.42a), whereas a CR 730.2b merge is not a battlefield entry. No
+    /// (CR 701.42a), whereas a CR 731.2b merge is not a battlefield entry. No
     /// printed card triggers on melding, so this event dispatches no trigger key;
     /// it drives the game log and the frontend's meld animation.
     Melded {
@@ -1661,6 +1770,8 @@ pub enum GameEvent {
     },
     LifeChanged {
         player_id: PlayerId,
+        #[serde(default, skip_serializing_if = "LifeChangePosition::is_unreported")]
+        position: LifeChangePosition,
         /// CR 119.3: the life gained (positive) or lost (negative). The rules
         /// amount is a `u32`; an amount past `i32::MAX` reports `i32::MAX` for a
         /// gain and `-i32::MAX` for a loss, and the per-turn gained/lost
@@ -1764,8 +1875,14 @@ pub enum GameEvent {
     },
     PermanentTapped {
         object_id: ObjectId,
-        /// The source that caused the tap, if tapped by an external effect.
-        /// `None` for self-initiated taps (mana abilities, attacking, crew, costs).
+        /// CR 701.26a: the player who tapped it: whoever carries out the effect
+        /// (CR 608.2c), pays the cost (CR 118.1) or declares the attack
+        /// (CR 508.1f). `None` when it was not recorded: a legacy event, or a tap
+        /// resumed from a replacement choice.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        player: Option<PlayerId>,
+        /// The source of the effect that tapped it, never the player who did.
+        /// `None` for costs, mana abilities and attacks.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caused_by: Option<ObjectId>,
         /// CR 400.7 + CR 608.2h: the incarnation of the permanent that became
@@ -1775,6 +1892,10 @@ pub enum GameEvent {
         /// that was tapped. `None` on legacy events.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         incarnation: Option<u64>,
+        /// CR 508.1f: why it became tapped. `None` on an event saved before this
+        /// was recorded.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        origin: Option<TapOrigin>,
     },
     /// CR 701.43a: A permanent was exerted by `player`, either as an optional
     /// attack cost (CR 701.43d) or as part of an activated ability's cost.
@@ -1978,9 +2099,9 @@ pub enum GameEvent {
     GameOver {
         winner: Option<PlayerId>,
     },
-    /// CR 732.2: A mandatory auto-resolution sequence hit the engine's resource
+    /// CR 733.2: A mandatory auto-resolution sequence hit the engine's resource
     /// ceiling without settling — a net-progress loop the engine cannot
-    /// shortcut (CR 732.2 resolves these by a player-declared iteration count
+    /// shortcut (CR 733.2 resolves these by a player-declared iteration count
     /// the engine can't infer). Resolution is paused and priority returned to
     /// the active player. NOT a draw: distinct from CR 104.4b, which requires a
     /// *repeating* state (a true loop is detected separately and ends the game).
@@ -1989,12 +2110,15 @@ pub enum GameEvent {
     ResolutionHalted {
         involved: Vec<ObjectId>,
     },
-    /// CR 732.1b + CR 732.2c: marks the start of one committed repetition of a taken shortcut.
+    /// CR 733.1b + CR 733.2c: marks the start of one committed repetition of a taken shortcut.
     ShortcutRepetition {
         controller: PlayerId,
         repetition: u32,
     },
     DamageDealt {
+        /// Display-only identity of the damage batch that produced this hit.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        damage_batch_id: DisplayOnly<Option<u32>>,
         source_id: ObjectId,
         target: TargetRef,
         amount: u32,
@@ -2023,6 +2147,9 @@ pub enum GameEvent {
     /// CR 615: Damage was prevented (by a prevention shield or protection).
     /// Enables "when damage is prevented" triggers.
     DamagePrevented {
+        /// The same display identity carried by the batch's other hits and prevention reports.
+        #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
+        damage_batch_id: DisplayOnly<Option<u32>>,
         source_id: ObjectId,
         target: TargetRef,
         amount: u32,
@@ -2044,13 +2171,13 @@ pub enum GameEvent {
         /// current controller.
         countered_by_controller: PlayerId,
     },
-    /// CR 601.2 + CR 733.1: casting a spell was reversed before it finished. The
-    /// spell returns to the zone it came from, and (CR 733.1) no abilities trigger
+    /// CR 601.2 + CR 734.1: casting a spell was reversed before it finished. The
+    /// spell returns to the zone it came from, and (CR 734.1) no abilities trigger
     /// and no effects apply as a result of the undone action.
     SpellCastCancelled {
         player_id: PlayerId,
         object_id: ObjectId,
-        /// CR 733.1: the cast's origin zone at rollback (hand, graveyard for a flashback cast, exile, command zone, library).
+        /// CR 734.1: the cast's origin zone at rollback (hand, graveyard for a flashback cast, exile, command zone, library).
         /// The enclosing effect may move the card afterward, so the resulting state says where it ends up.
         /// `None` for a copy created outside the game (CR 707.13): outside the game
         /// is not a zone (CR 400.11), so there is nowhere for it to return to.
@@ -2089,14 +2216,14 @@ pub enum GameEvent {
         #[serde(default, skip_serializing_if = "DisplayOnly::is_none")]
         battlefield_incarnation: DisplayOnly<Option<u64>>,
     },
-    /// CR 714.2 + CR 608.2p: A Saga's chapter ability finished resolving.
+    /// CR 715.2 + CR 608.2p: A Saga's chapter ability finished resolving.
     ///
     /// CR 608.2p is the rule this event exists to serve: once every resolution
     /// step is completed, abilities that trigger on that ability resolving
     /// trigger. Nothing else on the bus reports that moment for a chapter
     /// ability.
     ///
-    /// A chapter ability is not a distinct AST concept — CR 714.2b defines a
+    /// A chapter ability is not a distinct AST concept — CR 715.2b defines a
     /// chapter symbol as a lore-counter threshold trigger on the Saga itself.
     /// This event is the resolution half of that ability's lifecycle, which
     /// nothing else on the bus reports: `StackResolved` is emitted for fizzles
@@ -2105,7 +2232,7 @@ pub enum GameEvent {
     ///
     /// `chapter` and `final_chapter` are captured BEFORE the chapter ability
     /// executes, because a chapter ability may remove its own Saga from the
-    /// battlefield as its effect (Fable of the Mirror-Breaker III), and CR 714.4
+    /// battlefield as its effect (Fable of the Mirror-Breaker III), and CR 715.4
     /// sacrifices it as soon as the ability leaves the stack — after which
     /// neither number could be re-derived.
     SagaChapterAbilityResolved {
@@ -2124,10 +2251,10 @@ pub enum GameEvent {
         saga: Box<TriggerSourceContext>,
         /// CR 109.5: controller of the resolved chapter ability.
         controller: PlayerId,
-        /// CR 714.2b: the chapter number (lore threshold) that resolved.
+        /// CR 715.2b: the chapter number (lore threshold) that resolved.
         chapter: u32,
-        /// CR 714.2d: the greatest chapter number among this Saga's chapter
-        /// abilities. Per CR 714.2e, `chapter == final_chapter` is exactly what
+        /// CR 715.2d: the greatest chapter number among this Saga's chapter
+        /// abilities. Per CR 715.2e, `chapter == final_chapter` is exactly what
         /// makes this the Saga's *final* chapter ability.
         final_chapter: u32,
     },
@@ -2269,9 +2396,13 @@ pub enum GameEvent {
         /// happened *to*, frozen at the instruction that caused it.
         ///
         /// `None` for ordinary completions, whose observers do not interrogate a subject.
-        /// `Some` for Connive (CR 701.50a), Attach, RevealUntil and GiveControl. For Connive
-        /// the conniver may leave the battlefield — or return as a new incarnation at the
-        /// same `source_id` — before the completion event's triggers are matched.
+        /// `Some` for Connive (CR 701.50a), Attach, RevealUntil and GiveControl, and for a
+        /// `CopySpell` that created a copy of an exiled card (CR 707.12), where it is that copy.
+        /// Also `Some` for a `CastCopyOfCard` whose player had left the game (CR 800.4d), where it
+        /// is a card that v0.149.0 offered them: only `ReplayPlayer` reads it, and no viewer
+        /// receives it. For Connive the conniver may leave the battlefield — or return as a new
+        /// incarnation at the same `source_id` — before the completion event's triggers are
+        /// matched.
         /// `targeting::extract_source_from_event` treats the subject as the event's named
         /// object (CR 608.2k). Boxed to keep `GameEvent`'s size down.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2288,6 +2419,12 @@ pub enum GameEvent {
     Unattached {
         attachment_id: ObjectId,
         old_target: TargetRef,
+        /// CR 400.7: the incarnation of the object `old_target` when the
+        /// attachment came off it, so "that permanent" never names a later
+        /// object at the same id (Captain's Hook). `None` for a player and on
+        /// legacy events.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old_target_incarnation: Option<u64>,
     },
     /// CR 109.5 + CR 116.2c: the player meant by "you" took the special action
     /// of paying the printed termination cost, ending the effect. CR 116.1: the
@@ -2325,8 +2462,8 @@ pub enum GameEvent {
     /// referent is the ATTACKER. Raw form: an effect or an entering blocker
     /// changed an unblocked attacker into a blocked attacker (the CR 509.3c
     /// first transition; only the bare form consumes it). Narrowed form: a
-    /// `BecomesBlocked` trigger's CR 509.3e blocker-count crossing, emitted by
-    /// the matcher as the firing's context.
+    /// `BecomesBlocked` trigger's CR 509.3c bare firing, or its CR 509.3e
+    /// blocker-count crossing, emitted by the matcher as the firing's context.
     /// CR 509.3d + CR 509.4: It carries no blocker identity and never fires
     /// qualified "becomes blocked by" or blocker-side "blocks" abilities; an
     /// entering blocker supplies a separate per-creature event below.
@@ -2426,8 +2563,8 @@ pub enum GameEvent {
     },
     DayNightChanged {
         new_state: String,
-        /// CR 731.1a: the designation the game lost. `None` when the game gained
-        /// its first designation (CR 731.1 + CR 702.145d + CR 702.145g).
+        /// CR 732.1a: the designation the game lost. `None` when the game gained
+        /// its first designation (CR 732.1 + CR 702.145d + CR 702.145g).
         /// `day_night::set_designation` emits nothing for an unchanged designation,
         /// so `Some(_)` always represents a change from one designation to the other.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2567,7 +2704,7 @@ pub enum GameEvent {
     },
     /// Log-only narration that `player_id` faced a dilemma, published once the
     /// announcement that faced it has reached the stack (CR 601.2i / CR 602.2b /
-    /// CR 603.3b + CR 733.1: an announcement that is undone is not a completed
+    /// CR 603.3b + CR 734.1: an announcement that is undone is not a completed
     /// choice). It is not rules input and never matches a trigger: the
     /// trigger-visible event is `PlayerPerformedAction { FaceDilemma }`, emitted
     /// at the mode choice and excluded from the game log so this placement-time
@@ -2617,18 +2754,23 @@ pub enum GameEvent {
     BecameUnprepared {
         object_id: ObjectId,
     },
-    /// CR 719.3b: A Case enchantment became solved.
+    /// CR 720.3b: A Case enchantment became solved.
     CaseSolved {
         object_id: ObjectId,
     },
-    /// CR 716.2a: A Class enchantment gained a new level.
+    /// CR 717.2a: A Class enchantment gained a new level.
     ClassLevelGained {
         object_id: ObjectId,
         level: u8,
     },
-    /// CR 725: A player became the monarch.
+    /// CR 726: A player became the monarch.
     MonarchChanged {
         player_id: PlayerId,
+    },
+    /// CR 114.2: A player received an emblem in the command zone.
+    EmblemCreated {
+        player_id: PlayerId,
+        object_id: ObjectId,
     },
     /// CR 702.131b: A player gained the city's blessing (Ascend).
     CityBlessingGained {
@@ -2758,7 +2900,7 @@ pub enum GameEvent {
         player_id: PlayerId,
         scheme_id: ObjectId,
     },
-    /// CR 726.2: A player took the initiative.
+    /// CR 727.2: A player took the initiative.
     InitiativeTaken {
         player_id: PlayerId,
     },
@@ -2968,6 +3110,25 @@ pub enum GameEvent {
 }
 
 impl GameEvent {
+    /// A retained trigger context describes the firing, independently of
+    /// the damage report sent to the client.
+    pub(crate) fn clear_damage_batch_id(&mut self) {
+        match self {
+            Self::DamageDealt {
+                damage_batch_id, ..
+            }
+            | Self::DamagePrevented {
+                damage_batch_id, ..
+            } => {
+                *damage_batch_id = DisplayOnly::default();
+            }
+            Self::AbilityTriggered { causes, .. } => {
+                causes.iter_mut().for_each(Self::clear_damage_batch_id);
+            }
+            _ => {}
+        }
+    }
+
     /// CR 702.122b + CR 702.171c: the object the paying creatures referred to,
     /// independent of whether the ability affected it when it resolved.
     pub(crate) fn crew_or_saddle_source(&self) -> Option<ObjectIncarnationRef> {
@@ -3025,6 +3186,7 @@ impl GameEvent {
             | Self::DamageDealt { .. }
             | Self::DamagePrevented { .. }
             | Self::SpellCountered { .. }
+            | Self::EmblemCreated { .. }
             | Self::SpellCastCancelled { .. }
             | Self::CounterAdded { .. }
             | Self::SagaChapterAbilityResolved { .. }
@@ -3179,6 +3341,25 @@ impl GameEvent {
         }
     }
 
+    /// CR 701.3d + CR 400.7: an `Unattached` event for an attachment that came
+    /// off a host which has not moved, stamped with the host's incarnation now.
+    /// A host that is leaving passes its pre-move incarnation instead.
+    pub(crate) fn unattached(
+        state: &super::game_state::GameState,
+        attachment_id: ObjectId,
+        old_target: TargetRef,
+    ) -> Self {
+        let old_target_incarnation = match &old_target {
+            TargetRef::Object(host) => state.objects.get(host).map(|obj| obj.incarnation),
+            TargetRef::Player(_) => None,
+        };
+        GameEvent::Unattached {
+            attachment_id,
+            old_target,
+            old_target_incarnation,
+        }
+    }
+
     /// CR 701.8a + CR 400.7: a `CreatureDestroyed` event for `object_id`,
     /// published after its destruction's move, stamped with the incarnation
     /// that move took off the battlefield.
@@ -3213,15 +3394,21 @@ impl GameEvent {
     /// with the incarnation of the permanent that is tapped now, so a later
     /// "that permanent's controller" names this object even if it has left and
     /// returned as a new one.
+    ///
+    /// The origin is [`TapOrigin::CostOrEffect`]: the attack declaration
+    /// (CR 508.1f) is the one tap that builds its event itself.
     pub(crate) fn permanent_tapped(
         state: &super::game_state::GameState,
         object_id: ObjectId,
+        player: Option<PlayerId>,
         caused_by: Option<ObjectId>,
     ) -> Self {
         GameEvent::PermanentTapped {
             object_id,
+            player,
             caused_by,
             incarnation: state.objects.get(&object_id).map(|obj| obj.incarnation),
+            origin: Some(TapOrigin::CostOrEffect),
         }
     }
 }
@@ -3263,6 +3450,39 @@ pub(crate) fn source_was_not_co_departed_into_zone(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tap event saved before the tapping player or the tap's origin was
+    /// recorded names neither, and recorded values survive a round trip.
+    #[test]
+    fn permanent_tapped_decodes_with_and_without_a_player() {
+        let legacy = r#"{"type":"PermanentTapped","data":{"object_id":7}}"#;
+        let mut event: GameEvent = serde_json::from_str(legacy).unwrap();
+        let GameEvent::PermanentTapped { player, .. } = &mut event else {
+            panic!("{event:?}");
+        };
+        assert_eq!(*player, None);
+        *player = Some(PlayerId(1));
+        let recorded = event.clone();
+        let json = serde_json::to_string(&recorded).unwrap();
+        assert_eq!(serde_json::from_str::<GameEvent>(&json).unwrap(), recorded);
+
+        let unrecorded: GameEvent = serde_json::from_str(legacy).unwrap();
+        assert!(matches!(
+            unrecorded,
+            GameEvent::PermanentTapped { origin: None, .. }
+        ));
+        assert_eq!(serde_json::to_string(&unrecorded).unwrap(), legacy);
+
+        for recorded_origin in [TapOrigin::AttackDeclaration, TapOrigin::CostOrEffect] {
+            let mut event = unrecorded.clone();
+            let GameEvent::PermanentTapped { origin, .. } = &mut event else {
+                panic!("{event:?}");
+            };
+            *origin = Some(recorded_origin);
+            let json = serde_json::to_string(&event).unwrap();
+            assert_eq!(serde_json::from_str::<GameEvent>(&json).unwrap(), event);
+        }
+    }
 
     /// CR 601.2i + CR 607.2a: Reconstruct the cast event from its exact
     /// completed occurrence after the card's exile link has been removed.
@@ -3758,6 +3978,7 @@ mod tests {
     fn damage_dealt_event_roundtrips() {
         use crate::types::ability::TargetRef;
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -3897,7 +4118,7 @@ mod tests {
         });
         assert_eq!(classify(&stack_prop), PermanentDomainFalse);
 
-        // CR 722.3d: a prepare spell is only ever a Stack-zone object.
+        // CR 723.3d: a prepare spell is only ever a Stack-zone object.
         let prepare_spell = TargetFilter::Typed(TypedFilter {
             type_filters: vec![TypeFilter::Creature],
             controller: None,
@@ -3936,7 +4157,7 @@ mod tests {
         assert_eq!(classify(&goaded), Unsupported);
     }
 
-    /// CR 722.3a: prepared is a designation on the LIVE permanent. The
+    /// CR 723.3a: prepared is a designation on the LIVE permanent. The
     /// departure ledger now carries it (`LKISnapshot` / `ZoneChangeRecord::
     /// was_prepared`, read by the runtime), but the event-subject projection
     /// (`EventObjectSnapshot`) still does not. The reach-gate classifier must
@@ -4119,6 +4340,7 @@ mod damage_result_source_tests {
     #[test]
     fn life_changed_equality_ignores_the_damage_source_but_not_the_amount() {
         let loss = |amount, source| GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount,
             new_total: Default::default(),
@@ -4138,6 +4360,7 @@ mod damage_result_source_tests {
     #[test]
     fn an_unnamed_life_change_omits_the_damage_source_key_and_a_named_gain_round_trips() {
         let gain = |source| GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(0),
             amount: 2,
             new_total: Default::default(),

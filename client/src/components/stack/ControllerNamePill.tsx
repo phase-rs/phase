@@ -2,6 +2,8 @@ import {
   stackNameTagFontPx,
   stackNameTagPadXPx,
   stackNameTagPillHeightPx,
+  STACK_TIGHT_NAME_MIN_CARD_WIDTH_PX,
+  STACK_TIGHT_PAD_X_PX,
 } from "./stackLayout.ts";
 
 /**
@@ -10,13 +12,16 @@ import {
  * drift: the pill is the same span with the same person glyph, classes and
  * card-scaled style in both places.
  */
-export function ControllerNamePill({ cardSize, seatColor, name }: {
+export function ControllerNamePill({ cardSize, seatColor, name, tight = false }: {
   cardSize: { width: number; height: number };
   seatColor: string;
   name: string;
+  /** In a crowded row: less padding, and on the narrowest cards the glyph alone, in the seat's colour. */
+  tight?: boolean;
 }) {
   const pillHeight = stackNameTagPillHeightPx(cardSize.height);
   const fontPx = stackNameTagFontPx(cardSize.height);
+  const glyphOnly = tight && cardSize.width < STACK_TIGHT_NAME_MIN_CARD_WIDTH_PX;
   return (
     <span
       data-testid="stack-controller-name-pill"
@@ -24,7 +29,7 @@ export function ControllerNamePill({ cardSize, seatColor, name }: {
       style={{
         height: pillHeight,
         minWidth: pillHeight,
-        paddingInline: stackNameTagPadXPx(cardSize.height),
+        paddingInline: tight ? STACK_TIGHT_PAD_X_PX : stackNameTagPadXPx(cardSize.height),
         fontSize: fontPx,
         lineHeight: `${pillHeight}px`,
         backgroundColor: seatColor,
@@ -39,13 +44,13 @@ export function ControllerNamePill({ cardSize, seatColor, name }: {
         strokeWidth="2.5"
         strokeLinecap="round"
         strokeLinejoin="round"
-        className="mr-0.5 inline-block"
+        className={glyphOnly ? "inline-block" : "mr-0.5 inline-block"}
         style={{ width: fontPx, height: fontPx, verticalAlign: "-0.12em" }}
       >
         <path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" />
         <circle cx="12" cy="7" r="4" />
       </svg>
-      {name}
+      {!glyphOnly && name}
     </span>
   );
 }

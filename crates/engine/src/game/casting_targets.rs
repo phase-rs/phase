@@ -313,6 +313,11 @@ pub(crate) fn handle_select_modes(
         pending_sel.origin_zone = pending.origin_zone;
         pending_sel.linked_exile = pending.linked_exile;
         pending_sel.additional_cost_flow = pending.additional_cost_flow;
+        // CR 601.2b + CR 601.2h: an alternative cost elected before the modes
+        // stays elected, and its non-mana legs stay owed.
+        pending_sel.alternative_cost_election = pending.alternative_cost_election;
+        pending_sel.alt_cost_grant_source = pending.alt_cost_grant_source;
+        pending_sel.deferred_required_additional_cost = pending.deferred_required_additional_cost;
         pending_sel.deferred_target_selection = pending.deferred_target_selection;
         pending_sel.chosen_modes = sorted_indices.clone();
         pending_sel.additional_cost_decided = pending.additional_cost_decided;

@@ -343,7 +343,7 @@ pub(crate) fn complete_advanced_mill_from_loss(
     state: &mut GameState,
     player_id: PlayerId,
     milled: Vec<ObjectId>,
-    legendary_cohort: Vec<ObjectId>,
+    mut legendary_cohort: Vec<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) -> crate::game::zone_pipeline::BatchMoveResult {
     // Ordinary mill event publication: the same per-card `Milled` events an
@@ -358,17 +358,14 @@ pub(crate) fn complete_advanced_mill_from_loss(
     );
     // Synchronous cohort phase-out (CR 702.26). A `Moved` replacement (Rest
     // in Peace class) could still have diverted a cohort member, so only
-    // phase out what actually entered.
-    for id in legendary_cohort {
-        if state.battlefield.contains(&id) {
-            crate::game::phasing::phase_out_object(
-                state,
-                id,
-                crate::game::game_object::PhaseOutCause::Directly,
-                events,
-            );
-        }
-    }
+    // phase out what actually entered. The cohort phases out as one event.
+    legendary_cohort.retain(|id| state.battlefield.contains(id));
+    crate::game::phasing::phase_out_objects(
+        state,
+        &legendary_cohort,
+        crate::game::game_object::PhaseOutCause::Directly,
+        events,
+    );
     result
 }
 
@@ -1136,6 +1133,7 @@ fn reveal_library_token(
         keywords: obj.keywords.clone(),
     };
     let spec = TokenSpec {
+        required_attack: None,
         characteristics,
         script_name: obj.name.clone(),
         static_abilities: Vec::new(),

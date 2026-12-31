@@ -134,6 +134,7 @@ type SerializedCost = {
   costs?: SerializedCost[];
   cost?: { type: string; shards?: string[]; generic?: number };
   filter?: { type: string; type_filters?: unknown[] } | null;
+  requirement?: { requirement: string };
   tap_display?: TapOneDisplay;
   direction?: TapStateChangeDto;
   zone?: string | null;
@@ -454,6 +455,11 @@ export function formatKnownCost(cost: SerializedCost): string | null {
     case "PayLife": return `Pay ${formatQuantity(cost.amount, 1)} life`;
     case "PayEnergy": return formatEnergyCost(cost.amount);
     case "TapCreatures":
+      if (cost.requirement?.requirement === "any_number") {
+        return cost.tap_display?.type === "Creature" && cost.direction?.type !== "Untap"
+          ? i18n.t("game:optionalCost.tapAnyNumberOfCreatures")
+          : null;
+      }
       return cost.tap_display
         ? formatTapOneCost(cost.tap_display, cost.direction)
         : null;
@@ -935,7 +941,7 @@ export function additionalCostChoices(
         label: formatAbilityCost(c),
       }));
       return {
-        title: "Choose additional cost",
+        title: i18n.t("game:optionalCost.choose"),
         options: choiceOptions,
       };
     }

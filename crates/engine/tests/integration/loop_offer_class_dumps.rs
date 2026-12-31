@@ -1,4 +1,4 @@
-//! CR 732.2a: each resource class with a committed four-player dump is offered to its proposer
+//! CR 733.2a: each resource class with a committed four-player dump is offered to its proposer
 //! when every other seat passes, and a response cast into the period withholds the offer.
 
 use std::path::{Path, PathBuf};
@@ -191,7 +191,7 @@ fn mana_class_is_offered_on_the_basalt_dump() {
         basalt_play,
     );
     assert!(
-        axes.contains(&ResourceAxis::Mana(ManaType::Colorless)),
+        axes.contains(&ResourceAxis::Mana(P0, ManaType::Colorless)),
         "{axes:?}"
     );
 }

@@ -189,7 +189,7 @@ const SAGA_LORE_ORACLE: &str =
 ///
 /// Root cause (maintainer-cited evidence): `token_copy.rs`'s
 /// `finish_non_liminal_copy_token_entry` journals a copy token's intrinsic
-/// "enters with counters" replacement (CR 614.1c — here, a Saga's CR 714.3a
+/// "enters with counters" replacement (CR 614.1c — here, a Saga's CR 715.3a
 /// lore counter, `token_copy.rs:1030`) as a `CounterAdded` event BEFORE it
 /// emits the token's own `ZoneChanged { from: None, to: Battlefield }` entry
 /// pair (`token_copy.rs:1109`). `battlefield_entry_index`
@@ -313,7 +313,7 @@ fn saga_token_entry_counter_and_carmen_pre_entry_gate_share_one_batch() {
             .copied()
             .unwrap_or(0),
         1,
-        "the token enters with exactly one intrinsic lore counter (CR 714.3a)"
+        "the token enters with exactly one intrinsic lore counter (CR 715.3a)"
     );
     assert_eq!(
         runner.state().players[0].life - life_before,

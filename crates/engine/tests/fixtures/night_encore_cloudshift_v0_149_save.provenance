@@ -1,0 +1,182 @@
+Frozen released-writer save fixture: the persisted save the released v0.149.0
+engine writes after an exile clause has ended but was brought back with a stored
+face.
+
+Never regenerate this file with a newer engine: its value is that it is what
+v0.149.0 wrote, byte for byte. It is written by the generator below, which runs
+on a clean checkout of the tag.
+
+The game: it is night. Kessig Naturalist ("Daybound") is in P1's graveyard. P0
+casts Gruesome Encore on it, and it enters as Lord of the Ulvenwald
+("Nightbound") with the clause "If that creature would leave the battlefield,
+exile it instead of putting it anywhere else." Before the end step P0 casts
+Cloudshift on it; it returns, a new object (CR 400.7), and v0.149.0 puts the
+clause back with the stored face. The save is taken then: turn 2, P0's first
+main phase, P0 has priority, the stack is empty, P0 holds Murder. The clause has
+no `target_recipient_incarnation`. In v0.149.0, Murder on this state (without a
+load) exiles the Lord.
+
+Generating tag and commit: v0.149.0, 74f777c6d767cd33ee81cfc7a7eb93c1c04d15cf
+Toolchain: the tag's `rust-toolchain.toml`, rustc 1.102.0-nightly
+(65ce8611f 2026-11-18).
+Writer: serde_json::to_string(&PersistedGameState::capture(state)), the released
+  engine's persisted save. The board of real cards is set up with the released
+  test scenario builder and `day_night` is set to Night directly; the spells are
+  then cast through the released engine, with mana put into the pool in the exact
+  amount of each cost. No Debug action. Card data: v0.149.0's committed
+  integration fixture.
+
+Command, in a clean checkout of the tag, with the generator below saved as
+crates/engine/tests/integration/zz_gen_saves.rs and a matching
+`mod zz_gen_saves;` line in shard_5.rs:
+
+  mkdir -p <out>
+  CARGO_INCREMENTAL=0 FIXTURE_DIR=<out> cargo test --locked -p phase-engine --test integration_5 \
+    zz_gen_saves -- --nocapture
+
+Output fixture: copy `<out>/night_encore_cloudshift_v0_149_save.json` to
+  crates/engine/tests/fixtures/night_encore_cloudshift_v0_149_save.json.gz after
+`gzip -n` (the size and SHA-256 below are of the uncompressed JSON)
+Result of the run:
+
+  night_encore_cloudshift_v0_149_save.json: 201903 bytes,
+  SHA-256 c35524c7e130eec144c908c04642e28779ad46a8f67bf553b6bc7904e9eda7e6
+  GEN released engine, Murder without a load: Exile
+
+Do not edit the JSON save by hand.
+
+Generator:
+
+//! Scratch generator for a released-writer save. Not for commit. Run on a clean checkout of
+//! v0.149.0 as crates/engine/tests/integration/zz_gen_saves.rs with a matching
+//! `mod zz_gen_saves;` line in shard_5.rs.
+//!
+//! The game starts from a board of real cards (the test scenario builder) and is then played
+//! with casts and activations; mana is put into the pool in the exact amount of each cost.
+
+use std::sync::{Arc, LazyLock};
+
+use engine::database::card_db::CardDatabase;
+use engine::game::printed_cards::install_card_db;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{ReplacementDefinition, RestrictionExpiry};
+use engine::types::game_state::{DayNight, PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+
+fn db() -> &'static Arc<CardDatabase> {
+    static DB: LazyLock<Arc<CardDatabase>> = LazyLock::new(|| {
+        Arc::new(CardDatabase::from_integration_fixture_cached().expect("fixture loads"))
+    });
+    &DB
+}
+
+/// P0's first main phase with the named cards. Eight Forests go under each library.
+fn board(cards: &[(PlayerId, &str, Zone)]) -> (GameRunner, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let ids = cards
+        .iter()
+        .map(|&(player, name, zone)| scenario.add_real_card(player, name, zone, db()))
+        .collect();
+    for player in [P0, P1] {
+        for _ in 0..8 {
+            scenario.add_real_card(player, "Forest", Zone::Library, db());
+        }
+    }
+    let mut runner = scenario.build();
+    install_card_db(runner.state_mut(), Arc::clone(db()));
+    (runner, ids)
+}
+
+fn fund(runner: &mut GameRunner, mana: &[ManaType]) {
+    for &color in mana {
+        runner
+            .state_mut()
+            .add_mana_to_pool(P0, ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .expect("the mana is added");
+    }
+}
+
+fn settle(runner: &mut GameRunner) {
+    runner.advance_until_stack_empty();
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+}
+
+fn cast(runner: &mut GameRunner, spell: ObjectId, targets: &[ObjectId], mana: &[ManaType]) {
+    fund(runner, mana);
+    runner.cast(spell).target_objects(targets).resolve();
+    settle(runner);
+}
+
+fn is_exile_clause(def: &ReplacementDefinition) -> bool {
+    matches!(def.expiry, Some(RestrictionExpiry::UntilHostLeavesPlay))
+}
+
+fn facts(label: &str, runner: &GameRunner, id: ObjectId) {
+    let state = runner.state();
+    let object = &state.objects[&id];
+    println!(
+        "GEN {label}: name={} zone={:?} id={id:?} incarnation={} day_night={:?} turn={} phase={:?} base={} live={} stored={}",
+        object.name,
+        object.zone,
+        object.incarnation,
+        state.day_night,
+        state.turn_number,
+        state.phase,
+        object.base_replacement_definitions.iter().filter(|d| is_exile_clause(d)).count(),
+        object.replacement_definitions.iter_all().filter(|d| is_exile_clause(d)).count(),
+        object.back_face.as_ref().map_or(0, |face| face
+            .replacement_definitions
+            .iter_all()
+            .filter(|d| is_exile_clause(d))
+            .count()),
+    );
+}
+
+fn write(file: &str, runner: &GameRunner) {
+    let save = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("the released save writer");
+    let out = std::env::var("FIXTURE_DIR").expect("FIXTURE_DIR");
+    std::fs::write(std::path::Path::new(&out).join(file), &save).unwrap();
+    println!("GEN written {file} ({} bytes)", save.len());
+}
+
+/// CR 400.7. Kessig Naturalist: "Whenever this creature attacks, add {R} or {G}. Until end of
+/// turn, you don't lose this mana as steps and phases end. Daybound". Gruesome Encore: "Put
+/// target creature card from an opponent's graveyard onto the battlefield under your control. It
+/// gains haste. Exile it at the beginning of the next end step. If that creature would leave the
+/// battlefield, exile it instead of putting it anywhere else." Cloudshift: "Exile target creature
+/// you control, then return that card to the battlefield under your control." Murder: "Destroy
+/// target creature."
+#[test]
+fn generate_night_encore_cloudshift_save() {
+    use ManaType::{Black, Colorless, White};
+    let (mut runner, ids) = board(&[
+        (P1, "Kessig Naturalist", Zone::Graveyard),
+        (P0, "Gruesome Encore", Zone::Hand),
+        (P0, "Cloudshift", Zone::Hand),
+        (P0, "Murder", Zone::Hand),
+    ]);
+    let wolf = ids[0];
+    runner.state_mut().day_night = Some(DayNight::Night);
+    cast(&mut runner, ids[1], &[wolf], &[Black, Colorless, Colorless]);
+    facts("after Encore", &runner, wolf);
+    assert_eq!(runner.state().objects[&wolf].name, "Lord of the Ulvenwald");
+    cast(&mut runner, ids[2], &[wolf], &[White]);
+    facts("after Cloudshift", &runner, wolf);
+    assert_eq!(runner.state().objects[&wolf].zone, Zone::Battlefield);
+    println!("GEN ids: lord={wolf:?} murder={:?}", ids[3]);
+    write("night_encore_cloudshift_v0_149_save.json", &runner);
+    cast(&mut runner, ids[3], &[wolf], &[Black, Black, Colorless]);
+    println!("GEN released engine, Murder without a load: {:?}", runner.state().objects[&wolf].zone);
+}

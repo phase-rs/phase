@@ -1,10 +1,10 @@
 use crate::parser::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_till1, take_until};
-use nom::character::complete::space1;
-use nom::combinator::{all_consuming, map, opt, peek, rest, value, verify};
-use nom::multi::separated_list1;
-use nom::sequence::{preceded, terminated};
+use nom::character::complete::{anychar, space1};
+use nom::combinator::{all_consuming, eof, map, opt, peek, recognize, rest, value, verify};
+use nom::multi::{many0, many_till, separated_list1};
+use nom::sequence::{pair, preceded, terminated};
 use nom::Parser;
 
 use super::super::oracle_nom::bridge::nom_on_lower;
@@ -28,8 +28,8 @@ use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
 use crate::types::ability::{
     AggregateFunction, ChooseFromZoneConstraint, Comparator, ControllerRef, FilterProp,
     ObjectProperty, ObjectScope, QuantityExpr, QuantityRef, SearchDestinationSplit,
-    SearchSelectionConstraint, SharedQuality, SharedQualityRelation, TargetFilter, TypeFilter,
-    TypedFilter,
+    SearchSelectionConstraint, SearchZoneSelection, SharedQuality, SharedQualityRelation,
+    TargetFilter, TypeFilter, TypedFilter,
 };
 use crate::types::card_type::{CoreType, Supertype};
 #[cfg(test)]
@@ -342,6 +342,32 @@ fn scan_distinct_qualities_constraint(lower: &str) -> Option<SearchSelectionCons
         .map(|(constraint, _)| constraint)
 }
 
+/// CR 608.2c + CR 201.2b: Parse a full distinct-qualities selection restriction
+/// ("with different names", "that have different ...", "that don't share ...
+/// with each other") using pure nom combinators. Callers wrap in
+/// `all_consuming` when unrecognized post-owner qualifiers must fail closed.
+pub(super) fn parse_distinct_qualities_constraint_all_consuming(
+    input: &str,
+) -> OracleResult<'_, SearchSelectionConstraint> {
+    alt((
+        preceded(tag("with different "), parse_quality_list_constraint),
+        preceded(tag("that have different "), parse_quality_list_constraint),
+        preceded(
+            tag("that each have different "),
+            parse_quality_list_constraint,
+        ),
+        preceded(
+            tag("that don't share "),
+            parse_each_other_quality_constraint,
+        ),
+        preceded(
+            tag("that do not share "),
+            parse_each_other_quality_constraint,
+        ),
+    ))
+    .parse(input)
+}
+
 fn parse_quality_list_constraint(
     input: &str,
 ) -> Result<(&str, SearchSelectionConstraint), nom::Err<OracleError<'_>>> {
@@ -600,87 +626,94 @@ fn parse_filter_region_delimiter<'a>(input: &'a str, delimiter: &'static str) ->
     Some(before)
 }
 
-// (nom `alt` arm that consumes the conjunction, amount pushed back onto
-// the remainder so the "basic" supertype stays on the following segment)
-#[derive(Clone, Copy)]
-enum Conjunction {
-    AndA,
-    AndAn,
-    AndBasic,
-    CommaA,
-    CommaAn,
-    CommaAndA,
-    CommaAndAn,
-    CommaBasic,
-    CommaAndBasic,
+/// The separator between two items of a card-description list.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ListJoiner {
+    List,
+    And,
+    AndOr,
 }
 
-/// Split a filter-region string (no action chain) on article/basic
-/// conjunctions using a nom `take_until` scan. For basic variants the supertype
-/// stays attached to the following segment by re-prepending `"basic "` to the
-/// remainder after consuming the shared delimiter prefix. Returns a
-/// single-segment vector when no conjunction matches.
-fn split_filter_conjunctions(filter_region: &str) -> Vec<&str> {
+/// ", a " / " and an " / ", and/or a " / ", basic ": a separator plus the
+/// article opening the next item. "basic " is only peeked, so the supertype
+/// stays on that item. Without "and" the separator needs its comma.
+fn parse_list_joiner(input: &str) -> OracleResult<'_, ListJoiner> {
+    let (after_separator, comma) = opt(tag(",")).parse(input)?;
+    let (after_separator, _) = tag(" ").parse(after_separator)?;
+    let (after_joiner, joiner) = alt((
+        value(ListJoiner::AndOr, tag("and/or ")),
+        value(ListJoiner::And, tag("and ")),
+        value(ListJoiner::List, tag("")),
+    ))
+    .parse(after_separator)?;
+    if joiner == ListJoiner::List && comma.is_none() {
+        return Err(oracle_err(input));
+    }
+    let (rest, _) = alt((
+        value((), tag("a ")),
+        value((), tag("an ")),
+        value((), peek(tag("basic "))),
+    ))
+    .parse(after_joiner)?;
+    Ok((rest, joiner))
+}
+
+/// Split at every separator `is_boundary` admits. Returns the trimmed items and
+/// the separators between them.
+fn split_at_list_joiners(
+    text: &str,
+    is_boundary: fn(ListJoiner) -> bool,
+) -> (Vec<&str>, Vec<ListJoiner>) {
     let mut segments = Vec::new();
-    let mut remaining = filter_region;
+    let mut joiners = Vec::new();
+    let mut remaining = text;
     loop {
-        let Some((rest, before, conj)) = parse_next_filter_conjunction(remaining) else {
+        let mut scan = (
+            recognize(many_till(
+                anychar::<_, OracleError<'_>>,
+                peek(verify(parse_list_joiner, |joiner: &ListJoiner| {
+                    is_boundary(*joiner)
+                })),
+            )),
+            parse_list_joiner,
+        );
+        let Ok((rest, (before, joiner))) = scan.parse(remaining) else {
             segments.push(remaining.trim());
             break;
         };
         segments.push(before.trim());
-        remaining = match conj {
-            Conjunction::AndA
-            | Conjunction::AndAn
-            | Conjunction::CommaA
-            | Conjunction::CommaAn
-            | Conjunction::CommaAndA
-            | Conjunction::CommaAndAn => rest,
-            // Keep the "basic " supertype attached to the following segment.
-            // SAFETY: `rest` is a suffix of `remaining`, so stepping back
-            // "basic ".len() bytes yields a well-aligned slice that begins with
-            // "basic …".
-            Conjunction::AndBasic | Conjunction::CommaBasic | Conjunction::CommaAndBasic => {
-                let start = remaining.len() - rest.len() - "basic ".len();
-                &remaining[start..]
-            }
-        };
+        joiners.push(joiner);
+        remaining = rest;
     }
-    segments
+    (segments, joiners)
 }
 
-fn parse_next_filter_conjunction(input: &str) -> Option<(&str, &str, Conjunction)> {
-    [
-        (", and basic ", Conjunction::CommaAndBasic),
-        (", and an ", Conjunction::CommaAndAn),
-        (", and a ", Conjunction::CommaAndA),
-        (", basic ", Conjunction::CommaBasic),
-        (", an ", Conjunction::CommaAn),
-        (", a ", Conjunction::CommaA),
-        (" and basic ", Conjunction::AndBasic),
-        (" and an ", Conjunction::AndAn),
-        (" and a ", Conjunction::AndA),
-    ]
-    .into_iter()
-    .filter_map(|(delimiter, conjunction)| {
-        parse_filter_conjunction_delimiter(input, delimiter, conjunction)
-    })
-    .min_by_key(|(_, before, _)| before.len())
+/// Split a filter-region string (no action chain) on article/basic
+/// conjunctions. "and/or" is not a boundary here. Returns a single-segment
+/// vector when no conjunction matches.
+fn split_filter_conjunctions(filter_region: &str) -> Vec<&str> {
+    split_at_list_joiners(filter_region, |joiner| joiner != ListJoiner::AndOr).0
 }
 
-fn parse_filter_conjunction_delimiter<'a>(
-    input: &'a str,
-    delimiter: &'static str,
-    conjunction: Conjunction,
-) -> Option<(&'a str, &'a str, Conjunction)> {
-    let mut scan = (
-        take_until::<_, _, OracleError<'_>>(delimiter),
-        tag(delimiter),
-    );
-    let Ok((rest, (before, _))) = scan.parse(input) else {
-        return None;
-    };
-    Some((rest, before, conjunction))
+fn is_single_card_description(segment: &str) -> bool {
+    nom_primitives::scan_contains(segment, "card named ")
+        || many_till(anychar::<_, OracleError<'_>>, terminated(tag("card"), eof))
+            .parse(segment)
+            .is_ok()
+}
+
+/// CR 608.2d: "[a] X card, a Y card, and/or a Z card" offers one optional pick
+/// per description. `text` starts after the first article. `None` unless every
+/// item is a single card description and only the last separator is "and/or".
+pub(super) fn split_and_or_card_slots(text: &str) -> Option<Vec<&str>> {
+    let (segments, joiners) = split_at_list_joiners(text, |_| true);
+    let (last, earlier) = joiners.split_last()?;
+    (*last == ListJoiner::AndOr
+        && earlier.iter().all(|joiner| *joiner == ListJoiner::List)
+        && segments
+            .iter()
+            .all(|segment| is_single_card_description(segment)))
+    .then_some(segments)
 }
 
 /// Locate `tag_prefix` at a word boundary in `lower` and return the byte offset of
@@ -916,6 +949,28 @@ pub(crate) fn parse_search_filter(text: &str, ctx: &mut ParseContext) -> TargetF
     parse_search_filter_fallback(type_word, suffix_text, is_basic, ctx)
 }
 
+/// [`parse_search_filter`] for a caller that offers cards by the filter: `None` when the parse
+/// reports a `TargetFallback`, because the filter then admits cards the text excludes. Those
+/// diagnostics stay on `ctx`. Text that `search_filter_region` or a suffix sentinel cuts off is
+/// not reported.
+pub(super) fn parse_search_filter_in_full(
+    text: &str,
+    ctx: &mut ParseContext,
+) -> Option<TargetFilter> {
+    // Set earlier diagnostics aside: `push_diagnostic` drops a repeat, so a count taken before
+    // and after would miss text that an earlier attempt already reported.
+    let earlier = std::mem::take(&mut ctx.diagnostics);
+    let filter = parse_search_filter(text, ctx);
+    let own = std::mem::replace(&mut ctx.diagnostics, earlier);
+    let unread = own
+        .iter()
+        .any(|diagnostic| matches!(diagnostic, OracleDiagnostic::TargetFallback { .. }));
+    for diagnostic in own {
+        ctx.push_diagnostic(diagnostic);
+    }
+    (!unread).then_some(filter)
+}
+
 /// CR 201.2 + CR 701.23a: Parse a "card named X" search filter (e.g. the filter
 /// region of "search ... for a card named God-Pharaoh's Gift"), returning a
 /// `FilterProp::Named` filter (name match is case-insensitive at runtime).
@@ -1015,26 +1070,36 @@ fn parse_name_terminator(input: &str) -> Result<(&str, ()), nom::Err<OracleError
 /// CR 701.23a: Match a separator between zones in a zone list — handles commas,
 /// "and", "or", and the "and/or" conjunction in any combination. Longer forms
 /// are tried first so the list parser consumes the whole connective.
-fn parse_search_zone_separator(input: &str) -> Result<(&str, ()), nom::Err<OracleError<'_>>> {
-    value(
-        (),
-        alt((
-            tag(", and/or "),
-            tag(", and "),
-            tag(", or "),
-            tag(" and/or "),
-            tag(" and "),
-            tag(" or "),
-            tag(", "),
-        )),
-    )
+/// CR 608.2d: "and/or" is the connective that offers a choice of zones.
+fn parse_search_zone_separator(
+    input: &str,
+) -> Result<(&str, SearchZoneSelection), nom::Err<OracleError<'_>>> {
+    alt((
+        value(
+            SearchZoneSelection::AnyListed,
+            alt((tag(", and/or "), tag(" and/or "))),
+        ),
+        value(
+            SearchZoneSelection::EveryListed,
+            alt((
+                tag(", and "),
+                tag(", or "),
+                tag(" and "),
+                tag(" or "),
+                tag(", "),
+            )),
+        ),
+    ))
     .parse(input)
 }
 
 /// CR 701.23a: The zone list of a "search <possessive> <zones> for …" clause:
-/// the zones parsed, and the text left after the last recognized zone.
-fn search_zone_list(lower: &str) -> Option<(Vec<Zone>, &str)> {
-    fn run(input: &str) -> Result<(Vec<Zone>, &str), nom::Err<OracleError<'_>>> {
+/// the zones parsed, how they are joined, and the text left after the last
+/// recognized zone.
+fn search_zone_list(lower: &str) -> Option<(Vec<Zone>, SearchZoneSelection, &str)> {
+    fn run(
+        input: &str,
+    ) -> Result<(Vec<Zone>, SearchZoneSelection, &str), nom::Err<OracleError<'_>>> {
         let (input, _) = take_until::<_, _, OracleError<'_>>("search ").parse(input)?;
         let (input, _) = tag("search ").parse(input)?;
         // Strip the possessive that precedes the zone list. Multi-zone tutors are
@@ -1053,9 +1118,23 @@ fn search_zone_list(lower: &str) -> Option<(Vec<Zone>, &str)> {
         let (_, region) = take_until(" for ").parse(input)?;
         // Reuse the canonical zone-word combinator (handles plurals + the full
         // zone vocabulary).
-        let (rest, zones) =
-            separated_list1(parse_search_zone_separator, parse_zone_word).parse(region)?;
-        Ok((zones, rest))
+        let (rest, (first, legs)) = pair(
+            parse_zone_word,
+            many0(pair(parse_search_zone_separator, parse_zone_word)),
+        )
+        .parse(region)?;
+        let selection = if legs
+            .iter()
+            .any(|(joined, _)| *joined == SearchZoneSelection::AnyListed)
+        {
+            SearchZoneSelection::AnyListed
+        } else {
+            SearchZoneSelection::EveryListed
+        };
+        let zones = std::iter::once(first)
+            .chain(legs.into_iter().map(|(_, zone)| zone))
+            .collect();
+        Ok((zones, selection, rest))
     }
     run(lower).ok()
 }
@@ -1065,7 +1144,7 @@ fn search_zone_list(lower: &str) -> Option<(Vec<Zone>, &str)> {
 /// searched zones in [`parse_search_library_details`].
 pub(super) fn classify_search_zone_list(lower: &str) -> SearchZoneList {
     const SEARCHABLE: [Zone; 3] = [Zone::Graveyard, Zone::Hand, Zone::Library];
-    let Some((zones, rest)) = search_zone_list(lower) else {
+    let Some((zones, selection, rest)) = search_zone_list(lower) else {
         return SearchZoneList::Unlisted;
     };
     // A further list leg that the zone vocabulary doesn't read.
@@ -1083,7 +1162,10 @@ pub(super) fn classify_search_zone_list(lower: &str) -> SearchZoneList {
         .filter(|z| zones.contains(z))
         .collect();
     if set.len() >= 2 {
-        SearchZoneList::Zones(set)
+        SearchZoneList::Zones {
+            zones: set,
+            selection,
+        }
     } else {
         SearchZoneList::Unlisted
     }
@@ -3206,7 +3288,10 @@ mod tests {
             let details = parse_search_library_details(lower, &mut ctx);
             assert_eq!(
                 details.source_zones,
-                SearchZoneList::Zones(vec![Zone::Graveyard, Zone::Hand, Zone::Library]),
+                SearchZoneList::Zones {
+                    zones: vec![Zone::Graveyard, Zone::Hand, Zone::Library],
+                    selection: SearchZoneSelection::AnyListed,
+                },
                 "multi-zone detection failed for {lower:?}"
             );
         }
@@ -3228,6 +3313,61 @@ mod tests {
         assert_eq!(single.source_zones, SearchZoneList::Unlisted);
     }
 
+    /// CR 608.2d: only "and/or" offers a choice of zones.
+    #[test]
+    fn zone_list_joining_word_sets_the_zone_selection() {
+        use SearchZoneSelection::{AnyListed, EveryListed};
+        let two = vec![Zone::Graveyard, Zone::Library];
+        let three = vec![Zone::Graveyard, Zone::Hand, Zone::Library];
+        for (lower, zones, selection) in [
+            (
+                "search your library and/or graveyard for a card",
+                &two,
+                AnyListed,
+            ),
+            (
+                "search your library, and/or graveyard for a card",
+                &two,
+                AnyListed,
+            ),
+            (
+                "search your library, hand, and/or graveyard for a card",
+                &three,
+                AnyListed,
+            ),
+            (
+                "search your graveyard, hand and/or library for a card",
+                &three,
+                AnyListed,
+            ),
+            (
+                "search your library and graveyard for a card",
+                &two,
+                EveryListed,
+            ),
+            (
+                "search your graveyard, hand, and library for a card",
+                &three,
+                EveryListed,
+            ),
+        ] {
+            assert_eq!(
+                classify_search_zone_list(lower),
+                SearchZoneList::Zones {
+                    zones: zones.clone(),
+                    selection,
+                },
+                "{lower:?}"
+            );
+        }
+        assert_eq!(
+            classify_search_zone_list(
+                "search your library, graveyard, and/or outside the game for a card"
+            ),
+            SearchZoneList::Unrepresentable
+        );
+    }
+
     #[test]
     fn multi_zone_chosen_name_exile_search_has_exile_destination() {
         // CR 201.2 + CR 701.23a + CR 701.18a: Unmoored Ego / The Stone Brain
@@ -3240,7 +3380,10 @@ mod tests {
 
         assert_eq!(
             details.source_zones,
-            SearchZoneList::Zones(vec![Zone::Graveyard, Zone::Hand, Zone::Library])
+            SearchZoneList::Zones {
+                zones: vec![Zone::Graveyard, Zone::Hand, Zone::Library],
+                selection: SearchZoneSelection::EveryListed,
+            }
         );
         assert!(details.up_to);
         assert_eq!(details.count, QuantityExpr::Fixed { value: 4 });

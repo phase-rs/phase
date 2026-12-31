@@ -1,7 +1,9 @@
 use engine::game::object_reads::Reader;
 use std::cmp::Ordering;
 
+use engine::game::combat::tapped_status_bars_block;
 use engine::game::commander::commander_tax;
+use engine::game::could_produce::decided_instead_production;
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
 use engine::game::mana_abilities::is_mana_ability;
@@ -42,7 +44,7 @@ use super::stack_awareness::{
 pub(crate) const SINGLE_CARD_VALUE: f64 = 1.0;
 
 pub(crate) fn is_own_main_phase(ctx: &PolicyContext<'_>) -> bool {
-    engine::game::turn_control::turn_decision_maker(ctx.state) == ctx.ai_player
+    engine::game::turn_control::decides_turn(ctx.state, ctx.ai_player)
         && ctx.state.stack.is_empty()
         && matches!(
             ctx.state.phase,
@@ -111,16 +113,16 @@ pub(crate) fn visible_opponent_creature_value(state: &GameState, ai_player: Play
         .fold(0.0, f64::max)
 }
 
-/// Max value among untapped opponent creatures that could actually block.
+/// Max value among opponent creatures whose tapped status doesn't bar blocking.
 /// Use this instead of `visible_opponent_creature_value` when evaluating whether
-/// pre-combat removal "opens combat lanes" — tapped creatures can't block.
+/// pre-combat removal "opens combat lanes" — other tapped creatures can't block.
 pub(crate) fn untapped_opponent_blocker_value(state: &GameState, ai_player: PlayerId) -> f64 {
     state
         .battlefield
         .iter()
         .filter_map(|object_id| {
             let object = state.objects.get(object_id)?;
-            (!object.tapped)
+            (!tapped_status_bars_block(state, object))
                 .then(|| opponent_battlefield_creature_threat_value(state, ai_player, *object_id))
                 .flatten()
         })
@@ -165,7 +167,12 @@ pub(crate) fn removal_target_is_worthwhile(
         return false;
     };
     let core_types = &object.card_types.core_types;
-    if core_types.contains(&CoreType::Land) && object.abilities.iter().any(improves_land) {
+    if core_types.contains(&CoreType::Land)
+        && object
+            .abilities
+            .iter()
+            .any(|ability| improves_land(state, object, ability))
+    {
         return true;
     }
     if core_types.contains(&CoreType::Creature) {
@@ -205,7 +212,8 @@ pub(crate) fn removal_takes_effect(
 /// Whether `object_id` is an opponent's land that is fully read as doing no more
 /// than make one mana or sacrifice itself: a dual, a tapland, a fetchland.
 /// Anything not read (a trigger, a static ability, a keyword, a counter, an
-/// attachment, a conditional amount of mana) makes this false.
+/// attachment, a conditional amount of mana, a grant to the spell the mana is
+/// spent on) makes this false.
 pub(crate) fn is_low_value_land(
     state: &GameState,
     ai_player: PlayerId,
@@ -254,12 +262,13 @@ fn activates_on_battlefield(ability: &AbilityDefinition) -> bool {
         && matches!(ability.activation_zone, None | Some(Zone::Battlefield))
 }
 
-/// Whether `ability` makes its land better than a basic one: a repeatable
+/// Whether `ability` makes `land` better than a basic one: a repeatable
 /// ability other than mana, or repeatably more than one mana. Sacrificing the
 /// land (Crystal Vein) or using up its counters (Peat Bog) is not repeatable. A
 /// fixed amount behind a mana cost is a filter land, which adds nothing; a
-/// variable amount is not (Cabal Coffers, Nykthos).
-fn improves_land(ability: &AbilityDefinition) -> bool {
+/// variable amount is not (Cabal Coffers, Nykthos). An "instead" amount is read
+/// on the current state (Urza's Tower).
+fn improves_land(state: &GameState, land: &GameObject, ability: &AbilityDefinition) -> bool {
     if !activates_on_battlefield(ability) || cost_sacrifices_self(ability.cost.as_ref()) {
         return false;
     }
@@ -269,7 +278,8 @@ fn improves_land(ability: &AbilityDefinition) -> bool {
     let Effect::Mana { produced, .. } = &*ability.effect else {
         return false;
     };
-    match mana_yield(produced) {
+    let decided = decided_instead_production(state, land, ability);
+    match mana_yield(decided.as_ref().unwrap_or(produced)) {
         ManaSourceQuantity::Fixed(amount) => {
             amount > 1
                 && !ability.cost_categories().iter().any(|category| {
@@ -283,17 +293,19 @@ fn improves_land(ability: &AbilityDefinition) -> bool {
     }
 }
 
-/// CR 605.1a: a mana ability whose only mana instruction adds exactly one mana.
-/// A second one (Urza's Tower) can raise the amount.
+/// CR 605.1a: a mana ability whose only mana instruction adds exactly one mana
+/// and grants nothing to the spell it is spent on (CR 106.6, Cavern of Souls).
+/// A second instruction (Urza's Tower) can raise the amount.
 fn makes_exactly_one_mana(ability: &AbilityDefinition) -> bool {
-    let effects = collect_chain_effects(ability);
-    let mut yields = effects.iter().filter_map(|effect| match effect {
-        Effect::Mana { produced, .. } => Some(mana_yield(produced)),
-        _ => None,
-    });
+    let mut instructions = collect_chain_effects(ability)
+        .into_iter()
+        .filter(|effect| matches!(effect, Effect::Mana { .. }));
     is_mana_ability(ability)
-        && yields.next() == Some(ManaSourceQuantity::Fixed(1))
-        && yields.next().is_none()
+        && matches!(
+            (instructions.next(), instructions.next()),
+            (Some(Effect::Mana { produced, grants, .. }), None)
+                if grants.is_empty() && mana_yield(produced) == ManaSourceQuantity::Fixed(1)
+        )
 }
 
 /// The amount of mana one activation adds, when the text fixes it.
@@ -301,7 +313,16 @@ fn mana_yield(produced: &ManaProduction) -> ManaSourceQuantity {
     if let Some(count) = mana_production_count(produced) {
         return match count {
             QuantityExpr::Fixed { value } => ManaSourceQuantity::Fixed((*value).max(0) as u32),
-            _ => ManaSourceQuantity::Variable,
+            QuantityExpr::Ref { .. }
+            | QuantityExpr::DivideRounded { .. }
+            | QuantityExpr::Offset { .. }
+            | QuantityExpr::ClampMin { .. }
+            | QuantityExpr::Multiply { .. }
+            | QuantityExpr::Sum { .. }
+            | QuantityExpr::UpTo { .. }
+            | QuantityExpr::Power { .. }
+            | QuantityExpr::Difference { .. }
+            | QuantityExpr::Max { .. } => ManaSourceQuantity::Variable,
         };
     }
     match produced {
@@ -361,14 +382,14 @@ pub(crate) fn battlefield_pressure_delta(state: &GameState, ai_player: PlayerId)
 pub(crate) fn opponent_lethal_damage(state: &GameState, ai_player: PlayerId) -> i32 {
     let opponents = players::opponents(state, ai_player);
 
-    // Collect AI's untapped creature IDs for blocking checks
+    // Collect the AI's creatures whose tapped status doesn't bar blocking
     let ai_blocker_ids: Vec<ObjectId> = state
         .battlefield
         .iter()
         .filter_map(|&id| {
             let obj = state.objects.get(&id)?;
             (obj.controller == ai_player
-                && !obj.tapped
+                && !tapped_status_bars_block(state, obj)
                 && obj.card_types.core_types.contains(&CoreType::Creature))
             .then_some(id)
         })
@@ -402,7 +423,7 @@ pub(crate) fn opponent_lethal_damage(state: &GameState, ai_player: PlayerId) -> 
     total
 }
 
-/// Whether any of ai_player's untapped creatures can legally block the given creature.
+/// Whether any of ai_player's creatures can legally block the given creature.
 /// Delegates to the precomputed `can_block_pair` for full blocking restriction checks.
 pub(crate) fn ai_can_block(
     state: &GameState,
@@ -413,7 +434,7 @@ pub(crate) fn ai_can_block(
     state.battlefield.iter().any(|&id| {
         state.objects.get(&id).is_some_and(|obj| {
             obj.controller == ai_player
-                && !obj.tapped
+                && !tapped_status_bars_block(state, obj)
                 && obj.card_types.core_types.contains(&CoreType::Creature)
                 && slices.can_block_pair(state, id, attacker_id)
         })

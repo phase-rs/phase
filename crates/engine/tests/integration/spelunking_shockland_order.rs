@@ -381,8 +381,9 @@ fn legacy_save_restores_a_search_found_prompt_as_search_found_not_ordering() {
     };
     let state = runner.state_mut();
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed: ProposedEvent::SearchFound {
             searcher: P0,
             library_owner: Some(P0),

@@ -398,20 +398,14 @@ pub(super) fn handle_opponent_may_choice(
     // recipient before the inner body mutates any carrier. The readiness flag
     // only classifies the resumed root.
     let announcement_recipient = super::casting::priority_announcement_in_flight_recipient(state);
-    // CR 603.3b + CR 608.2g: the terminal marker's `final_cast` names the Ripple
-    // hit the paused external `pending_cast` is paying for. Capture both before
-    // the inner body clears the cast carrier, so the arm below can prove the
-    // resumed cast is the one the terminal batch is still awaiting.
-    let final_cast = state
-        .pending_resolution_completion
-        .as_ref()
-        .and_then(|completion| completion.final_cast);
-    let resolution_cast = final_cast.filter(|id| {
-        state
-            .pending_cast
-            .as_deref()
-            .is_some_and(|pending| pending.object_id == *id)
-    });
+    // CR 603.3b + CR 608.2g: capture the resolution cast before payment
+    // clears it. Only commit can install the terminal Ripple marker, which
+    // the settlement helper checks against this cast and its parent.
+    let resolution_cast = state
+        .pending_cast
+        .as_deref()
+        .filter(|pending| super::casting::resolution_cast_is_in_flight(state, pending))
+        .map(|pending| pending.object_id);
     let resolving_parent = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
     let produced = super::triggers::with_accepted_triggered_mana_action_scope(state, |state| {
         handle_opponent_may_choice_inner(state, waiting_for, accept, events)
@@ -456,22 +450,14 @@ pub(super) fn handle_opponent_may_choice(
             )?
         } else if let (Some(cast), Some(completed_resolution)) = (resolution_cast, resolving_parent)
         {
-            // CR 603.3b + CR 608.2g: a resolution-owned cast whose payment
-            // resumed on the old path is still the terminal Ripple batch's
-            // final cast. This arm replaces the base debug assertion for
-            // resolution casts: the marker above is the recognized owner.
-            if matches!(wait, WaitingFor::Priority { .. }) {
-                engine_priority::run_post_action_pipeline_after_resumed_resolution_cast(
-                    state,
-                    events,
-                    events_before,
-                    &wait,
-                    cast,
-                    completed_resolution,
-                )?
-            } else {
-                wait
-            }
+            engine_priority::run_post_action_pipeline_after_resumed_resolution_cast(
+                state,
+                events,
+                events_before,
+                &wait,
+                cast,
+                completed_resolution,
+            )?
         } else {
             // An announcement was in flight at entry, yet the completion
             // produced a `Priority` naming someone else. That is the anchor
@@ -3964,9 +3950,11 @@ fn retire_paused_replacement_choice(state: &mut GameState) {
 }
 
 /// Where the mana ability activated at the active optional offer is parked
-/// while it is not finished ([`optional_offer_activation_root`]).
+/// while it is not finished ([`optional_offer_activation_root`]), and, more
+/// generally, where any begun mana ability is parked
+/// ([`begun_mana_ability_root`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OfferActivationCarrier {
+pub(super) enum OfferActivationCarrier {
     /// CR 605.3a: the live prompt continues the activation itself — its colour
     /// choice, its own mana payment window, a cost selection.
     LivePrompt,
@@ -3986,83 +3974,148 @@ enum OfferActivationCarrier {
     DeferredLife,
 }
 
-/// CR 605.3a + CR 605.4a + CR 616.1: the outermost resume root of the
-/// unfinished mana ability the live state continues, with the carrier that
-/// holds it. Read in the order the carriers nest: a paused triggered mana
+/// CR 605.3a + CR 605.4a + CR 616.1 + CR 119.4: the outermost resume root of the
+/// unfinished mana ability the live state continues, the carrier that holds it,
+/// and the seat that root hands back to (`mana_abilities::resume_waiting_for`'s
+/// first argument). Read in the order the carriers nest: a paused triggered mana
 /// ability owns the live prompt over the frame that raised it, then the live
-/// prompt's own activation, then a cost payment parked at a replacement choice.
-/// For a mana ability activated at an optional "you may pay {cost}" offer, the
-/// root is that offer's `ManaAbilityResume::OptionalEffectPayment`.
-fn optional_offer_activation_root(
-    state: &GameState,
-) -> Option<(OfferActivationCarrier, &ManaAbilityResume)> {
+/// prompt's own activation, then a cost payment parked at a replacement choice,
+/// then a deferred life payment.
+#[derive(Clone, Copy)]
+pub(super) struct BegunManaAbilityRoot<'a> {
+    pub(super) carrier: OfferActivationCarrier,
+    pub(super) resume: &'a ManaAbilityResume,
+    pub(super) seat: PlayerId,
+}
+
+/// The [`BegunManaAbilityRoot`] of the mana ability the live state continues,
+/// if any — the one shared carrier walk.
+///
+/// The pass-turn bookkeeping predicate `engine::mana_ability_activation_continues`
+/// deliberately keeps its own shape; the two differ exactly here:
+/// 1. a paused triggered mana ability: that predicate is true whenever
+///    `pending_triggered_mana_resume` is set; this walk returns that carrier's
+///    root, and is `None` when its outer resume is a colour choice in a
+///    `ManaChoiceContext::ResolvingEffect` context or a
+///    `ManaTriggerFixedPointResume::Parent` with no parked cost move (it does
+///    not fall through to the live prompt);
+/// 2. a parked cost move: that predicate also requires the live wait to be a
+///    `WaitingFor::ReplacementChoice`, or any wait but `Priority` once the ability
+///    has added its mana; this walk only requires
+///    `PendingCostMoveResume::ManaAbilityPayment`;
+/// 3. a deferred life payment (`DeferredLifeCostResume::ManaRoot`) is a
+///    carrier for this walk only;
+/// 4. the live prompt clause is the same authority (`continued_mana_ability`).
+///
+/// That predicate decides pass-turn record retention; this walk must name the
+/// root kind and seat.
+pub(super) fn begun_mana_ability_root(state: &GameState) -> Option<BegunManaAbilityRoot<'_>> {
     use crate::types::game_state::{
         DeferredLifeCostResume, ManaChoiceContext, ManaTriggerFixedPointResume,
     };
-    let frame = state.active_optional_effect_frame()?;
-    if frame.prompt_owner != OptionalEffectPromptOwner::ManaAbility {
-        return None;
-    }
+    let root = |carrier, (seat, resume)| BegunManaAbilityRoot {
+        carrier,
+        resume,
+        seat,
+    };
     if let Some(carrier) = state.pending_triggered_mana_resume.as_deref() {
         return match &carrier.outer_resume {
-            ManaTriggerFixedPointResume::Root { resume, .. } => Some((
+            ManaTriggerFixedPointResume::Root { player, resume } => Some(root(
                 OfferActivationCarrier::TriggeredMana,
-                outermost_mana_root(resume),
+                outermost_mana_root_with_seat(*player, resume),
             )),
             ManaTriggerFixedPointResume::ColorChoice(choice) => match &choice.context {
-                ManaChoiceContext::ManaAbility(pending) => Some((
+                ManaChoiceContext::ManaAbility(pending) => Some(root(
                     OfferActivationCarrier::TriggeredMana,
-                    outermost_suspended_root(pending),
+                    suspended_root_with_seat(pending),
                 )),
                 ManaChoiceContext::ResolvingEffect(_) => None,
             },
-            ManaTriggerFixedPointResume::RecipientChoice(choice) => Some((
+            ManaTriggerFixedPointResume::RecipientChoice(choice) => Some(root(
                 OfferActivationCarrier::TriggeredMana,
-                outermost_suspended_root(&choice.pending),
+                suspended_root_with_seat(&choice.pending),
             )),
-            ManaTriggerFixedPointResume::Parent => parked_cost_move_mana_root(state)
-                .map(|root| (OfferActivationCarrier::TriggeredManaOverCostMove, root)),
+            ManaTriggerFixedPointResume::Parent => parked_cost_move_pending(state).map(|pending| {
+                root(
+                    OfferActivationCarrier::TriggeredManaOverCostMove,
+                    suspended_root_with_seat(pending),
+                )
+            }),
         };
     }
     if let Some(pending) = state.waiting_for.continued_mana_ability() {
-        return Some((
+        return Some(root(
             OfferActivationCarrier::LivePrompt,
-            outermost_suspended_root(pending),
+            suspended_root_with_seat(pending),
         ));
     }
-    if let Some(root) = parked_cost_move_mana_root(state) {
-        return Some((OfferActivationCarrier::CostMove, root));
+    if let Some(pending) = parked_cost_move_pending(state) {
+        return Some(root(
+            OfferActivationCarrier::CostMove,
+            suspended_root_with_seat(pending),
+        ));
     }
     match state.pending_deferred_life_cost_resume.as_ref() {
-        Some(DeferredLifeCostResume::ManaRoot { resume, .. }) => Some((
+        Some(DeferredLifeCostResume::ManaRoot { player, resume, .. }) => Some(root(
             OfferActivationCarrier::DeferredLife,
-            outermost_mana_root(resume),
+            outermost_mana_root_with_seat(*player, resume),
         )),
         _ => None,
     }
 }
 
+/// CR 605.3a + CR 605.4a + CR 616.1: the outermost resume root of the
+/// unfinished mana ability the live state continues, with the carrier that
+/// holds it ([`begun_mana_ability_root`]), when that ability was activated at
+/// the active optional offer. For a mana ability activated at an optional "you
+/// may pay {cost}" offer, the root is that offer's
+/// `ManaAbilityResume::OptionalEffectPayment`.
+fn optional_offer_activation_root(
+    state: &GameState,
+) -> Option<(OfferActivationCarrier, &ManaAbilityResume)> {
+    let frame = state.active_optional_effect_frame()?;
+    if frame.prompt_owner != OptionalEffectPromptOwner::ManaAbility {
+        return None;
+    }
+    begun_mana_ability_root(state).map(|root| (root.carrier, root.resume))
+}
+
 /// CR 605.3a: the root of a mana ability activated inside another mana
-/// ability's own payment window is the outer activation's root.
-fn outermost_mana_root(resume: &ManaAbilityResume) -> &ManaAbilityResume {
+/// ability's own payment window is the outer activation's root, handed back to
+/// that outer activation's player; otherwise `seat` keeps the root.
+fn outermost_mana_root_with_seat(
+    seat: PlayerId,
+    resume: &ManaAbilityResume,
+) -> (PlayerId, &ManaAbilityResume) {
     match resume {
         ManaAbilityResume::ManaAbilityManaPayment {
             pending_mana_ability,
-        } => outermost_suspended_root(pending_mana_ability),
-        resume => resume,
+        } => suspended_root_with_seat(pending_mana_ability),
+        resume => (seat, resume),
     }
 }
 
-fn outermost_suspended_root(
+/// The outermost activation of `pending`'s suspended chain.
+fn outermost_suspended(
     pending: &crate::types::game_state::PendingManaAbility,
-) -> &ManaAbilityResume {
-    &pending.suspended_chain().last().unwrap_or(pending).resume
+) -> &crate::types::game_state::PendingManaAbility {
+    pending.suspended_chain().last().unwrap_or(pending)
 }
 
-/// CR 605.3b + CR 616.1: the root of a mana ability whose cost move is parked
-/// — the outermost suspended parent's resume, which a pause promotes into
-/// place (`mana_abilities::promote_cost_move_resume_chain`).
-fn parked_cost_move_mana_root(state: &GameState) -> Option<&ManaAbilityResume> {
+fn suspended_root_with_seat(
+    pending: &crate::types::game_state::PendingManaAbility,
+) -> (PlayerId, &ManaAbilityResume) {
+    let outermost = outermost_suspended(pending);
+    (outermost.player, &outermost.resume)
+}
+
+/// CR 605.3b + CR 616.1: the activation whose cost move is parked — the
+/// outermost suspended parent, which a pause promotes into place
+/// (`mana_abilities::promote_cost_move_resume_chain`). Its suspended chain's
+/// outermost entry holds the root.
+fn parked_cost_move_pending(
+    state: &GameState,
+) -> Option<&crate::types::game_state::PendingManaAbility> {
     let Some(PendingCostMoveResume::ManaAbilityPayment { pending, cursor }) =
         state.pending_cost_move_resume.as_ref()
     else {
@@ -4073,7 +4126,7 @@ fn parked_cost_move_mana_root(state: &GameState) -> Option<&ManaAbilityResume> {
         pending = parent.pending.as_ref();
         cursor = &parent.cursor;
     }
-    Some(outermost_suspended_root(pending))
+    Some(pending)
 }
 
 pub(super) fn handle_ward_discard_choice(
@@ -4882,19 +4935,17 @@ pub(super) fn resume_ward_sacrifice_payment(
     match resume {
         WardSacrificePaymentResume::MultiSacrifice { remaining } => {
             // CR 118.3 + CR 701.21a: the replacement pause is a live-board
-            // window — a bar granted while parked, or a listed permanent
-            // leaving the battlefield (concession, removal), fails the resume
-            // BEFORE the first resumed sacrifice spends. The replay list is
-            // fixed (no selection to retry), so the Ward settles unpaid
-            // rather than stranding.
+            // window — a listed permanent leaving the battlefield
+            // (concession, removal) fails the resume BEFORE the first resumed
+            // sacrifice spends. The replay list is fixed (no selection to
+            // retry), so the Ward settles unpaid rather than stranding.
+            // Whether each may be sacrificed was settled for the whole
+            // selection before its first permanent left (CR 601.2h).
             if remaining.iter().any(|id| {
                 !state
                     .objects
                     .get(id)
                     .is_some_and(|obj| obj.zone == Zone::Battlefield)
-                    || crate::game::static_abilities::object_cant_be_sacrificed_by(
-                        state, player, *id,
-                    )
             }) {
                 return settle_unless_selection_unpaid(
                     state,
@@ -4905,24 +4956,10 @@ pub(super) fn resume_ward_sacrifice_payment(
                 );
             }
             for (index, id) in remaining.iter().enumerate() {
-                match crate::game::sacrifice::sacrifice_permanent(state, *id, player, events)? {
-                    crate::game::sacrifice::SacrificeOutcome::Complete => {}
-                    // CR 601.2h: a mid-replay bar fails the Ward cost instead
-                    // of recording an unsacrificed permanent as paid. The
-                    // replay list is fixed (no selection to retry), so the
-                    // Ward settles unpaid; earlier replayed spends stand.
-                    crate::game::sacrifice::SacrificeOutcome::Prohibited => {
-                        return settle_unless_selection_unpaid(
-                            state,
-                            player,
-                            pending_effect,
-                            trigger_event,
-                            events,
-                        );
-                    }
-                    crate::game::sacrifice::SacrificeOutcome::NeedsReplacementChoice(
-                        choice_player,
-                    ) => {
+                match crate::game::sacrifice::sacrifice_payment_member(state, *id, player, events)?
+                {
+                    crate::game::sacrifice::SacrificeApply::Complete => {}
+                    crate::game::sacrifice::SacrificeApply::NeedsChoice(choice_player) => {
                         return Ok(pause_ward_sacrifice_payment(
                             state,
                             player,
@@ -5387,47 +5424,9 @@ pub(super) fn handle_ward_sacrifice_choice(
             return crate::game::scoped_unless_poll::record_sacrifice_set(state, &chosen, events);
         }
         for (index, id) in chosen.iter().enumerate() {
-            match crate::game::sacrifice::sacrifice_permanent(state, *id, player, events)? {
-                crate::game::sacrifice::SacrificeOutcome::Complete => {}
-                // CR 601.2h: a mid-batch bar fails the Ward cost instead of
-                // recording an unsacrificed permanent as paid. Settle unpaid
-                // when no live set can still meet the threshold (earlier
-                // batch spends stand); otherwise the payer retries with a
-                // different set.
-                crate::game::sacrifice::SacrificeOutcome::Prohibited => {
-                    let live_pool: Vec<ObjectId> = permanents
-                        .iter()
-                        .copied()
-                        .filter(|id| {
-                            state
-                                .objects
-                                .get(id)
-                                .is_some_and(|obj| obj.zone == Zone::Battlefield)
-                                && !crate::game::static_abilities::object_cant_be_sacrificed_by(
-                                    state, player, *id,
-                                )
-                        })
-                        .collect();
-                    if !sacrifice_pool_meets_aggregate_constraint(
-                        state,
-                        &live_pool,
-                        crate::types::ability::SacrificeAggregateStat::TotalPower,
-                        crate::types::ability::Comparator::GE,
-                        threshold,
-                    ) {
-                        return settle_unless_selection_unpaid(
-                            state,
-                            player,
-                            pending_effect,
-                            trigger_event,
-                            events,
-                        );
-                    }
-                    return Err(EngineError::ActionNotAllowed(
-                        "Cannot sacrifice this permanent as a cost".to_string(),
-                    ));
-                }
-                crate::game::sacrifice::SacrificeOutcome::NeedsReplacementChoice(choice_player) => {
+            match crate::game::sacrifice::sacrifice_payment_member(state, *id, player, events)? {
+                crate::game::sacrifice::SacrificeApply::Complete => {}
+                crate::game::sacrifice::SacrificeApply::NeedsChoice(choice_player) => {
                     return Ok(pause_ward_sacrifice_payment(
                         state,
                         player,
@@ -10448,8 +10447,8 @@ mod tests {
     /// completion.
     ///
     /// Revert-to-red: deleting the liveness pre-check replays rock_b off the
-    /// battlefield, `sacrifice_permanent` errors, and the first assertion
-    /// fails.
+    /// battlefield, `sacrifice_payment_member` errors, and the first
+    /// assertion fails.
     #[test]
     fn ward_multi_resume_settles_unpaid_when_listed_permanent_left() {
         assert_ulamog_parses_to_ward_sacrifice_two();

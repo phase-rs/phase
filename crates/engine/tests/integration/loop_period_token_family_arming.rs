@@ -1,4 +1,4 @@
-//! CR 602.2a + CR 732.3: an on-stack activation is a play of its own seat, beside another seat's
+//! CR 602.2a + CR 733.3: an on-stack activation is a play of its own seat, beside another seat's
 //! cast, whatever its ability tree mints. Driven on the committed
 //! `witherbloom_altar_sprout_swarm_4p` dump: seat 0's buyback Sprout Swarm cast (CR 702.27a) opens a
 //! period, then another seat activates with the spell still on the stack.

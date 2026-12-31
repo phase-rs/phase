@@ -1,4 +1,4 @@
-//! CR 717.5 + CR 702.159a: Attraction visit abilities and numbered visit lines.
+//! CR 718.5 + CR 702.159a: Attraction visit abilities and numbered visit lines.
 
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_while1};
@@ -58,7 +58,7 @@ pub(crate) fn parse_visit_trigger_with_provenance(
 /// Returns visit triggers paired with their source line index (for source-order
 /// emission in `parse_oracle_ir`, unit-4 c2) plus the consumed line indices.
 ///
-/// CR 717: each Attraction visit line yields at most one trigger, emitted at its
+/// CR 718: each Attraction visit line yields at most one trigger, emitted at its
 /// own printed line.
 pub(crate) fn parse_attraction_visit_triggers(
     lines: &[&str],

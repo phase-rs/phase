@@ -28,6 +28,9 @@
 //!      card. Fixed by implementing the documented `cost_paid_object →
 //!      effect_context_object` fallback ladder (CR 608.2k) that
 //!      `ObjectScope::CostPaidObject`'s P/T and mana-value arms already use.
+//!      The shared-type comparison now reads the snapshot in
+//!      `object_shares_quality_with_reference_filter` (CR 608.2h); reverting that
+//!      branch's effect-slot read is what turns this test red.
 //!
 //!   3. The up-front "you may" feasibility gate
 //!      (`sacrifice::optional_sacrifice_is_infeasible`) consulted the candidate
@@ -61,7 +64,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::parse_mtgjson_mana_cost;
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
 use engine::types::zones::Zone;
 
 /// Descendants' Fury — printed Enchantment, {3}{R} (integration fixture
@@ -342,6 +345,86 @@ fn descendants_fury_multi_attacker_chosen_type_drives_reveal() {
         Zone::Library,
         "the top Library Elf does not share the chosen Goblin's type — dug past, returned to library"
     );
+}
+
+/// CR 608.2h: an animated Mutavault is every creature type when it is sacrificed and
+/// has none in the graveyard, so the reveal must use its last known information.
+#[test]
+fn descendants_fury_compares_with_an_animated_land_as_it_was_sacrificed() {
+    let db = shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.add_real_card(P0, "Descendants' Fury", Zone::Battlefield, db);
+    let mutavault = scenario.add_real_card(P0, "Mutavault", Zone::Battlefield, db);
+    // Library, top first.
+    let bolt = scenario.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+    let mut runner = scenario.build();
+    runner.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+    assert_eq!(runner.state().players[0].library[0], bolt);
+
+    runner.activate(mutavault, 1).resolve();
+    let is_bear_on_battlefield = |runner: &super::rules::GameRunner| {
+        let object = &runner.state().objects[&mutavault];
+        object.zone == Zone::Battlefield && object.card_types.subtypes.iter().any(|s| s == "Bear")
+    };
+    assert!(
+        is_bear_on_battlefield(&runner),
+        "Mutavault attacks as a Bear"
+    );
+    let p1_before = runner.life(P1);
+    run_combat(&mut runner, vec![mutavault], vec![]);
+    assert_eq!(runner.life(P1), p1_before - 2);
+    assert!(
+        is_bear_on_battlefield(&runner),
+        "Mutavault is still a Bear when the trigger is about to resolve"
+    );
+
+    match drive_until_sacrifice_prompt(&mut runner) {
+        Some(WaitingFor::OptionalEffectChoice { player, .. }) => assert_eq!(player, P0),
+        other => panic!("P0 must be offered the optional sacrifice, got {other:?}"),
+    }
+    assert_eq!(
+        runner.state().objects[&mutavault].zone,
+        Zone::Battlefield,
+        "nothing is sacrificed before P0 accepts"
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the optional sacrifice");
+    let further_prompt = drive_until_sacrifice_prompt(&mut runner);
+    assert!(
+        further_prompt.is_none(),
+        "one attacker leaves nothing more to choose, got {further_prompt:?}"
+    );
+
+    let s = runner.state();
+    assert!(
+        matches!(s.waiting_for, WaitingFor::Priority { .. }),
+        "the trigger must finish resolving, got {:?}",
+        s.waiting_for
+    );
+    assert!(s.stack.is_empty());
+    assert_eq!(s.objects[&mutavault].zone, Zone::Graveyard);
+    assert!(
+        s.objects[&mutavault].card_types.subtypes.is_empty(),
+        "Mutavault has no creature types in the graveyard"
+    );
+    assert_eq!(
+        s.objects[&bears].zone,
+        Zone::Battlefield,
+        "Grizzly Bears shares a creature type with Mutavault as it was sacrificed"
+    );
+    assert_eq!(s.objects[&bolt].zone, Zone::Library);
 }
 
 /// Pass priority while the resolving trigger drains, returning the first

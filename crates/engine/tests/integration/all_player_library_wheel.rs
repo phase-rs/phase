@@ -2,14 +2,19 @@
 //! the player whose iteration is resolving.
 
 use engine::game::scenario::{GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
     AbilityKind, Effect, LibraryShuffleMode, PlayerFilter, QuantityExpr, TargetFilter,
 };
 use engine::types::events::{GameEvent, PlayerActionKind};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db;
 
 const P2: PlayerId = PlayerId(2);
 const ECHO_OF_EONS_ORACLE: &str =
@@ -124,5 +129,93 @@ fn echo_of_eons_scopes_every_origin_shuffle_and_draw_to_each_player() {
             "P{} must draw seven from their own shuffled library",
             player.0
         );
+    }
+}
+
+/// CR 608.2c + CR 701.24d: "Each player shuffles their graveyard into their library"
+/// shuffles every player's library once, a player with an empty graveyard included.
+#[test]
+fn a_graveyard_only_wheel_shuffles_every_library() {
+    let db = shared_card_db().expect("integration card fixture");
+    for (card, zone, mana) in [
+        ("Mnemonic Nexus", Zone::Hand, ManaType::Blue),
+        // Survive is Struggle's aftermath half.
+        ("Struggle", Zone::Graveyard, ManaType::Green),
+    ] {
+        for (filled, empty) in [(P0, P1), (P1, P0)] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            for player in [P0, P1] {
+                scenario.with_library_top(player, &["Island"; 3]);
+            }
+            let bears = scenario.add_real_card(filled, "Grizzly Bears", Zone::Graveyard, db);
+            let spell = scenario.add_real_card(P0, card, zone, db);
+            scenario.with_mana_pool(P0, vec![ManaUnit::new(mana, ObjectId(0), false, vec![]); 4]);
+            let mut runner = scenario.build();
+
+            let mut cast = runner.cast(spell);
+            if zone == Zone::Graveyard {
+                cast = cast.modal_back_face(true);
+            }
+            let outcome = cast.resolve();
+
+            assert_eq!(outcome.state().objects[&bears].zone, Zone::Library);
+            let mut shuffled: Vec<_> = outcome
+                .events()
+                .iter()
+                .filter_map(|event| match event {
+                    GameEvent::PlayerPerformedAction {
+                        player_id,
+                        action: PlayerActionKind::ShuffledLibrary,
+                        ..
+                    } => Some(*player_id),
+                    _ => None,
+                })
+                .collect();
+            shuffled.sort_by_key(|player| player.0);
+            assert_eq!(
+                shuffled,
+                [P0, P1],
+                "{card}: P{}'s graveyard is empty",
+                empty.0
+            );
+        }
+    }
+}
+
+/// CR 608.2c + CR 109.5: after every player shuffles, "you draw a card" is the controller's
+/// draw alone, while "then draws a card" is each player's. Printed cards give the controller's
+/// draw its own sentence (Jace, the Living Guildpact: "You draw seven cards."). None joins it to
+/// the shuffle, so the text is made up.
+#[test]
+fn only_the_caster_draws_after_an_each_player_shuffle_that_says_you() {
+    for zones in ["graveyard", "hand", "hand and graveyard"] {
+        for (tail, drawn) in [
+            (", then you draw a card.", [1, 0]),
+            (" and you draw a card.", [1, 0]),
+            (". Draw a card.", [1, 0]),
+            (". You draw a card.", [1, 0]),
+            (", then draws a card.", [1, 1]),
+        ] {
+            let text = format!("Each player shuffles their {zones} into their library{tail}");
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            for player in [P0, P1] {
+                scenario.with_library_top(player, &["Island"; 3]);
+                scenario.with_graveyard(player, &["Island"]);
+            }
+            let spell = scenario
+                .add_spell_to_hand_from_oracle(P0, "Made-Up Wheel", false, &text)
+                .id();
+            let mut runner = scenario.build();
+            let outcome = runner.cast(spell).resolve();
+
+            assert_eq!(
+                [P0, P1]
+                    .map(|player| outcome.state().players[player.0 as usize].cards_drawn_this_turn),
+                drawn,
+                "{text}"
+            );
+        }
     }
 }

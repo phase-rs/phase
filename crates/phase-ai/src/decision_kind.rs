@@ -77,7 +77,7 @@ pub fn classify(waiting_for: &WaitingFor, action: &GameAction) -> DecisionKind {
             // adjacent decisions that the same policy population evaluates.
             _ => DecisionKind::ActivateAbility,
         },
-        // CR 702.94a + CR 603.11: Miracle reveal, and CR 715.3a + CR 702.35a +
+        // CR 702.94a + CR 603.11: Miracle reveal, and CR 716.3a + CR 702.35a +
         // CR 702.85a + CR 701.57a: the cast offers. Each of these prompts mixes
         // a real cast candidate with a decline candidate, so route on the ACTION
         // rather than the prompt: `CastSpellAsMiracle` / `CastSpellAsMadness`
@@ -191,7 +191,7 @@ pub fn classify(waiting_for: &WaitingFor, action: &GameAction) -> DecisionKind {
         | WaitingFor::RevealUntilKeptChoice { .. }
         | WaitingFor::RepeatDecision { .. }
         | WaitingFor::TopOrBottomChoice { .. }
-        // CR 702.140c + CR 730.2a: mutate top/bottom merge side — a forced
+        // CR 702.140c + CR 731.2a: mutate top/bottom merge side — a forced
         // mid-resolution choice; route to the ability catch-all.
         | WaitingFor::MutateMergeChoice { .. }
         // CR 702.99a: cipher encode-on-resolve — a mid-resolution selection;
@@ -246,7 +246,7 @@ pub fn classify(waiting_for: &WaitingFor, action: &GameAction) -> DecisionKind {
         // CR 601.2b: choosing an additional cost's mode (e.g. behold a chosen
         // creature type) is a casting-cost-phase step; route to the ability bucket.
         | WaitingFor::CostTypeChoice { .. }
-        // CR 732.2a/b/c: shortcut protocols are forced mid-flow decisions;
+        // CR 733.2a/b/c: shortcut protocols are forced mid-flow decisions;
         // route both the legacy loop and finite pre-cast families to the same
         // ability catch-all like the other opt-in choices.
         | WaitingFor::LoopShortcut { .. }
@@ -337,6 +337,9 @@ mod tests {
                 &WaitingFor::DeclareAttackers {
                     player: PlayerId(0),
                     valid_attacker_ids: vec![],
+                    declarer_valid_attacker_ids: vec![],
+                    valid_attacker_ids_by_owner: Default::default(),
+                    reopened_reason: None,
                     valid_attack_targets: vec![],
                     valid_attack_targets_by_attacker: None,
                     attacker_constraints: Default::default(),

@@ -448,6 +448,45 @@ pub(crate) fn elect_contest_winner_to_play(session: &mut server_core::session::G
     session.advance_state_revision();
 }
 
+/// A list of awaited seats that names nobody.
+pub(crate) const NOBODY: Vec<(usize, u32)> = Vec::new();
+
+/// The seats `message` says the table waits for, as (seat, seconds left), when
+/// it is such a list. Read from the JSON, as a client does.
+pub(crate) fn awaited_seats_in(
+    message: &server_core::protocol::ServerMessage,
+) -> Option<Vec<(usize, u32)>> {
+    let message = serde_json::to_value(message).expect("a JSON message");
+    if message["type"] != "AwaitedSeats" {
+        return None;
+    }
+    let seats = message["data"]["seats"].as_array().expect("a seat list");
+    let number = |value: &serde_json::Value| value.as_u64().expect("a number");
+    Some(
+        seats
+            .iter()
+            .map(|seat| {
+                (
+                    number(&seat["player"]) as usize,
+                    number(&seat["grace_seconds"]) as u32,
+                )
+            })
+            .collect(),
+    )
+}
+
+/// Whether `lists` is one list that names `seat` alone, with `seconds` left.
+pub(crate) fn is_one_wait(
+    lists: &[Vec<(usize, u32)>],
+    seat: usize,
+    seconds: std::ops::RangeInclusive<u32>,
+) -> bool {
+    match lists {
+        [list] => matches!(list[..], [(named, left)] if named == seat && seconds.contains(&left)),
+        _ => false,
+    }
+}
+
 pub(crate) fn room_request(
     deck: server_core::protocol::DeckData,
     player_count: u8,

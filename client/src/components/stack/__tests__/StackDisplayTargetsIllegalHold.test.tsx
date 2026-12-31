@@ -440,6 +440,19 @@ describe("StackDisplay all-targets-illegal hold", () => {
       expect(shownCount()).toBe("2");
       hold.cancel();
     });
+
+    it("counts a failed member out once when it is still arriving and its group folds", () => {
+      usePreferencesStore.setState({ showOwnerPrintings: true });
+      setGameStoreForTest({ gameState: boltState([FIRST, SECOND, THIRD]) });
+      useAnimationStore.getState().veilFlight(SECOND);
+      render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+      let hold!: TargetsIllegalHold;
+      act(() => { hold = holdTargetsIllegal(SECOND, 1)!; });
+      showPrintings(false);
+      expect(within(row(FIRST)!).getByTestId("stack-group-count")).toHaveTextContent("×2");
+      hold.cancel();
+      act(() => useAnimationStore.getState().unveilFlight(SECOND));
+    });
   });
 
   it("keeps the pile's order when it first draws with a card already failed", () => {

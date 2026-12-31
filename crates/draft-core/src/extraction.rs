@@ -371,23 +371,9 @@ fn extract_set_pool_indexed(
     basic_lands.sort();
     basic_lands.dedup();
 
-    // Fallback: if no basic lands found via supertypes, check sheets with "land" in name
-    if basic_lands.is_empty() {
-        let mut land_names: Vec<String> = sheets
-            .iter()
-            .filter(|(name, _)| name.to_lowercase().contains("land"))
-            .flat_map(|(_, sheet)| {
-                sheet
-                    .cards
-                    .iter()
-                    .filter(|c| c.rarity == Rarity::Common)
-                    .map(|c| c.name.clone())
-            })
-            .collect();
-        land_names.sort();
-        land_names.dedup();
-        basic_lands = land_names;
-    }
+    // CR 205.4c: only cards whose card data carries the "Basic" supertype are
+    // basic lands. Do not fall back to land-sheet common names: a sheet named
+    // "land" can contain nonbasic lands (e.g. Dragon's Maze Guildgates).
 
     let mut pool = LimitedSetPool {
         code: data.code.clone(),
@@ -854,6 +840,38 @@ mod tests {
 
         let result = extract_set_pool(json).unwrap().unwrap();
         assert_eq!(result.basic_lands, vec!["Island", "Plains"]);
+    }
+
+    #[test]
+    fn basic_lands_does_not_classify_nonbasic_gate_lands_as_basic() {
+        // CR 205.4c: Dragon's Maze has no card carrying the "Basic" supertype,
+        // but a land sheet contains nonbasic Guildgates, so basic_lands is empty.
+        let json = r#"{
+            "data": {
+                "code": "DGM",
+                "name": "Dragon's Maze",
+                "booster": {
+                    "play": {
+                        "sheets": {
+                            "land": { "cards": { "uuid-g1": 1 }, "totalWeight": 1 },
+                            "common": { "cards": { "uuid-c1": 1 }, "totalWeight": 1 }
+                        },
+                        "boosters": [{ "contents": { "land": 1, "common": 1 }, "weight": 1 }],
+                        "boostersTotalWeight": 1
+                    }
+                },
+                "cards": [
+                    { "uuid": "uuid-g1", "name": "Dimir Guildgate", "rarity": "common", "number": "244", "setCode": "DGM", "boosterTypes": ["play"], "supertypes": [] },
+                    { "uuid": "uuid-c1", "name": "Grizzly Bears", "rarity": "common", "number": "1", "setCode": "DGM", "boosterTypes": ["play"], "supertypes": [] }
+                ]
+            }
+        }"#;
+        let result = extract_set_pool(json).unwrap().unwrap();
+        assert!(
+            result.basic_lands.is_empty(),
+            "no card carries Basic, so basic_lands must be empty: got {:?}",
+            result.basic_lands
+        );
     }
 
     #[test]

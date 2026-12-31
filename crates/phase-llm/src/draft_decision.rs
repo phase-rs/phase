@@ -338,6 +338,7 @@ mod tests {
             colors: vec!["R".to_string()],
             cmc: 3,
             type_line: "Creature".to_string(),
+            land_kind: None,
             draft_effect: None,
         }
     }

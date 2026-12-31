@@ -18,8 +18,18 @@ on:
 # pending. Worst case is therefore the run in flight plus one more (~80 min),
 # and the pending slot always carries the newest commit at the moment it starts.
 # We trade "sometimes one deploy behind" for "always makes progress".
+#
+# Only a run that deploy-gate below will let deploy may take that slot. This
+# workflow also starts for every CI run on main that failed or was replaced by
+# a newer push, and such a run skips every job. In the shared group it still
+# cancelled the pending deploy first: on 2026-12-27 the deploy of 015b1cb50 was
+# lost that way. It gets a group of its own instead.
 concurrency:
-  group: deploy-pages
+  group: >-
+    ${{ (github.event_name == 'workflow_dispatch' || (
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    )) && 'deploy-pages' || format('deploy-skipped-{0}', github.run_id) }}
   cancel-in-progress: false
 
 permissions:

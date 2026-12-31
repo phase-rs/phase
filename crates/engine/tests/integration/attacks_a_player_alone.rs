@@ -685,6 +685,12 @@ fn yuriko_two_headed_giant_teammate_co_attacker_cr_805_10b() {
             (p1_bear_1, AttackTarget::Player(P2)),
         ])
         .expect("CR 805.10b: combined 2HG team attack on P2 should be legal");
+    // CR 805.10b: P0 staged a partial share (Yuriko herself is still
+    // undeclared), so P1 is prompted next and stages empty; the merged
+    // declaration then commits.
+    runner_1
+        .declare_attackers(&[])
+        .expect("teammate stages an empty share");
     assert!(
         runner_1.state().stack.is_empty(),
         "CR 506.6 + CR 805.10b: teammate co-attacker on P2 disqualifies 'attacks a player alone'"
@@ -715,6 +721,12 @@ fn yuriko_two_headed_giant_teammate_co_attacker_cr_805_10b() {
             (p1_bear_2, AttackTarget::Player(P3)),
         ])
         .expect("CR 805.10b: split 2HG team attack across P2 and P3 should be legal");
+    // CR 805.10b: P0 staged a partial share (Yuriko herself is still
+    // undeclared), so P1 is prompted next and stages empty; the merged
+    // declaration then commits.
+    runner_2
+        .declare_attackers(&[])
+        .expect("teammate stages an empty share");
     order_triggers_if_needed(&mut runner_2);
     assert_yuriko_stack_triggers_stripped(&runner_2, yuriko_2, 1);
 

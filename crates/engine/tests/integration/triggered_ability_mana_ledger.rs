@@ -34,6 +34,7 @@ use std::collections::HashSet;
 use engine::analysis::resource::loop_states_equal_modulo_resources;
 use engine::game::derived_views::ClientGameStateRef;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::visibility::filter_state_for_viewer;
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, ControllerRef, Effect, ManaContribution, ManaProduction,
@@ -442,15 +443,17 @@ fn carpet_copy_by_opponent_does_not_suppress_original() {
 
     // CR 400.2 + CR 401.2: the authoritative ledger above keeps the entry, while
     // every viewer projection redacts the trigger-limit ledgers.
-    let projected = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(P0)))
-        .expect("paused state projects to the client");
-    assert_eq!(
-        projected["state"]["triggered_abilities_added_mana_this_turn"]
-            .as_array()
-            .expect("projected ledger"),
-        &Vec::<serde_json::Value>::new(),
+    assert!(
+        filter_state_for_viewer(runner.state(), P0)
+            .triggered_abilities_added_mana_this_turn
+            .is_empty(),
         "the viewer projection redacts the trigger-limit ledger"
     );
+    let projected = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(P0)))
+        .expect("paused state projects to the client");
+    assert!(projected["state"]
+        .get("triggered_abilities_added_mana_this_turn")
+        .is_none());
     assert!(projected["state"]["stack"]
         .to_string()
         .contains("AddedManaWithThisAbilityThisTurn"));
@@ -993,7 +996,7 @@ fn blink_and_capture_etb_ref(runner: &mut GameRunner, object: ObjectId) -> Trigg
         .expect("the blinked creature's ETB trigger is on the stack")
 }
 
-/// CR 732.2a + CR 104.4b: an unconstrained triggered-mana loop under one
+/// CR 733.2a + CR 104.4b: an unconstrained triggered-mana loop under one
 /// incarnation saturates the ledger, so two projected cycles compare equal.
 #[test]
 fn loop_projection_certifies_a_fixed_source_mana_loop() {
@@ -1018,7 +1021,7 @@ fn loop_projection_certifies_a_fixed_source_mana_loop() {
     assert!(loop_states_equal_modulo_resources(&left, &right));
 }
 
-/// CR 400.7 + CR 732.2a: a loop whose mana-trigger source changes incarnation
+/// CR 400.7 + CR 733.2a: a loop whose mana-trigger source changes incarnation
 /// each cycle mints a fresh ref every cycle; the projection clears the ledger,
 /// so the cycles still compare equal while strict equality sees the growth.
 #[test]

@@ -175,7 +175,7 @@ export function legalActionsFromWire(wire: LegalActionsWire): LegalActionsResult
  *       abilities may hold Effect::PhysicalContest; a v128 peer cannot parse
  *       either tag. Bumped in lockstep with full-game protocol 147.
  *  128 — game_setup and state_update carry GameState whose loop offers may carry
- *       ConfirmedPeriod counted_by and performance (CR 732.2a). Bumped in
+ *       ConfirmedPeriod counted_by and performance (CR 733.2a). Bumped in
  *       lockstep with full-game protocol 146.
  *  127 — ParentTargetMissingReason gains SearchLibrary (CR 701.23b), serialized
  *       on ResolvedAbility.parent_target_missing_reason in game_setup and
@@ -548,7 +548,7 @@ export function legalActionsFromWire(wire: LegalActionsWire): LegalActionsResult
  *       Bumped in lockstep with PROTOCOL_VERSION 61.
  *  44 — DerivedViews.back_face_spell_costs publishes, for each card the viewer
  *       may cast whose player chooses a spell face at cast time (a split card
- *       such as a Room, a spell//spell MDFC — CR 709.3 + CR 712.11b), the live
+ *       such as a Room, a spell//spell MDFC — CR 709.3 + CR 712.8b), the live
  *       cost of the OTHER face; spellCosts reports the live face only. The
  *       cost badge renders both faces from this map. Additive behind a serde
  *       default, but this client renders the map directly; a v43 host would
@@ -846,7 +846,7 @@ export type P2PMessage = P2PAuthorityWire & (
       saying?: boolean;
     }
   | { type: "action_rejected"; rejection: ActionRejection; requestId?: number }
-  | { type: "action_failed"; message: string; requestId?: number }
+  | { type: "action_failed"; message: string; requestId?: number; delivery?: "not-sent" | "maybe-sent" }
   /** Host → guest: the outcome of one spoken-payment observation, correlated by
    *  the engine-authored payment id and the observation's own sequence. A
    *  saying is submitted without waiting for ordinary command completion, so

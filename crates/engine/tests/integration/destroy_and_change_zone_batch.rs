@@ -1941,7 +1941,7 @@ fn c12_forwarded_zone_result_binds_staged_arrivals_after_pause() {
     );
 }
 
-/// CR 401.4 + CR 730.3a: the owner chooses both the numbered
+/// CR 401.4 + CR 731.3a: the owner chooses both the numbered
 /// position and the private order of the departing merged permanent's cards.
 #[test]
 fn deem_inferior_mutated_owner_orders_components_second_from_top() {
@@ -3087,6 +3087,7 @@ fn approved_member_returned_as_a_new_incarnation_is_not_delivered() {
         &ResolvedAbility::new(
             Effect::Regenerate {
                 target: TargetFilter::SelfRef,
+                scope: engine::types::ability::EffectScope::Single,
             },
             vec![],
             spider,

@@ -2540,7 +2540,7 @@ fn touch_triggers_parked_behind_a_decision_count_toward_the_cap() {
     );
     assert_eq!(runner.life(P1), 1000, "no parked touch has resolved yet");
 
-    // CR 733.1 undoes only the cancelled announcement; every parked touch is
+    // CR 734.1 undoes only the cancelled announcement; every parked touch is
     // still owed and resolves once priority returns.
     runner
         .act(GameAction::CancelCast)
@@ -2569,7 +2569,7 @@ fn a_phased_out_or_absorbed_vile_bile_cannot_be_touched() {
         .phase_status = engine::game::game_object::PhaseStatus::PhasedOut {
         cause: engine::game::game_object::PhaseOutCause::Directly,
     };
-    // CR 730.2: an absorbed merge component still records the battlefield as
+    // CR 731.2: an absorbed merge component still records the battlefield as
     // its zone but is part of the merged permanent, not a member of the
     // battlefield in its own right.
     runner
@@ -2691,7 +2691,7 @@ fn a_touch_during_a_cancelled_announcement_still_triggers() {
         Zone::Hand,
         "reach guard: the cast was reversed"
     );
-    // CR 733.1 undoes only the cancelled announcement; the touch was not part
+    // CR 734.1 undoes only the cancelled announcement; the touch was not part
     // of it.
     assert_eq!(runner.state().stack.len(), 1, "the touch trigger remains");
     runner.resolve_top();

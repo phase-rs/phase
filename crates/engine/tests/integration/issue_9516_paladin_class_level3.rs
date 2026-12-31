@@ -49,7 +49,8 @@ fn paladin_class_level_three_bonus_is_latched_at_resolution() {
         .unwrap()
         .class_level = Some(3);
 
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![

@@ -1645,7 +1645,7 @@ fn cr800_4a_thief_leaving_reverts_a_stolen_permanent_to_its_by_default_controlle
 
 // ---------------------------------------------------------------------------
 // PR #8332 round 1, U1/U1b — plan-round1 V1/V3/V4: the relocated CR 800.4a
-// stack sweep (past control-effect end) and its CR 733 journal attribution.
+// stack sweep (past control-effect end) and its CR 734 journal attribution.
 // (Distinct from this file's own pre-existing "V8" CR 800.4a section above,
 // which predates this round's plan and its own V-numbering.)
 // ---------------------------------------------------------------------------
@@ -1756,7 +1756,7 @@ fn cr800_4a_a_leavers_spell_on_a_survivors_card_is_exiled() {
     assert!(state.exile.contains(&spell));
 }
 
-/// plan-round1 V4 — the relocated sweep preserves per-player CR 733 journal
+/// plan-round1 V4 — the relocated sweep preserves per-player CR 734 journal
 /// attribution: two players eliminated SIMULTANEOUSLY, each holding a stack
 /// object, must journal their removals under DIFFERENT leave nodes, not one
 /// shared node.
@@ -1807,7 +1807,7 @@ fn cr800_4a_simultaneous_leavers_journal_their_own_stack_removals() {
     );
     assert_ne!(
         removal_causes[0], removal_causes[1],
-        "CR 733: each removal must be journaled under its OWN player's leave node, not a \
+        "CR 734: each removal must be journaled under its OWN player's leave node, not a \
          shared one"
     );
 }
