@@ -22,18 +22,22 @@
 //!    carrying neither rider is also playable, since a tapland that is the only
 //!    land is still the right play.
 //!
+//! At an admitted search root, preserve a spell if one ordinary land front
+//! covers its enabled casts and engine-projected mana bundles. A cast source
+//! outside the frozen hand and own commanders prevents that spell's veto.
+//! This comparison uses the shared forecast even without a ranking.
 //! At a searched root with a land preference (`PolicySweep::land_preference`),
 //! ranked lands keep the color demand term and pay one tempo charge when their
-//! forecast is below the best. Unranked lands keep the ordinary verdict.
+//! forecast is below the best. Other unranked lands keep the ordinary verdict.
 //!
-//! Every detector is structural, never name-matched, and reads only the
+//! Every local detector is structural, never name-matched, and reads only the
 //! candidate's own definitions plus one battlefield/hand scan, so the whole
 //! verdict stays inside the per-candidate search budget. The bounce detector
 //! deliberately does NOT match the Mercadian "Karoo"/Coral Atoll cycle, which
 //! sacrifices itself rather than bouncing a land — that cycle is priced by the
 //! unless-pay rider term instead.
 
-use engine::ai_support::CandidateAction;
+use engine::ai_support::{CandidateAction, LandAnalysis};
 use engine::game::game_object::GameObject;
 use engine::game::mana_payment::{mana_type_to_demand_index, outer_cost_color_demand, ColorDemand};
 use engine::types::ability::{
@@ -44,6 +48,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::GameState;
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaType;
 use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::triggers::TriggerMode;
@@ -104,9 +109,13 @@ impl TacticalPolicy for LandSequencingPolicy {
         ctx: &PolicyContext<'_>,
         sweep: &mut PolicySweep<'_>,
     ) -> PolicyVerdict {
-        let (Some(preference), GameAction::PlayLand { object_id, .. }) =
-            (&sweep.land_preference, &ctx.candidate.action)
-        else {
+        let GameAction::PlayLand { object_id, .. } = &ctx.candidate.action else {
+            return self.verdict(ctx);
+        };
+        if sweep.keep_spell.contains(object_id) {
+            return PolicyVerdict::reject(PolicyReason::new("land_sequencing_keep_spell"));
+        }
+        let Some(preference) = &sweep.land_preference else {
             return self.verdict(ctx);
         };
         let Some(&(_, key)) = preference.keys.iter().find(|(id, _)| id == object_id) else {
@@ -506,15 +515,111 @@ fn leaves_play_at_once(state: &GameState, player: PlayerId, land: ObjectId) -> b
         })
 }
 
-pub(crate) fn land_preference(
+struct SpellLandDemand<'a> {
+    enabled_now: &'a [ObjectId],
+    all: &'a [Vec<ManaType>],
+}
+
+struct LandSupply<'a> {
+    enabled_now: &'a [ObjectId],
+    free: &'a [Vec<ManaType>],
+}
+
+// Borrow complete successor slices so the comparison cannot filter by hand,
+// issued lands or root castability. Each alternative needs one whole bundle.
+fn covers(s: SpellLandDemand<'_>, a: LandSupply<'_>) -> bool {
+    s.enabled_now.iter().all(|id| a.enabled_now.contains(id))
+        && s.all.iter().all(|need| {
+            a.free.iter().any(|have| {
+                need.iter().all(|ty| {
+                    have.iter().filter(|m| *m == ty).count()
+                        >= need.iter().filter(|m| *m == ty).count()
+                })
+            })
+        })
+}
+
+pub(super) fn keep_spell(
+    sweep: &PolicySweep<'_>,
+    analysis: &LandAnalysis,
+    held: impl Fn(ObjectId) -> bool,
+) -> Vec<ObjectId> {
+    let mut keep_spell = Vec::new();
+    if analysis.mana.is_empty() {
+        return keep_spell;
+    }
+    // Filter only after alignment: paid entries have empty ordinary slots.
+    let plays = sweep
+        .decision
+        .candidates
+        .iter()
+        .filter_map(|c| match c.action {
+            GameAction::PlayLand { object_id, .. } => Some(object_id),
+            _ => None,
+        })
+        .zip(&analysis.lands)
+        .zip(&analysis.mana)
+        .filter(|((id, _), _)| !held(*id));
+    for ((s_id, s_slot), s_mana) in plays.clone() {
+        if !analysis
+            .outside_sources
+            .iter()
+            .any(|(id, outside)| *id == s_id && outside.is_empty())
+        {
+            continue;
+        }
+        let (ids, mana) = match s_slot.as_ref() {
+            Some(f) => (f.enabled_now.as_deref(), s_mana.as_ref()),
+            None => {
+                let Some(p) = analysis.paid.iter().find(|p| p.land == s_id) else {
+                    continue;
+                };
+                (p.enabled_now.as_deref(), p.mana.as_ref())
+            }
+        };
+        let (Some(enabled_now), Some(all)) = (ids, mana.and_then(|m| m.all.as_deref())) else {
+            continue;
+        };
+        for ((a_id, a_slot), a_mana) in plays.clone() {
+            if !sweep.state.objects[&a_id]
+                .card_types
+                .core_types
+                .contains(&CoreType::Land)
+            {
+                continue;
+            }
+            let (Some(a), Some(m)) = (a_slot.as_ref(), a_mana.as_ref()) else {
+                continue;
+            };
+            let Some(a_ids) = a.enabled_now.as_deref() else {
+                continue;
+            };
+            if covers(
+                SpellLandDemand { enabled_now, all },
+                LandSupply {
+                    enabled_now: a_ids,
+                    free: m.free.as_slice(),
+                },
+            ) {
+                keep_spell.push(s_id);
+                break;
+            }
+        }
+    }
+    keep_spell
+}
+
+pub(super) fn land_preference(
     state: &GameState,
     player: PlayerId,
-    analysis: &engine::ai_support::LandAnalysis,
+    analysis: &LandAnalysis,
+    keep_spell: &[ObjectId],
 ) -> Option<LandPreference> {
     let mut keys = analysis
         .lands
         .iter()
         .flatten()
+        .filter(|f| !keep_spell.contains(&f.land))
         .filter(|f| !leaves_play_at_once(state, player, f.land))
         .filter_map(|f| Some((f.land, land_key(f)?)))
         .collect::<Vec<_>>();
@@ -556,8 +661,77 @@ mod tests {
     use engine::types::card::LayoutKind;
     use engine::types::game_state::{GameState, WaitingFor};
     use engine::types::identifiers::{CardId, ObjectId};
+    use engine::types::mana::ManaType::{
+        Black as B, Blue as U, Colorless as C, Green as G, Red as R, White as W,
+    };
     use engine::types::mana::{ManaCost, ManaCostShard};
     use engine::types::zones::Zone;
+
+    #[test]
+    fn covers_ids_and_bundles() {
+        let (x, y) = (ObjectId(1), ObjectId(2));
+        let mut failures = Vec::new();
+        let mut check = |ids: &[ObjectId],
+                         available: &[ObjectId],
+                         needs: &[&[ManaType]],
+                         supplies: &[&[ManaType]],
+                         expected| {
+            let mut ids = ids.to_vec();
+            let mut available = available.to_vec();
+            let bundles = |xs: &[&[ManaType]]| xs.iter().map(|x| x.to_vec()).collect::<Vec<_>>();
+            let mut all = bundles(needs);
+            let mut free = bundles(supplies);
+            for _ in 0..2 {
+                if covers(
+                    SpellLandDemand {
+                        enabled_now: &ids,
+                        all: &all,
+                    },
+                    LandSupply {
+                        enabled_now: &available,
+                        free: &free,
+                    },
+                ) != expected
+                {
+                    failures.push(format!(
+                        "{ids:?} {all:?} -> {available:?} {free:?} expected {expected}"
+                    ));
+                }
+                ids.reverse();
+                available.reverse();
+                all.reverse();
+                free.reverse();
+                for bundle in all.iter_mut().chain(&mut free) {
+                    bundle.reverse();
+                }
+            }
+        };
+        check(&[], &[], &[], &[], true);
+        check(&[], &[x], &[], &[], true);
+        check(&[x], &[x], &[], &[], true);
+        check(&[x], &[x, y], &[], &[], true);
+        check(&[x, y], &[y, x], &[], &[], true);
+        check(&[x], &[], &[], &[], false);
+        check(&[x], &[y], &[], &[], false);
+        check(&[x, y], &[x], &[], &[], false);
+        check(&[x, y], &[y], &[], &[], false);
+        check(&[x], &[x], &[&[U]], &[], false);
+        check(&[x], &[], &[&[U]], &[&[U]], false);
+        check(&[x], &[x], &[&[U]], &[&[U]], true);
+        check(&[], &[], &[&[U, U]], &[&[U]], false);
+        check(&[], &[], &[&[U]], &[&[U, U]], true);
+        check(&[], &[], &[&[U, R]], &[&[U], &[R]], false);
+        check(&[], &[], &[&[U], &[R]], &[&[U, R]], true);
+        check(&[], &[], &[&[U], &[B]], &[&[U]], false);
+        check(&[], &[], &[&[U], &[B]], &[&[B]], false);
+        check(&[], &[], &[&[U], &[B]], &[&[B], &[U]], true);
+        check(&[], &[], &[&[W], &[U], &[B], &[R], &[G]], &[&[U]], false);
+        check(&[], &[], &[&[C]], &[], false);
+        check(&[], &[], &[&[C]], &[&[U]], false);
+        check(&[], &[], &[&[C]], &[&[C]], true);
+        check(&[], &[], &[], &[&[C]], true);
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
 
     impl PolicySweep<'_> {
         pub(crate) fn assert_land_verdicts(

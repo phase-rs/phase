@@ -4932,7 +4932,11 @@ impl ProspectiveTiming {
         services: &PlannerServices<'_>,
         session: &AiSession,
         ranking: LandAdmission,
-    ) -> Option<(HeldLands, Option<crate::policies::context::LandPreference>)> {
+    ) -> Option<(
+        HeldLands,
+        Vec<ObjectId>,
+        Option<crate::policies::context::LandPreference>,
+    )> {
         let actor = services.ai_player;
         let mut lands = HeldLands::default();
         let mut cast = None;
@@ -4979,7 +4983,7 @@ impl ProspectiveTiming {
         if services.deadline.expired() {
             return None;
         }
-        let preference =
+        let (keep_spell, preference) =
             if ranking == LandAdmission::Search && analysis.lands.len() >= lands.0.len() + 2 {
                 // Keep the complete-hand outlook, but never normalize or rank
                 // against a land that is no longer offered.
@@ -4993,11 +4997,13 @@ impl ProspectiveTiming {
                         *slot = None;
                     }
                 }
-                crate::policies::context::land_preference(sweep.state, actor, &analysis)
+                sweep.land_ranking(actor, &analysis, |id| {
+                    lands.0.iter().any(|&(held, _)| held == id)
+                })
             } else {
-                None
+                (Vec::new(), None)
             };
-        Some((lands, preference))
+        Some((lands, keep_spell, preference))
     }
 }
 
@@ -5088,8 +5094,9 @@ enum LandAdmission {
     Disabled,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct RootScoringPass {
+    keep_spell: Vec<ObjectId>,
     prompt_answers: PromptAnswerValidation,
     lands: LandAdmission,
 }
@@ -5099,6 +5106,7 @@ impl RootScoringPass {
         Self {
             prompt_answers,
             lands: LandAdmission::Search,
+            keep_spell: Vec::new(),
         }
     }
 }
@@ -5260,10 +5268,9 @@ fn score_candidates_core_for_root(
     } else {
         None
     };
-    if prospective.is_none()
-        && root_scoring.held_lands.is_none()
-        && ranking == LandAdmission::Search
-    {
+    if ranking == LandAdmission::Disabled {
+        sweep.keep_spell.clone_from(&pass.keep_spell);
+    } else if prospective.is_none() && root_scoring.held_lands.is_none() {
         sweep.admit_land_preference(ai_player, config, services.deadline);
     }
     let gated = gate_prepared_candidates(
@@ -5289,9 +5296,12 @@ fn score_candidates_core_for_root(
             services.deadline = deadline;
         }
         // Normalizing the remaining lands can exhaust the shared budget.
-        // Publish the restriction and its preference together, or neither.
+        // Publish held lands, veto and preference together, or none of them.
         root_scoring.held_lands = Some(
-            if let Some((held, preference)) = pending.filter(|_| !services.deadline.expired()) {
+            if let Some((held, keep_spell, preference)) =
+                pending.filter(|_| !services.deadline.expired())
+            {
+                sweep.keep_spell = keep_spell;
                 sweep.land_preference = preference;
                 held
             } else {
@@ -5385,6 +5395,7 @@ fn score_candidates_core_for_root(
                             root,
                             RootScoringPass {
                                 lands: LandAdmission::Disabled,
+                                keep_spell: std::mem::take(&mut sweep.keep_spell),
                                 ..pass
                             },
                         );
@@ -34257,15 +34268,24 @@ one on the bottom of your library.";
 mod land_root_tests {
     use super::*;
     use crate::config::{create_config_for_players, AiDifficulty, Platform};
-    use crate::policies::context::{LandEntry, LandKey, LAND_ANALYSES, LAND_LIMITS};
-    use engine::ai_support::{analyze_land_plays, CandidateAction};
+    use crate::policies::context::{
+        LandEntry, LandKey, LAND_ANALYSES, LAND_LIMITS, NORMALIZED_LANDS,
+    };
+    use engine::ai_support::{
+        analyze_land_plays, candidate_actions, CandidateAction, LandMana, PaidLand,
+    };
     use engine::game::layers::evaluate_layers;
     use engine::game::replacement::measure_replacement_work;
-    use engine::game::scenario::{GameScenario, P0, P1};
+    use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
     use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::format::FormatConfig;
-    use engine::types::zones::EtbTapState;
+    use engine::types::mana::{
+        ManaType::{Black, Blue, Colorless, Green, Red, White},
+        ManaUnit,
+    };
+    use engine::types::zones::EtbTapState::{self, Tapped, Untapped};
     use engine::util::Deadline;
+    use rand::rngs::SmallRng;
     use std::sync::OnceLock;
     fn db() -> &'static engine::database::CardDatabase {
         static DB: OnceLock<engine::database::CardDatabase> = OnceLock::new();
@@ -35641,6 +35661,7 @@ mod land_root_tests {
                     RootScoringPass {
                         prompt_answers: PromptAnswerValidation::EachCandidate,
                         lands: admission,
+                        keep_spell: Vec::new(),
                     },
                 )
             };
@@ -35920,6 +35941,596 @@ mod land_root_tests {
         sweep.assert_land_verdicts(&services.context, config, ids, keys, name)
     }
 
+    const AVATAR: &str = "Avatar of Might";
+    const H: &str = "Hydroelectric Specimen";
+    const FELL: &str = "Fell the Profane";
+    const STOMP: &str = "Stump Stomp";
+    const RECOVERY: &str = "Bala Ged Recovery";
+    const GATE: &str = "Dimir Guildgate";
+    const POOL: &str = "Reflecting Pool";
+    const BOLT: &str = "Lightning Bolt";
+    const WOOD: &str = "Turntimber Symbiosis";
+    const ARBOR: &str = "Dryad Arbor";
+    const ZIG: &str = "Ancient Ziggurat";
+    const ANIMAR: &str = "Animar, Soul of Elements";
+    const SINK: &str = "Sink into Stupor";
+
+    #[derive(Default, Clone, Copy, Debug)]
+    enum Position {
+        #[default]
+        Plain,
+        RecoveryTarget,
+        Avatar(usize),
+        Commander,
+        Escape(usize),
+        Retry,
+        Ranked,
+    }
+
+    #[derive(Default)]
+    struct SpellHand<'a> {
+        lands: &'a [&'a str],
+        spell: Option<&'a str>,
+        board: &'a [&'a str],
+        position: Position,
+        enabled: &'a [(&'a str, &'a str)],
+        keep: Option<&'a str>,
+        draw: Option<&'a str>,
+    }
+
+    fn cast_ids(actions: &[CandidateAction]) -> Vec<ObjectId> {
+        actions
+            .iter()
+            .filter_map(|c| match c.action {
+                GameAction::CastSpell { object_id, .. } => Some(object_id),
+                _ => None,
+            })
+            .collect()
+    }
+
+    // Expected face, entry and single-mana alternatives for these printed cards.
+    fn entrant(front: &str) -> (&str, EtbTapState, &[ManaType]) {
+        match front {
+            "Island" => (front, Untapped, &[Blue]),
+            "Forest" => (front, Untapped, &[Green]),
+            "Morphic Pool" => (front, Untapped, &[Blue, Black]),
+            GATE => (front, Tapped, &[]),
+            ARBOR => (front, Untapped, &[]),
+            ZIG => (front, Untapped, &[White, Blue, Black, Red, Green]),
+            H => ("Hydroelectric Laboratory", Untapped, &[Blue]),
+            FELL => ("Fell Mire", Untapped, &[Black]),
+            "Agadeem's Awakening" => ("Agadeem, the Undercrypt", Untapped, &[Black]),
+            "Shatterskull Smashing" => ("Shatterskull, the Hammer Pass", Untapped, &[Red]),
+            STOMP => ("Burnwillow Clearing", Tapped, &[]),
+            RECOVERY => ("Bala Ged Sanctuary", Tapped, &[]),
+            WOOD => ("Turntimber, Serpentine Wood", Untapped, &[Green]),
+            SINK => ("Soporific Springs", Untapped, &[Blue]),
+            _ => panic!("missing entry reading for {front}"),
+        }
+    }
+
+    fn spell_hand(row: SpellHand<'_>) {
+        let seats = match row.position {
+            Position::Commander | Position::Retry | Position::Ranked => 4,
+            Position::Plain
+            | Position::RecoveryTarget
+            | Position::Avatar(_)
+            | Position::Escape(_) => 2,
+        };
+        let config = create_config_for_players(AiDifficulty::Hard, Platform::Native, seats)
+            .into_measurement(42);
+        for reverse in [false, true] {
+            let mut s = if matches!(row.position, Position::Commander) {
+                GameScenario::new_with_format(FormatConfig::commander(), seats, 42)
+            } else {
+                GameScenario::new_n_player(seats, 42)
+            };
+            s.at_phase(Phase::PreCombatMain);
+            for p in (0..seats).map(PlayerId) {
+                s.with_life(p, 40);
+                for _ in 0..6 {
+                    s.add_real_card(p, "Wastes", Zone::Library, db());
+                }
+            }
+            for card in row.board {
+                s.add_real_card(P0, card, Zone::Battlefield, db());
+            }
+            let mut commander = None;
+            let mut escape = None;
+            match row.position {
+                Position::Plain | Position::Retry | Position::Ranked => {}
+                Position::RecoveryTarget => {
+                    s.add_real_card(P0, BOLT, Zone::Graveyard, db());
+                }
+                Position::Avatar(n) => {
+                    // CR 601.2f: Arbor changes the creature difference before costing Avatar.
+                    s.add_real_card(P0, "Fervor", Zone::Battlefield, db());
+                    for _ in 0..n {
+                        s.add_real_card(P0, "Forest", Zone::Battlefield, db());
+                    }
+                    for _ in 0..4 {
+                        s.add_real_card(P1, "Memnite", Zone::Battlefield, db());
+                    }
+                }
+                Position::Commander => {
+                    // CR 903.8: Animar is a designated source with no previous casts.
+                    let id = s.add_real_card(P0, ANIMAR, Zone::Command, db());
+                    s.with_commander(id);
+                    commander = Some(id);
+                }
+                Position::Escape(n) => {
+                    // CR 702.138a + CR 101.2: Ward bars escape after Arbor.
+                    s.add_real_card(P1, "Ward of Bones", Zone::Battlefield, db());
+                    let id = s.add_real_card(P0, "Lunar Hatchling", Zone::Graveyard, db());
+                    for _ in 0..n {
+                        s.add_real_card(P0, "Wastes", Zone::Graveyard, db());
+                    }
+                    escape = (n == 5).then_some(id);
+                    s.with_mana_pool(
+                        P0,
+                        [Colorless, Colorless, Colorless, Colorless, Green, Blue]
+                            .map(|m| ManaUnit::new(m, ObjectId(0), false, vec![]))
+                            .into(),
+                    );
+                }
+            }
+            let mut hand = row.lands.to_vec();
+            hand.extend(row.spell);
+            if reverse {
+                hand.reverse();
+            }
+            let mut frozen: Vec<_> = hand
+                .iter()
+                .map(|n| s.add_real_card(P0, n, Zone::Hand, db()))
+                .collect();
+            frozen.extend(commander);
+            let runner = s.build();
+            let state = runner.state();
+            let id = |name: &str| {
+                *frozen
+                    .iter()
+                    .find(|i| state.objects[i].name == name)
+                    .unwrap()
+            };
+            let mut ids: Vec<_> = row.lands.iter().copied().map(id).collect();
+            ids.sort();
+            let keep = row.keep.map(id);
+            let issued = candidate_actions(state);
+            let actions: Vec<_> = issued.iter().map(|c| c.action.clone()).collect();
+            assert_eq!(land_ids(&actions), ids);
+            let root_cast = matches!(row.position, Position::Avatar(2)).then(|| id(AVATAR));
+            assert_eq!(cast_ids(&issued), root_cast.as_slice());
+            let mut a =
+                analyze_land_plays(state, P0, &issued, LAND_LIMITS, Deadline::none()).unwrap();
+            assert_eq!((a.lands.len(), a.mana.len()), (ids.len(), ids.len()));
+            let mut outside = Vec::new();
+            let mut paid = Vec::new();
+            for (slot, action) in actions
+                .iter()
+                .filter(|a| matches!(a, GameAction::PlayLand { .. }))
+                .enumerate()
+            {
+                let land = action.source_object().unwrap();
+                let front = state.objects[&land].name.as_str();
+                let (face, entry, mut colors) = entrant(front);
+                if front == ARBOR && matches!(row.position, Position::Avatar(_)) {
+                    colors = &[Green];
+                }
+                let enabled: Vec<_> = row
+                    .enabled
+                    .iter()
+                    .filter(|(n, _)| *n == front)
+                    .map(|(_, n)| id(n))
+                    .collect();
+                let mut offers = enabled.clone();
+                if front != face {
+                    let extra: Vec<_> = escape.filter(|_| front == STOMP).into_iter().collect();
+                    offers.extend(&extra);
+                    outside.push((land, extra));
+                }
+                let mut replay = GameRunner::from_state(state.clone());
+                replay.act(action.clone()).unwrap();
+                let payment = front != face && entry == Untapped;
+                if payment {
+                    // CR 614.12 + CR 119.4: pay three on this entrant's own replacement.
+                    assert!(matches!(&replay.state().waiting_for,
+                        WaitingFor::ReplacementChoice { player: P0, kind: ReplacementChoiceKind::OptionalBranch,
+                            candidate_count: 2, candidates, .. }
+                        if candidates.len() == 2 && candidates.iter().all(|c| c.source_id == land)));
+                    replay
+                        .act(GameAction::ChooseReplacement { index: 0 })
+                        .unwrap();
+                }
+                // CR 712.9 + CR 117.3c: the elected land face enters and priority returns.
+                let next = replay.state();
+                let obj = &next.objects[&land];
+                assert_eq!(
+                    (obj.zone, obj.controller, obj.name.as_str(), obj.tapped),
+                    (Zone::Battlefield, P0, face, entry == Tapped)
+                );
+                assert_eq!(next.players[0].life, if payment { 37 } else { 40 });
+                assert!(next.stack.is_empty() && next.priority_player == P0);
+                assert!(matches!(
+                    next.waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+                assert_eq!(
+                    cast_ids(&candidate_actions(next)),
+                    offers,
+                    "{hand:?} {face}"
+                );
+                let mut bundles: Vec<_> = colors.iter().map(|&m| vec![m]).collect();
+                bundles.sort();
+                let mana = LandMana {
+                    free: if front == ZIG {
+                        vec![]
+                    } else {
+                        bundles.clone()
+                    },
+                    all: Some(bundles),
+                };
+                if payment {
+                    assert!(a.lands[slot].is_none() && a.mana[slot].is_none());
+                    paid.push(PaidLand {
+                        land,
+                        amount: 3,
+                        entry,
+                        enabled_now: Some(enabled),
+                        mana: Some(mana),
+                    });
+                } else {
+                    let f = a.lands[slot].as_ref().unwrap();
+                    assert_eq!(
+                        (f.land, f.entry, &f.enabled_now),
+                        (land, entry, &Some(enabled))
+                    );
+                    let actual = a.mana[slot].as_mut().unwrap();
+                    actual.all.as_mut().unwrap().sort();
+                    actual.free.sort();
+                    assert_eq!(actual, &mana, "{face}");
+                }
+            }
+            assert_eq!(a.work.continuation_submissions as usize, paid.len());
+            assert_eq!(a.paid, paid);
+            assert_eq!(a.outside_sources, outside);
+
+            let decision = build_decision_context_for_semantic_owner(state, P0);
+            let registry = PolicyRegistry::shared();
+            let services = PlannerServices::with_deadline(
+                P0,
+                &config,
+                registry,
+                build_ai_context(state, P0, &config),
+                Some(Deadline::none()),
+            );
+            let prepared = services.validate_prepared_candidates(
+                state,
+                prepare_payment_candidates(state, decision.candidates.clone()),
+            );
+            let mut sweep = PolicySweep::new(state, &decision);
+            LAND_ANALYSES.set(0);
+            sweep.admit_land_preference(P0, &config, services.deadline);
+            assert_eq!(LAND_ANALYSES.get(), 1);
+            let gated =
+                gate_prepared_candidates(&mut sweep, prepared, P0, &config, &services.context);
+            let mut seen = Vec::new();
+            for g in &gated {
+                let GameAction::PlayLand { object_id, .. } = g.candidate.action else {
+                    continue;
+                };
+                seen.push(object_id);
+                let ctx = PolicyContext {
+                    state,
+                    decision: &decision,
+                    candidate: &g.candidate,
+                    ai_player: P0,
+                    config: &config,
+                    context: &services.context,
+                    cast_facts: None,
+                    search_depth: SearchDepth::Root,
+                };
+                let verdicts = registry.verdicts_in_sweep(&ctx, &mut sweep);
+                let reasons: Vec<_> = verdicts
+                    .iter()
+                    .filter_map(|(policy, v)| match v {
+                        PolicyVerdict::Reject { reason } => Some((*policy, reason.kind)),
+                        PolicyVerdict::Score { .. } => None,
+                    })
+                    .collect();
+                let score = registry.fold_scores(&ctx, None, &mut sweep).rest;
+                if Some(object_id) == keep {
+                    assert_eq!(
+                        reasons,
+                        [(PolicyId::LandSequencing, "land_sequencing_keep_spell")],
+                        "{hand:?} {object_id:?}"
+                    );
+                    assert_eq!(score, f64::NEG_INFINITY);
+                } else {
+                    assert!(
+                        reasons.is_empty() && score.is_finite(),
+                        "{hand:?} {object_id:?} {reasons:?} {score}"
+                    );
+                }
+            }
+            seen.sort();
+            assert_eq!(seen, ids);
+            assert_eq!(sweep.keep_spell, keep.as_slice());
+            if row.spell == Some("Preordain") {
+                assert!(sweep.land_preference.is_none());
+            }
+            if matches!(row.position, Position::Retry | Position::Ranked) {
+                let ranked = sweep.land_preference.as_ref().unwrap().ranked_lands();
+                assert_eq!(
+                    ranked,
+                    ids.iter()
+                        .copied()
+                        .filter(|i| Some(*i) != keep)
+                        .collect::<Vec<_>>()
+                );
+                check_spell_ranking(state, &config, &ranked, keep.unwrap(), row.position);
+            }
+            LAND_ANALYSES.set(0);
+            let scores = score_candidates(state, P0, &config);
+            assert_eq!(LAND_ANALYSES.get(), 1);
+            assert!(scores.iter().all(|(a, _)| actions.contains(a)));
+            assert!(scores
+                .iter()
+                .any(|(a, v)| matches!(a, GameAction::PlayLand { .. }) && v.is_finite()));
+            let mut draws = std::collections::BTreeMap::new();
+            for seed in 0..64 {
+                LAND_ANALYSES.set(0);
+                let choice =
+                    choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(seed)).unwrap();
+                assert_eq!(LAND_ANALYSES.get(), 1);
+                assert!(actions.contains(&choice));
+                if let GameAction::PlayLand { object_id, .. } = choice {
+                    assert_ne!(Some(object_id), keep);
+                    draws.entry(object_id).or_insert(seed);
+                }
+            }
+            eprintln!(
+                "{hand:?} {:?} keep={keep:?} draws={draws:?} work={:?} scores={scores:?}",
+                row.position, a.work
+            );
+            assert!(!draws.is_empty());
+            if let Some(required) = row.draw {
+                assert!(
+                    draws.contains_key(&id(required)),
+                    "{hand:?} {required} {draws:?}"
+                );
+            }
+        }
+    }
+
+    fn check_spell_ranking(
+        state: &GameState,
+        config: &AiConfig,
+        ranked: &[ObjectId],
+        kept: ObjectId,
+        position: Position,
+    ) {
+        let interactive = create_config_for_players(AiDifficulty::Hard, Platform::Native, 4);
+        let score = |cfg, root: &mut RootScoringContext, pass| {
+            LAND_ANALYSES.set(0);
+            score_candidates_core_for_root(
+                &RootPriorityDomain::new(state, P0),
+                cfg,
+                &AiSession::arc_from_game(state),
+                None,
+                root,
+                RootReuse::Fresh,
+                pass,
+            )
+        };
+        let pass = RootScoringPass::new(PromptAnswerValidation::EachCandidate);
+        let value = |rows: &[(GameAction, f64)], id| {
+            rows.iter().find(|(a,_)| matches!(a, GameAction::PlayLand { object_id, .. } if *object_id == id)).unwrap().1
+        };
+        if matches!(position, Position::Retry) {
+            let expired = || RootScoringContext {
+                deadline: Some(Deadline::after(0)),
+                ..Default::default()
+            };
+            let base = score(&interactive, &mut expired(), pass.clone());
+            assert!(value(&base, kept).is_finite());
+            let mut late = RootScoringContext {
+                before_rung: Some(Deadline::after(0)),
+                ..Default::default()
+            };
+            let retry = score(&interactive, &mut late, pass.clone());
+            assert_eq!(late.accepted_depths, [None, None]);
+            assert_eq!(late.land_selection, LandSelection::Ordinary);
+            assert_eq!(LAND_ANALYSES.get(), 1);
+            assert_eq!(value(&retry, kept), f64::NEG_INFINITY);
+            assert!(ranked.iter().all(|&id| value(&retry, id).is_finite()));
+            let disabled = RootScoringPass {
+                lands: LandAdmission::Disabled,
+                keep_spell: vec![kept],
+                ..pass
+            };
+            assert_eq!(retry, score(&interactive, &mut expired(), disabled));
+            assert_eq!(LAND_ANALYSES.get(), 0);
+        } else {
+            let mut root = RootScoringContext::default();
+            let rows = score(config, &mut root, pass);
+            assert!(matches!(root.accepted_depths.as_slice(), [Some(_)]));
+            assert_eq!(
+                root.land_selection,
+                LandSelection::PreferHighest(ranked.to_vec())
+            );
+            let keys = NORMALIZED_LANDS.take();
+            assert_eq!(keys.len(), 2);
+            let preference = ChooserPreference {
+                land_selection: root.land_selection,
+                ranks_x: mana_x_preference(&state.waiting_for),
+            };
+            for &id in ranked {
+                let expected = if state.objects[&id].name == "Island" {
+                    LEFT
+                } else {
+                    T
+                };
+                assert!(keys.contains(&(id, expected)));
+                let i = rows
+                    .iter()
+                    .position(|(a, _)| a.source_object() == Some(id))
+                    .unwrap();
+                assert!(preference
+                    .land_selection
+                    .ranks(&rows[preference.select(&rows, i)].0));
+            }
+        }
+    }
+
+    #[test]
+    fn keeps_covered_spell() {
+        spell_hand(SpellHand {
+            lands: &["Island", H],
+            spell: Some("Preordain"),
+            enabled: &[("Island", "Preordain"), (H, "Preordain")],
+            keep: Some(H),
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn plays_uncovered_color() {
+        let red = "Shatterskull Smashing";
+        spell_hand(SpellHand {
+            lands: &["Forest", red],
+            draw: Some(red),
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn preserves_enabled_spell() {
+        // CR 106.7: Pool can copy Clearing's types even while Clearing is tapped.
+        spell_hand(SpellHand {
+            lands: &[STOMP, GATE],
+            spell: Some(BOLT),
+            board: &[POOL],
+            enabled: &[(STOMP, BOLT)],
+            draw: Some(STOMP),
+            ..Default::default()
+        });
+        spell_hand(SpellHand {
+            lands: &[STOMP, RECOVERY, GATE],
+            board: &[POOL, "Wastes", "Wastes"],
+            position: Position::RecoveryTarget,
+            enabled: &[(STOMP, RECOVERY)],
+            draw: Some(STOMP),
+            keep: Some(RECOVERY),
+            ..Default::default()
+        });
+        spell_hand(SpellHand {
+            lands: &[STOMP, GATE],
+            spell: Some(BOLT),
+            keep: Some(STOMP),
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn binds_paid_entry() {
+        spell_hand(SpellHand {
+            lands: &[FELL, "Agadeem's Awakening"],
+            ..Default::default()
+        });
+        spell_hand(SpellHand {
+            lands: &[STOMP, RECOVERY],
+            ..Default::default()
+        });
+        spell_hand(SpellHand {
+            lands: &[H, FELL, "Island"],
+            keep: Some(H),
+            ..Default::default()
+        });
+        spell_hand(SpellHand {
+            lands: &[STOMP, H, "Island"],
+            spell: Some(BOLT),
+            board: &[POOL],
+            enabled: &[(STOMP, BOLT)],
+            keep: Some(H),
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn requires_one_witness() {
+        for n in [1, 2] {
+            spell_hand(SpellHand {
+                lands: &[WOOD, ARBOR, ZIG],
+                position: Position::Avatar(n),
+                spell: Some(AVATAR),
+                enabled: &[(WOOD, AVATAR), (ZIG, AVATAR)],
+                draw: Some(WOOD),
+                ..Default::default()
+            });
+        }
+        spell_hand(SpellHand {
+            lands: &[WOOD, ARBOR, ZIG, "Forest"],
+            position: Position::Avatar(1),
+            spell: Some(AVATAR),
+            enabled: &[(WOOD, AVATAR), (ZIG, AVATAR), ("Forest", AVATAR)],
+            keep: Some(WOOD),
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn preserves_commander() {
+        spell_hand(SpellHand {
+            lands: &[STOMP, "Island"],
+            board: &["Island", "Mountain", POOL],
+            position: Position::Commander,
+            enabled: &[(STOMP, ANIMAR)],
+            draw: Some(STOMP),
+            ..Default::default()
+        });
+        spell_hand(SpellHand {
+            lands: &[STOMP, "Island"],
+            board: &["Island", "Mountain"],
+            position: Position::Commander,
+            keep: Some(STOMP),
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn protects_outside_cast() {
+        // Clearing must stay open. Which open land the chooser then draws is
+        // not this rule's decision, so no draw is required here.
+        spell_hand(SpellHand {
+            lands: &[STOMP, ARBOR],
+            position: Position::Escape(5),
+            ..Default::default()
+        });
+        spell_hand(SpellHand {
+            lands: &[STOMP, ARBOR],
+            position: Position::Escape(4),
+            keep: Some(STOMP),
+            ..Default::default()
+        });
+    }
+
+    #[test]
+    fn keeps_veto_on_retry() {
+        spell_hand(SpellHand {
+            lands: &["Morphic Pool", SINK, "Island"],
+            position: Position::Retry,
+            keep: Some(SINK),
+            ..Default::default()
+        });
+        spell_hand(SpellHand {
+            lands: &["Island", GATE, RECOVERY],
+            board: &["Island"],
+            position: Position::Ranked,
+            keep: Some(RECOVERY),
+            ..Default::default()
+        });
+    }
+
     const T: LandKey = LandKey {
         enabled_now: Some(0),
         tapped_left_behind: std::cmp::Reverse(0),
@@ -36099,7 +36710,6 @@ mod land_root_tests {
             ("gateway", &[], &["Forest", "Gateway Plaza"], &[], &[]),
             ("bounce first", &[], &["Forest", "Simic Growth Chamber"], &[], &[]),
             ("bounce later", &["Island"], &["Forest", "Simic Growth Chamber"], &[], &[LEFT, T]),
-            ("modal", &["Island"], &["Island", "Dimir Guildgate", "Bala Ged Recovery"], &[], &[LEFT, T]),
             ("cobra choice", &["Forest", "Forest", "Lotus Cobra"], &["Forest", "Simic Guildgate"], &["Cultivate"], &[LandKey { enabled_now: None, ..LEFT }, LandKey { enabled_now: None, ..T }]),
             ("another drop", &["Forest", "Exploration"], &["Forest", "Simic Guildgate"], &[], &[]),
         ];
@@ -36194,6 +36804,7 @@ mod land_root_tests {
                     RootScoringPass {
                         prompt_answers: PromptAnswerValidation::EachCandidate,
                         lands: LandAdmission::Disabled,
+                        keep_spell: Vec::new(),
                     },
                 );
                 ordinary.sort_by(|a, b| a.0.cmp_stable(&b.0));
