@@ -4137,6 +4137,7 @@ mod bargain;
 mod buyback;
 mod casting_cost;
 mod casualty;
+mod choice_source;
 mod conspire;
 mod graveyard_return;
 mod kicker;
