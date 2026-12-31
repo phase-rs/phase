@@ -18,7 +18,7 @@ use crate::types::game_state::{
     PendingEffectResolved, PendingEmptyPoolLifeLoss, PersistedRestoreError, StagedMemberOperation,
     StepEntryResume, TurnBoundary, UntapStepProgress, WaitingFor,
 };
-use crate::types::identifiers::{ExtraTurnId, ObjectId};
+use crate::types::identifiers::{ExtraPhaseId, ExtraTurnId, ObjectId};
 use crate::types::phase::{Phase, PhaseGroup, TurnSegment};
 use crate::types::player::PlayerId;
 use crate::types::proposed_event::{CounterCause, ProposedEvent};
@@ -535,6 +535,15 @@ fn propose_step_begin(
 /// the whole combat phase, whose remaining steps never begin.
 fn skip_past_prevented_step(state: &mut GameState, step: Phase) {
     state.phase = if step == Phase::BeginCombat {
+        // CR 614.10a: a skipped added combat never opens its window.
+        if let Some(InsertedPhaseResume {
+            segment: TurnSegment::Phase(PhaseGroup::Combat),
+            entry,
+            ..
+        }) = state.extra_phase_resume.last().copied()
+        {
+            retire_added_combat_transients(state, Some(entry));
+        }
         final_step_of_skipped_phase(state, step)
     } else {
         step
@@ -687,6 +696,16 @@ fn begin_scheduled_step(
     // `passes_combat_attacker_restriction` can evaluate source-relative
     // restriction predicates against the scheduling spell's actual object.
     if next == Phase::BeginCombat {
+        let entry = scheduled.as_ref().map(|phase| phase.id);
+        if state.current_added_combat != entry
+            && entry.is_some()
+            && state.transient_continuous_effects.iter().any(|effect| {
+                matches!(effect.duration, Duration::UntilEndOfAddedCombat { entry: bound } if bound == entry)
+            })
+        {
+            state.layers_dirty.mark_full();
+        }
+        state.current_added_combat = entry;
         state.current_combat_attacker_restriction = scheduled
             .as_ref()
             .and_then(|ep| ep.attacker_restriction.clone());
@@ -744,6 +763,7 @@ pub fn end_turn_to_cleanup(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // the normal cleanup path via Phase::EndCombat or
     // end_combat_phase_to_postcombat is skipped, so we must expire the
     // restriction here even when the turn ends outside combat.
+    state.current_added_combat = None;
     state.current_combat_attacker_restriction = None;
     state.current_combat_attacker_restriction_source = None;
     // CR 725.1d + CR 511.2/511.3: if the turn ends during a combat phase, the
@@ -774,11 +794,23 @@ pub(crate) fn remove_all_from_combat(state: &mut GameState) {
     }
 }
 
+/// CR 611.2a + CR 500.8: retire just the named combat, or every binding
+/// when discarding the whole schedule. A successor may already be off the queue.
+fn retire_added_combat_transients(state: &mut GameState, which: Option<ExtraPhaseId>) {
+    state.retire_and_journal_continuous_effects(|_, effect| matches!(
+        effect.duration,
+        Duration::UntilEndOfAddedCombat { entry: Some(entry) } if which.is_none_or(|id| id == entry)
+    ));
+}
+
 /// CR 511.2 + CR 511.3: End Combat effects expire and combat objects leave
 /// combat only after the step's priority window has ended. Explicit effects
 /// that skip directly out of combat use the same teardown authority.
 fn complete_end_combat_teardown(state: &mut GameState) {
     remove_all_from_combat(state);
+    if let Some(entry) = state.current_added_combat.take() {
+        retire_added_combat_transients(state, Some(entry));
+    }
     state.current_combat_attacker_restriction = None;
     state.current_combat_attacker_restriction_source = None;
     super::layers::prune_end_of_combat_effects(state);
@@ -868,6 +900,7 @@ pub fn end_combat_phase_to_postcombat(state: &mut GameState, events: &mut Vec<Ga
 /// together with the records of the added units the current step is inside,
 /// for a caller that skips the rest of the turn's added units.
 fn discard_scheduled_units(state: &mut GameState) {
+    retire_added_combat_transients(state, None);
     state.extra_phases.clear();
     super::effects::edit_extra_phase_resume(state, Vec::clear);
 }
@@ -2579,6 +2612,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // "was dealt combat damage this turn" predicate is turn-scoped too.
     state.creature_types_dealt_combat_damage_this_turn.clear();
     // CR 500.8: Clear any leftover extra phases from the previous turn.
+    retire_added_combat_transients(state, None);
     state.extra_phases.clear();
     // CR 500.8: inserted-unit records are per-turn state; clear them on the
     // turn boundary. (Note: `turn_direction` is durable and is deliberately NOT
@@ -2608,6 +2642,7 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // path (e.g., edge cases in ruleset extensions). The authoritative clear is
     // in Phase::EndCombat and end_turn_to_cleanup; this is the belt-and-suspenders
     // reset so stale restrictions never survive across turn boundaries.
+    state.current_added_combat = None;
     state.current_combat_attacker_restriction = None;
     state.current_combat_attacker_restriction_source = None;
     // CR 700.14: Reset cumulative mana spent on spells for Expend triggers.

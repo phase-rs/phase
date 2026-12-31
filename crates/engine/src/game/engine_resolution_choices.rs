@@ -3798,6 +3798,14 @@ fn finalize_standard_search_selection(
     // before (and instead of stranding) the ordinary rider.
     super::engine::resume_pending_continuation_if_priority(state, events)
         .expect("a settled search choice must resume its continuation");
+    // CR 608.2c: a delivery settles with its ChangeZone. If every move in the
+    // tail was gated off (Transmute Artifact finding nothing), none resolved.
+    if matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && state.active_ability_continuation().is_none()
+        && state.active_change_zone_frame().is_none()
+    {
+        settle_pending_library_search_delivery(state, events);
+    }
     collect_search_observer_triggers(state, events, events_before_drain)
 }
 
@@ -6030,20 +6038,12 @@ pub(super) fn handle_resolution_choice(
             } else {
                 LibraryPosition::Bottom
             };
-            // CR 702.34a / CR 702.127a / CR 702.133a / CR 702.180a: a spell on the
-            // stack can be exiled instead, whichever end its owner chose (Aether Gust,
-            // Subtlety, Endless Detour, Sudden Setback, Swat Away).
-            let destination = super::stack::destination_from_stack(state, object_id, Zone::Library);
             let request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
                 object_id,
-                destination,
+                Zone::Library,
                 object_id,
-            );
-            let request = if destination == Zone::Library {
-                request.at_library_position(position)
-            } else {
-                request
-            };
+            )
+            .at_library_position(position);
             crate::game::zone_pipeline::move_objects_simultaneously_then(
                 state,
                 vec![request],

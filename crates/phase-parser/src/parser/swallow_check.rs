@@ -696,12 +696,9 @@ fn mana_entry_counter_grant_is_only_if_marker(stripped: &str, evidence: &UnitEvi
 /// bottom") is deliberately not a carrier, and `Some(Exile)` is pinned out so a future
 /// parser change to that shape fails loudly instead of being silently accepted.
 ///
-/// Declined (the warning stays): Hinder (`Counter { None }` plus a sub-ability
-/// `ChangeZone`, "your choice of top or bottom"); the exile-it-instead ETB counter card
-/// and the artifact-or-creature-onto-the-battlefield-under-your-control counter card are
-/// declined by construction (no Library/Hand slot), not fixture-tested; and
-/// a second " instead" sentence after a populated redirect (e.g. "you gain 2 life
-/// instead", or a different "countered this way ... instead" clause).
+/// Declined (the warning stays): Desertion's move onto the battlefield, which has no
+/// Library/Hand slot, and a second unmodeled " instead" clause after a populated
+/// redirect.
 ///
 /// Deliberately NOT part of `effect_is_replacement_carrier`: that matcher also feeds
 /// the skip/enters-with/as-enters detector, where a Counter node proves nothing.
@@ -12203,10 +12200,9 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
 
     /// CR 701.6a + CR 614.1a + CR 608.2c: the typed countered-spell redirect IS the
     /// "instead" replacement (Memory Lapse, Spell Crumple, Remand) — but only when it is
-    /// the sole " instead" clause. Declines: Hinder (`Counter{None}`), a second
-    /// unmodelled " instead" sentence, or an unmodelled same-sentence tail. The exile-it-instead
-    /// and onto-battlefield counter cards are declined by construction (no Library/Hand
-    /// slot), not fixture-tested.
+    /// the sole " instead" clause. Desertion's move onto the battlefield and any
+    /// additional unmodeled " instead" clause still warn. The exile-it-instead counter
+    /// cards are declined by construction (no Library/Hand slot), not fixture-tested.
     #[test]
     fn replacement_instead_accepts_countered_spell_zone_redirect() {
         fn counter_zone(
@@ -12265,20 +12261,20 @@ For              each kind of counter on Blue, Loyal Raptor, each other Dinosaur
             );
         }
 
-        // Hostile: Hinder has no modeled destination -> still warns.
-        let hinder = parse_named(
-            "Counter target spell. If that spell is countered this way, put that card on \
-             your choice of the top or bottom of its owner's library instead of into that \
-             player's graveyard.",
-            "Hinder",
+        // Hostile: Desertion's destination has no redirect slot -> still warns.
+        let desertion = parse_named(
+            "Counter target spell. If an artifact or creature spell is countered this way, put \
+             that card onto the battlefield under your control instead of into its owner's \
+             graveyard.",
+            "Desertion",
             &["Instant"],
         );
-        assert!(no_unimplemented(&hinder));
+        assert!(no_unimplemented(&desertion));
         assert!(
-            matches!(counter_zone(&hinder), Some(None)),
-            "Hinder: expected Counter with countered_spell_zone == None"
+            matches!(counter_zone(&desertion), Some(None)),
+            "Desertion: expected Counter with countered_spell_zone == None"
         );
-        assert!(has_swallowed_detector(&hinder, "Replacement_Instead"));
+        assert!(has_swallowed_detector(&desertion, "Replacement_Instead"));
 
         // Hostile: a second, unmodelled " instead" sentence must keep the warning even
         // though the redirect slot is populated.
