@@ -56,8 +56,8 @@ use crate::types::ability::{
     CastPermissionConstraint, CastingPermission, ChoiceType, CoinFlipFilter, CoinFlipResult,
     CoinFlipRun, CombatHistoryScope, Comparator, ConjureSource, ContinuousEffectOnset,
     ContinuousModification, ControllerRef, CountBinding, DamageChannel, DamageSource,
-    DelayedTriggerCondition, Duration, Effect, EffectOutcomeSignal, EffectScope, ExiledSpellRider,
-    FilterProp, GameRestriction, LibraryInstructionActor, LibraryPosition, LingeringCastBudget,
+    DelayedTriggerCondition, Duration, Effect, EffectScope, ExiledSpellRider, FilterProp,
+    GameRestriction, LibraryInstructionActor, LibraryPosition, LingeringCastBudget,
     MultiTargetSpec, NameStickerSet, ObjectProperty, ObjectScope, PermissionGrantee, PlayerFilter,
     PlayerRelation, PreventionAmount, PreventionScope, PropertyAggregate, PtValue, QuantityExpr,
     QuantityRef, RepeatForTiming, ResolutionCastPool, RestrictionPlayerScope, RestrictionScope,
@@ -4789,28 +4789,13 @@ pub(super) fn rewire_result_anchored_subchain(def: &mut AbilityDefinition) {
         ) && sub.entry_onset == ContinuousEffectOnset::WithEntry
             && matches!(&*sub.effect, Effect::GenericEffect { target: None, .. })
             && super::effect_is_parent_target_carrier(&sub.effect);
-        // CR 608.2c + CR 614.1a: A `ChangeZone { origin: Some(z) → Battlefield }`
-        // followed by `ChangeZone { origin: Some(z) → other, ParentTarget }` is
-        // the two halves of a zone partition (chosen card to the battlefield,
-        // remaining cards from `z` to `other`), not a result-forwarding chain.
-        // Forwarding the battlefield move would overwrite the unchosen complement
+        // CR 608.2c + CR 608.2f: the one-of-those binder stamped this mover as
+        // the battlefield half of a declared zone partition (chosen card to
+        // the battlefield, unchosen complement from the origin zone to the
+        // sub's destination), not a result-forwarding chain. Forwarding the
+        // battlefield move would overwrite the unchosen complement
         // `engine_resolution_choices` prepares for the second move.
-        let is_zone_partition_pair = matches!(
-            (&*def.effect, &*sub.effect),
-            (
-                Effect::ChangeZone {
-                    origin: Some(o1),
-                    destination: Zone::Battlefield,
-                    ..
-                },
-                Effect::ChangeZone {
-                    origin: Some(o2),
-                    destination,
-                    target: TargetFilter::ParentTarget,
-                    ..
-                },
-            ) if o1 == o2 && *destination != Zone::Battlefield
-        );
+        let is_zone_partition_pair = def.partition_complement;
         if mass_move_feeds_entry_rider
             || (parent_moves_to_battlefield
                 && !is_zone_partition_pair
@@ -5433,104 +5418,6 @@ pub(super) fn resolve_populated_token_anaphors_with_scope(
         let token_is_attachable = token_creator_is_attachable(nearest_creator);
         let scope = scope_for_index(i);
         rewrite_populated_anaphor_in_def(&mut defs[i], token_is_attachable, scope);
-    }
-}
-
-/// CR 608.2c + CR 701.20a: a "look at the top card ... you may reveal it and put
-/// it into your hand. If you don't put the card into your hand, you may put
-/// it into your graveyard" fallback (Archghoul of Thraben, Gathering Stone).
-///
-/// The fallback lowers as the hand move's sub with `ParentTarget`, which
-/// binds the reveal's result — empty when the reveal was declined or its
-/// condition failed, stranding the looked-at card on top of the library. The
-/// printed "it" names the looked-at card on every path, which the engine
-/// tracks as `LastRevealed` (the unconditional `Dig` publishes it before the
-/// optional reveal runs). Restructure the fallback into the reveal's
-/// `else_ability` reading `LastRevealed` with no gate of its own: the else
-/// position already means "the reveal did not happen", while the lowered
-/// `Not(OptionalEffectPerformed)` gate self-trips — answering the fallback's
-/// own "you may" latches the signal the gate reads and silently skips the
-/// move. Scoped to the exact
-/// Dig → RevealTop → Hand → Graveyard(`Not(OptionalEffectPerformed)`) chain,
-/// so no other graveyard fallback is touched.
-pub(super) fn relink_looked_at_graveyard_fallback_to_last_revealed(def: &mut AbilityDefinition) {
-    // Borrow-safe two passes: match quads on shared refs, then retarget the
-    // fallback node of each match by depth.
-    let mut chain: Vec<&AbilityDefinition> = Vec::new();
-    let mut cursor = Some(&*def);
-    while let Some(node) = cursor {
-        chain.push(node);
-        cursor = node.sub_ability.as_deref();
-    }
-    let mut fallback_depths = Vec::new();
-    for (index, window) in chain.windows(4).enumerate() {
-        let [dig, reveal, hand, grave] = window else {
-            continue;
-        };
-        if !matches!(dig.effect.as_ref(), Effect::Dig { .. }) {
-            continue;
-        }
-        if !(matches!(reveal.effect.as_ref(), Effect::RevealTop { .. }) && reveal.optional) {
-            continue;
-        }
-        if !matches!(
-            hand.effect.as_ref(),
-            Effect::ChangeZone {
-                destination: Zone::Hand,
-                target: TargetFilter::ParentTarget,
-                ..
-            }
-        ) {
-            continue;
-        }
-        let is_unperformed_fallback = grave.optional
-            && matches!(
-                grave.effect.as_ref(),
-                Effect::ChangeZone {
-                    destination: Zone::Graveyard,
-                    target: TargetFilter::ParentTarget,
-                    ..
-                }
-            )
-            && matches!(
-                &grave.condition,
-                Some(AbilityCondition::Not { condition })
-                    if matches!(
-                        condition.as_ref(),
-                        AbilityCondition::EffectOutcome {
-                            signal: EffectOutcomeSignal::OptionalEffectPerformed,
-                        }
-                    )
-            );
-        if is_unperformed_fallback {
-            fallback_depths.push(index + 3);
-        }
-    }
-    for grave_depth in fallback_depths {
-        // Walk to the reveal (two links above the fallback), then detach the
-        // fallback from the hand move and rehang it as the reveal's else.
-        let mut cursor: Option<&mut AbilityDefinition> = Some(&mut *def);
-        for _ in 0..grave_depth.saturating_sub(2) {
-            cursor = cursor.and_then(|node| node.sub_ability.as_deref_mut());
-        }
-        let Some(reveal) = cursor else {
-            continue;
-        };
-        if reveal.else_ability.is_some() {
-            continue;
-        }
-        let mut grave = reveal
-            .sub_ability
-            .as_deref_mut()
-            .and_then(|hand| hand.sub_ability.take());
-        let Some(grave_node) = grave.as_deref_mut() else {
-            continue;
-        };
-        if let Effect::ChangeZone { target, .. } = grave_node.effect.as_mut() {
-            *target = TargetFilter::LastRevealed;
-        }
-        grave_node.condition = None;
-        reveal.else_ability = grave;
     }
 }
 

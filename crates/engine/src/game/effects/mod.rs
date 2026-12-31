@@ -12404,6 +12404,7 @@ fn instruction_outlives_declined_gate(
         modal,
         mode_abilities,
         forward_result,
+        partition_complement: _,
         announced_x,
         distribute,
         distribution,
@@ -17643,6 +17644,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         illegal_targets_disposition: _, // CR 608.2b disposition
         copy_count_status: _,  // status tag
         forward_result: _,     // bool
+        partition_complement: _, // bool
         chosen_x: _,           // announce-time X
         cost_paid_object: _,   // captured snapshot
         cost_paid_objects: _,  // captured membership records

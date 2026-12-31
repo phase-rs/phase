@@ -74,14 +74,13 @@ use super::lower::{
     patch_choose_from_zone_counter_continuation_target, patch_population_head_tap_anaphor,
     patch_self_ref_head_tap_anaphor, rebind_revealed_card_type_pronoun_to_moved_object,
     rebind_zone_changed_this_way_pronoun_to_moved_object, relink_gated_token_referent_consumers,
-    relink_gated_tracked_set_consumers, relink_looked_at_graveyard_fallback_to_last_revealed,
-    resolve_populated_token_anaphors_with_scope, resolve_populated_unsuspect_anaphors,
-    resolve_those_tokens_anaphors, rewire_result_anchored_subchain,
-    rewrite_counter_instead_target_from_antecedent, rewrite_else_event_context_to_stable,
-    rewrite_else_parent_target_to_self_ref, rewrite_player_anaphor_targets_in_definition,
-    rewrite_those_tokens_from_antecedent, rewrite_two_target_counter_chain,
-    target_choice_timing_for_clause, thread_chosen_damage_source_into_oneshot_effects,
-    timed_clause_sub_chain, TokenAnaphorScope,
+    relink_gated_tracked_set_consumers, resolve_populated_token_anaphors_with_scope,
+    resolve_populated_unsuspect_anaphors, resolve_those_tokens_anaphors,
+    rewire_result_anchored_subchain, rewrite_counter_instead_target_from_antecedent,
+    rewrite_else_event_context_to_stable, rewrite_else_parent_target_to_self_ref,
+    rewrite_player_anaphor_targets_in_definition, rewrite_those_tokens_from_antecedent,
+    rewrite_two_target_counter_chain, target_choice_timing_for_clause,
+    thread_chosen_damage_source_into_oneshot_effects, timed_clause_sub_chain, TokenAnaphorScope,
 };
 use super::sequence::{
     apply_clause_continuation, clause_is_dig_lookback_transparent, def_bears_retargetable_copy,
@@ -3247,6 +3246,22 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                             }
                         }
                     }
+                    OtherwiseKind::DeclaredClause(reveal_id) => {
+                        // CR 608.2c: the binder already named the reveal clause
+                        // — resolve it over emission provenance and bare-attach
+                        // the else-branch. `OnMiss::Ignore` matches the deleted
+                        // relink's no-window no-op.
+                        let bound = env.resolve(
+                            &defs,
+                            AntecedentSelector::Clause(*reveal_id),
+                            None,
+                            OnMiss::Ignore,
+                        );
+                        if let Some(bound_index) = bound {
+                            let d = &mut defs[bound_index];
+                            d.else_ability = Some(else_def.clone());
+                        }
+                    }
                     OtherwiseKind::Fallback => {
                         defs.push(AbilityDefinition::new(
                             kind,
@@ -5966,7 +5981,6 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     // with ~" pick as the host's last chosen card (Koh, the Face Stealer).
     append_remember_card_to_standalone_exiled_choice(&mut result);
     fold_search_choose_type_conditional_destination(&mut result);
-    relink_looked_at_graveyard_fallback_to_last_revealed(&mut result);
     if matches!(
         &*result.effect,
         Effect::SearchOutsideGame { count, .. } if count.is_up_to()

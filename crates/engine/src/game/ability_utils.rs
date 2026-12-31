@@ -292,6 +292,7 @@ pub fn build_resolved_from_def_with_targets(
     resolved.illegal_targets_disposition = def.illegal_targets_disposition;
     resolved.description = def.description.clone();
     resolved.forward_result = def.forward_result;
+    resolved.partition_complement = def.partition_complement;
     resolved.unless_pay = def.unless_pay.clone();
     // CR 601.2d + CR 603.3d: Preserve the unassigned division unit until the
     // ordinary stack-announcement authority assigns concrete portions.
@@ -399,8 +400,8 @@ fn instead_override_reads_parent_targets(sub: &ResolvedAbility) -> bool {
 /// Fields from `sub`: effect, duration, sub_ability, else_ability,
 /// player_scope, optional, optional_for, optional_targeting, multi_target,
 /// target_constraints, target_choice_timing, description, repeat_for, repeat_timing,
-/// min_x_value, forward_result, unless_pay, distribution, distribute,
-/// target_selection_mode, entry_onset.
+/// min_x_value, forward_result, partition_complement, unless_pay, distribution,
+/// distribute, target_selection_mode, entry_onset.
 ///
 /// Fields preserved from `parent`: controller, source_id, kind, context,
 /// original_controller, scoped_player, chosen_x, cost_paid_object,
@@ -459,6 +460,7 @@ pub(crate) fn apply_instead_swap(
     overridden.repeat_timing = sub.repeat_timing;
     overridden.min_x_value = sub.min_x_value;
     overridden.forward_result = sub.forward_result;
+    overridden.partition_complement = sub.partition_complement;
     overridden.unless_pay = sub.unless_pay.clone();
     overridden.distribution = sub.distribution.clone();
     overridden.distribute = sub.distribute.clone();

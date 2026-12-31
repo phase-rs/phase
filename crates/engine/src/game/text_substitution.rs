@@ -306,6 +306,7 @@ fn rewrite_resolved_ability(
         cant_be_copied: _,
         copy_count_status: _,
         forward_result: _,
+        partition_complement: _,
         distribution: _,
         distribute: _,
         starting_with: _,

@@ -136228,6 +136228,10 @@ fn archghoul_of_thraben_zombie_check_reads_the_looked_at_card() {
             && to_graveyard.condition.is_none(),
         "else branch moves the looked-at card when the reveal did not happen: {to_graveyard:?}"
     );
+    assert!(
+        to_graveyard.sub_ability.is_none(),
+        "fallback carries no duplicated chain tail: {to_graveyard:?}"
+    );
 }
 
 /// CR 108.2b + CR 111.6: Wight's "exile that card" names the creature that
@@ -136417,6 +136421,276 @@ fn back_for_seconds_bargained_instead_chooses_one_capped_card() {
             }
         ),
         "declining returns all targets to hand: {declined:?}"
+    );
+    // CR 608.2c + CR 608.2f (V8b): the declared partition is stamped exactly
+    // once — on the chooser's battlefield mover — and nowhere else.
+    assert!(
+        mover.partition_complement,
+        "declared partition mover carries the stamp: {mover:?}"
+    );
+    assert!(
+        !rest.partition_complement
+            && !declined.partition_complement
+            && !root.partition_complement
+            && !chooser.partition_complement,
+        "head, chooser, and complement moves are unstamped: {root:?}"
+    );
+    assert_eq!(
+        count_stamped_partition_nodes_in_parsed(&parsed),
+        1,
+        "exactly one stamped node in the whole tree"
+    );
+}
+
+/// Count of `partition_complement`-stamped nodes in a whole parse result.
+fn count_stamped_partition_nodes_in_parsed(
+    parsed: &crate::parser::oracle::ParsedAbilities,
+) -> usize {
+    use std::ops::ControlFlow;
+    let mut count = 0;
+    let mut collect = |node: DefinitionNode<'_>| {
+        if let DefinitionNode::Ability(def) = node {
+            if def.partition_complement {
+                count += 1;
+            }
+        }
+        ControlFlow::Continue(())
+    };
+    for ability in &parsed.abilities {
+        let _ = nodes::visit_ability_def(ability, &mut collect);
+    }
+    for trigger in &parsed.triggers {
+        let _ = nodes::visit_trigger(trigger, &mut collect);
+    }
+    for static_def in &parsed.statics {
+        let _ = nodes::visit_static(static_def, &mut collect);
+    }
+    for replacement in &parsed.replacements {
+        let _ = nodes::visit_replacement(replacement, &mut collect);
+    }
+    count
+}
+
+/// CR 608.2c + CR 608.2f (V8a): an ordinary search-and-attach move+rider is
+/// never partition-stamped — the stamp is declared by the one-of-those binder
+/// only. Stonehewer Giant keeps its documented non-forwarding shape (see
+/// `attach_just_moved_negative_distinct_anaphors_are_not_rebound`).
+#[test]
+fn stonehewer_giant_move_rider_carries_no_partition_stamp() {
+    let parsed = parse_oracle_text(
+        STONEHEWER_GIANT_ORACLE,
+        "Stonehewer Giant",
+        &["Vigilance".to_string()],
+        &["Creature".to_string()],
+        &["Giant".to_string(), "Warrior".to_string()],
+    );
+    assert!(
+        !ability_or_trigger_has_unimplemented(&parsed),
+        "Stonehewer Giant must parse with zero Unimplemented in its abilities/triggers"
+    );
+    let root = parsed.abilities.first().expect("Stonehewer activation");
+    // Reach-guards: the search → battlefield → attach → shuffle chain.
+    assert!(
+        matches!(root.effect.as_ref(), Effect::SearchLibrary { .. }),
+        "chain opens with the Equipment search: {root:?}"
+    );
+    let mover = root.sub_ability.as_deref().expect("battlefield mover");
+    assert!(
+        matches!(
+            mover.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Battlefield,
+                ..
+            }
+        ),
+        "searched Equipment moves to the battlefield: {mover:?}"
+    );
+    assert!(
+        !mover.forward_result,
+        "ordinary move+rider keeps its documented non-forwarding shape: {mover:?}"
+    );
+    let attach = mover.sub_ability.as_deref().expect("attach rider");
+    assert!(
+        matches!(attach.effect.as_ref(), Effect::Attach { .. }),
+        "attach rider follows the move: {attach:?}"
+    );
+    assert_eq!(
+        count_stamped_partition_nodes_in_parsed(&parsed),
+        0,
+        "no node carries the partition stamp without the declaring binder"
+    );
+}
+
+/// CR 608.2c + CR 608.2f (V8a sibling): Armored Skyhunter's dig-and-attach
+/// keeps its shape — a forwarding Dig parent with an Attach sub — and gains
+/// no partition stamp.
+#[test]
+fn armored_skyhunter_dig_rider_carries_no_partition_stamp() {
+    let parsed = parse_oracle_text(
+        "Flying\nWhenever this creature attacks, look at the top six cards of your library. You may put an Aura or Equipment card from among them onto the battlefield. If an Equipment is put onto the battlefield this way, you may attach it to a creature you control. Put the rest of those cards on the bottom of your library in a random order.",
+        "Armored Skyhunter",
+        &["Flying".to_string()],
+        &["Creature".to_string()],
+        &["Cat".to_string(), "Knight".to_string()],
+    );
+    assert!(
+        !ability_or_trigger_has_unimplemented(&parsed),
+        "Armored Skyhunter must parse with zero Unimplemented in its abilities/triggers"
+    );
+    let trigger = parsed.triggers.first().expect("Skyhunter attack trigger");
+    let dig = trigger.execute.as_deref().expect("look-at-six body");
+    assert!(
+        matches!(dig.effect.as_ref(), Effect::Dig { .. }),
+        "body opens with the dig: {dig:?}"
+    );
+    assert!(
+        dig.forward_result,
+        "dig parent forwards the just-moved card: {dig:?}"
+    );
+    let attach = dig.sub_ability.as_deref().expect("attach rider");
+    assert!(
+        matches!(attach.effect.as_ref(), Effect::Attach { .. }),
+        "attach rider follows the dig: {attach:?}"
+    );
+    assert_eq!(
+        count_stamped_partition_nodes_in_parsed(&parsed),
+        0,
+        "no node carries the partition stamp without the declaring binder"
+    );
+}
+
+/// CR 608.2c (V8c diagonal, SHAPE): with two reveal windows in one chain, the
+/// looked-at fallback binds the TRUE (dig-preceded, optional, hand-moving)
+/// reveal — never the standalone decoy. Synthetic: no printed card exhibits
+/// two windows (all six measured fallback cards carry exactly one); nearest
+/// printed card Archghoul of Thraben, whose three sentences are verbatim
+/// below. Upgrade: if the V8e scan finds a printed two-window card,
+/// substitute it.
+#[test]
+fn looked_at_fallback_binds_the_true_reveal_past_a_decoy() {
+    let def = parse_effect_chain(
+        "Reveal the top card of your library. Look at the top card of your library. If it's a Zombie card, you may reveal it and put it into your hand. If you don't put the card into your hand, you may put it into your graveyard.",
+        AbilityKind::Spell,
+    );
+    // Reach-guard: both windows parsed as RevealTop nodes in one tree.
+    let mut reveal_count = 0;
+    let mut collect = |node: DefinitionNode<'_>| {
+        if let DefinitionNode::Ability(def) = node {
+            if matches!(def.effect.as_ref(), Effect::RevealTop { .. }) {
+                reveal_count += 1;
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    };
+    let _ = nodes::visit_ability_def(&def, &mut collect);
+    assert_eq!(
+        reveal_count, 2,
+        "decoy plus true reveal, both parsed as RevealTop: {def:?}"
+    );
+    let decoy = &def;
+    assert!(
+        matches!(decoy.effect.as_ref(), Effect::RevealTop { .. }),
+        "chain opens with the decoy reveal: {decoy:?}"
+    );
+    assert!(
+        decoy.else_ability.is_none(),
+        "standalone decoy carries no fallback else: {decoy:?}"
+    );
+    let dig = decoy.sub_ability.as_deref().expect("look-at-top dig");
+    assert!(
+        matches!(dig.effect.as_ref(), Effect::Dig { .. }),
+        "decoy is followed by the true window's dig: {dig:?}"
+    );
+    let truth = dig.sub_ability.as_deref().expect("true reveal");
+    assert!(
+        matches!(truth.effect.as_ref(), Effect::RevealTop { .. }),
+        "dig is followed by the true reveal: {truth:?}"
+    );
+    assert!(
+        truth.optional,
+        "true reveal keeps its optionality: {truth:?}"
+    );
+    let hand = truth.sub_ability.as_deref().expect("true reveal hand move");
+    assert!(
+        matches!(
+            hand.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Hand,
+                ..
+            }
+        ),
+        "true reveal moves the looked-at card to hand: {hand:?}"
+    );
+    assert!(
+        hand.sub_ability.is_none(),
+        "hand move carries no gated tail of its own: {hand:?}"
+    );
+    let grave = truth.else_ability.as_deref().expect("graveyard fallback");
+    assert!(
+        matches!(
+            grave.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Graveyard,
+                target: TargetFilter::LastRevealed,
+                ..
+            }
+        ) && grave.optional
+            && grave.condition.is_none(),
+        "fallback attaches to the true reveal reading LastRevealed: {grave:?}"
+    );
+    assert!(
+        grave.sub_ability.is_none(),
+        "fallback carries no duplicated chain tail: {grave:?}"
+    );
+}
+
+/// CR 608.2c (V8c companion): the fallback sentence with no [dig, reveal,
+/// hand] window binds nothing — the binder returns None and the generic
+/// lowering keeps the chunk.
+#[test]
+fn looked_at_fallback_without_a_window_binds_nothing() {
+    const SENTENCE: &str =
+        "If you don't put the card into your hand, you may put it into your graveyard.";
+    let ctx = ParseContext::default();
+    assert!(
+        try_parse_looked_at_graveyard_fallback(SENTENCE, AbilityKind::Spell, &[], &ctx,).is_none(),
+        "no window, no binding"
+    );
+    // Production entry: the lone sentence lowers generically, never declared.
+    let def = parse_effect_chain(SENTENCE, AbilityKind::Spell);
+    assert!(
+        matches!(
+            def.effect.as_ref(),
+            Effect::ChangeZone {
+                destination: Zone::Graveyard,
+                ..
+            }
+        ),
+        "lone fallback sentence still lowers to its graveyard move: {def:?}"
+    );
+    assert!(
+        def.condition.is_some(),
+        "generic gate preserved without a window: {def:?}"
+    );
+    let mut last_revealed_reads = 0;
+    let mut collect = |node: DefinitionNode<'_>| {
+        if let DefinitionNode::Ability(def) = node {
+            if matches!(
+                def.effect.as_ref(),
+                Effect::ChangeZone {
+                    target: TargetFilter::LastRevealed,
+                    ..
+                }
+            ) {
+                last_revealed_reads += 1;
+            }
+        }
+        std::ops::ControlFlow::Continue(())
+    };
+    let _ = nodes::visit_ability_def(&def, &mut collect);
+    assert_eq!(
+        last_revealed_reads, 0,
+        "no declared LastRevealed binding without a window: {def:?}"
     );
 }
 

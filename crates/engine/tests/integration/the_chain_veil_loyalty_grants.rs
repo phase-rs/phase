@@ -219,6 +219,7 @@ fn make_grant_ability(controller: PlayerId, source: ObjectId) -> ResolvedAbility
         illegal_targets_disposition: Default::default(),
         copy_count_status: CopyCountStatus::Pending,
         forward_result: false,
+        partition_complement: false,
         unless_pay: None,
         distribution: None,
         distribute: None,
