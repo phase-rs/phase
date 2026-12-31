@@ -1183,6 +1183,14 @@ fn a_life_tax_beside_trinisphere_counts_for_the_last_life() {
     }
     dismember.answer(GameAction::PassPriority);
     assert_eq!((dismember.mana_spent(), dismember.runner.life(P0)), (3, 2));
+    // At 4 life, no way of tapping saves the last life, so the Forests are tapped at once.
+    let sources = ["Trinisphere", "Forest", "Forest", "Forest"];
+    let mut dismember = board("Dismember", &sources, 4);
+    dismember.cast_to_prompt(&[LifeOnly, LifeOnly]);
+    dismember.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayLife, PayLife],
+    });
+    assert_eq!((dismember.mana_spent(), dismember.runner.life(P0)), (3, 0));
 }
 
 #[test]
