@@ -769,33 +769,35 @@ fn trigger_die_table_scanner_preserves_non_table_and_unsupported_rows() {
 /// to give it a private one. `OracleDocIr.diagnostics` is the single warning
 /// channel; `parse_warnings` is a copy of it.
 ///
-/// Back for Seconds carries a `Replacement_Instead` warning for its bargain
-/// rider that may put a returned creature onto the battlefield.
+/// Twinning Glass carries a `Condition_If` warning for its spell-history
+/// restriction: "You may cast a spell from your hand without paying its mana
+/// cost if it has the same name as a spell that was cast this turn."
 ///
-/// (Boing! previously served as this fixture, until its "scry a number of cards
-/// equal to the result" stopped swallowing: the count position now reads or
-/// fails closed. Intermediate Chirography served before that, until issue
-/// #5638's fix taught `parse_class_oracle_text` to compose a level-gated
-/// trigger's printed intervening-if with its `ClassLevelGE` condition instead
-/// of overwriting it.)
+/// (Back for Seconds served before that, until its `Replacement_Instead`
+/// rider became represented. Boing! previously served as this fixture, until
+/// its "scry a number of cards equal to the result" stopped swallowing: the
+/// count position now reads or fails closed. Intermediate Chirography served
+/// before that, until issue #5638's fix taught `parse_class_oracle_text` to
+/// compose a level-gated trigger's printed intervening-if with its
+/// `ClassLevelGE` condition instead of overwriting it.)
 #[test]
 fn swallow_diagnostics_are_homed_in_the_doc_ir_channel() {
     let (ir, lowered) = parse_two_layer(
-        "Bargain (You may sacrifice an artifact, enchantment, or token as you cast this spell.)\n\
-             Return up to two target creature cards from your graveyard to your hand. If this spell was bargained, \
-             you may put one of those cards with mana value 4 or less onto the battlefield instead of putting it into your hand.",
-        "Back for Seconds",
-        &["Sorcery"],
+        "{1}, {T}: You may cast a spell from your hand without paying its mana cost if it has the same name as a spell that was cast this turn.",
+        "Twinning Glass",
+        &["Artifact"],
         &[],
     );
 
     // (a) The re-homing itself. Before this change the audit wrote to a private vec
     //     that was appended straight onto `parse_warnings`, so the doc channel never
-    //     saw a swallowed clause and this assertion was unsatisfiable.
+    //     saw a swallowed clause and this assertion was unsatisfiable. The detector
+    //     is pinned to `Condition_If`: a mis-homed `Replacement_Instead` (or any
+    //     other axis) must fail here, not pass on shape alone.
     assert!(
-        ir.diagnostics
-            .iter()
-            .any(|d| matches!(d, OracleDiagnostic::SwallowedClause { .. })),
+        ir.diagnostics.iter().any(
+            |d| matches!(d, OracleDiagnostic::SwallowedClause { detector, .. } if detector == "Condition_If")
+        ),
         "swallow audit must emit into OracleDocIr.diagnostics; got {:?}",
         ir.diagnostics
     );
@@ -806,6 +808,32 @@ fn swallow_diagnostics_are_homed_in_the_doc_ir_channel() {
     assert_eq!(
         lowered.parse_warnings, ir.diagnostics,
         "parse_warnings must be a copy of OracleDocIr.diagnostics, not a separate sink"
+    );
+
+    // (c) The former witness stays honest: Back for Seconds parses warning-free
+    //     now that its `Replacement_Instead` rider is represented. The reach-guard
+    //     keeps this negative non-vacuous — a parse that lowered nothing (or an
+    //     `Unimplemented` placeholder) must fail here rather than pass silently.
+    let (bfs_ir, bfs_lowered) = parse_two_layer(
+        "Bargain (You may sacrifice an artifact, enchantment, or token as you cast this spell.)\n\
+             Return up to two target creature cards from your graveyard to your hand. If this spell was bargained, \
+             you may put one of those cards with mana value 4 or less onto the battlefield instead of putting it into your hand.",
+        "Back for Seconds",
+        &["Sorcery"],
+        &[],
+    );
+    assert!(
+        bfs_ir
+            .diagnostics
+            .iter()
+            .all(|d| !matches!(d, OracleDiagnostic::SwallowedClause { .. })),
+        "Back for Seconds must parse warning-free; got {:?}",
+        bfs_ir.diagnostics
+    );
+    assert!(
+        !bfs_lowered.abilities.is_empty()
+            && !bfs_lowered.abilities.iter().any(ability_has_unimplemented),
+        "Back for Seconds must lower at least one represented ability"
     );
 }
 

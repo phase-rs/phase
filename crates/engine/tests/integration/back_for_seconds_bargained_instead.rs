@@ -523,13 +523,30 @@ fn back_for_seconds_bargained_decline_returns_both_to_hand() {
         .accept_optional()
         .sacrifice_with(&[board.fodder])
         .commit();
+    let mut saw_offer = false;
+    let mut submitted = false;
     for _ in 0..30 {
         match runner.state().waiting_for.clone() {
             WaitingFor::Priority { .. } => runner.pass_both_players(),
-            WaitingFor::OptionalEffectChoice { .. } => {
+            WaitingFor::OptionalEffectChoice {
+                player, source_id, ..
+            } => {
+                assert_eq!(
+                    player, P0,
+                    "the instead-offer goes to the caster, got {player:?}"
+                );
+                assert_eq!(
+                    source_id, board.spell,
+                    "the instead-offer comes from the spell, got {source_id:?}"
+                );
+                saw_offer = true;
                 runner
                     .act(GameAction::DecideOptionalEffect { accept: false })
                     .expect("decline the instead-choice");
+                submitted = true;
+            }
+            WaitingFor::ChooseFromZoneChoice { .. } => {
+                panic!("the battlefield pick must never open after decline")
             }
             other => panic!("unexpected pause when declining instead-choice, got {other:?}"),
         }
@@ -539,8 +556,24 @@ fn back_for_seconds_bargained_decline_returns_both_to_hand() {
             break;
         }
     }
-    assert_eq!(runner.state().objects[&board.cheap].zone, Zone::Hand);
-    assert_eq!(runner.state().objects[&board.pricey].zone, Zone::Hand);
+    assert!(saw_offer, "the bargained instead-offer opened");
+    assert!(submitted, "the decline was submitted");
+    assert!(
+        runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "spell settles at priority, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().objects[&board.cheap].zone,
+        Zone::Hand,
+        "declined cheap target returns to hand"
+    );
+    assert_eq!(
+        runner.state().objects[&board.pricey].zone,
+        Zone::Hand,
+        "declined pricey target returns to hand"
+    );
 }
 
 /// CR 608.2f + CR 603.2c: bargained Back for Seconds is one simultaneous

@@ -49,9 +49,7 @@ fn declare_block(runner: &mut GameRunner, board: &WightBoard) {
             }
             WaitingFor::DeclareBlockers { .. } => {
                 runner
-                    .act(GameAction::DeclareBlockers {
-                        assignments: vec![(board.victim, board.wight)],
-                    })
+                    .declare_blockers(&[(board.victim, board.wight)])
                     .expect("victim blocks");
                 return;
             }
@@ -67,7 +65,6 @@ fn declare_block(runner: &mut GameRunner, board: &WightBoard) {
 fn wight_exiles_the_creature_it_killed_and_leaves_a_tapped_token() {
     let (mut runner, board) = setup((1, 2));
     declare_block(&mut runner, &board);
-    runner.pass_both_players();
     runner.combat_damage();
     runner.advance_until_stack_empty();
 
@@ -92,7 +89,6 @@ fn wight_exiles_the_creature_it_killed_and_leaves_a_tapped_token() {
 fn wight_exiles_victim_on_mutual_destruction() {
     let (mut runner, board) = setup((2, 2));
     declare_block(&mut runner, &board);
-    runner.pass_both_players();
     runner.combat_damage();
     runner.advance_until_stack_empty();
 
