@@ -1212,6 +1212,10 @@ fn node_acted_on(
             .flatten()
             .map(|(subject, fought)| vec![TargetRef::Object(subject), TargetRef::Object(fought)])
             .unwrap_or_default(),
+        // CR 120.1 + CR 702.26b: with no object to deal it, the damage reaches nothing.
+        Effect::DealDamage { .. } if super::deal_damage::lacks_damage_dealer(state, bound) => {
+            Vec::new()
+        }
         Effect::DealDamage { .. } => super::deal_damage::damage_recipients(state, bound),
         Effect::Counter { .. } => super::counter::countered_targets(state, bound),
         Effect::Destroy { .. } => super::destroy::destroyed_targets(state, bound),

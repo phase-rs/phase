@@ -8944,6 +8944,29 @@ pub(super) fn damage_sources(state: &GameState, ability: &ResolvedAbility) -> Ve
         .collect()
 }
 
+/// CR 120.1 + CR 608.2h: whether a pending `DealDamage` node names a dealer that isn't
+/// there, so `resolve` deals nothing. Reads the resolver's own binding
+/// ([`damage_sources`]).
+pub(super) fn lacks_damage_dealer(state: &GameState, ability: &ResolvedAbility) -> bool {
+    let Effect::DealDamage { damage_source, .. } = &ability.effect else {
+        return false;
+    };
+    match damage_source {
+        // CR 702.26b: a phased-out host deals nothing.
+        Some(
+            DamageSource::AttachedHost | DamageSource::Referent { .. } | DamageSource::EachTarget,
+        ) => damage_sources(state, ability).is_empty(),
+        // These always bind a dealer.
+        None | Some(DamageSource::TriggeringSource | DamageSource::EventTarget) => false,
+        // `stack_reach` doesn't answer a node whose declared subject is illegal
+        // (`resolution_board`, `handed_child`). What is left is `damage_source_eligible`
+        // rejecting a legal noncreature subject: Compel Brutality's "Target planeswalker
+        // you control deals damage equal to its loyalty". That card's planeswalker does
+        // deal the damage, so the forecast keeps its recipient.
+        Some(DamageSource::Target) => false,
+    }
+}
+
 /// CR 120.3: the recipients of a `DealDamage` node. Shared by `resolve` and
 /// `stack_reach`, so a pending node is read with the resolver's own binding.
 pub(crate) fn damage_recipients(state: &GameState, ability: &ResolvedAbility) -> Vec<TargetRef> {

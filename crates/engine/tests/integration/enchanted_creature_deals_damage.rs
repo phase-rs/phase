@@ -13,6 +13,7 @@
 //! Every test casts or activates the printed card, asserts the prompt it answers, and
 //! ends with an empty stack.
 
+use engine::game::effects::deal_damage::CombatDamageForecast;
 use engine::game::effects::stack_reach::stack_entry_node_reach;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
@@ -371,6 +372,18 @@ fn pain_for_all_without_its_aura_and_with_a_phased_out_host() {
             assert_eq!(zone(&runner, aura), Zone::Graveyard);
         }
 
+        let entry = runner.state().stack.last().unwrap();
+        let expected = if host_leaves {
+            vec![]
+        } else {
+            vec![TargetRef::Player(P1)]
+        };
+        assert_eq!(
+            stack_entry_node_reach(runner.state(), entry)[0].acted_on,
+            expected,
+            "{response}"
+        );
+
         let events = settle(&mut runner);
         assert_eq!(runner.life(P1), life, "{response}");
         assert!(
@@ -636,6 +649,88 @@ fn dizzying_gaze_host_deals_the_damage() {
     }
 }
 
+/// Activate Dizzying Gaze at `target`, leaving the ability on the stack.
+fn activate_gaze(runner: &mut GameRunner, gaze: ObjectId, target: ObjectId) {
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: gaze,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P0 activates Dizzying Gaze");
+    if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+        runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            })
+            .expect("the only flier is a legal target");
+    }
+    assert_eq!(runner.state().stack.len(), 1, "the ability waits");
+}
+
+/// What the ability on top of the stack is forecast to act on, the damage forecast for
+/// `target`, and whether that damage kills it.
+fn forecast(runner: &GameRunner, target: ObjectId) -> (Vec<TargetRef>, Option<u32>, bool) {
+    let state = runner.state();
+    let entry = state.stack.last().expect("a pending ability");
+    let mut damage = CombatDamageForecast::new(state);
+    let reach = damage.stack_reach(entry);
+    assert_eq!(reach.len(), 1);
+    let amount = reach[0].damage_to(&TargetRef::Object(target));
+    let dies = amount
+        .and_then(|amount| damage.stack_hit(entry.id, reach[0].damage_source, target, amount))
+        .is_some_and(|hit| hit.kills(state, &state.objects[&target]));
+    (reach[0].acted_on.clone(), amount, dies)
+}
+
+/// CR 702.26b + CR 702.26g + CR 120.1: with Hill Giant and its Dizzying Gaze phased out,
+/// nothing deals the damage: none is forecast and none is dealt.
+#[test]
+fn dizzying_gaze_phased_out_host_forecasts_and_deals_nothing() {
+    for phased_out in [false, true] {
+        let mut scenario = main_phase();
+        let giant = printed(&mut scenario, P0, "Hill Giant", Zone::Battlefield);
+        let flier = printed(&mut scenario, P1, "Flying Men", Zone::Battlefield);
+        let gaze = printed(&mut scenario, P0, "Dizzying Gaze", Zone::Hand);
+        let ripple = printed(&mut scenario, P0, "Reality Ripple", Zone::Hand);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+        );
+        let mut runner = scenario.build();
+        cast_at(&mut runner, P0, gaze, &[ManaType::Red], giant);
+        settle(&mut runner);
+        activate_gaze(&mut runner, gaze, flier);
+        let target = TargetRef::Object(flier);
+        assert_eq!(
+            forecast(&runner, flier),
+            (vec![target.clone()], Some(1), true),
+            "the enchanted creature is there to deal 1"
+        );
+
+        if phased_out {
+            respond(&mut runner, ripple, &[ManaType::Blue; 2], giant);
+            for id in [giant, gaze] {
+                assert!(!runner.state().objects[&id].is_phased_in());
+            }
+            assert_eq!(forecast(&runner, flier), (vec![], None, false));
+        }
+
+        let giant_incarnation = incarnation(&runner, giant);
+        let events = settle(&mut runner);
+        let (expected, end_zone) = if phased_out {
+            (vec![], Zone::Battlefield)
+        } else {
+            (
+                vec![(giant, Some(giant_incarnation), target, 1)],
+                Zone::Graveyard,
+            )
+        };
+        assert_eq!(hits(&events), expected, "phased out: {phased_out}");
+        assert_eq!(zone(&runner, flier), end_zone, "phased out: {phased_out}");
+    }
+}
+
 /// V9b. CR 608.2h + CR 400.7: an activated ability's dealer is also the creature that
 /// was enchanted, once it or the Aura has left.
 #[test]
@@ -658,24 +753,15 @@ fn dizzying_gaze_departed_host_or_aura_keeps_the_dealer() {
         cast_at(&mut runner, P0, gaze, &[ManaType::Red], host);
         settle(&mut runner);
         let first = incarnation(&runner, host);
-        runner
-            .act(GameAction::ActivateAbility {
-                source_id: gaze,
-                ability_index: 0,
-                payment_mode: CastPaymentMode::Auto,
-            })
-            .expect("P0 activates Dizzying Gaze");
-        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
-            runner
-                .act(GameAction::ChooseTarget {
-                    target: Some(TargetRef::Object(drake)),
-                })
-                .expect("the only flier is a legal target");
-        }
-        assert_eq!(runner.state().stack.len(), 1, "the ability waits");
+        activate_gaze(&mut runner, gaze, drake);
         let removed = if response == "Naturalize" { gaze } else { host };
         respond(&mut runner, spell, mana, removed);
         assert_eq!(zone(&runner, gaze), Zone::Graveyard, "{response}");
+        assert_eq!(
+            forecast(&runner, drake).0,
+            vec![TargetRef::Object(drake)],
+            "{response}"
+        );
 
         let events = settle(&mut runner);
         assert_eq!(

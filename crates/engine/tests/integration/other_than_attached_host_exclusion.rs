@@ -422,20 +422,20 @@ fn printed(scenario: &mut GameScenario, player: PlayerId, name: &str, zone: Zone
     scenario.add_real_card(player, name, zone, db)
 }
 
-/// Cast `spell` at `target` and resolve that spell only.
+/// Cast `spell` at `targets` and resolve that spell only.
 fn cast_and_resolve_above_the_trigger(
     runner: &mut GameRunner,
     player: PlayerId,
     spell: ObjectId,
     mana: &[ManaType],
-    target: ObjectId,
+    targets: &[ObjectId],
 ) {
     let pool = &mut runner.state_mut().players[usize::from(player.0)].mana_pool;
     for &kind in mana {
         pool.add(ManaUnit::new(kind, ObjectId(0), false, vec![]));
     }
     let waiting = runner.state().stack.len();
-    runner.cast(spell).target_object(target).commit();
+    runner.cast(spell).target_objects(targets).commit();
     assert_eq!(runner.state().stack.len(), waiting + 1);
     runner.resolve_top();
     assert_eq!(runner.state().stack.len(), waiting);
@@ -464,7 +464,7 @@ fn sporogenic_infection_blinked_host_may_be_sacrificed() {
         .act(GameAction::PassPriority)
         .expect("P0 passes to P1");
     let first = runner.state().objects[&host].incarnation;
-    cast_and_resolve_above_the_trigger(&mut runner, P1, cloudshift, &[ManaType::White], host);
+    cast_and_resolve_above_the_trigger(&mut runner, P1, cloudshift, &[ManaType::White], &[host]);
     assert_ne!(runner.state().objects[&host].incarnation, first);
     assert_eq!(runner.state().objects[&host].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&aura].zone, Zone::Graveyard);
@@ -523,7 +523,13 @@ fn due_diligence_target_that_became_the_departed_auras_host_is_illegal() {
         }
         assert_eq!(runner.state().stack.len(), 1, "the enters trigger waits");
         if grafted {
-            cast_and_resolve_above_the_trigger(&mut runner, P0, graft, &[ManaType::Blue; 2], aura);
+            cast_and_resolve_above_the_trigger(
+                &mut runner,
+                P0,
+                graft,
+                &[ManaType::Blue; 2],
+                &[aura],
+            );
             assert_eq!(
                 runner.state().objects[&aura].attached_to,
                 Some(AttachTarget::Object(giant)),
@@ -535,7 +541,7 @@ fn due_diligence_target_that_became_the_departed_auras_host_is_illegal() {
             P0,
             naturalize,
             &[ManaType::Green; 2],
-            aura,
+            &[aura],
         );
         assert_eq!(runner.state().objects[&aura].zone, Zone::Graveyard);
 
@@ -571,6 +577,7 @@ fn blade_of_the_bloodchief_departed_reads_its_last_equipped_creature() {
     );
     let victim = printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
     let bolt = printed(&mut scenario, P0, "Lightning Bolt", Zone::Hand);
+    let theft = printed(&mut scenario, P0, "Magnetic Theft", Zone::Hand);
     let naturalize = printed(&mut scenario, P0, "Naturalize", Zone::Hand);
     let mut runner = scenario.build();
     attach_to(runner.state_mut(), blade, memnite);
@@ -587,8 +594,20 @@ fn blade_of_the_bloodchief_departed_reads_its_last_equipped_creature() {
     }
     assert_eq!(runner.state().stack.len(), 1, "Blade's trigger waits");
 
-    attach_to(runner.state_mut(), blade, vampire);
-    cast_and_resolve_above_the_trigger(&mut runner, P0, naturalize, &[ManaType::Green; 2], blade);
+    // CR 701.3a: Magnetic Theft takes Blade off Memnite and puts it onto the Vampire.
+    cast_and_resolve_above_the_trigger(&mut runner, P0, theft, &[ManaType::Red], &[blade, vampire]);
+    assert_eq!(
+        runner.state().objects[&blade].attached_to,
+        Some(AttachTarget::Object(vampire)),
+        "reach guard: Magnetic Theft moved Blade"
+    );
+    cast_and_resolve_above_the_trigger(
+        &mut runner,
+        P0,
+        naturalize,
+        &[ManaType::Green; 2],
+        &[blade],
+    );
     assert_eq!(runner.state().objects[&blade].zone, Zone::Graveyard);
 
     runner.advance_until_stack_empty();

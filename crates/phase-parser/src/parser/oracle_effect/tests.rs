@@ -136457,13 +136457,16 @@ fn deal_damage_clauses(
     let parsed = parse_card(text, name, keywords, types);
     all_ability_defs(&parsed)
         .into_iter()
-        .filter_map(|def| match def.effect.as_ref() {
-            Effect::DealDamage {
+        .filter_map(|def| {
+            let Effect::DealDamage {
                 damage_source,
                 target,
                 ..
-            } => Some((*damage_source, target.clone())),
-            _ => None,
+            } = def.effect.as_ref()
+            else {
+                return None;
+            };
+            Some((*damage_source, target.clone()))
         })
         .collect()
 }
@@ -136556,9 +136559,11 @@ fn attachment_host_dealer_leaves_other_subjects_alone() {
     );
     let dealers: Vec<_> = all_ability_defs(&ingris)
         .into_iter()
-        .filter_map(|def| match def.effect.as_ref() {
-            Effect::DamageEachPlayer { damage_source, .. } => Some(*damage_source),
-            _ => None,
+        .filter_map(|def| {
+            let Effect::DamageEachPlayer { damage_source, .. } = def.effect.as_ref() else {
+                return None;
+            };
+            Some(*damage_source)
         })
         .collect();
     assert_eq!(dealers, vec![Some(DamageSource::TriggeringSource)]);
