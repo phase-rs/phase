@@ -4899,17 +4899,32 @@ fn filter_state_for_scope(state: &GameState, viewer: Option<PlayerId>) -> GameSt
         // face-down cards are castable and how many. Clear both for any
         // viewer who can't look at one of the face-down candidates; the
         // chooser (and any looker) keeps the full prompt, and a fully
-        // face-up pile stays visible to everyone.
-        let cast_hides_face_down = matches!(effect_kind, EffectKind::CastFromZone)
-            && cards.iter().any(|id| {
-                state.objects.get(id).is_some_and(|obj| {
-                    obj.zone == Zone::Exile
-                        && obj.face_down
-                        && !viewer.is_some_and(|viewer| {
-                            face_down_exile_visible_to_player(state, *id, viewer)
-                        })
-                })
+        // face-up pile stays visible to everyone. An EMPTY offer over a
+        // hidden linked pile (the opener keeps the prompt so its existence
+        // cannot disclose the pool verdict) masks the same way: the linked
+        // pile, not the empty offer, proves the hidden batch.
+        let offered_hides_face_down = cards.iter().any(|id| {
+            state.objects.get(id).is_some_and(|obj| {
+                obj.zone == Zone::Exile
+                    && obj.face_down
+                    && !viewer
+                        .is_some_and(|viewer| face_down_exile_visible_to_player(state, *id, viewer))
+            })
+        });
+        let empty_hides_linked_pile = cards.is_empty()
+            && matches!(zone, Zone::Exile)
+            && state.exile_links.iter().any(|link| {
+                link.source_id == source_id
+                    && state.objects.get(&link.exiled_id).is_some_and(|obj| {
+                        obj.zone == Zone::Exile
+                            && obj.face_down
+                            && !viewer.is_some_and(|viewer| {
+                                face_down_exile_visible_to_player(state, link.exiled_id, viewer)
+                            })
+                    })
             });
+        let cast_hides_face_down = matches!(effect_kind, EffectKind::CastFromZone)
+            && (offered_hides_face_down || empty_hides_linked_pile);
         if !can_view_private_for_player(player) && cast_hides_face_down {
             filtered.waiting_for = WaitingFor::EffectZoneChoice {
                 player,

@@ -33,6 +33,10 @@
 //!      eligible nor how many; the controller's view stays intact.
 //! (F1) The "Hero or noncreature" filter judges the prospective spell: a
 //!      face-down Bears is excluded while Bolt stays selectable.
+//! (F1r6) Hidden-pool indistinguishability: zero-castable and one-castable
+//!      face-down piles project identically to seated opponents and
+//!      unseated observers across both the optional offer and the
+//!      cast-selection prompt, while the chooser keeps full legal options.
 //!
 //! All Scarlets here are non-legendary stand-ins (no `.as_legendary()` —
 //! B40): V5 fields two copies, so the legend rule must never engage.
@@ -1876,4 +1880,284 @@ fn scarlet_offers_hero_and_noncreature_excludes_bear_and_same_source_grant() {
         !cards.contains(&granted_shock),
         "same-source granted Shock stays excluded"
     );
+}
+
+/// Drive Scarlet's trigger from wherever `run_combat` left it to the
+/// `OptionalEffectChoice` WITHOUT deciding it, so paired histories can
+/// snapshot the pending offer. Panics on any other prompt — no silent
+/// prompt is ever skipped.
+fn drive_to_scarlet_offer(runner: &mut GameRunner, player: PlayerId, scarlet: ObjectId) {
+    for _ in 0..96 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() {
+                    panic!("the trigger never reached its cast offer");
+                }
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            WaitingFor::OptionalEffectChoice {
+                player: offer_player,
+                source_id,
+                ..
+            } => {
+                assert_eq!(offer_player, player, "the offer goes to the attacker");
+                assert_eq!(source_id, scarlet, "the offer comes from Scarlet Witch");
+                return;
+            }
+            other => panic!("unexpected prompt while driving Scarlet's trigger: {other:?}"),
+        }
+    }
+    panic!("the trigger never reached its cast offer");
+}
+
+/// Assert two paired histories project identically to unauthorized viewers:
+/// the seated opponent's and the unseated observer's `waiting_for`, through
+/// both the direct filters and `ClientGameStateRef::wrap`, plus the public
+/// face-up surface (life, battlefield, exile membership and concealment,
+/// stack depth, cancel affordance).
+fn assert_unauthorized_projections_match(a: &GameState, b: &GameState) {
+    use engine::game::derived_views::ClientGameStateRef;
+    use engine::game::visibility::filter_state_for_unseated_viewer;
+
+    let foe_a = filter_state_for_viewer(a, P1);
+    let foe_b = filter_state_for_viewer(b, P1);
+    assert_eq!(
+        foe_a.waiting_for, foe_b.waiting_for,
+        "seated opponents see the same prompt"
+    );
+    let obs_a = filter_state_for_unseated_viewer(a);
+    let obs_b = filter_state_for_unseated_viewer(b);
+    assert_eq!(
+        obs_a.waiting_for, obs_b.waiting_for,
+        "unseated observers see the same prompt"
+    );
+    let wrap_foe_a = ClientGameStateRef::wrap(a, Some(P1)).state().clone();
+    let wrap_foe_b = ClientGameStateRef::wrap(b, Some(P1)).state().clone();
+    assert_eq!(
+        wrap_foe_a.waiting_for, wrap_foe_b.waiting_for,
+        "the seated wire sees the same prompt"
+    );
+    let wrap_obs_a = ClientGameStateRef::wrap(a, None).state().clone();
+    let wrap_obs_b = ClientGameStateRef::wrap(b, None).state().clone();
+    assert_eq!(
+        wrap_obs_a.waiting_for, wrap_obs_b.waiting_for,
+        "the unseated wire sees the same prompt"
+    );
+
+    let life_a: Vec<(PlayerId, i32)> = foe_a.players.iter().map(|p| (p.id, p.life)).collect();
+    let life_b: Vec<(PlayerId, i32)> = foe_b.players.iter().map(|p| (p.id, p.life)).collect();
+    assert_eq!(life_a, life_b, "life totals stay public and equal");
+    assert_eq!(
+        foe_a.battlefield, foe_b.battlefield,
+        "the battlefield stays public and equal"
+    );
+    assert_eq!(
+        foe_a.exile, foe_b.exile,
+        "exile membership stays public and equal"
+    );
+    for id in foe_a.exile.iter() {
+        assert_eq!(
+            foe_a.objects[id].face_down, foe_b.objects[id].face_down,
+            "exile concealment stays public and equal"
+        );
+    }
+    assert_eq!(
+        foe_a.stack.len(),
+        foe_b.stack.len(),
+        "no spell is announced in either history"
+    );
+    assert_eq!(
+        foe_a.allows_cancel_cast, obs_a.allows_cancel_cast,
+        "the cancel affordance agrees across unauthorized views"
+    );
+    assert_eq!(
+        foe_a.allows_cancel_cast, foe_b.allows_cancel_cast,
+        "the cancel affordance stays equal"
+    );
+}
+
+/// F1 (round 6): CR 406.3 — a hidden linked-exile pool with zero castable
+/// cards projects identically to one with a single castable card, for
+/// seated opponents and unseated observers, across BOTH the optional offer
+/// and the cast-selection prompt. History A exiles Bolt + Island (pool
+/// {Bolt}); history B exiles Island + Island with Bolt still in the
+/// library (pool {}). The chooser keeps full legal options in both: A
+/// casts Bolt onto the stack, while B's empty pick resolves cleanly with
+/// nothing cast and the pile intact.
+#[test]
+fn scarlet_hidden_pool_zero_vs_one_castable_projects_identically() {
+    let Some(db) = shared_card_db() else {
+        return;
+    };
+
+    // History A: Bolt + Island top the library — the pool holds {Bolt}.
+    let mut scenario_a = GameScenario::new();
+    scenario_a.at_phase(Phase::PreCombatMain);
+    let bolt_a = scenario_a.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let island_a = scenario_a.add_real_card(P0, "Island", Zone::Library, db);
+    let scarlet_a = scenario_a
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let mut runner_a = scenario_a.build();
+    engine::game::rehydrate_game_from_card_db(runner_a.state_mut(), db);
+    reseat_library_top(&mut runner_a, P0, &[bolt_a, island_a]);
+
+    // History B: Island + Island top the library with Bolt still inside —
+    // the pool holds {}. Added in the same positional order so object ids
+    // align with history A; the extra Bolt sits below the look window.
+    let mut scenario_b = GameScenario::new();
+    scenario_b.at_phase(Phase::PreCombatMain);
+    let island_b0 = scenario_b.add_real_card(P0, "Island", Zone::Library, db);
+    let island_b1 = scenario_b.add_real_card(P0, "Island", Zone::Library, db);
+    let scarlet_b = scenario_b
+        .add_creature_from_oracle(P0, "Scarlet Witch, Chaotic Avenger", 3, 3, SCARLET_ORACLE)
+        .id();
+    let bolt_b = scenario_b.add_real_card(P0, "Lightning Bolt", Zone::Library, db);
+    let mut runner_b = scenario_b.build();
+    engine::game::rehydrate_game_from_card_db(runner_b.state_mut(), db);
+    reseat_library_top(&mut runner_b, P0, &[island_b0, island_b1]);
+
+    // Setup guards: the looks exile exactly the staged pairs.
+    for (runner, top) in [
+        (&runner_a, vec![bolt_a, island_a]),
+        (&runner_b, vec![island_b0, island_b1]),
+    ] {
+        let actual: Vec<ObjectId> = runner
+            .state()
+            .library_of(P0)
+            .iter()
+            .take(2)
+            .copied()
+            .collect();
+        assert_eq!(actual, top, "the staged pair tops the library");
+    }
+    assert_eq!(
+        runner_b.state().objects[&bolt_b].zone,
+        Zone::Library,
+        "history B keeps Bolt in the library"
+    );
+
+    run_combat(&mut runner_a, vec![scarlet_a], vec![]);
+    run_combat(&mut runner_b, vec![scarlet_b], vec![]);
+    drive_to_scarlet_offer(&mut runner_a, P0, scarlet_a);
+    drive_to_scarlet_offer(&mut runner_b, P0, scarlet_b);
+
+    // Both histories exiled exactly two cards face down.
+    for (runner, pair) in [
+        (&runner_a, [bolt_a, island_a]),
+        (&runner_b, [island_b0, island_b1]),
+    ] {
+        for id in pair {
+            assert_eq!(
+                runner.state().objects[&id].zone,
+                Zone::Exile,
+                "the looked-at card sits in exile"
+            );
+            assert!(
+                runner.state().objects[&id].face_down,
+                "the looked-at card sits face down"
+            );
+        }
+    }
+
+    // The pending optional offers project identically.
+    assert_unauthorized_projections_match(runner_a.state(), runner_b.state());
+
+    // Accept both offers: the cast selections open in both histories.
+    for runner in [&mut runner_a, &mut runner_b] {
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("accept the cast");
+    }
+    let WaitingFor::EffectZoneChoice { .. } = runner_a.state().waiting_for.clone() else {
+        panic!(
+            "history A reaches the cast selection, got {:?}",
+            runner_a.state().waiting_for
+        );
+    };
+    let WaitingFor::EffectZoneChoice { .. } = runner_b.state().waiting_for.clone() else {
+        panic!(
+            "history B reaches the cast selection, got {:?}",
+            runner_b.state().waiting_for
+        );
+    };
+
+    // The pending cast selections project identically.
+    assert_unauthorized_projections_match(runner_a.state(), runner_b.state());
+
+    // The chooser keeps full legal options: history A offers exactly {Bolt}.
+    let own_a = filter_state_for_viewer(runner_a.state(), P0);
+    let WaitingFor::EffectZoneChoice {
+        cards: own_cards_a, ..
+    } = own_a.waiting_for.clone()
+    else {
+        panic!(
+            "the chooser keeps the cast prompt, got {:?}",
+            own_a.waiting_for
+        );
+    };
+    assert_eq!(own_cards_a, vec![bolt_a], "history A offers exactly Bolt");
+    let own_b = filter_state_for_viewer(runner_b.state(), P0);
+    let WaitingFor::EffectZoneChoice {
+        cards: own_cards_b, ..
+    } = own_b.waiting_for.clone()
+    else {
+        panic!(
+            "the chooser keeps the cast prompt, got {:?}",
+            own_b.waiting_for
+        );
+    };
+    assert!(
+        own_cards_b.is_empty(),
+        "history B offers nothing, got {own_cards_b:?}"
+    );
+
+    // History A casts Bolt onto the stack, targeting P1.
+    runner_a
+        .act(GameAction::SelectCards {
+            cards: vec![bolt_a],
+        })
+        .expect("pick Bolt");
+    runner_a
+        .act(GameAction::SelectTargets {
+            targets: vec![TargetRef::Player(P1)],
+        })
+        .expect("target P1");
+    assert_eq!(runner_a.state().stack.len(), 1, "Bolt sits on the stack");
+    assert_eq!(
+        runner_a.state().stack[0].id,
+        bolt_a,
+        "the pick was announced"
+    );
+
+    // History B's empty pick resolves cleanly: nothing is cast, the pile
+    // stays exiled and linked, and priority returns.
+    runner_b
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("decline the empty pick");
+    runner_b.advance_until_stack_empty();
+    assert!(
+        runner_b.state().stack.is_empty(),
+        "history B resolves to an empty stack"
+    );
+    assert!(
+        matches!(runner_b.state().waiting_for, WaitingFor::Priority { .. }),
+        "priority is current after the empty pick"
+    );
+    for id in [island_b0, island_b1] {
+        assert_eq!(
+            runner_b.state().objects[&id].zone,
+            Zone::Exile,
+            "the uncastable pile stays exiled"
+        );
+    }
+    assert_eq!(
+        live_linked_exile_count(runner_b.state(), scarlet_b),
+        2,
+        "the uncastable pile stays linked"
+    );
+    assert_eq!(runner_b.life(P1), 17, "only combat damage landed");
 }

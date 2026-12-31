@@ -260,11 +260,24 @@ pub(crate) fn resolve_with_face_policy(
     // run. The handler's decline path produces the same outcome, but short-
     // circuiting here avoids a no-op prompt.
     //
+    // CR 406.3: over a hidden batch (a face-down member still in exile) the
+    // window still opens with zero candidates — skipping it would disclose
+    // that no castable card exists — and the chooser's decline closes it.
+    // The member pool only carries a batch when one was forwarded, so a
+    // zone-scan window (Invoke Calamity's hand/graveyard enumeration) keeps
+    // the skip.
+    //
     // `count == Some(0)` is the printed-zero case only. `None` is the unbounded
     // "any number of spells" form and must NOT short-circuit: its
     // bound is the candidate list, which the emptiness check above already
     // covers.
-    if candidates.is_empty() || count == Some(0) {
+    let batch_hidden = member_pool.iter().any(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|obj| obj.zone == Zone::Exile && obj.face_down)
+    });
+    if (candidates.is_empty() && !batch_hidden) || count == Some(0) {
         return Ok(());
     }
 

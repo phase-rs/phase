@@ -23,7 +23,7 @@
 //!      sacrifice-LKI pool and it is cast during resolution.
 //! (N9a-c) Smuggler's Buggy: accept+window-cast casts and bounces (the
 //!      if-you-do rider fires); a castless close casts nothing and stays; a
-//!      hidden land opens no offer at all.
+//!      hidden land opens a masked zero-candidate window (F1 round 6).
 //! (N9d) Smirking Spelljacker: CR 607.3 multi-cast — a 2-card pile casts
 //!      none, then one of two; N9d-ii casts BOTH during one resolution.
 //! (N9e) Spell Queller: the exiled card's OWNER (P1) gets the LTB window;
@@ -1567,16 +1567,20 @@ fn smugglers_buggy_close_window_casts_nothing_and_stays() {
     );
 }
 
-/// N9c: the Buggy hides a land face down with a look link admitting P0. No
-/// prompt opens at all — neither the optional nor the pick — because the
-/// land fails the Cast request (probe suppression), not because P0 can't
-/// see it: the reach-guard asserts the look link admits P0 structurally.
+/// N9c (F1 round 6): the Buggy hides a land face down with a look link
+/// admitting P0. The land fails the Cast request, but CR 406.3 keeps BOTH
+/// prompts open anyway — skipping them would disclose that no castable
+/// card exists. The optional is accepted, the window opens with zero
+/// candidates over the one-card hidden batch, and closing it casts
+/// nothing: the land stays exiled and linked, the Buggy stays (the
+/// if-you-do rider never fires), and unauthorized viewers see the same
+/// masked window they would see over a castable pile.
 ///
 /// Seeding mirrors `HideawayConceal`'s production outcome (face-down flip +
 /// look link) in the single-push form, since the upgrade path is
 /// `pub(crate)`-only.
 #[test]
-fn smugglers_buggy_hidden_land_opens_no_offer() {
+fn smugglers_buggy_hidden_land_opens_masked_offer() {
     let Some(db) = shared_card_db() else {
         return;
     };
@@ -1630,42 +1634,89 @@ fn smugglers_buggy_hidden_land_opens_no_offer() {
     );
 
     run_combat(&mut runner, vec![buggy], vec![]);
+    accept_attack_offer(&mut runner, P0, buggy);
 
-    // Drive to quiescence: no optional and no offer may ever open.
-    for _ in 0..96 {
-        match runner.state().waiting_for.clone() {
-            WaitingFor::OrderTriggers { .. } => {
-                drain_order_triggers_with_identity(runner.state_mut());
-            }
-            WaitingFor::Priority { .. } => {
-                if runner.state().stack.is_empty() {
-                    break;
-                }
-                runner.act(GameAction::PassPriority).expect("pass priority");
-            }
-            WaitingFor::OptionalEffectChoice { .. } => {
-                panic!("no offer opens for a hidden land");
-            }
-            WaitingFor::EffectZoneChoice { .. } => {
-                panic!("no pick opens for a hidden land");
-            }
-            other => panic!("unexpected prompt for a hidden land: {other:?}"),
-        }
-    }
-    assert!(runner.state().stack.is_empty(), "the trigger resolved");
+    // The window opens with zero candidates over the one-card hidden batch.
+    let WaitingFor::CastOffer { player, kind } = runner.state().waiting_for.clone() else {
+        panic!(
+            "expected the cast window, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(player, P0, "P0 casts from the window");
+    let CastOfferKind::FreeCastWindow {
+        candidates,
+        member_pool,
+        zones,
+        ..
+    } = kind
+    else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
+    assert!(
+        candidates.is_empty(),
+        "the hidden land is no candidate, got {candidates:?}"
+    );
+    assert_eq!(
+        member_pool,
+        vec![land],
+        "the hidden batch member is retained"
+    );
+    assert_eq!(zones, vec![Zone::Exile], "the window stays exile-scoped");
+
+    // Unauthorized viewers see the masked window: neither ids nor count in
+    // either vector — the same projection a castable pile produces.
+    let foe_view = filter_state_for_viewer(runner.state(), P1);
+    let WaitingFor::CastOffer { kind, .. } = foe_view.waiting_for.clone() else {
+        panic!(
+            "the opponent still sees a window shape, got {:?}",
+            foe_view.waiting_for
+        );
+    };
+    let CastOfferKind::FreeCastWindow {
+        candidates: foe_candidates,
+        member_pool: foe_pool,
+        ..
+    } = kind
+    else {
+        panic!("expected a free-cast window, got {kind:?}");
+    };
+    assert!(
+        foe_candidates.is_empty() && foe_pool.is_empty(),
+        "the opponent sees neither ids nor count"
+    );
+
+    // Closing the window casts nothing and leaves everything in place.
+    runner
+        .act(GameAction::FreeCastWindowChoice { selection: None })
+        .expect("close the window without casting");
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "the decline resolves to an empty stack"
+    );
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
-        "priority is current"
+        "priority is current after the decline"
     );
     assert_eq!(
         runner.state().objects[&land].zone,
         Zone::Exile,
         "the land stays exiled"
     );
+    assert!(
+        runner.state().objects[&land].face_down,
+        "the land stays face down"
+    );
+    assert_eq!(
+        live_linked_exile_count(runner.state(), buggy),
+        1,
+        "the land stays linked"
+    );
     assert_eq!(
         runner.state().objects[&buggy].zone,
         Zone::Battlefield,
-        "the Buggy stays on the battlefield"
+        "the Buggy stays on the battlefield (no bounce without a cast)"
     );
 }
 

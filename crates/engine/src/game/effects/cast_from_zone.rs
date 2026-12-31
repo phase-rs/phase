@@ -803,15 +803,19 @@ pub(crate) fn immediate_resolution_cast_is_possible(
 /// controller never looked at cannot be chosen, let alone cast) →
 /// per-card `resolution_cast_is_possible` against the returned stash. The
 /// ONE place that builds the stash and filters the pool: the gate, the
-/// probe, and the opener all consume this pair, so their castability
+/// probe, and the opener all consume this triple, so their castability
 /// verdicts agree by construction (and no card pays the per-check state
 /// clone twice). No constraint parameter: the `CastFromZone` constraint is
-/// read from the ability's own effect and frozen internally.
+/// read from the ability's own effect and frozen internally. The third leg
+/// reports whether the pair-checked pile holds a face-down card still in
+/// exile: CR 406.3 hides such a card's identity from unauthorized viewers,
+/// so the pool-emptiness verdict over that pile is hidden information and
+/// neither the optional offer nor the cast selection may be skipped on it.
 fn linked_exile_cast_stash_and_pool(
     state: &GameState,
     ability: &ResolvedAbility,
     target_filter: &TargetFilter,
-) -> (ResolvedAbility, Vec<ObjectId>) {
+) -> (ResolvedAbility, Vec<ObjectId>, bool) {
     let residual = target_filter
         .without_exile_anaphor()
         .unwrap_or(TargetFilter::Any);
@@ -897,6 +901,15 @@ fn linked_exile_cast_stash_and_pool(
                 .collect()
         }
     };
+    // CR 406.3: a face-down pile member keeps its identity from
+    // unauthorized viewers, so whether the pool below is empty turns on
+    // hidden information. The pile is already pair-checked and still-exiled.
+    let pool_hidden = pile.iter().any(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|obj| obj.zone == Zone::Exile && obj.face_down)
+    });
     let pool: Vec<ObjectId> = pile
         .into_iter()
         .filter(|id| {
@@ -913,7 +926,7 @@ fn linked_exile_cast_stash_and_pool(
         .filter(|id| crate::game::visibility::face_down_exile_visible_to_player(state, *id, reader))
         .filter(|id| resolution_cast_is_possible(&projection, &stash, *id))
         .collect();
-    (stash, pool)
+    (stash, pool, pool_hidden)
 }
 
 /// CR 608.2g: whether a free instruction bound to the single card `object` casts it (or,
@@ -988,17 +1001,22 @@ pub(crate) fn self_ref_card(
 /// the link is proven by the pool, and re-reading it at the later resume
 /// would consult a different linked-exile snapshot. An empty pick casts
 /// nothing and leaves the cards exiled. CR 608.2d: only cards that could be
-/// cast right now are offered; with none, the ability offers nothing.
+/// cast right now are offered; with none over a public pile, the ability
+/// offers nothing. CR 406.3: over a hidden pile (`pool_hidden`) the prompt
+/// still opens with the empty pool — skipping it would disclose that no
+/// castable card exists — and the chooser's empty pick declines it.
 fn open_linked_exile_cast_selection(
     state: &mut GameState,
     ability: &ResolvedAbility,
     stash: ResolvedAbility,
     pool: Vec<ObjectId>,
+    pool_hidden: bool,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     // The instruction completes once, at its outcome: here when nothing is
-    // castable; otherwise the selected cast or the decline handler reports it.
-    if pool.is_empty() {
+    // castable over a public pile; otherwise the selected cast or the decline
+    // handler reports it.
+    if pool.is_empty() && !pool_hidden {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::CastFromZone,
             source_id: ability.source_id,
@@ -1440,8 +1458,9 @@ pub fn resolve(
         && duration.is_none()
         && !library_candidates_from_last_revealed
     {
-        let (stash, pool) = linked_exile_cast_stash_and_pool(state, ability, target_filter);
-        return open_linked_exile_cast_selection(state, ability, stash, pool, events);
+        let (stash, pool, pool_hidden) =
+            linked_exile_cast_stash_and_pool(state, ability, target_filter);
+        return open_linked_exile_cast_selection(state, ability, stash, pool, pool_hidden, events);
     }
 
     // CR 608.2g + CR 202.3: the "… from among them" BATCH form. The
@@ -2028,10 +2047,12 @@ pub(crate) fn exiled_by_source_fallback_binding(
 /// instead). A `CurrentResolution` window reads the active batch instead and
 /// stays outside this predicate, as before. A looked-at-library binding
 /// (Kiora, CR 701.20e) is a real private selection and is never empty-linked
-/// here. A Cast judges the same live pool `resolve` offers; a Play sibling
-/// (Mosswort, Windbrisk — cast-or-play) keeps the binding-emptiness verdict,
-/// since the gate below admits Cast only. `None` when this ability is not
-/// that shape.
+/// here. A Cast judges the same live pool `resolve` offers, except a
+/// hidden (face-down) pile is never empty-linked: CR 406.3 requires the
+/// offer to open so its existence cannot disclose the pool verdict. A Play
+/// sibling (Mosswort, Windbrisk — cast-or-play) keeps the
+/// binding-emptiness verdict, since the gate below admits Cast only.
+/// `None` when this ability is not that shape.
 pub(crate) fn exiled_card_link_is_empty(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -2081,9 +2102,12 @@ pub(crate) fn exiled_card_link_is_empty(
             ExiledBySourceBinding::LinkedExile(ids) => match mode {
                 crate::types::ability::CardPlayMode::Play => ids.is_empty(),
                 crate::types::ability::CardPlayMode::Cast => {
-                    linked_exile_cast_stash_and_pool(state, ability, target)
-                        .1
-                        .is_empty()
+                    // CR 406.3: a hidden pile's empty pool still opens the
+                    // optional offer — skipping it would disclose that no
+                    // castable card exists. A public pile keeps the skip.
+                    let (_, pool, pool_hidden) =
+                        linked_exile_cast_stash_and_pool(state, ability, target);
+                    pool.is_empty() && !pool_hidden
                 }
             },
         },
@@ -2420,28 +2444,39 @@ fn open_resolution_cast_window(
         frozen,
     )
     .with_play_mode(play_mode);
+    // CR 406.3: a face-down exiled batch member is retained even when no
+    // face admits it. Dropping it would let the admission verdict — hidden
+    // information — empty the member pool and the window's zones, so the
+    // window's existence (and its projected zones) would disclose that no
+    // castable card exists. Retention is correctness-neutral: `eligible_candidates`
+    // re-probes every member through the same admission, so an unadmitted
+    // member still never becomes a candidate.
     let mut pool: Vec<ObjectId> = pool
         .into_iter()
         .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|obj| RESOLUTION_WINDOW_ORIGIN_ZONES.contains(&obj.zone))
-                && (crate::game::casting::resolution_spell_face_admission(state, *id, &face_policy)
-                    .count()
-                    != 0
-                    || crate::game::casting::resolution_land_front_admission(
-                        state,
-                        ability.controller,
-                        *id,
-                        &face_policy,
-                    )
-                    || crate::game::casting::resolution_land_face_admission(
-                        state,
-                        ability.controller,
-                        *id,
-                        &face_policy,
-                    ))
+            state.objects.get(id).is_some_and(|obj| {
+                RESOLUTION_WINDOW_ORIGIN_ZONES.contains(&obj.zone)
+                    && ((obj.zone == Zone::Exile && obj.face_down)
+                        || crate::game::casting::resolution_spell_face_admission(
+                            state,
+                            *id,
+                            &face_policy,
+                        )
+                        .count()
+                            != 0
+                        || crate::game::casting::resolution_land_front_admission(
+                            state,
+                            ability.controller,
+                            *id,
+                            &face_policy,
+                        )
+                        || crate::game::casting::resolution_land_face_admission(
+                            state,
+                            ability.controller,
+                            *id,
+                            &face_policy,
+                        ))
+            })
         })
         .collect();
     // CR 607.2a: `publish`-style forwarding can repeat an id; a duplicated pool
