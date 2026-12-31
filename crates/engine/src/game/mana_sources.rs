@@ -3638,6 +3638,19 @@ pub(super) fn sources_only_tap(state: &GameState, player: PlayerId, spell: Objec
             })
 }
 
+/// Whether `player` has a mana ability that counts a life total (Sanctum of the Sun).
+pub(super) fn makes_mana_for_life_total(state: &GameState, player: PlayerId) -> bool {
+    use crate::types::ability::QuantityRef;
+    let sources = super::casting::witness_mana_ability_candidates(state, player);
+    sources.iter().any(|(_, _, ability)| {
+        let mut counts_life = false;
+        ability.effect.for_each_quantity_expr(&mut |amount| {
+            counts_life |= amount.any_ref(&mut |of| matches!(of, QuantityRef::LifeTotal { .. }));
+        });
+        counts_life
+    })
+}
+
 /// Mana that no count of `sources`' own abilities includes, `sources` being the mana
 /// abilities of `player`'s permanents and cards: a mana trigger one of them fires (CR 605.4a),
 /// or a replacement that applies to what one of them produces (CR 106.12b). An opponent's

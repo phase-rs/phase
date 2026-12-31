@@ -31437,7 +31437,13 @@ fn feasibly_payable_without_x(
         life_counts_under_minimum(state, player, sid, cost, None, payable)
     });
     match counts {
-        Some(mut counts) => counts.next().is_some(),
+        // CR 601.2g: A probe can hold other life that the spell costs (Terror of the Peaks), and
+        // then Sanctum of the Sun makes too little mana there.
+        Some(mut counts) => {
+            counts.next().is_some()
+                || (super::mana_sources::makes_mana_for_life_total(state, player)
+                    && payable(state, cost, probe))
+        }
         None => payable(state, cost, probe),
     }
 }

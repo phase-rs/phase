@@ -771,6 +771,41 @@ fn a_spell_is_offered_for_the_mana_made_before_the_announced_life_is_paid() {
     assert_eq!(dismember("Serra Avatar", 5).least_life(), Some(4));
 }
 
+/// P0 with Trinisphere, Sanctum of the Sun and `spell` in hand; P1 has `creature`.
+fn board_with_sanctum(spell: &str, life: i32, creature: &str) -> Board {
+    let mut target = None;
+    let mut board = board_with(&["Trinisphere"], |scenario| {
+        let text = "{T}: Add X mana of any one color, where X is your life total.";
+        scenario.with_life(P0, life);
+        scenario.add_land_from_oracle(P0, "Sanctum of the Sun", text);
+        let db = shared_card_db().expect("the card fixture is committed");
+        target = Some(scenario.add_real_card(P1, creature, Zone::Battlefield, db));
+        scenario.add_real_card(P0, spell, Zone::Hand, db)
+    });
+    board.creature = target.expect("the creature is on the battlefield");
+    board
+}
+
+#[test]
+fn mana_for_the_life_total_is_counted_before_the_announced_life_is_paid() {
+    // CR 601.2g-h: Sanctum of the Sun makes three mana or more, and then the life is paid.
+    for (spell, life, symbols) in [("Gut Shot", 3, 1), ("Gut Shot", 4, 1), ("Dismember", 5, 2)] {
+        let mut board = board_with_sanctum(spell, life, "Grizzly Bears");
+        let (options, choices) = (vec![ManaOrLife; symbols], vec![PayLife; symbols]);
+        let paid = cast_beside_trinisphere(&mut board, &options, &choices);
+        assert_eq!(paid, (3, 2 * symbols as i32), "{spell} at {life} life");
+    }
+}
+
+#[test]
+fn mana_for_the_life_total_is_counted_before_a_tax_is_paid() {
+    // Terror of the Peaks: "Spells your opponents cast that target this creature cost an
+    // additional 3 life to cast." At 5 life, the Sanctum makes five mana first.
+    let mut dismember = board_with_sanctum("Dismember", 5, "Terror of the Peaks");
+    let paid = cast_beside_trinisphere(&mut dismember, &[ManaOrLife; 2], &[PayMana; 2]);
+    assert_eq!(paid, (3, 3));
+}
+
 #[test]
 fn a_source_that_deals_damage_does_not_take_the_announced_life() {
     // Ancient Tomb deals 2 damage, and life for both symbols is 4.
