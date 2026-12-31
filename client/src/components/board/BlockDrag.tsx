@@ -16,23 +16,22 @@ export interface BlockDragHandle {
 
 const PERMANENT_CARD = "[data-permanent-card]";
 const EXILE_GHOST = "[data-exile-ghost]";
-const GROUPED_IDS_ATTRIBUTE = "data-grouped-ids";
-/** A face that stands for more than one creature: no single one to drag or drop on. */
-const PACKED_ATTRIBUTE = "data-packed";
+/** A face whose click opens something else (a pile's picker) stages nothing, so no drag lands on it. */
+const OWN_CLICK_ATTRIBUTE = "data-click-opens";
 /** A card's own controls take their clicks themselves, so a drag does not land on them. */
 const CARD_CONTROLS = `button, [${ATTACHMENT_CONTROL_ATTRIBUTE}]`;
 
 /**
  * The offered attacker under `point` that `blocker` may be newly assigned to,
  * or null. A held edge is not a drop target: a drag never removes a block.
- * Piles, exile ghosts and non-attackers refuse. Reads the live draft from the
+ * A drop does what a click would: exile ghosts, pile pickers, controls and non-attackers refuse. Reads the live draft from the
  * stores at call time.
  */
 function blockTargetAt(point: AimPoint, blocker: ObjectId): ObjectId | null {
   const hit = document.elementFromPoint(point.x, point.y);
   if (!hit || hit.closest(EXILE_GHOST) || hit.closest(CARD_CONTROLS)) return null;
   const card = hit.closest<HTMLElement>(PERMANENT_CARD);
-  if (!card || card.hasAttribute(GROUPED_IDS_ATTRIBUTE) || card.hasAttribute(PACKED_ATTRIBUTE)) return null;
+  if (!card || card.hasAttribute(OWN_CLICK_ATTRIBUTE)) return null;
   const attacker = Number(card.getAttribute("data-permanent-card"));
   if (!Number.isFinite(attacker)) return null;
   const { blockOffer, blockerAssignments } = useUiStore.getState();

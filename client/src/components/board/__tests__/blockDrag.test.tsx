@@ -720,31 +720,32 @@ describe("what ends a held drag from outside", () => {
 });
 
 describe("piles, exile ghosts and replayed presses", () => {
-  it("a pile is not a drag source", () => {
+  // A collapsed pile with a picker: its click only opens the picker.
+  it("a pile whose click opens its picker is not a drag source", () => {
     setupBoard();
-    render(<PermanentCard objectId={BLOCKER} coveredIds={[BLOCKER, 102]} />);
+    render(<PermanentCard objectId={BLOCKER} coveredIds={[BLOCKER, 102]} onPrimaryClickOverride={() => {}} />);
     const pile = cardEl(BLOCKER);
     stubUnder(() => null);
 
     press(pile);
-    // Red if PermanentCard mounts BlockDrag for a card that covers others.
+    // Red if PermanentCard mounts BlockDrag under onPrimaryClickOverride.
     act(() => { move(pile, 40); });
     expect(useUiStore.getState().pendingBlocker).toBeNull();
     expect(mainLine()).toBeNull();
   });
 
-  it("a pile is not a drop target", () => {
+  it("a pile whose click opens its picker is not a drop target", () => {
     setupBoard();
     render(<>
       <PermanentCard objectId={BLOCKER} />
-      <PermanentCard objectId={ATTACKER_A} coveredIds={[ATTACKER_A, 203]} />
+      <PermanentCard objectId={ATTACKER_A} coveredIds={[ATTACKER_A, 203]} onPrimaryClickOverride={() => {}} />
     </>);
     const blocker = cardEl(BLOCKER);
     stubUnder(() => cardEl(ATTACKER_A));
 
     press(blocker);
     move(blocker, 40);
-    // Red if blockTargetAt stops refusing [data-grouped-ids].
+    // Red if blockTargetAt stops refusing [data-click-opens].
     act(() => { release(window, 200); });
     expect(held(BLOCKER)).toEqual([]);
   });
@@ -784,10 +785,11 @@ describe("piles, exile ghosts and replayed presses", () => {
     expect(mainLine()).toBeNull();
   });
 
-  it.each(["pile", "row-total"] as const)("a counted %s face is neither a source nor a target", (kind) => {
+  // A counted face with no picker (a folded row, an unbounded pile): a click acts on its creature.
+  it.each(["pile", "row-total"] as const)("a counted %s face drags and takes a drop, as its click does", (kind) => {
     setupBoard();
     render(<>
-      <PermanentCard objectId={BLOCKER} />
+      <PermanentCard objectId={BLOCKER} countBadge={{ kind, value: 2 }} />
       <PermanentCard objectId={ATTACKER_A} countBadge={{ kind, value: 2 }} />
     </>);
     const blocker = cardEl(BLOCKER);
@@ -795,17 +797,8 @@ describe("piles, exile ghosts and replayed presses", () => {
 
     press(blocker);
     move(blocker, 40);
-    // Red if blockTargetAt stops refusing [data-packed].
     act(() => { release(window, 200); });
-    expect(held(BLOCKER)).toEqual([]);
-
-    cleanup();
-    render(<PermanentCard objectId={BLOCKER} countBadge={{ kind, value: 2 }} />);
-    press(cardEl(BLOCKER));
-    // Red if PermanentCard mounts BlockDrag on a packed face.
-    act(() => { move(cardEl(BLOCKER), 40); });
-    expect(mainLine()).toBeNull();
-    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(held(BLOCKER)).toEqual([ATTACKER_A]);
   });
 
   it("a drop on a card's own control stages nothing", () => {
@@ -822,17 +815,5 @@ describe("piles, exile ghosts and replayed presses", () => {
     // Red if blockTargetAt stops refusing a card's controls.
     act(() => { release(window, 200); });
     expect(held(BLOCKER)).toEqual([]);
-  });
-
-  it("a card whose click is someone else's does not drag", () => {
-    setupBoard();
-    render(<PermanentCard objectId={BLOCKER} onPrimaryClickOverride={() => {}} />);
-    stubUnder(() => null);
-
-    press(cardEl(BLOCKER));
-    // Red if PermanentCard mounts BlockDrag under onPrimaryClickOverride.
-    act(() => { move(cardEl(BLOCKER), 40); });
-    expect(mainLine()).toBeNull();
-    expect(useUiStore.getState().pendingBlocker).toBeNull();
   });
 });

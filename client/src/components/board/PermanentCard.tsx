@@ -1335,7 +1335,7 @@ export const PermanentCard = memo(function PermanentCard({
       ref={cardRef}
       data-object-id={objectId}
       data-permanent-card={objectId}
-      data-packed={packed ? "" : undefined}
+      data-click-opens={onPrimaryClickOverride ? "" : undefined}
       // Keep the host from recapturing a mouse press on the attachment's peek.
       // Touch already delivers the tap to the attachment, so leave its press alone.
       {...(isAttachment ? { [OWNS_TAP_ATTRIBUTE]: "mouse" } : {})}
@@ -1775,7 +1775,7 @@ export const PermanentCard = memo(function PermanentCard({
         </button>
       )}
       {controlGlow && <span key={controlGlow.key} aria-hidden data-live-mark="" className="control-glow" ref={controlGlow.start} style={controlGlow.style} />}
-      {canBlockNow && !packed && !onPrimaryClickOverride && (
+      {canBlockNow && !onPrimaryClickOverride && (
         <BlockDrag ref={blockDragRef} objectId={objectId} />
       )}
     </motion.div>
