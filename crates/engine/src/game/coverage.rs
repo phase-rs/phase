@@ -13640,25 +13640,12 @@ fn quantity_ref_feature(qref: &QuantityRef) -> (&'static str, FeatureSupport) {
         QuantityRef::PlayerCounter { .. } => ("PlayerCounter", Handled),
         QuantityRef::SinglePlayerCounter { player, .. } => (
             "SinglePlayerCounter",
-            match player {
-                // CR 122.1 + CR 109.4: one player reached through a target,
-                // the receiving object, or an attack relation.
-                PlayerScope::ParentObjectTarget { .. }
-                | PlayerScope::RecipientController
-                | PlayerScope::DefendingPlayer { .. } => Handled,
-                // Canonical elsewhere: "target player" is
-                // ParentObjectTarget { Controller }; Controller / ScopedPlayer /
-                // SourceChosenPlayer are PlayerCounter { CountScope };
-                // Opponent / AllPlayers are aggregates; AnyTurn / SpecificPlayer
-                // are duration-only.
-                PlayerScope::Target
-                | PlayerScope::Controller
-                | PlayerScope::ScopedPlayer
-                | PlayerScope::SourceChosenPlayer
-                | PlayerScope::Opponent { .. }
-                | PlayerScope::AllPlayers { .. }
-                | PlayerScope::AnyTurn
-                | PlayerScope::SpecificPlayer { .. } => Unhandled,
+            // CR 122.1 + CR 109.4: one player reached through a target, the
+            // receiving object, or an attack relation.
+            if player.supports_single_player_counter() {
+                Handled
+            } else {
+                Unhandled
             },
         ),
         QuantityRef::PartySize { .. } => ("PartySize", Handled),

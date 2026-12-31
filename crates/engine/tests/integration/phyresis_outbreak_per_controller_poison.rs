@@ -118,8 +118,11 @@ fn prologue_in_hand(scenario: &mut GameScenario, caster: PlayerId) -> ObjectId {
 }
 
 /// `caster` casts Prologue to Phyresis in P0's main phase through the real
-/// cast pipeline. CR 117.3b: once it resolves, P0, the active player, gets
-/// priority back with an empty stack.
+/// cast pipeline. Once it resolves, P0 holds priority with an empty stack.
+/// CR 117.3b: without shared team turns, the active player receives priority.
+/// CR 805.5 + CR 805.5b: in Two-Headed Giant teams have priority, not players,
+/// and the active team receives it; the engine records that as P0, a member of
+/// the active team, holding it.
 fn cast_prologue(runner: &mut GameRunner, caster: PlayerId, spell: ObjectId) {
     give_priority(runner, caster);
     runner.cast(spell).resolve();
@@ -129,7 +132,7 @@ fn cast_prologue(runner: &mut GameRunner, caster: PlayerId, spell: ObjectId) {
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 },
-        "the active player gets priority after resolution"
+        "the active player, or P0 for the active team, gets priority after resolution"
     );
 }
 
