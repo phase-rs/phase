@@ -71,7 +71,7 @@ fn octopuses_of(state: &GameState, player: PlayerId) -> usize {
         .iter()
         .filter(|id| {
             let object = &state.objects[id];
-            object.is_token && object.name == "Octopus" && object.controller == player
+            object.is_token && object.name == "Octopus Token" && object.controller == player
         })
         .count()
 }

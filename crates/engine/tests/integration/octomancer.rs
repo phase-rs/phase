@@ -244,10 +244,17 @@ fn assert_creature_token(
     assert_eq!(obj.card_types.subtypes, vec![subtype.to_string()]);
 }
 
-/// The one Octopus `player` controls, checked against CR 702.174i.
+/// The one Octopus `player` controls, checked against CR 702.174i, with the name CR 111.4 gives it.
 fn only_octopus_of(runner: &GameRunner, player: PlayerId) -> ObjectId {
     let octopus = only_token_of(runner, player, "Octopus");
-    assert_creature_token(runner, octopus, "Octopus", "Octopus", 8, ManaColor::Blue);
+    assert_creature_token(
+        runner,
+        octopus,
+        "Octopus Token",
+        "Octopus",
+        8,
+        ManaColor::Blue,
+    );
     assert!(
         !runner.state().objects[&octopus].tapped,
         "the Octopus enters untapped"
