@@ -332,6 +332,11 @@ pub fn resolve(
         } else {
             publish_whole_hand(state, ability, hand.clone());
         }
+        // CR 400.2 + CR 608.2d: with graveyard candidates (a cross-zone
+        // "from it or a card from their graveyard" choice, Agonizing Remorse)
+        // the empty hand contributes nothing but the choice still offers the
+        // graveyard set — fall through to the eligible-set prompt below
+        // instead of returning here.
         if !has_graveyard_candidates {
             if needs_reveal_choice {
                 // CR 608.2c + issue #4950: an empty hand is the degenerate
@@ -342,25 +347,25 @@ pub fn resolve(
                 state.last_parent_target_missing_reason =
                     Some(ParentTargetMissingReason::RevealHandChoice);
             }
-        }
-        if choice_optional && ability.sub_ability.is_some() {
-            state.set_waiting_for(WaitingFor::RevealChoice {
-                player: chooser,
-                cards: vec![],
-                filter: card_filter,
-                optional: true,
-                decline_runs_continuation: false,
-                cardinality: effective_cardinality,
-                purpose: RevealChoicePurpose::PickFromRevealed,
-                pending_mana_ability: None,
+            if choice_optional && ability.sub_ability.is_some() {
+                state.set_waiting_for(WaitingFor::RevealChoice {
+                    player: chooser,
+                    cards: vec![],
+                    filter: card_filter,
+                    optional: true,
+                    decline_runs_continuation: false,
+                    cardinality: effective_cardinality,
+                    purpose: RevealChoicePurpose::PickFromRevealed,
+                    pending_mana_ability: None,
+                });
+            }
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::Reveal,
+                source_id: ability.source_id,
+                subject: None,
             });
+            return Ok(());
         }
-        events.push(GameEvent::EffectResolved {
-            kind: EffectKind::Reveal,
-            source_id: ability.source_id,
-            subject: None,
-        });
-        return Ok(());
     }
 
     // CR 701.20b: Revealing a card doesn't cause it to leave the zone it's in.
