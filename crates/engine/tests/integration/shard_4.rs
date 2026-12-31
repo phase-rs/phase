@@ -578,6 +578,7 @@ mod norns_decree_poisoned_attack_draw;
 mod notion_thief_opponent_draw_redirect;
 mod nth_spell_ordinal_cost_reduction;
 mod nth_spell_post_timing_qualifier;
+mod nuclear_fallout_twice_minus_x;
 mod null_summoner_exiled_card_cast;
 mod number_quality_gate_reach;
 mod nykthos_paragon_life_gain_counters;

@@ -38,7 +38,8 @@ use super::super::oracle_target::{
     parse_type_phrase_folding_with_ctx, parse_word_bounded, TargetSyntax,
 };
 use super::super::oracle_util::{
-    parse_comparator_prefix, parse_count_expr, parse_count_expr_combinator, strip_after, TextPair,
+    parse_comparator_prefix, parse_count_expr, parse_count_expr_combinator, parse_count_multiplier,
+    strip_after, TextPair,
 };
 use super::gap_diagnosis::clause_gap_unimplemented;
 use crate::parser::oracle_ir::ast::*;
@@ -14477,20 +14478,54 @@ pub(super) fn absorb_trailing_rounding_suffix(
 }
 
 /// CR 613.4c: the bare P/T-modification phrase inside a pump clause ("+2/-2",
-/// "an additional +1/+1"). Shared with `subject.rs`'s P/T-disjunction arm so a
-/// "gets +1/-1 or -1/+1" branch item parses through exactly the same grammar as
-/// the single-modification `parse_pump_clause_with_context` path.
+/// "an additional +1/+1", Nuclear Fallout's "twice -X/-X"). Shared with
+/// `subject.rs`'s P/T-disjunction arm so a "gets +1/-1 or -1/+1" branch item
+/// parses through exactly the same grammar as the single-modification
+/// `parse_pump_clause_with_context` path.
 pub(super) fn parse_pump_modifier_phrase(input: &str) -> OracleResult<'_, (PtValue, PtValue)> {
     let (rest, _) = opt(alt((
         tag::<_, _, OracleError<'_>>("an additional "),
         tag("additional "),
     )))
     .parse(input)?;
+    let (rest, factor) = opt(parse_count_multiplier).parse(rest)?;
     let (rest, token) =
         take_till1(|c: char| c.is_whitespace() || c == ',' || c == '.').parse(rest)?;
     let (power, toughness) = parse_pt_modifier(token)
+        .and_then(|(power, toughness)| match factor {
+            Some(factor) => Some((
+                scale_pt_component(power, factor)?,
+                scale_pt_component(toughness, factor)?,
+            )),
+            None => Some((power, toughness)),
+        })
         .ok_or_else(|| nom::Err::Error(OracleError::new(token, nom::error::ErrorKind::Verify)))?;
     Ok((rest, (power, toughness)))
+}
+
+/// CR 107.3i + CR 613.4c: multiply one component of a P/T modification. X stays
+/// a reference inside the product, so "twice -X/-X" (Nuclear Fallout) reads the
+/// same X as the rest of the spell. `None` when the product overflows or the
+/// component is a placeholder other than X.
+fn scale_pt_component(component: PtValue, factor: i32) -> Option<PtValue> {
+    let x = || QuantityExpr::Ref {
+        qty: QuantityRef::Variable {
+            name: "X".to_string(),
+        },
+    };
+    let (factor, inner) = match component {
+        PtValue::Fixed(value) => return value.checked_mul(factor).map(PtValue::Fixed),
+        PtValue::Variable(alias) if alias.eq_ignore_ascii_case("X") => (factor, x()),
+        PtValue::Variable(alias) if alias.eq_ignore_ascii_case("-X") => {
+            (factor.checked_neg()?, x())
+        }
+        PtValue::Variable(_) => return None,
+        PtValue::Quantity(quantity) => (factor, quantity),
+    };
+    Some(PtValue::Quantity(QuantityExpr::Multiply {
+        factor,
+        inner: Box::new(inner),
+    }))
 }
 
 pub(crate) fn try_parse_pump(lower: &str, _text: &str) -> Option<Effect> {
