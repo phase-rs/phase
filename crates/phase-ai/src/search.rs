@@ -6316,17 +6316,6 @@ pub(crate) fn deterministic_choice_with_deadline(
         return Some(GameAction::SelectCards { cards: arrangement });
     }
 
-    // CR 401.4: the order of a bottom pile carries no tactical weight, so submit it
-    // as offered (`fallback_action` does too), a permutation the engine issues.
-    if let WaitingFor::RippleBottomOrder { cards, .. }
-    | WaitingFor::RevealUntilBottomOrder { cards, .. }
-    | WaitingFor::DigBottomOrder { cards, .. } = &state.waiting_for
-    {
-        return Some(GameAction::SelectCards {
-            cards: cards.clone(),
-        });
-    }
-
     if let WaitingFor::SurveilChoice { cards, .. } = &state.waiting_for {
         let mut scored: Vec<_> = cards
             .iter()
@@ -7345,6 +7334,23 @@ fn best_search_selection(
     scored.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(Ordering::Equal));
     scored.first().map(|(chosen, _)| GameAction::SelectCards {
         cards: chosen.to_vec(),
+    })
+}
+
+/// CR 401.4: the bottom pile as offered (`fallback_action` submits it too), a
+/// permutation the engine issues, so that a look-ahead can finish an effect that ends
+/// in this order. `None` at any other prompt. Not part of [`deterministic_choice`],
+/// because a player's own order is scored: a later instruction can read it (Recross
+/// the Paths' clash).
+pub(crate) fn bottom_order_answer(state: &GameState) -> Option<GameAction> {
+    let (WaitingFor::RippleBottomOrder { cards, .. }
+    | WaitingFor::RevealUntilBottomOrder { cards, .. }
+    | WaitingFor::DigBottomOrder { cards, .. }) = &state.waiting_for
+    else {
+        return None;
+    };
+    Some(GameAction::SelectCards {
+        cards: cards.clone(),
     })
 }
 

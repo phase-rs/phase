@@ -1,5 +1,6 @@
 use super::player_counter::PlayerCounterSource;
 use crate::game::object_reads::Reader;
+use crate::game::players;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{EffectError, EffectKind, ResolvedAbility, TargetRef};
 use crate::types::counter::{
@@ -8,6 +9,7 @@ use crate::types::counter::{
 use crate::types::events::{GameEvent, PlayerActionKind};
 use crate::types::game_state::{
     GameState, PendingCounterAddition, PendingEffectResolved, WaitingFor,
+    ZoneOpponentChooserPurpose,
 };
 use crate::types::identifiers::{ObjectId, TrackedSetId};
 use crate::types::player::PlayerId;
@@ -47,7 +49,7 @@ fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
     // the existence authority and NOT by the targeting-only exclusions.
     for player in &state.players {
         if !PlayerCounterSource::present_on(player).is_empty()
-            && crate::game::players::player_exists_for_choice(state, player.id)
+            && players::player_exists_for_choice(state, player.id)
         {
             eligible.push(TargetRef::Player(player.id));
         }
@@ -80,6 +82,58 @@ fn emit_empty_proliferate_action(actor: PlayerId, events: &mut Vec<GameEvent>) {
     });
 }
 
+/// CR 701.34a: `actor` makes the choice. CR 800.4g + CR 800.4h + CR 608.2m: when
+/// they have left the game, the resolving object's controller, or the next player
+/// in turn order after a departed one, chooses another player to make it.
+fn proliferate_prompt(state: &GameState, actor: PlayerId, eligible: Vec<TargetRef>) -> WaitingFor {
+    if players::is_alive(state, actor) {
+        return WaitingFor::ProliferateChoice {
+            player: actor,
+            eligible,
+        };
+    }
+    let entry = state.resolving_stack_entry.as_ref();
+    let election = match entry {
+        Some(entry) => players::substitute_chooser_election(state, entry),
+        None => players::substitute_chooser_election_for_controller(
+            state,
+            actor,
+            players::SubstituteChooserPreference::Unrestricted,
+            players::is_alive,
+        ),
+    };
+    // With one player left, or no resolving object to show the election for,
+    // there is nothing to elect.
+    match entry.and_then(|entry| entry.ability()) {
+        Some(ability) if election.candidates.len() > 1 => {
+            WaitingFor::ChooseFromZoneOpponentChooser {
+                prior_choices: Default::default(),
+                player: election.elector,
+                candidates: election.candidates,
+                ability: Box::new(ability.clone()),
+                purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+                outside_game_subset: None,
+                suspended_vote: None,
+            }
+        }
+        _ => WaitingFor::ProliferateChoice {
+            player: election.elector,
+            eligible,
+        },
+    }
+}
+
+/// CR 800.4g: the elected player makes the proliferate choice of the player who
+/// left. The parked frame still names that player: only the choice changes hands.
+pub(crate) fn seat_elected_proliferate_chooser(state: &mut GameState, elected: PlayerId) {
+    let eligible = collect_proliferate_eligible(state);
+    state.set_waiting_for(WaitingFor::ProliferateChoice {
+        player: elected,
+        eligible,
+    });
+    state.priority_player = elected;
+}
+
 /// CR 701.34a: Drive one proliferate action for `actor`. Returns `true` when the
 /// action completed synchronously, `false` when a `ProliferateChoice` was opened.
 fn drive_single_proliferate_action(
@@ -91,13 +145,12 @@ fn drive_single_proliferate_action(
     events: &mut Vec<GameEvent>,
 ) -> bool {
     let eligible = collect_proliferate_eligible(state);
-    // CR 800.4a + CR 609.3 + CR 608.2m: a player who has left the game makes no
-    // choice, and the resolution still finishes.
-    if eligible.is_empty() || !crate::game::players::is_alive(state, actor) {
+    if eligible.is_empty() {
         emit_empty_proliferate_action(actor, events);
         return true;
     }
 
+    let prompt = proliferate_prompt(state, actor, eligible);
     state
         .install_direct_choice_frame(
             ResolutionFrame::Proliferate(PendingProliferateActions {
@@ -106,10 +159,7 @@ fn drive_single_proliferate_action(
                 referent_set,
                 remaining: remaining_after_this,
             }),
-            WaitingFor::ProliferateChoice {
-                player: actor,
-                eligible,
-            },
+            prompt,
         )
         .expect("a proliferate owner installs with its own prompt");
     false
@@ -162,6 +212,17 @@ pub fn resume_proliferate_actions(
         pending.remaining,
         events,
     )
+}
+
+/// CR 800.4g: ask the unanswered action of `pending` again, then the ones after
+/// it. Returns `true` when they all completed without a prompt.
+pub(crate) fn redrive_open_proliferate_action(
+    state: &mut GameState,
+    mut pending: PendingProliferateActions,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    pending.remaining += 1;
+    resume_proliferate_actions(state, pending, events)
 }
 
 /// CR 701.34a + CR 608.2c: The single authority for finishing one proliferate

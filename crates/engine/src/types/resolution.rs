@@ -39,7 +39,8 @@ use crate::types::game_state::{
     PendingRepeatUntil, PendingSpellResolution, PendingVoteBallotIteration,
     PendingZoneChangeDelivery, PostReplacementDrain, PostReplacementDrainDispatch,
     PostReplacementDrainStack, PostReplacementFrameId, RepeatIterationChoice, ResidentDrainPolicy,
-    ResolvingTriggerContext, StagedBatchMemberState, WaitingFor, ABILITY_ONSET_RECORD_FIELD,
+    ResolvingTriggerContext, StagedBatchMemberState, WaitingFor, ZoneOpponentChooserPurpose,
+    ABILITY_ONSET_RECORD_FIELD,
 };
 use crate::types::identifiers::{
     DiscardFrameId, LogicalZoneChangeGroupId, ObjectId, ObjectIncarnationRef, TrackedSetId,
@@ -1449,6 +1450,15 @@ impl DirectChoiceGate {
                 | (Self::CoinFlipKeep, WaitingFor::CoinFlipKeepChoice { .. })
                 | (Self::DieRollKeep, WaitingFor::DieKeepChoice { .. })
                 | (Self::Proliferate, WaitingFor::ProliferateChoice { .. })
+                // CR 800.4g: the election of who makes a departed player's choice.
+                | (
+                    Self::Proliferate,
+                    WaitingFor::ChooseFromZoneOpponentChooser {
+                        purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+                        suspended_vote: None,
+                        ..
+                    }
+                )
                 | (Self::MutateMerge, WaitingFor::MutateMergeChoice { .. })
                 | (Self::CipherEncode, WaitingFor::CipherEncodeChoice { .. })
         )

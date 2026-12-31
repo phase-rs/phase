@@ -381,6 +381,8 @@ fn adopt_answer_after_departure(
 ///
 /// A `DigBottomOrder` is pruned the same way, and answered once one card or none is
 /// left to order, so the resolution finishes even when its chooser left (CR 608.2m).
+/// CR 109.5 + CR 800.4a: when that chooser had only taken control of the spell
+/// (Commandeer), its remaining instructions are its controller's now.
 pub(crate) fn settle_dig_choice_after_departure(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
@@ -398,12 +400,19 @@ pub(crate) fn settle_dig_choice_after_departure(
         cards,
     } = &state.waiting_for
     {
-        if cards.iter().all(in_library) {
+        let (player, source_id) = (*player, *source_id);
+        let live: Vec<_> = cards.iter().copied().filter(in_library).collect();
+        let unchanged = live.len() == cards.len();
+        let heir = if super::players::is_alive(state, player) {
+            None
+        } else {
+            effects::rebind_departed_controllers_instructions(state)
+        };
+        if unchanged && heir.is_none() {
             return Ok(());
         }
-        let chooser = *player;
-        let live: Vec<_> = cards.iter().copied().filter(in_library).collect();
-        effects::dig::pause_bottom_order(state, chooser, *source_id, live.clone());
+        let chooser = heir.unwrap_or(player);
+        effects::dig::pause_bottom_order(state, chooser, source_id, live.clone());
         if live.len() <= 1 {
             answer_prompt_for_departure(state, events, departure_triggers, chooser, live)?;
         }
@@ -2187,6 +2196,7 @@ fn settle_substitute_election_after_departure(
         return Ok(DepartureSettlement::NotSettled);
     };
     if state.active_per_player_zone_choice().is_some()
+        || state.active_proliferate_frame().is_some()
         || !matches!(
             ability.effect,
             Effect::ChooseFromZone {
@@ -2222,6 +2232,60 @@ fn settle_substitute_election_after_departure(
         }
     }
     Ok(DepartureSettlement::NotSettled)
+}
+
+/// CR 800.4a + CR 800.4g + CR 800.4h + CR 608.2m: after a player leaves with a
+/// proliferate choice open, or an election of who makes it, put the choice again to
+/// the players still in the game. A spell the departed player had only taken control
+/// of is its controller's again, who then proliferates (CR 109.5). With nothing left
+/// to choose, the action does nothing and the resolution goes on.
+pub(crate) fn settle_proliferate_choice_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<DepartureSettlement, EngineError> {
+    let choice_stands = match &state.waiting_for {
+        WaitingFor::ProliferateChoice { player, .. } => super::players::is_alive(state, *player),
+        WaitingFor::ChooseFromZoneOpponentChooser {
+            player, candidates, ..
+        } if state.active_proliferate_frame().is_some() => std::iter::once(player)
+            .chain(candidates)
+            .all(|&player| super::players::is_alive(state, player)),
+        _ => return Ok(DepartureSettlement::NotSettled),
+    };
+    if choice_stands {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let Some(mut pending) = state
+        .take_active_proliferate_frame()
+        .map_err(|error| EngineError::InvalidAction(error.to_string()))?
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    set_priority(state, super::engine::living_priority_seat(state));
+    if !super::players::is_alive(state, pending.actor) {
+        effects::rebind_departed_controllers_instructions(state);
+        if let Some(entry) = state.resolving_stack_entry.as_ref().filter(|entry| {
+            entry.source_id == pending.source_id
+                && matches!(
+                    entry.kind,
+                    crate::types::game_state::StackEntryKind::Spell { .. }
+                )
+        }) {
+            pending.actor = super::stack::resolving_object_controller(state, entry);
+        }
+    }
+    let source_id = pending.source_id;
+    let base = events.len();
+    if !effects::proliferate::redrive_open_proliferate_action(state, pending, events) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    events.push(GameEvent::EffectResolved {
+        kind: EffectKind::Proliferate,
+        source_id,
+        subject: None,
+    });
+    resume_departure_instructions_and_collect_span(state, events, base)?;
+    Ok(DepartureSettlement::Settled)
 }
 
 /// CR 800.4a + CR 400.7: Object IDs in the departure sweep's zone-change records are stale for
@@ -6676,6 +6740,12 @@ pub(super) fn handle_resolution_choice(
                     let mut round = *suspended_vote.expect("the guard saw a suspended vote");
                     round.actor = crate::types::game_state::VoteActor::Delegated(opponent);
                     advance_vote_round(state, events, round)
+                }
+                ZoneOpponentChooserPurpose::SubstituteChooser
+                    if state.active_proliferate_frame().is_some() =>
+                {
+                    effects::proliferate::seat_elected_proliferate_chooser(state, opponent);
+                    ResolutionChoiceOutcome::WaitingFor(state.waiting_for.clone())
                 }
                 ZoneOpponentChooserPurpose::SubstituteChooser
                     if state.active_per_player_zone_choice().is_some() =>

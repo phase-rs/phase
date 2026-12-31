@@ -20732,6 +20732,9 @@ fn dispatch_remaining_action(
                     EngineError::InvalidAction("No active proliferate frame to resume".to_string())
                 })?;
             let completion_source = pending.source_id;
+            // CR 701.34a + CR 800.4g: a substitute only makes the choice, so the
+            // player who proliferates is the frame's actor.
+            let actor = pending.actor;
             // The player-action event and any remaining actions are owed once
             // the counters land, so they ride the completion rather than being
             // emitted here — `continue_proliferate_actions` is the single
@@ -20743,8 +20746,13 @@ fn dispatch_remaining_action(
                     pending: pending.clone(),
                 }],
             );
-            if !effects::proliferate::apply_proliferate(state, p, &targets, completion, &mut events)
-            {
+            if !effects::proliferate::apply_proliferate(
+                state,
+                actor,
+                &targets,
+                completion,
+                &mut events,
+            ) {
                 return Ok(ControlFlow::Break(ActionResult::applied(
                     events,
                     state.waiting_for.clone(),

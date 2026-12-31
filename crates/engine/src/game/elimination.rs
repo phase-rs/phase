@@ -1619,6 +1619,22 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
             };
+        // CR 800.4a + CR 800.4g + CR 800.4h: a proliferate choice, or the election of
+        // who makes it, whose player left is put to the players still in the game.
+        let proliferate_choice =
+            match super::engine_resolution_choices::settle_proliferate_choice_after_departure(
+                state, events,
+            ) {
+                Ok(settlement) => settlement,
+                Err(error) => {
+                    tracing::error!(%error, "proliferate choice was not reconciled after a departure");
+                    debug_assert!(
+                        false,
+                        "proliferate choice was not reconciled after a departure: {error}"
+                    );
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
+            };
 
         // CR 117.2e + CR 608.2c + CR 117.5: a delivered choose-all-then-act poll leaves
         // its resolution's tail owed; the caller resumes it and settles the action.
@@ -2160,6 +2176,10 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
                 && matches!(
+                    proliferate_choice,
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                )
+                && matches!(
                     scoped_unless_poll,
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 )
@@ -2235,6 +2255,7 @@ pub(crate) fn eliminate_players(
                 departed_seat_zone_choice,
                 departed_seat_optional_offer,
                 zone_choice_candidates,
+                proliferate_choice,
                 staged_batch_settlement,
                 scoped_unless_poll,
                 token_unless_poll,

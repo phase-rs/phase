@@ -13,8 +13,8 @@ use engine::game::visibility::{
 };
 use engine::types::ability::{EffectKind, TargetRef};
 use engine::types::actions::GameAction::{
-    self, ChooseReplacement, ChooseTarget, Concede, DecideOptionalEffect, PassPriority, PlayLand,
-    SelectCards, SelectTargets, SetPhaseStops,
+    self, ChooseReplacement, ChooseTarget, ChooseZoneOpponentChooser, Concede,
+    DecideOptionalEffect, PassPriority, PlayLand, SelectCards, SelectTargets, SetPhaseStops,
 };
 use engine::types::counter::{parse_counter_type, CounterType};
 use engine::types::events::GameEvent;
@@ -637,7 +637,38 @@ fn augury_order_contract() {
     order(r.state(), &[a, c]);
 }
 
-// CR 800.4a + CR 608.2m: a player who has left makes no proliferate choice.
+const P2: PlayerId = PlayerId(2);
+
+/// `elector` names who proliferates for a player who left, among `seats`; `elected` does.
+fn elect(state: &mut GameState, elector: PlayerId, seats: &[PlayerId], elected: PlayerId) {
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ChooseFromZoneOpponentChooser { player, candidates, .. }
+        if *player == elector && candidates == seats)
+    );
+    let bystander = *seats.iter().find(|&&seat| seat != elector).unwrap();
+    let vote = ChooseZoneOpponentChooser { opponent: elected };
+    assert!(apply(state, bystander, vote.clone()).is_err());
+    apply(state, elector, vote).unwrap();
+}
+
+/// `chooser` is asked to proliferate among `grown` alone, does, and the spell is done.
+fn proliferated_by(state: &mut GameState, chooser: PlayerId, grown: ObjectId) {
+    let targets = vec![TargetRef::Object(grown)];
+    assert!(
+        matches!(&state.waiting_for, WaitingFor::ProliferateChoice { player, eligible }
+        if *player == chooser && *eligible == targets)
+    );
+    assert_eq!(plus(state, grown), 1);
+    apply(state, chooser, SelectTargets { targets }).unwrap();
+    assert_eq!(plus(state, grown), 2);
+    assert!(state.resolving_stack_entry.is_none());
+    done(state, &[]);
+    let player = state.priority_player;
+    apply(state, player, PassPriority).unwrap();
+}
+
+// CR 800.4g + CR 800.4h + CR 608.2m: the spell of a player who left while ordering still
+// proliferates. The next player in turn order names who makes the choice.
 #[test]
 fn augury_departure() {
     let (r, grown, [a, _, c, d]) = augury(3, P1);
@@ -649,15 +680,201 @@ fn augury_departure() {
     let mut state = r.state().clone();
     assert!(state.active_ability_continuation().is_some());
     apply(&mut state, P0, Concede { player_id: P0 }).unwrap();
-    assert!(state.active_ability_continuation().is_none());
-    assert!(state.resolving_stack_entry.is_none());
-    done(&state, &[]);
+    for elected in [P1, P2] {
+        for mut state in copies(&state) {
+            elect(&mut state, P1, &[P1, P2], elected);
+            for mut state in copies(&state) {
+                proliferated_by(&mut state, elected, grown);
+            }
+        }
+    }
+    // Choosing nothing stays legal (CR 701.34a).
+    elect(&mut state, P1, &[P1, P2], P1);
+    apply(&mut state, P1, SelectTargets { targets: vec![] }).unwrap();
     assert_eq!(plus(&state, grown), 1);
-    let player = state.priority_player;
-    apply(&mut state, player, PassPriority).unwrap();
+    done(&state, &[]);
 }
 
-// CR 800.4a + CR 608.2m: nor is a player who has left offered a "you may". Which card
+// CR 800.4a + CR 609.3: with no counter left in the game there is nothing to choose.
+#[test]
+fn augury_departure_with_the_only_counter() {
+    let (mut r, _, _) = augury(3, P0);
+    r.act(Concede { player_id: P0 }).unwrap();
+    assert!(r.state().resolving_stack_entry.is_none());
+    done(r.state(), &[]);
+}
+
+// CR 800.4g + CR 800.4h: each later departure puts the choice to the players still in the game.
+#[test]
+fn augury_later_departures() {
+    let p3 = PlayerId(3);
+    let (r, grown, _) = augury(4, P2);
+    let mut open = r.state().clone();
+    apply(&mut open, P0, Concede { player_id: P0 }).unwrap();
+
+    // The elector leaves.
+    let mut state = open.clone();
+    apply(&mut state, P1, Concede { player_id: P1 }).unwrap();
+    elect(&mut state, P2, &[P2, p3], p3);
+    proliferated_by(&mut state, p3, grown);
+
+    // A candidate leaves.
+    let mut state = open.clone();
+    apply(&mut state, p3, Concede { player_id: p3 }).unwrap();
+    elect(&mut state, P1, &[P1, P2], P2);
+    proliferated_by(&mut state, P2, grown);
+
+    // The elected player leaves.
+    let mut state = open.clone();
+    elect(&mut state, P1, &[P1, P2, p3], P1);
+    apply(&mut state, P1, Concede { player_id: P1 }).unwrap();
+    elect(&mut state, P2, &[P2, p3], P2);
+    proliferated_by(&mut state, P2, grown);
+
+    // The only creature with a counter leaves with its owner.
+    apply(&mut open, P2, Concede { player_id: P2 }).unwrap();
+    assert!(open.resolving_stack_entry.is_none());
+    done(&open, &[]);
+}
+
+// CR 800.4g: the same when the player leaves after ordering, at the proliferate choice itself.
+#[test]
+fn augury_departure_while_proliferating() {
+    let (mut r, grown, [a, _, c, _]) = augury(3, P1);
+    r.act(select(&[a, c])).unwrap();
+    r.act(Concede { player_id: P0 }).unwrap();
+    let mut state = r.state().clone();
+    elect(&mut state, P1, &[P1, P2], P2);
+    proliferated_by(&mut state, P2, grown);
+}
+
+const BLOOD_PRICE: &str = "Look at the top four cards of your library. Put two of them into your hand and the rest on the bottom of your library in any order. You lose 2 life.";
+const ASPIRANT: &str = "Whenever you proliferate, each opponent loses 2 life and you gain 2 life.";
+const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it.";
+
+/// P0 casts the spell, P1 gains control of it with Commandeer and keeps the first `keep`
+/// cards of their own library, then is asked to order the rest. `owner` has a creature with
+/// a +1/+1 counter.
+fn stolen(
+    name: &str,
+    text: &str,
+    keep: usize,
+    owner: PlayerId,
+    mut s: GameScenario,
+) -> (GameRunner, ObjectId, ObjectId) {
+    s.at_phase(Phase::PreCombatMain);
+    let mut free = |player, name: &str, text: &str| {
+        s.add_spell_to_hand_from_oracle(player, name, true, text)
+            .with_mana_cost(ManaCost::zero())
+            .id()
+    };
+    let spell = free(P0, name, text);
+    let commandeer = free(P1, "Commandeer", COMMANDEER);
+    let grown = s
+        .add_creature(owner, "Grizzly Bears", 2, 2)
+        .with_plus_counters(1)
+        .id();
+    for _ in 0..5 {
+        s.add_creature_to_library_top(P1, "Trained Armodon", 3, 3);
+    }
+    let mut r = s.build();
+    r.cast(spell).commit();
+    r.act(PassPriority).unwrap();
+    r.cast(commandeer).target_object(spell).commit();
+    let looked = loop {
+        let action = match &r.state().waiting_for {
+            WaitingFor::Priority { .. } => PassPriority,
+            WaitingFor::OptionalEffectChoice { player: P1, .. } => {
+                DecideOptionalEffect { accept: false }
+            }
+            WaitingFor::DigChoice {
+                player: P1, cards, ..
+            } => break cards.clone(),
+            other => panic!("unexpected prompt {other:?}"),
+        };
+        r.act(action).unwrap();
+    };
+    assert_eq!(r.state().objects[&spell].controller, P1);
+    r.act(select(&looked[..keep])).unwrap();
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::DigBottomOrder { player: P1, cards, .. } if cards == &looked[keep..])
+    );
+    (r, spell, grown)
+}
+
+/// P1 submits the bottom order as offered.
+fn thief_orders(state: &mut GameState) {
+    let WaitingFor::DigBottomOrder { cards, .. } = state.waiting_for.clone() else {
+        panic!("unexpected prompt {:?}", state.waiting_for);
+    };
+    apply(state, P1, select(&cards)).unwrap();
+}
+
+// CR 800.4a + CR 109.5: the thief's control ends as they leave, so "you" is the caster again.
+#[test]
+fn stolen_blood_price_departure() {
+    let (r, spell, _) = stolen(
+        "Blood Price",
+        BLOOD_PRICE,
+        2,
+        P2,
+        GameScenario::new_n_player(3, 42),
+    );
+    let life = |state: &GameState| [P0, P1, P2].map(|p| state.players[p.0 as usize].life);
+    let mut stays = r.state().clone();
+    thief_orders(&mut stays);
+    assert_eq!(life(&stays), [20, 18, 20]);
+    for mut state in copies(r.state()) {
+        apply(&mut state, P1, Concede { player_id: P1 }).unwrap();
+        assert_eq!(life(&state)[0], 18);
+        assert_eq!(life(&state)[2], 20);
+        assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
+        done(&state, &[]);
+    }
+}
+
+// The caster also makes the stolen spell's proliferate choice, whichever prompt the thief left at.
+#[test]
+fn stolen_augury_departure() {
+    let (r, _, grown) = stolen(
+        "Experimental Augury",
+        AUGURY,
+        1,
+        P2,
+        GameScenario::new_n_player(3, 42),
+    );
+    let mut ordered = r.state().clone();
+    thief_orders(&mut ordered);
+    assert!(matches!(
+        ordered.waiting_for,
+        WaitingFor::ProliferateChoice { player: P1, .. }
+    ));
+    for mut state in [r.state().clone(), ordered] {
+        apply(&mut state, P1, Concede { player_id: P1 }).unwrap();
+        proliferated_by(&mut state, P0, grown);
+    }
+}
+
+// The thief leaves with the only counter: the caster still proliferates, which Scheming
+// Aspirant sees (CR 603.2 + CR 701.34a), whichever prompt the thief left at.
+#[test]
+fn stolen_augury_departure_with_the_only_counter() {
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.add_creature_from_oracle(P0, "Scheming Aspirant", 1, 3, ASPIRANT);
+    let (r, _, _) = stolen("Experimental Augury", AUGURY, 1, P1, s);
+    let mut ordered = r.state().clone();
+    thief_orders(&mut ordered);
+    for state in [r.state().clone(), ordered] {
+        let mut r = GameRunner::from_state(state);
+        r.act(Concede { player_id: P1 }).unwrap();
+        r.advance_until_stack_empty();
+        assert_eq!(r.state().players[0].life, 22);
+        assert_eq!(r.state().players[2].life, 18);
+        done(r.state(), &[]);
+    }
+}
+
+// CR 800.4a + CR 608.2m: a player who has left is not offered a "you may". Which card
 // Zurgo and Ojutai's offer names is a listed misparse; this asks only who gets it.
 #[test]
 fn zurgo_departure() {

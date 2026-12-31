@@ -1898,7 +1898,9 @@ impl<'a> PlannerServices<'a> {
             )
             .or_else(|| {
                 crate::search::search_partition_answer(cursor.state(), acting_player, &actions)
-            }) {
+            })
+            .or_else(|| crate::search::bottom_order_answer(cursor.state()))
+            {
                 match self.quiesce_step(node, &mut cursor, action) {
                     QuiesceStep::Advanced(next) => {
                         node = next;
@@ -9631,7 +9633,11 @@ pub(crate) mod tests {
             panic!("expected the bottom order, got {:?}", ordering.waiting_for);
         };
         assert_eq!(rest.len(), 3);
-        assert_eq!(shared_answer(&ordering, &config), Some(select(rest)));
+        assert_eq!(shared_answer(&ordering, &config), None);
+        assert_eq!(
+            crate::search::bottom_order_answer(&ordering),
+            Some(select(rest))
+        );
         assert!(issued(&ordering).contains(&select(rest)));
 
         let policies = PolicyRegistry::default();
@@ -9643,6 +9649,58 @@ pub(crate) mod tests {
         assert_eq!(zone_of(settled.state(), kept[0]), Zone::Hand);
         let expected = static_value(&services, &after(&ordering, select(rest)));
         assert_close(services.rollout_estimate(&prompt, 0), expected);
+    }
+
+    /// Recross the Paths reveals Ornithopter, Colossal Dreadmaw and a Forest, P0's last three cards,
+    /// then clashes with P1, whose library is all Grizzly Bears (CR 701.30d). Only the order that
+    /// leaves Colossal Dreadmaw on top wins, so the AI's own choice scores both orders instead of
+    /// taking the offered one, whichever of the two that is.
+    #[test]
+    fn the_ais_own_bottom_order_is_scored() {
+        const RECROSS: &str = "Reveal cards from the top of your library until you reveal a land card. Put that card onto the battlefield and the rest on the bottom of your library in any order. Clash with an opponent. If you win, return Recross the Paths to its owner's hand.";
+        let db = shared_integration_card_db();
+        let config = settle_config();
+        for revealed in [
+            ["Ornithopter", "Colossal Dreadmaw"],
+            ["Colossal Dreadmaw", "Ornithopter"],
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            // Top first: each card goes under the ones before it.
+            for name in [revealed[0], revealed[1], "Forest"] {
+                scenario.add_real_card(P0, name, Zone::Library, db);
+            }
+            for _ in 0..4 {
+                scenario.add_real_card(P1, "Grizzly Bears", Zone::Library, db);
+            }
+            let recross = scenario
+                .add_spell_to_hand_from_oracle(P0, "Recross the Paths", false, RECROSS)
+                .with_mana_cost(engine::types::mana::ManaCost::zero())
+                .id();
+            let mut runner = scenario.build();
+            runner.cast(recross).commit();
+            runner.pass_both_players();
+            let ordering = runner.state().clone();
+            let WaitingFor::RevealUntilBottomOrder { cards, .. } = &ordering.waiting_for else {
+                panic!("expected the bottom order, got {:?}", ordering.waiting_for);
+            };
+            assert_eq!(cards.len(), 2);
+            let dreadmaw = object_named(&ordering, "Colossal Dreadmaw");
+            let mut winning = cards.clone();
+            winning.sort_by_key(|&id| id != dreadmaw);
+            let losing = vec![winning[1], winning[0]];
+
+            assert_eq!(shared_answer(&ordering, &config), None);
+            let scored = crate::search::score_candidates(&ordering, P0, &config);
+            let score = |cards: &[ObjectId]| {
+                scored
+                    .iter()
+                    .find(|(action, _)| *action == select(cards))
+                    .unwrap_or_else(|| panic!("{cards:?} must be scored, got {scored:?}"))
+                    .1
+            };
+            assert!(score(&winning) > score(&losing), "{scored:?}");
+        }
     }
 
     /// Row 17(b). A step the engine refuses leaves the settle with nothing it can vouch for.
