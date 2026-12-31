@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "PlayerFilter gains BeingAttacked and AllOf (Norn's Decree)"
+}

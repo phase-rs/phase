@@ -2556,6 +2556,53 @@ fn collective_token_rider(def: &AbilityDefinition) -> bool {
     }
 }
 
+/// CR 608.2c + CR 118.12: `greater` is the difference payment gated by the exact
+/// complement of `lesser`'s "less than or equal to" comparison.
+fn is_greater_difference_payment_branch(
+    lesser: &AbilityDefinition,
+    greater: &AbilityDefinition,
+) -> bool {
+    let (
+        None,
+        None,
+        Some(AbilityCondition::QuantityCheck {
+            lhs,
+            comparator: Comparator::LE,
+            rhs,
+        }),
+        Some(AbilityCondition::QuantityCheck {
+            lhs: greater_lhs,
+            comparator: Comparator::GT,
+            rhs: greater_rhs,
+        }),
+    ) = (
+        &lesser.sub_ability,
+        &lesser.else_ability,
+        &lesser.condition,
+        &greater.condition,
+    )
+    else {
+        return false;
+    };
+    lhs == greater_lhs
+        && rhs == greater_rhs
+        && matches!(
+            *greater.effect,
+            Effect::PayCost {
+                scale: Some(QuantityExpr::Difference { .. }),
+                ..
+            }
+        )
+}
+
+/// The "Then shuffle" both branches end with.
+fn find_shuffle_tail(def: &AbilityDefinition) -> Option<&AbilityDefinition> {
+    if matches!(*def.effect, Effect::Shuffle { .. }) {
+        return Some(def);
+    }
+    def.sub_ability.as_deref().and_then(find_shuffle_tail)
+}
+
 #[cfg(test)]
 pub(crate) fn assemble_effect_chain(ir: &EffectChainIr) -> AbilityDefinition {
     assemble_effect_chain_with_provenance(ir).value
@@ -5648,6 +5695,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                     chain.condition.as_ref(),
                 )
             {
+                prev.else_ability = Some(Box::new(chain));
+                chain = prev;
+                continue;
+            }
+            // CR 608.2c + CR 707.5: "If it's greater" is the other branch of
+            // the preceding comparison, not a later step that compares again
+            // after the card has entered (possibly as a copy).
+            if is_greater_difference_payment_branch(&prev, &chain) {
+                prev.sub_ability = find_shuffle_tail(&chain).map(|tail| Box::new(tail.clone()));
                 prev.else_ability = Some(Box::new(chain));
                 chain = prev;
                 continue;
