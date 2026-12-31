@@ -14988,7 +14988,8 @@ pub(crate) fn run_batch_completion(
                     )
                 }
                 ChangeZoneCountPolicy::TargetedArrivals { .. }
-                | ChangeZoneCountPolicy::ChoiceSelected { .. } => {
+                | ChangeZoneCountPolicy::ChoiceSelected { .. }
+                | ChangeZoneCountPolicy::TargetedMixedArrivals { .. } => {
                     state.last_effect_count = Some(settled.policy_count)
                 }
             }

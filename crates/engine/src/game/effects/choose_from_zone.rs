@@ -2683,10 +2683,43 @@ fn source_bound_candidates(
                     candidates.push(*id);
                 }
             }
-            Some(retain_matching_candidates(
-                state, ability, candidates, filter,
-            ))
+            let pool = retain_matching_candidates(state, ability, candidates, filter);
+            Some(battlefield_gated_parent_targets_pool(state, ability, pool))
         }
+    }
+}
+
+/// CR 101.2 + CR 608.2d: withhold the ParentTargets candidates the
+/// battlefield move they feed cannot legally admit (Grafdigger's Cage),
+/// through the mover's own battlefield-entry gate. The gate reads the MOVER
+/// sub as the ability — the actual entry producer — exactly as the untargeted
+/// call site does. Withholding is presentation-only; delivery-time
+/// `can_enter_battlefield` still enforces. A delivery-time redirect
+/// (Containment Priest) is not a prohibition: the gate admits it and the
+/// redirect applies at delivery.
+fn battlefield_gated_parent_targets_pool(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    pool: Vec<ObjectId>,
+) -> Vec<ObjectId> {
+    let mover = ability
+        .sub_ability
+        .as_deref()
+        .filter(|sub| moves_the_pick(&sub.effect));
+    let Some(mover) = mover else {
+        return pool;
+    };
+    let mover_destination = match &mover.effect {
+        Effect::ChangeZone { destination, .. } => *destination,
+        Effect::Bounce { destination, .. } => destination.unwrap_or(Zone::Hand),
+        _ => return pool,
+    };
+    if mover_destination != Zone::Battlefield {
+        return pool;
+    }
+    match super::change_zone::battlefield_pick_gate(state, mover, Zone::Battlefield) {
+        Some(mut gate) => gate.partition(pool).0,
+        None => pool,
     }
 }
 

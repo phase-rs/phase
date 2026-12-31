@@ -1463,8 +1463,8 @@ fn untargeted_zone_holds(
     }
 }
 
-/// CR 608.2d + CR 110.2a: the battlefield-entry gate of an untargeted pick onto the battlefield.
-fn battlefield_pick_gate<'a>(
+/// CR 608.2d + CR 110.2a: the battlefield-entry gate of a pick onto the battlefield.
+pub(crate) fn battlefield_pick_gate<'a>(
     state: &'a GameState,
     ability: &'a ResolvedAbility,
     destination: Zone,
@@ -1751,6 +1751,62 @@ pub(crate) fn same_name_mass_exile_sub(ability: &ResolvedAbility) -> Option<&Res
         return None;
     }
     Some(sub)
+}
+
+/// CR 608.2c + CR 608.2f: the absorbed complement of a declared partition
+/// pair — a stamped mover ("put one of those cards onto the battlefield
+/// instead of putting it into your hand") whose sub is a `ParentTarget`
+/// ChangeZone to a different destination. The stamp routes delivery; the
+/// sub-shape check is the pair's structural guard at the consumer. Mirrors
+/// [`same_name_mass_exile_sub`]: the resolver merge and the chain-tail
+/// ownership site both read this one predicate, so the absorbed sub never
+/// runs as a chain step exactly when the merge delivered it.
+pub(crate) fn partition_complement_sub(ability: &ResolvedAbility) -> Option<&ResolvedAbility> {
+    if !ability.partition_complement {
+        return None;
+    }
+    let mover_destination = match &ability.effect {
+        Effect::ChangeZone { destination, .. } => *destination,
+        _ => return None,
+    };
+    let sub = ability.sub_ability.as_deref()?;
+    match &sub.effect {
+        Effect::ChangeZone {
+            destination,
+            target: TargetFilter::ParentTarget,
+            ..
+        } if *destination != mover_destination => Some(sub),
+        _ => None,
+    }
+}
+
+/// CR 704.5d + CR 608.2c: the staged-batch per-member guard of one
+/// partition population, against its own destination with its owning ability
+/// (mirror of the uniform staged filter).
+fn staged_partition_member_survives(
+    state: &GameState,
+    owner: &ResolvedAbility,
+    member: &ChangeZoneMemberEntry,
+    destination: Zone,
+) -> bool {
+    // CR 704.5d: a token that has ceased to exist has no object to stage.
+    if !state.objects.contains_key(&member.object_id) {
+        return false;
+    }
+    if destination != Zone::Exile {
+        return true;
+    }
+    let acting_player = state
+        .objects
+        .get(&member.object_id)
+        .map(|obj| obj.controller)
+        .unwrap_or(owner.controller);
+    !crate::game::static_abilities::triggered_cause_sacrifice_or_exile_muzzled(
+        state,
+        owner,
+        member.object_id,
+        acting_player,
+    )
 }
 
 /// CR 608.2c + CR 609.3: Load migration for a look-and-split continuation
@@ -2615,6 +2671,236 @@ pub(super) fn resolve_with_arrivals(
                 }
                 crate::game::effects::apply_parent_chain_context(&mut tail, ability, None, state);
                 state.park_ability_continuation(PendingContinuation::new(Box::new(tail), state));
+            }
+        }
+    }
+
+    // CR 608.2c + CR 608.2f: declared partition pair — "put one of those
+    // cards onto the battlefield instead of putting it into your hand". The
+    // mover delivers its pick together with the complement sub's own
+    // population as one simultaneous multi-destination batch with one trigger
+    // event, exactly as the Detention Sphere arm above absorbs its conjunct.
+    // The absorbed sub never runs as a chain step (the
+    // `TailOwnership::Transferred` site reads the same predicate), even with
+    // an empty complement — otherwise it would resolve as an empty move and
+    // clobber `last_effect_count` with `Some(0)`.
+    if let Some(sub) = partition_complement_sub(ability) {
+        if let Effect::ChangeZone {
+            origin: sub_origin,
+            destination: sub_destination,
+            target: sub_target,
+            enter_transformed: sub_enter_transformed,
+            enters_under: sub_enters_under,
+            enter_tapped: sub_enter_tapped,
+            enters_attacking: sub_enters_attacking,
+            enter_with_counters: sub_enter_with_counters,
+            conditional_enter_with_counters: sub_conditional_enter_with_counters,
+            face_down_profile: sub_face_down_profile,
+            enters_modified_if: sub_enters_modified_if,
+            library_shuffle: sub_library_shuffle,
+            ..
+        } = &sub.effect
+        {
+            // CR 608.2c: the pick through the mover's own binding, the rest
+            // through the sub's own `ParentTarget` binding — the forwarded
+            // complement the chain driver hands it when it resolves standalone
+            // — never re-derived by set subtraction.
+            let mut pick = targeted_objects.clone();
+            let mut complement = bound_move_members(state, sub, sub_target);
+            // CR 303.4i: mirror the Aura hold-back below on the joint
+            // population: with an unbound named host each Aura remains in its
+            // current zone.
+            if matches!(
+                entry_host_request,
+                crate::types::proposed_event::TokenHostRequest::Unbound
+            ) {
+                let aura_stays = |id: &ObjectId| {
+                    state.objects.get(id).is_some_and(|object| {
+                        object
+                            .card_types
+                            .subtypes
+                            .iter()
+                            .any(|subtype| subtype == "Aura")
+                    })
+                };
+                pick.retain(|id| !aura_stays(id));
+                complement.retain(|id| !aura_stays(id));
+                if pick.is_empty() && complement.is_empty() {
+                    state.last_effect_count = Some(0);
+                    events.push(GameEvent::EffectResolved {
+                        kind: EffectKind::from(&ability.effect),
+                        source_id: ability.source_id,
+                        subject: None,
+                    });
+                    return Ok(completed_result(0));
+                }
+            }
+            // CR 614.12a + CR 614.13a: the same pre-entry snapshot as the
+            // uniform path, over the joint population.
+            crate::game::engine_replacement::capture_pre_entry_snapshot_for_entry(
+                state,
+                pick.iter().chain(complement.iter()).copied(),
+                dest_zone,
+            );
+            // CR 603.6a + CR 614.12: per-member entry specs — the mover's for
+            // the pick, the sub's own for the complement — resolved before any
+            // member of the event moves.
+            let sub_enters_under_player =
+                resolve_enters_under_player(state, sub, "ChangeZone", sub_enters_under.as_ref())?;
+            let sub_entry = EntryGateContext {
+                destination: *sub_destination,
+                controller_override: sub_enters_under_player,
+                enter_transformed: *sub_enter_transformed,
+            };
+            let sub_resolved_counters: Vec<(CounterType, u32)> = sub_enter_with_counters
+                .iter()
+                .map(|(counter_type, qty)| {
+                    let n = crate::game::quantity::resolve_quantity_with_targets(state, qty, sub)
+                        .max(0) as u32;
+                    (counter_type.clone(), n)
+                })
+                .collect();
+            let sub_spec = ChangeZoneEntrySpec {
+                entry: sub_entry,
+                source_id: sub.source_id,
+                enter_with_counters: &sub_resolved_counters,
+                conditional_enter_with_counters: sub_conditional_enter_with_counters,
+                enter_tapped: *sub_enter_tapped,
+                enters_attacking: *sub_enters_attacking,
+                enters_modified_if: sub_enters_modified_if.as_ref(),
+            };
+            let pick_entries =
+                resolve_change_zone_member_entries(state, Some(ability), &entry_spec, &pick);
+            let complement_entries =
+                resolve_change_zone_member_entries(state, Some(sub), &sub_spec, &complement);
+            let staged_pick: Vec<ChangeZoneMemberEntry> = pick_entries
+                .iter()
+                .filter(|member| {
+                    staged_partition_member_survives(state, ability, member, dest_zone)
+                })
+                .cloned()
+                .collect();
+            let staged_complement: Vec<ChangeZoneMemberEntry> = complement_entries
+                .iter()
+                .filter(|member| {
+                    staged_partition_member_survives(state, sub, member, *sub_destination)
+                })
+                .cloned()
+                .collect();
+            // CR 603.2c + CR 608.2c: one announcement per object at its own
+            // destination, one logical group for the joint population.
+            let mut announced = ZoneChangeAnnouncement::all(&pick, dest_zone);
+            announced.extend(ZoneChangeAnnouncement::all(&complement, *sub_destination));
+            let mut logical_zone_change_group =
+                crate::game::triggers::allocate_logical_zone_change_group(state, &announced);
+            for dropped in pick_entries
+                .iter()
+                .chain(complement_entries.iter())
+                .filter(|member| {
+                    !staged_pick
+                        .iter()
+                        .chain(staged_complement.iter())
+                        .any(|m| m.object_id == member.object_id)
+                })
+            {
+                logical_zone_change_group
+                    .record_delivery_completion(
+                        dropped.object_id,
+                        crate::types::game_state::ZoneMoveCompletion::Remained,
+                    )
+                    .expect("partition member outside the staged batch remains in its zone");
+            }
+            // CR 608.2c: one heterogeneous staged batch — per-request
+            // destinations through each population's own iteration context —
+            // entered unconditionally, even 1+0.
+            let sub_binding = BoundMoveInputs::resolve(state, sub, *sub_origin, sub_target);
+            let sub_ctx = sub_binding.iteration(
+                sub,
+                sub_entry,
+                MoveIterationOptions {
+                    face_down_profile: sub_face_down_profile.clone(),
+                    with_entry_effect: crate::game::effects::with_entry_effect(state, sub),
+                    library_placement: member_library_placement(
+                        *sub_destination,
+                        None,
+                        *sub_library_shuffle,
+                    ),
+                    library_shuffle: *sub_library_shuffle,
+                    enter_attached_to: entry_host_request.bound(),
+                },
+            );
+            let mut requests = change_zone_member_requests(&ctx, &staged_pick);
+            requests.extend(change_zone_member_requests(&sub_ctx, &staged_complement));
+            let selected: Vec<ObjectId> = staged_pick
+                .iter()
+                .map(|member| member.object_id)
+                .chain(staged_complement.iter().map(|member| member.object_id))
+                .collect();
+            // CR 608.2c: the tail carries the mover's destination — the
+            // battlefield arrival filter and the "put onto the battlefield
+            // this way" cause stamp read it — with the mixed-destination
+            // count policy over the joint selection.
+            let tail = crate::types::game_state::ChangeZoneBatchTail {
+                group_id: logical_zone_change_group.logical_group_id,
+                effect_kind: EffectKind::from(&ability.effect),
+                source_id: ctx.source_id,
+                controller: ctx.controller,
+                destination: dest_zone,
+                count: crate::types::game_state::ChangeZoneCountPolicy::TargetedMixedArrivals {
+                    selected: selected.clone(),
+                },
+                pending_return_result_producer: None,
+                own_exile_links: crate::types::game_state::OwnExileLinkSettlement::Retain,
+                arrangement: ChangeZoneArrangementPlan::OrdinaryDelivery,
+                entry_collector: crate::game::effects::entry_occurrence_collector(
+                    state,
+                    Some(ability),
+                ),
+            };
+            let group_id = tail.group_id;
+            match crate::game::zone_pipeline::deliver_staged_change_zone_batch(
+                state,
+                requests,
+                logical_zone_change_group,
+                tail,
+                ctx.origin,
+                events,
+            ) {
+                crate::game::zone_pipeline::StagedChangeZoneOutcome::Paused => {
+                    *parked_group = Some(group_id);
+                    return Ok(None);
+                }
+                crate::game::zone_pipeline::StagedChangeZoneOutcome::Settled { group, members } => {
+                    let settled = crate::types::game_state::change_zone_settled_facts(
+                        &group,
+                        &members,
+                        &crate::types::game_state::ChangeZoneCountPolicy::TargetedMixedArrivals {
+                            selected,
+                        },
+                        dest_zone,
+                    );
+                    if let Some(arrivals) = arrivals {
+                        *arrivals = settled
+                            .records
+                            .iter()
+                            .filter_map(crate::types::game_state::battlefield_arrival_from_record)
+                            .collect();
+                    }
+                    state.last_effect_count = Some(settled.policy_count);
+                    if state.active_change_zone_frame().is_some_and(|frame| {
+                        frame.pending.is_none() && frame.awaiting_batch.is_none()
+                    }) {
+                        let _ = state
+                            .take_active_change_zone_frame()
+                            .expect("completed ChangeZone owns the active frame");
+                    }
+                    events.push(GameEvent::EffectResolved {
+                        kind: EffectKind::from(&ability.effect),
+                        source_id: ability.source_id,
+                        subject: None,
+                    });
+                    return Ok(completed_result(settled.arrival_count));
+                }
             }
         }
     }

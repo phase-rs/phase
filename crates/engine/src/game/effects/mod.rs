@@ -18876,7 +18876,13 @@ fn resolve_effect_node(
             // CR 603.2c + CR 608.2c: Detention Sphere pattern — ChangeZone to Exile
             // resolved the same-name mass exile continuation inline as one logical
             // event, so transfer ownership of the tail to avoid resolving it again.
-            let tail = if change_zone::same_name_mass_exile_sub(ability).is_some() {
+            // CR 608.2c + CR 608.2f: declared partition pair — the mover
+            // delivered its complement sub inline as one simultaneous
+            // multi-destination batch, so the absorbed sub never runs as a chain
+            // step, even with an empty complement.
+            let tail = if change_zone::same_name_mass_exile_sub(ability).is_some()
+                || change_zone::partition_complement_sub(ability).is_some()
+            {
                 TailOwnership::Transferred
             } else {
                 TailOwnership::Caller
