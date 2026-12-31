@@ -13877,6 +13877,8 @@ mod tests {
             resolution_cast_projection_measurements().prospective_spell_face_mv_reads,
             2
         );
+    }
+
     #[test]
     fn sector_assignment_offers_uniform_alpha_beta_gamma_candidates() {
         use crate::game::scenario::{GameScenario, P0};

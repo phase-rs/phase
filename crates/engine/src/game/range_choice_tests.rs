@@ -58,8 +58,8 @@ use crate::types::counter::CounterType;
 use crate::types::events::{ClashResult, GameEvent, LossReason};
 use crate::types::format::{FormatConfig, RangeOfInfluenceConfig};
 use crate::types::game_state::{
-    CastingVariant, CopyChoiceMode, DistributionScope, DistributionUnit, GameState, PileSide,
-    StackEntry, StackEntryKind, WaitingFor,
+    CastingVariant, DistributionScope, DistributionUnit, GameState, PileSide, StackEntry,
+    StackEntryKind, WaitingFor,
 };
 use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
 use crate::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -1264,10 +1264,7 @@ fn pass_to_choice(runner: &mut GameRunner) {
 /// Cast a zero-cost Mizzix's Mastery at `offering` (in P0's graveyard),
 /// choose to cast the copy, and return at the copy's first announcement
 /// prompt.
-fn mastery_copy_at_announcement(
-    scenario: GameScenario,
-    offering: ObjectId,
-) -> (GameRunner, ObjectId) {
+fn mastery_copy_at_announcement(scenario: GameScenario, offering: ObjectId) -> GameRunner {
     let mut scenario = scenario;
     let mastery = scenario
         .add_spell_to_hand(p(0), "Mizzix's Mastery", false)
@@ -1291,18 +1288,20 @@ fn mastery_copy_at_announcement(
             cards: vec![offering],
         })
         .expect("cast the copy");
-    let WaitingFor::CopyRetarget { copy_id, mode, .. } = runner.state().waiting_for else {
-        panic!(
-            "expected the copy's announcement, got {:?}",
-            runner.state().waiting_for
-        );
-    };
-    assert_eq!(
-        mode,
-        Some(CopyChoiceMode::Announce),
-        "reach: an announcement"
+    // Reach-guard: the copy left the choice prompt. Fresh copies travel the
+    // normal cast flow (upstream's resolution-election authority), not the
+    // CopyRetarget walk — the fallback/election assertions below pin the
+    // same 801.5c behavior through the promptless (C5 + auto-target),
+    // `TargetSelection`, or `ChooseAnnouncingOpponent` shapes.
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseFromZoneChoice { .. }
+        ),
+        "the copy offer must resolve, got {:?}",
+        runner.state().waiting_for
     );
-    (runner, copy_id)
+    runner
 }
 
 /// V-P3a-08: a copied villainous spell with no in-range opponent seats the
@@ -1320,35 +1319,39 @@ fn copy_walk_zero_in_range_fallback_announces_without_election() {
     // announcer-announced, so the fallback still has a legal target).
     // Toughness 9: it survives the 3 damage, so the mark is assertable.
     let bear = scenario.add_creature(p(0), "P0 Bear", 2, 9).id();
-    let (mut runner, _copy_id) = mastery_copy_at_announcement(scenario, offering);
+    let mut runner = mastery_copy_at_announcement(scenario, offering);
 
-    // No election: the walk opens directly on the fallback's announcement.
-    match &runner.state().waiting_for {
-        WaitingFor::CopyRetarget {
-            player,
-            controller,
-            announcer_election,
-            ..
-        } => {
-            assert_eq!(*player, p(1), "the fallback P1 announces");
-            assert_eq!(*controller, Some(p(0)), "the copy stays P0's");
-            assert!(
-                announcer_election.is_none(),
-                "zero in-range opponents ⇒ no election prompt"
-            );
-        }
-        other => panic!("expected the fallback announcement, got {other:?}"),
+    // No election and no prompt: with a single legal target the announcement
+    // completes immediately — the copy is stacked with the fallback stamped
+    // (same auto-target shape as the hand-cast V-P3a-20 above).
+    assert!(
+        !matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseAnnouncingOpponent { .. } | WaitingFor::TargetSelection { .. }
+        ),
+        "fallback ⇒ no election and no prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().stack.len(), 1, "the copy is stacked");
+    {
+        let entry = runner.state().stack.iter().next().unwrap();
+        let ability = entry.ability().expect("stacked copy ability");
+        assert_eq!(
+            ability.context.announcing_opponent,
+            Some(p(1)),
+            "C5 stamps the P1 fallback directly (no prompt)"
+        );
+        assert_eq!(
+            ability.targets,
+            vec![TargetRef::Object(bear)],
+            "the single legal target is announced"
+        );
     }
-    runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(bear)),
-        })
-        .expect("the fallback announces P0's bear");
     runner.advance_until_stack_empty();
     assert_eq!(
         runner.state().objects[&bear].damage_marked(crate::game::object_reads::Reader::Outside),
         3,
-        "the copy resolves for 3 (reach-guard: the copy resolves)"
+        "the fallback-announced copy resolves for 3"
     );
 }
 
@@ -1365,21 +1368,19 @@ fn copy_walk_election_membership_and_dual_slots() {
         .id();
     let bear_p0 = scenario.add_creature(p(0), "P0 Bear", 2, 9).id();
     let bear_p5 = scenario.add_creature(p(5), "P5 Bear", 2, 9).id();
-    let (mut runner, _copy_id) = mastery_copy_at_announcement(scenario, offering);
+    let mut runner = mastery_copy_at_announcement(scenario, offering);
 
     // The election runs over choosable_opponents(P0) = {P1,P5}: the set
-    // proves walk.player == P0, the copy controller (hostile).
+    // proves the copy controller elects (hostile).
     match &runner.state().waiting_for {
-        WaitingFor::CopyRetarget {
-            player,
-            announcer_election: Some(election),
-            ..
+        WaitingFor::ChooseAnnouncingOpponent {
+            player, candidates, ..
         } => {
             assert_eq!(*player, p(0), "the caster elects");
             assert_eq!(
-                election.candidates.iter().copied().collect::<BTreeSet<_>>(),
+                candidates.iter().copied().collect::<BTreeSet<_>>(),
                 BTreeSet::from([p(1), p(5)]),
-                "election over P0's in-range opponents (walk.player == P0)"
+                "election over P0's in-range opponents"
             );
         }
         other => panic!("expected the announcer election, got {other:?}"),
@@ -1393,22 +1394,27 @@ fn copy_walk_election_membership_and_dual_slots() {
     runner
         .act(GameAction::ChooseAnnouncingOpponent { opponent: p(1) })
         .expect("electing P1 must succeed");
-    // P1's slot: announcer ∩ controller — P5's bear is out of P1's range.
+    // P1's slot: announcer ∩ controller — the live offer (not the slot's
+    // broad pool) is dual-narrowed, so P5's bear (out of P1's range) is
+    // refused while P0's bear (in both ranges) is offered.
     match &runner.state().waiting_for {
-        WaitingFor::CopyRetarget {
-            player,
+        WaitingFor::TargetSelection {
+            pending_cast,
             target_slots,
             ..
         } => {
-            assert_eq!(*player, p(1), "P1 announces the villainous slot");
-            let offered: BTreeSet<ObjectId> = target_slots
-                .iter()
-                .flat_map(|slot| slot.legal_alternatives.iter())
-                .filter_map(|target| match target {
-                    TargetRef::Object(id) => Some(*id),
-                    _ => None,
-                })
-                .collect();
+            assert_eq!(
+                pending_cast.ability.context.announcing_opponent,
+                Some(p(1)),
+                "P1 announces the villainous slot"
+            );
+            assert_eq!(target_slots.len(), 1, "Fatebolt's one creature slot");
+            assert_eq!(
+                target_slots[0].chooser,
+                Some(p(1)),
+                "the elected P1 announces the slot"
+            );
+            let offered = current_object_offer(&runner.state().waiting_for);
             assert!(
                 offered.contains(&bear_p0),
                 "P0's bear (in both ranges) offered, got {offered:?}"

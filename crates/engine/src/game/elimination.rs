@@ -480,7 +480,7 @@ pub fn public_loss_reasons(reasons: &BTreeSet<LossReason>) -> String {
     }
     result
 }
-/// CR 801.16 + CR 104.4b + CR 732.4: resolve a mandatory-loop draw.
+/// CR 801.16 + CR 104.4b + CR 733.4: resolve a mandatory-loop draw.
 ///
 /// With no limited range snapshot, ends the whole game in a draw (CR 104.4b).
 /// Under a limited range snapshot (CR 801.16), the game is a draw for each
@@ -494,7 +494,14 @@ pub(crate) fn mandatory_loop_draw(
     events: &mut Vec<GameEvent>,
 ) {
     let Some(snapshot) = state.range_snapshot.as_ref() else {
-        end_game(state, None, events);
+        end_game(
+            state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            },
+            events,
+        );
         return;
     };
     let mut victims: Vec<PlayerId> = Vec::new();
@@ -510,7 +517,14 @@ pub(crate) fn mandatory_loop_draw(
         }
     }
     if victims.is_empty() {
-        end_game(state, None, events);
+        end_game(
+            state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            },
+            events,
+        );
         return;
     }
     let living_count = state
@@ -519,7 +533,14 @@ pub(crate) fn mandatory_loop_draw(
         .filter(|&&p| players::is_alive(state, p))
         .count();
     if victims.len() >= living_count {
-        end_game(state, None, events);
+        end_game(
+            state,
+            GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            },
+            events,
+        );
         return;
     }
     // Note: reuses `LossReason::EffectStatedLoss` to avoid a wire-protocol
@@ -5330,7 +5351,14 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
         // emperor loses, and draws if its emperor draws.
         let alive_emperors = super::emperor::living_emperors(state);
         if alive_emperors.len() <= 1 {
-            end_game(state, alive_emperors.first().copied(), events);
+            end_game(
+                state,
+                GameEnd {
+                    winner: alive_emperors.first().copied(),
+                    cause: GameEndCause::Rules,
+                },
+                events,
+            );
         }
     } else if state.format_config.format.win_rule() == crate::types::format::WinRule::StarEnemies {
         // Star (Pentagram) narrowing of CR 104.2a: a player wins as soon as
@@ -5343,7 +5371,14 @@ fn check_game_over(state: &mut GameState, events: &mut Vec<GameEvent>) {
         // winnerless by design, D-P2-1).
         let winners = super::star::star_winners_from_living(state);
         if !winners.is_empty() || living.is_empty() {
-            end_game(state, winners.first().copied(), events);
+            end_game(
+                state,
+                GameEnd {
+                    winner: winners.first().copied(),
+                    cause: GameEndCause::Rules,
+                },
+                events,
+            );
         }
     } else {
         // Non-team: game over when 0 or 1 living players

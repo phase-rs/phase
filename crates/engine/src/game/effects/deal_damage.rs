@@ -7691,7 +7691,6 @@ fn pause_for_resolution_division(
         )
         .map(|_| ());
     }
-    let player = crate::game::targeting::target_choosing_player(state, ability);
     let mut node = ability.clone();
     node.sub_ability = None;
     node.else_ability = None;

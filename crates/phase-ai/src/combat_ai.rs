@@ -15948,7 +15948,7 @@ Whenever this creature attacks while you have the most life or are tied for most
     }
 
     /// Star brief rule 2: on symmetric boards attacks route to enemies, never
-    /// to allies — the narrowed pools feed every downstream defender choice.
+    /// to allies â€” the narrowed pools feed every downstream defender choice.
     #[test]
     fn star_attacks_route_to_enemies_on_symmetric_boards() {
         let mut state = setup_star();
@@ -15978,7 +15978,7 @@ Whenever this creature attacks while you have the most life or are tied for most
     }
 
     /// Star: when no enemy can be damaged, voluntary attacks fall back to the
-    /// full opponent list — an ally is attacked, the attack is never skipped.
+    /// full opponent list â€” an ally is attacked, the attack is never skipped.
     /// "Cannot be damaged" is protection from everything (CR 702.16e/j, the
     /// shape the pools read via `player_protection_from`), not a combat
     /// prevention shield (which only the damage pipeline reads).
@@ -16009,7 +16009,7 @@ Whenever this creature attacks while you have the most life or are tied for most
 
     /// Star: a must-attack creature is declared even when every enemy
     /// prevents its damage, and the issued per-attacker slice repairs it onto
-    /// its required enemy — through the public chooser, which the engine then
+    /// its required enemy â€” through the public chooser, which the engine then
     /// accepts. Mandatory is never skipped.
     #[test]
     fn star_must_attack_is_declared_and_routed_legal_when_enemies_prevent() {
@@ -16033,7 +16033,7 @@ Whenever this creature attacks while you have the most life or are tied for most
         assert_mandatory_permanent_target(&mut state, attacker, AttackTarget::Player(PlayerId(2)));
     }
 
-    /// Star: prevention on every seat leaves no voluntary attack — the empty
+    /// Star: prevention on every seat leaves no voluntary attack â€” the empty
     /// declaration the engine accepts.
     #[test]
     fn star_prevention_on_all_seats_yields_an_empty_declaration_the_engine_accepts() {
@@ -16050,7 +16050,8 @@ Whenever this creature attacks while you have the most life or are tied for most
         );
 
         state.phase = engine::types::phase::Phase::DeclareAttackers;
-        state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
+        state.waiting_for =
+            engine::game::combat::build_declare_attackers_waiting_for(&state, state.active_player);
         engine::game::engine::apply_as_current(
             &mut state,
             engine::types::actions::GameAction::DeclareAttackers {
@@ -16060,5 +16061,4 @@ Whenever this creature attacks while you have the most life or are tied for most
         )
         .expect("the engine accepts the empty declaration");
     }
-
 }

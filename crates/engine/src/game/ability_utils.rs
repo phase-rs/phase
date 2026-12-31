@@ -19,9 +19,10 @@ use crate::types::ability::{
     ControllerRef, DamageReplacementTargetRole, DeclaredPlayerTargetSlot, EachDamageRecipient,
     Effect, EffectError, EffectKind, EffectScope, FilterProp, ModalChoice, ModalSelectionCondition,
     ModalSelectionConstraint, MultiTargetSpec, ObjectProperty, ObjectScope,
-    ParentTargetMissingReason, PlayerFilter, PlayerRelation, PreventionAmount, PtValue, QuantityExpr, QuantityRef,
-    RedirectionLifetime, ResolvedAbility, SharedQuality, SharedQualityRelation, SpellContext,
-    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef, TypedFilter,
+    ParentTargetMissingReason, PlayerFilter, PlayerRelation, PreventionAmount, PtValue,
+    QuantityExpr, QuantityRef, RedirectionLifetime, ResolvedAbility, SharedQuality,
+    SharedQualityRelation, SpellContext, SubAbilityLink, TargetChoiceTiming, TargetFilter,
+    TargetReadOrigin, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::ability::{
@@ -5316,28 +5317,28 @@ fn slot_legal_targets(
         legal.retain(|target| domain.contains(target));
     }
     // CR 608.2b + CR 801.5a (C5/D8): a villainous link's announced target is
-    // rechecked with the SAME dual observers as the offer — the stamped
-    // announcer must be alive and the target in the announcer's range under
-    // the CURRENT snapshot (an announcer who departed or left range between
-    // announce and resolve makes the target illegal). Keyed per-link off
+    // rechecked with the SAME dual observers as the offer — a live stamped
+    // announcer must still cover the target under the CURRENT snapshot. CR
+    // 800.4g: a departed announcer's completed choice stands, so the
+    // announcer-range conjunct vacates with its seat and the target is judged
+    // on the controller legality above alone. Keyed per-link off
     // `target_chooser == Opponent` + the `announcing_opponent` stamp; links
     // without both keep today's controller-only recheck. Hexproof stays
     // controller-perspective (the P2 matchers above).
     if matches!(ability.target_chooser, Some(TargetFilter::Opponent)) {
         if let Some(announcer) = ability.context.announcing_opponent {
-            if !players::is_alive(state, announcer) {
-                legal.clear();
-            } else if let Some(snapshot) =
-                super::range::snapshot_for_source(state, ability.source_id)
-            {
-                legal.retain(|target| match target {
-                    TargetRef::Object(id) => {
-                        crate::game::range::object_in_range(state, snapshot, announcer, *id)
-                    }
-                    TargetRef::Player(player) => {
-                        crate::game::range::player_in_range(snapshot, announcer, *player)
-                    }
-                });
+            if players::is_alive(state, announcer) {
+                if let Some(snapshot) = super::range::snapshot_for_source(state, ability.source_id)
+                {
+                    legal.retain(|target| match target {
+                        TargetRef::Object(id) => {
+                            crate::game::range::object_in_range(state, snapshot, announcer, *id)
+                        }
+                        TargetRef::Player(player) => {
+                            crate::game::range::player_in_range(snapshot, announcer, *player)
+                        }
+                    });
+                }
             }
         }
     }

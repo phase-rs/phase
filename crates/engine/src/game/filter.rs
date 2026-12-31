@@ -17762,7 +17762,9 @@ mod tests {
             !spell_object_matches_property(
                 &record,
                 Zone::Stack,
+                None,
                 &FilterProp::IsChosenSector,
+                PlayerId(0),
                 &[],
                 None,
             ),

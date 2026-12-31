@@ -1916,7 +1916,7 @@ impl ClauseDraft<'_> {
     /// clause that did stamp the filter yields a fail-closed, match-NOTHING
     /// filter with no `Effect::Unimplemented` and no parse warning.
     pub(crate) fn printed_sector_choice(mut self, v: Option<ChoiceType>) -> Self {
-        self.printed_sector_choice = v;
+        self.0.printed_sector_choice = v;
         self
     }
     pub(crate) fn declared_player_group(mut self, v: Option<ChosenGroupId>) -> Self {

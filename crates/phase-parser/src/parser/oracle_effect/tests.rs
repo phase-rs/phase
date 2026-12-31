@@ -90950,6 +90950,7 @@ fn prop_has_chosen_sector(p: &FilterProp) -> bool {
         | FilterProp::MostPrevalentCreatureTypeIn { .. }
         // A colour prop is not a sector prop, and it boxes no nested filter,
         // so `false` is its answer in THIS (sector) walker, not a default.
+        | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::IsChosenColor { .. }
         | FilterProp::IsChosenCardType
         | FilterProp::MatchesLastChosenCardPredicate
@@ -90977,6 +90978,7 @@ fn prop_has_chosen_sector(p: &FilterProp) -> bool {
         | FilterProp::AttackedThisTurn { .. }
         | FilterProp::BlockedThisTurn
         | FilterProp::FoughtThisTurn
+        | FilterProp::HadToAttackThisCombat
         | FilterProp::AttackedOrBlockedThisTurn
         | FilterProp::CountersPutOnThisTurn { .. }
         | FilterProp::FaceDown

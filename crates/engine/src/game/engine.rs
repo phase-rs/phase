@@ -58,6 +58,7 @@ use super::companion;
 use super::crew_payment;
 use super::derived_views::AutoPassRefusal;
 use super::effects;
+use super::emperor;
 use super::end_continuous_effect;
 use super::engine_casting;
 use super::engine_combat;
@@ -260,10 +261,11 @@ pub(in crate::game) enum PriorityReducerFamily {
     CompanionToHand,
     EndContinuousEffect,
     CastPreparedCopy,
+    DeployCreature,
 }
 
 impl PriorityReducerFamily {
-    const ALL: [Self; 23] = [
+    const ALL: [Self; 24] = [
         Self::PlayLand,
         Self::TapLandForMana,
         Self::ActivateManaSource,
@@ -287,6 +289,7 @@ impl PriorityReducerFamily {
         Self::CompanionToHand,
         Self::EndContinuousEffect,
         Self::CastPreparedCopy,
+        Self::DeployCreature,
     ];
 }
 
@@ -357,6 +360,7 @@ enum PriorityAnnouncement {
     CompanionToHand(companion::PriorityCompanionAnnouncement),
     EndContinuousEffect(end_continuous_effect::PriorityEndContinuousEffectAnnouncement),
     CastPreparedCopy(effects::prepare::PriorityPreparedCopyAnnouncement),
+    DeployCreature(emperor::PriorityDeployCreatureAnnouncement),
 }
 
 impl PriorityAnnouncement {
@@ -385,6 +389,7 @@ impl PriorityAnnouncement {
             Self::CompanionToHand(_) => PriorityReducerFamily::CompanionToHand,
             Self::EndContinuousEffect(_) => PriorityReducerFamily::EndContinuousEffect,
             Self::CastPreparedCopy(_) => PriorityReducerFamily::CastPreparedCopy,
+            Self::DeployCreature(_) => PriorityReducerFamily::DeployCreature,
         }
     }
 }
@@ -495,6 +500,10 @@ fn priority_announcement_to_action(announcement: PriorityAnnouncement) -> GameAc
         }
         PriorityAnnouncement::CastPreparedCopy(announcement) => GameAction::CastPreparedCopy {
             source: announcement.source_id(&_access),
+        },
+        PriorityAnnouncement::DeployCreature(announcement) => GameAction::DeployCreature {
+            creature: announcement.creature(&_access),
+            recipient: announcement.recipient(&_access),
         },
     }
 }
@@ -713,6 +722,12 @@ fn priority_preflight_candidates(
             PriorityAnnouncement::RollPlanarDie(announcement),
         ));
     }
+    candidates.extend(
+        emperor::priority_deploy_creature_announcements(state, principal)
+            .into_iter()
+            .map(PriorityAnnouncement::DeployCreature)
+            .map(PriorityPreflightCandidate::Announcement),
+    );
     candidates
 }
 
@@ -720,7 +735,7 @@ fn priority_preflight_candidates(
 /// boundary on an isolated clone. A reducer rejection is not interpreted as a
 /// pass: it remains an indeterminate mandatory-transition block.
 pub(in crate::game) fn preflight_priority_window(state: &GameState) -> PriorityPreflight {
-    debug_assert_eq!(PriorityReducerFamily::ALL.len(), 23);
+    debug_assert_eq!(PriorityReducerFamily::ALL.len(), 24);
     let principal = match priority_principal_for_preflight(state) {
         Ok(principal) => principal,
         Err(PriorityPreflightIndeterminate::NotPriority) => {
@@ -13472,7 +13487,7 @@ fn run_auto_pass_loop_with_event_limit(
                                     )
                                     .is_forced()
                             }) {
-                                // CR 104.4b + CR 732.4 + CR 801.16: a mandatory
+                                // CR 104.4b + CR 733.4 + CR 801.16: a mandatory
                                 // action repeated a prior state with no way to
                                 // stop — draw the whole game when unlimited, or
                                 // each involved controller plus their range
@@ -26641,6 +26656,7 @@ mod priority_reducer_census_tests {
             "CastSpellForFree",
             "CompanionToHand",
             "CrewVehicle",
+            "DeployCreature",
             "EndContinuousEffect",
             "Equip",
             "Foretell",

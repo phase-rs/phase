@@ -33,9 +33,9 @@ use super::oracle_effect::{
 use super::oracle_ir::ast::AnaphorNumber;
 use super::oracle_ir::context::{
     bind_controller_phrase, bind_player_anaphor, BlockItSubject, ChainPriorPublishers,
-    DeclaredSlotRegistry, DemonstrativeObjectPin, ObjectPronounRole,
-    ParseContext, PlayerAntecedents, PrintedChoiceQualifierScope,
-    PriorZoneChoicePartition, SpellAnaphorBinding, TriggerConditionObjects,
+    DeclaredSlotRegistry, DemonstrativeObjectPin, ObjectPronounRole, ParseContext,
+    PlayerAntecedents, PrintedChoiceQualifierScope, PriorZoneChoicePartition, SpellAnaphorBinding,
+    TriggerConditionObjects,
 };
 use super::oracle_ir::diagnostic::OracleDiagnostic;
 use super::oracle_nom::condition::{parse_apostrophe, parse_apostrophe_s};

@@ -2161,9 +2161,13 @@ fn attacks_pair_only_in_range_and_empty_map_when_none_in_range() {
     // Production entry: declare through the DeclareAttackers action.
     runner.state_mut().phase = Phase::DeclareAttackers;
     runner.state_mut().combat = Some(crate::game::combat::CombatState::default());
+    let valid_attacker_ids = crate::game::combat::get_valid_attacker_ids(runner.state());
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: p(0),
-        valid_attacker_ids: crate::game::combat::get_valid_attacker_ids(runner.state()),
+        declarer_valid_attacker_ids: valid_attacker_ids.clone(),
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
+        valid_attacker_ids,
         valid_attack_targets: get_valid_attack_targets(runner.state()),
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -2334,9 +2338,13 @@ fn reselect_attack_target_refuses_out_of_range_destinations() {
     // Declare the bear attacking P1 through the production action.
     runner.state_mut().phase = Phase::DeclareAttackers;
     runner.state_mut().combat = Some(CombatState::default());
+    let valid_attacker_ids = crate::game::combat::get_valid_attacker_ids(runner.state());
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: p(0),
-        valid_attacker_ids: crate::game::combat::get_valid_attacker_ids(runner.state()),
+        declarer_valid_attacker_ids: valid_attacker_ids.clone(),
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
+        valid_attacker_ids,
         valid_attack_targets: crate::game::combat::get_valid_attack_targets(runner.state()),
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),

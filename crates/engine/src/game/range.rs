@@ -598,6 +598,10 @@ fn event_participants_in_range(
 
         GameEvent::CounterRemoved { object_id, .. } => o_ok(*object_id),
         GameEvent::VoteResolved { source_id, .. } => o_ok(*source_id),
+        GameEvent::EmblemCreated {
+            player_id,
+            object_id,
+        } => p_ok(*player_id) && o_ok(*object_id),
         GameEvent::Discarded {
             player_id,
             object_id,
@@ -710,6 +714,7 @@ fn event_participants_in_range(
         GameEvent::Unattached {
             attachment_id,
             old_target,
+            ..
         } => o_ok(*attachment_id) && t_ok(old_target),
         GameEvent::BecomesTarget {
             target,

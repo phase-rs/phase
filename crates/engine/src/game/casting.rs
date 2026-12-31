@@ -26420,6 +26420,37 @@ fn continue_with_prepared(
             .map(|a| a.target_constraints.clone())
             .unwrap_or_default()
     };
+    // CR 801.5c (C5): no in-range opponent under an active snapshot — the
+    // fallback announces every unassigned group directly (no election
+    // prompt). With no living opponent at all the cast keeps today's
+    // unstamped default. (The >=2 election lives in `cast_target_route` →
+    // `CastTargetRoute::Opponent`; the deferred loop's restamp covers
+    // post-departure re-election.)
+    if casting_costs::next_announcing_opponent_choice(&resolved).is_some() {
+        let candidates = crate::game::players::choosable_opponents(state, player);
+        if candidates.is_empty()
+            && crate::game::range::snapshot_for_source(state, prepared.object_id).is_some()
+        {
+            if let Some(fallback) = crate::game::players::closest_chooser_left(
+                state,
+                player,
+                crate::types::ability::PlayerRelation::Opponent,
+            ) {
+                while casting_costs::assign_next_announcing_opponent(&mut resolved, fallback) {}
+            }
+        }
+    }
+    let flags = route.keyword_declaration_flags();
+    let target_slots = match route {
+        CastTargetRoute::AnnounceX => {
+            let mut pending = pending_cast_from_prepared(&prepared, resolved);
+            pending.target_constraints = target_constraints();
+            (
+                pending.deferred_target_selection,
+                pending.keyword_queue_before_targets,
+            ) = flags;
+            state.pending_cast = Some(Box::new(pending));
+            return casting_costs::enter_payment_step(state, player, None, events);
         }
         CastTargetRoute::Kicker | CastTargetRoute::TargetDependent => {
             return casting_costs::begin_target_dependent_additional_cost_declaration(

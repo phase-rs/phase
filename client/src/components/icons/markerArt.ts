@@ -203,6 +203,7 @@ export const MARKER_ART = {
   Undaunted: { path: "M4 22L6 17L3 14L5 7L9 3L16 2L20 5L18 7L22 12L18 13L17 17L13 17L12 20L15 22Z M13 8L14 11L17 10Z", evenOdd: true, concept: "A defiant head in profile, chin held high.", offset: { x: -0.5, y: 0 }, diamondOffset: { x: -0.01, y: 0 } },
   Paradigm: { path: "M12 1L23 19L20 22H4L1 19Z M11 7L6 17H12Z M14 9L16 17H19Z", evenOdd: true, concept: "A triangular prism with two cut facets.", offset: { x: 0, y: 0.5 }, diamondOffset: { x: 0, y: 0.01 } },
   Station: { path: "M1 6H6V10H9V7H15V10H18V6H23V18H18V14H15V17H13V21H10V17H9V14H6V18H1Z", concept: "An orbital station with broad paired solar wings and a docking port.", offset: { x: 0, y: -1.5 }, diamondOffset: { x: 0, y: -0.01 } },
+  SpaceSculptor: { path: "M12 6A6 6 0 1 0 12 18A6 6 0 1 0 12 6Z M1 15L23 9L22 11L2 17Z", concept: "A ringed planet, sculpted from cosmic debris." },
   Replicate: { path: "M8 5C8 0 16 0 16 5L14 12L20 14V17H4V14L10 12Z M2 19H22V23H2Z", concept: "A rubber stamp poised over its rectangular impression.", offset: { x: 0, y: -0.12 } },
   Awaken: { path: "M2 20L4 12L8 10L10 3L16 2L20 8L18 12L22 14L23 20H16L14 17H10L8 21Z M8 10L9 14L12 13L11 10Z M14 9V13L17 11L17 8Z", evenOdd: true, concept: "A stone elemental, face and shoulders heaving out of the land.", offset: { x: -0.5, y: 0.5 } },
   ForMirrodin: { path: "M3 3L6 2L8 5L15 3L22 6L17 10L20 13L12 12L9 14L11 21L7 22Z", concept: "A rebel's torn pennant flying from a tilted pole.", offset: { x: -0.5, y: 0 }, diamondOffset: { x: -0.01, y: 0 } },

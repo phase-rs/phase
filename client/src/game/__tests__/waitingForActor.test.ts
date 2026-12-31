@@ -165,6 +165,7 @@ const ANSWERED_BY: { [T in WaitingFor["type"]]: DataField<T> | "nobody" } = {
   SeparatePilesChooseOpponent: "player",
   SeparatePilesPartition: "player",
   SeparatePilesChoice: "player",
+  SectorAssignment: "player",
 };
 
 /** The seat that must be found, among seats that must not. */

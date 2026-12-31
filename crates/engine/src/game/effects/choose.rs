@@ -591,10 +591,6 @@ pub(crate) fn bind_named_choice(
         .as_deref()
         .filter(|source| source.is_exact_object_and_resolution())
         .cloned();
-    // NOTE: no sector twin — no persist-channel consumer reads sectors;
-    // grant-latching reads color only (effect.rs Protection/HexproofFrom arms).
-    let persisting_color_answer =
-        exact_object_source.is_some() && matches!(choice_type, ChoiceType::Color { .. });
     if let Some(pid) = persist_player.filter(|_| matches!(choice_type, ChoiceType::Labeled { .. }))
     {
         // CR 607.2d / CR 607.2m (by analogy): per-player anchor. Unlike an

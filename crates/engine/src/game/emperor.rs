@@ -25,7 +25,7 @@ use rand::Rng;
 use crate::game::casting;
 use crate::game::casting_targets;
 use crate::game::combat;
-use crate::game::engine::EngineError;
+use crate::game::engine::{EngineError, PriorityAnnouncementFacadeAccess, PriorityPrincipal};
 use crate::game::keywords::ProtectionSourceRef;
 use crate::game::players;
 use crate::game::priority;
@@ -38,7 +38,9 @@ use crate::types::ability::{
     TargetFilter, TargetRef,
 };
 use crate::types::card_type::CoreType;
-use crate::types::events::{ActivatedAbilityKind, BoundActivationCost, GameEvent, Targeter};
+use crate::types::events::{
+    AbilityTargeter, ActivatedAbilityKind, BoundActivationCost, GameEvent, Targeter,
+};
 use crate::types::format::{FormatTopology, WinRule};
 use crate::types::game_state::{GameState, RandomDraw, StackEntry, StackEntryKind, WaitingFor};
 use crate::types::identifiers::ObjectId;
@@ -245,8 +247,10 @@ pub(crate) fn handle_deploy_creature(
     };
     events.push(GameEvent::PermanentTapped {
         object_id: creature,
+        player: Some(player),
         caused_by: None,
         incarnation: Some(incarnation),
+        origin: Some(crate::types::events::TapOrigin::CostOrEffect),
     });
 
     let ability = ResolvedAbility::new(
@@ -290,7 +294,10 @@ pub(crate) fn handle_deploy_creature(
         &[TargetRef::Player(recipient)],
         creature,
         player,
-        Some(Targeter::Ability(StackAbilityKind::Activated)),
+        Some(Targeter::Ability(AbilityTargeter {
+            kind: StackAbilityKind::Activated,
+            stack_entry: Some(entry_id),
+        })),
         events,
     );
     priority::clear_priority_passes(state);
@@ -348,6 +355,47 @@ pub(crate) fn legal_deploy_creatures(
         }
     }
     out
+}
+
+/// An engine-authored Deploy Creatures announcement for the Priority
+/// preflight. Carries the exact pair the ordinary reducer arm replays; the
+/// reducer revalidates both seats when replaying on a clone.
+pub(in crate::game) struct PriorityDeployCreatureAnnouncement {
+    creature: ObjectId,
+    recipient: PlayerId,
+}
+
+impl PriorityDeployCreatureAnnouncement {
+    fn new(creature: ObjectId, recipient: PlayerId) -> Self {
+        Self {
+            creature,
+            recipient,
+        }
+    }
+
+    pub(in crate::game) fn creature(&self, _access: &PriorityAnnouncementFacadeAccess) -> ObjectId {
+        self.creature
+    }
+
+    pub(in crate::game) fn recipient(
+        &self,
+        _access: &PriorityAnnouncementFacadeAccess,
+    ) -> PlayerId {
+        self.recipient
+    }
+}
+
+/// CR 804.2 + CR 809.3b: every legal Deploy Creatures pair for the
+/// preflight's semantic holder (empty outside Emperor games and outside
+/// sorcery timing — the same gates as the ordinary reducer arm).
+pub(in crate::game) fn priority_deploy_creature_announcements(
+    state: &GameState,
+    principal: &PriorityPrincipal,
+) -> Vec<PriorityDeployCreatureAnnouncement> {
+    legal_deploy_creatures(state, principal.semantic_holder())
+        .into_iter()
+        .map(|(creature, recipient)| PriorityDeployCreatureAnnouncement::new(creature, recipient))
+        .collect()
 }
 
 #[cfg(test)]

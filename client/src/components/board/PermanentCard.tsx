@@ -1696,10 +1696,6 @@ export const PermanentCard = memo(function PermanentCard({
         </div>
       )}
 
-      {cantBeBlocked && (
-        <CantBeBlockedBadge sourceName={temporaryCantBeBlockedSourceName} />
-      )}
-
       {obj.sector && (
         <div
           style={{ zoom: "var(--screen-scale)" }}

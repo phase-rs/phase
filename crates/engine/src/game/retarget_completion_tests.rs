@@ -314,13 +314,14 @@ fn attached_equipment_board() -> GameRunner {
 /// the validator at every prefix.
 #[test]
 fn declared_slot_component_walk_matches_the_validator_at_every_prefix() {
-    let r = attached_equipment_board();
+    let mut r = attached_equipment_board();
     let state = r.state();
     let (walk, _) = walk_of(&state.waiting_for).unwrap();
     let search = search_of(state, &walk);
     assert_eq!(search.len(), 2, "reach: the creature and the Equipment");
     assert_eq!(search.component_census(), (1, 0), "one searched component");
-    assert_walk_matches_brute_force(state);
+    drop(search);
+    assert_walk_matches_brute_force(r.state_mut());
 }
 
 /// CR 122.1 + CR 608.2c: a quantity read of the chain root's counters
@@ -755,11 +756,11 @@ fn object_set(targets: &[TargetRef]) -> BTreeSet<ObjectId> {
 /// some accepted one-per-opponent target set extends.
 #[test]
 fn per_opponent_seat_walk_matches_the_validator_at_every_prefix() {
-    let (r, _) = judgment_walk(&[2, 1, 2]);
+    let (mut r, _) = judgment_walk(&[2, 1, 2]);
     let state = r.state();
     let (walk, _) = walk_of(&state.waiting_for).unwrap();
     assert_eq!(search_of(state, &walk).component_census(), (1, 1));
-    let checked = assert_walk_matches_brute_force(state);
+    let checked = assert_walk_matches_brute_force(r.state_mut());
     assert!(checked > 4, "reach: the walk explored {checked} prefixes");
 }
 
@@ -796,11 +797,14 @@ fn a_kept_target_that_changed_controller_is_not_chosen_twice() {
     }
     assert_eq!(r.state().objects[&x].controller, P0, "reach: x was stolen");
     assert!(!r.state().battlefield.contains(&y), "reach: y left");
-    let r = twincast_by_p1(r, spell, twincast);
-    let state = r.state();
-    let (walk, _) = walk_of(&state.waiting_for).unwrap();
-    assert_walk_matches_brute_force(state);
+    let mut r = twincast_by_p1(r, spell, twincast);
+    let walk = {
+        let state = r.state();
+        walk_of(&state.waiting_for).unwrap().0
+    };
+    assert_walk_matches_brute_force(r.state_mut());
 
+    let state = r.state();
     let search = search_of(state, &walk);
     assert_eq!((search.len(), search.component_census()), (3, (1, 1)));
     assert_eq!(
@@ -871,7 +875,7 @@ fn fanout_walk_matches_the_validator_at_every_prefix() {
         // Two opponents hold each other's announced creature and nothing else.
         (&[1, 1, 2], &[(0, 1), (1, 0)]),
     ] {
-        let (r, _) = thievery_walk_board(creatures, stolen);
+        let (mut r, _) = thievery_walk_board(creatures, stolen);
         let state = r.state();
         let (walk, _) = walk_of(&state.waiting_for).unwrap();
         let search = search_of(state, &walk);
@@ -881,7 +885,7 @@ fn fanout_walk_matches_the_validator_at_every_prefix() {
             (1, 1),
             "one run component, solved by matching"
         );
-        let checked = assert_walk_matches_brute_force(state);
+        let checked = assert_walk_matches_brute_force(r.state_mut());
         assert!(checked > 4, "reach: the walk explored {checked} prefixes");
     }
 }

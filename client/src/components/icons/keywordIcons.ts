@@ -221,6 +221,7 @@ export const KEYWORD_ICONS = {
   Freerunning: MARKER_ART.Freerunning,
   Increment: MARKER_ART.Increment,
   Specialize: MARKER_ART.Specialize,
+  SpaceSculptor: MARKER_ART.SpaceSculptor,
   Offering: MARKER_ART.Offering,
   Unknown: MARKER_ART.Unknown,
 } satisfies Record<string, KeywordIconSpec>;

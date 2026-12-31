@@ -1648,8 +1648,8 @@ fn score_target_ref(ctx: &PolicyContext<'_>, position: usize, target: &TargetRef
             score
         }
         TargetRef::Object(object_id) => match reading {
-            SlotReading::Helps => score_target_object(ctx, *object_id, true),
-            SlotReading::Hurts => score_target_object(ctx, *object_id, false),
+            SlotReading::Helps => score_target_object(ctx, *object_id, true, false),
+            SlotReading::Hurts => score_target_object(ctx, *object_id, false, false),
             SlotReading::Takes(rider) => score_steal(ctx, *object_id, rider),
             SlotReading::Survives => {
                 let friendly = ctx.state.objects.get(object_id).is_some_and(|object| {
@@ -1672,7 +1672,7 @@ fn score_target_ref(ctx: &PolicyContext<'_>, position: usize, target: &TargetRef
                         targeted_object_impact(ctx, *object_id),
                         beneficial,
                     );
-                    score_target_object(ctx, *object_id, object_beneficial)
+                    score_target_object(ctx, *object_id, object_beneficial, false)
                 }
             },
         },
@@ -1728,7 +1728,7 @@ const TARGET_SIDE_VALUE: f64 = 2.0;
 /// already controls it gains at most that untap, which must stay below the price
 /// of any opposing permanent.
 fn score_steal(ctx: &PolicyContext<'_>, object_id: ObjectId, rider: StealRider) -> f64 {
-    let hostile = score_target_object(ctx, object_id, false);
+    let hostile = score_target_object(ctx, object_id, false, true);
     let Some(object) = ctx.state.objects.get(&object_id) else {
         return hostile;
     };
@@ -1773,7 +1773,12 @@ fn permanent_value(state: &GameState, object: &GameObject) -> f64 {
     }
 }
 
-fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial: bool) -> f64 {
+fn score_target_object(
+    ctx: &PolicyContext<'_>,
+    object_id: ObjectId,
+    beneficial: bool,
+    stolen: bool,
+) -> f64 {
     let Some(object) = ctx.state.objects.get(&object_id) else {
         return -10.0;
     };
@@ -1788,8 +1793,26 @@ fn score_target_object(ctx: &PolicyContext<'_>, object_id: ObjectId, beneficial:
 
     let effects = ctx.effects();
 
-    // CR 102.3: help and harm are scored for the AI's team.
-    let friendly = !players::is_opponent(ctx.state, ctx.ai_player, object.controller);
+    // A steal takes the object for the AI's seat. In Star games the
+    // pre-control owner is irrelevant (both end AI-controlled), so score
+    // `friendly` and the Star gate below off the post-effect (effective)
+    // controller: a gained-control beneficiary (effective == AI seat) scores
+    // like any AI permanent and takes no enemy bonus. Elsewhere (and for
+    // removal everywhere) score off the current controller. (CR 102.3: help
+    // and harm are scored for the AI's team.)
+    let star_game =
+        ctx.state.format_config.format.win_rule() == engine::types::format::WinRule::StarEnemies;
+    let effective_controller =
+        if stolen && players::is_opponent(ctx.state, ctx.ai_player, object.controller) {
+            ctx.ai_player
+        } else {
+            object.controller
+        };
+    let friendly = if stolen && star_game {
+        effective_controller == ctx.ai_player
+    } else {
+        !players::is_opponent(ctx.state, ctx.ai_player, object.controller)
+    };
     let controller_delta = if friendly {
         if beneficial {
             1.0
@@ -10117,7 +10140,7 @@ mod tests {
             cast_facts: None,
             search_depth: crate::policies::context::SearchDepth::Root,
         };
-        score_target_ref(&ctx, &target)
+        score_target_ref(&ctx, 0, &target)
     }
 
     /// Star Player branch: non-lethal burn on an enemy outscores the same
@@ -10194,8 +10217,8 @@ mod tests {
             is_spell_beneficial(&ctx),
             "reach-guard: the pump must classify beneficial or the equality below is vacuous"
         );
-        let ally = score_target_ref(&ctx, &TargetRef::Object(ally_creature));
-        let enemy = score_target_ref(&ctx, &TargetRef::Object(enemy_creature));
+        let ally = score_target_ref(&ctx, 0, &TargetRef::Object(ally_creature));
+        let enemy = score_target_ref(&ctx, 0, &TargetRef::Object(enemy_creature));
         assert_eq!(
             enemy, ally,
             "beneficial targeting must not distinguish enemies from allies"
@@ -10349,7 +10372,7 @@ mod tests {
                 is_spell_beneficial(&ctx),
                 "reach-guard: the Recruiter chain must stay beneficial"
             );
-            scores.push(score_target_ref(&ctx, &TargetRef::Object(target)));
+            scores.push(score_target_ref(&ctx, 0, &TargetRef::Object(target)));
         }
         assert_eq!(
             scores[0], scores[1],
