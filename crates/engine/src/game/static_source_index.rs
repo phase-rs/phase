@@ -47,9 +47,8 @@
 //! departure from a zone its own `active_zones` declares now marks
 //! `layers_dirty` (#10400, via `zones::move_to_zone` and
 //! `zones::move_to_library_at_index` → `static_layer_dependency_for_zone_transition`),
-//! but the arm stays live-scanned because indexing it is a separate
-//! optimization with no measured need (`state.objects` walk over the 56 printed
-//! opt-in definitions) and keeps its scan in `for_each_static_effect_source`.
+//! but the arm is not part of this index: `for_each_static_effect_source`
+//! finds its sources among `ObjectMap::walk_candidates`.
 
 use crate::types::game_state::{GameState, StaticSourceIndex};
 use crate::types::statics::StaticMode;
@@ -129,9 +128,9 @@ impl StaticSourceIndex {
         // NOW mark `layers_dirty` when a source crosses into or out of a zone
         // its own `active_zones` declares (#10400, via `zones::move_to_zone` /
         // `zones::move_to_library_at_index` →
-        // `static_layer_dependency_for_zone_transition`); it stays unindexed as
-        // a deliberate, separate optimization with no measured need, and
-        // `for_each_static_effect_source` live-scans it.
+        // `static_layer_dependency_for_zone_transition`);
+        // `for_each_static_effect_source` finds its sources among
+        // `ObjectMap::walk_candidates`.
         state.static_source_index = fresh;
     }
 }

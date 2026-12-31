@@ -282,8 +282,8 @@ impl Drop for OffZoneKeywordScopeGuard {
 /// it instead of gathering again; each query still applies its own recipient
 /// filter and conditions. Otherwise, and for any other state (a clone, a probe
 /// state), every query gathers for itself exactly as it does outside a scope.
-/// Either way, the gathers against the scoped state walk the object map for
-/// off-zone static-effect sources at most once and share the list.
+/// Either way, the gathers against the scoped state scan for off-zone
+/// static-effect sources at most once and share the list.
 pub(crate) fn with_off_zone_keyword_scope<R>(state: &GameState, f: impl FnOnce() -> R) -> R {
     let _scope = OffZoneKeywordScopeGuard::enter(state);
     f()
@@ -366,14 +366,14 @@ pub(crate) fn off_zone_keyword_scope_depth() -> usize {
     with_off_zone_keyword_frames(|frames| frames.len())
 }
 
-/// Test-only: walks of the object map for off-zone static-effect sources
+/// Test-only: scans for off-zone static-effect sources
 /// (`layers::off_zone_static_source_scan_count`) and the scope tallies. A
 /// recorded frame's value is what accumulated on this thread, by any code,
 /// between the frame's push and its pop.
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct OffZoneKeywordScopeRecord {
-    /// Walks of the object map for off-zone static-effect sources.
+    /// Scans for off-zone static-effect sources.
     pub(crate) source_scans: usize,
     /// The scope tallies.
     pub(crate) counts: OffZoneKeywordScopeCounts,
@@ -520,7 +520,7 @@ pub fn off_zone_has_keyword_kind(
 /// Inside a [`with_off_zone_keyword_scope`] scope for this exact state the
 /// shared gather may be read from the scope instead of being gathered again.
 /// Inside such a scope the gather also reads the scope's off-zone static-effect
-/// sources instead of walking the object map for them.
+/// sources instead of scanning for them.
 /// The recipient filter and the conditions are evaluated per query on every
 /// path, shared effects first and own base statics second.
 pub(crate) fn collect_applicable_off_zone_keyword_effects(
