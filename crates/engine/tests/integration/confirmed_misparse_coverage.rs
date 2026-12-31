@@ -1716,6 +1716,22 @@ fn die_young_census_row_is_retired() {
     assert_released_census_row_retired("die young", MisparseClass::TargetWrong);
 }
 
+/// Runtime witnesses live in `census_release_commander_cards.rs`.
+#[test]
+fn commander_card_census_rows_are_retired() {
+    for (key, class) in [
+        ("herald of amity", MisparseClass::WrongCount),
+        ("hraesvelgr of the first brood", MisparseClass::WrongObject),
+        ("kami of false hope", MisparseClass::TargetWrong),
+        ("moment's peace", MisparseClass::WrongObject),
+        ("naktamun lorespinner", MisparseClass::WrongPlayer),
+        ("silver shroud costume", MisparseClass::WrongObject),
+        ("zur the enchanter", MisparseClass::WrongObject),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
 /// The one `[−X]` cost of the fixture face `key`.
 fn fixture_minus_x_cost(key: &str) -> AbilityCost {
     let raw: Map<String, Value> = [(key.to_string(), fixture()[key].clone())]
@@ -1999,70 +2015,14 @@ Destroy target planeswalker that was activated this turn or tapped creature.";
 // clause (or unhandled feature) that makes the card unsupported.
 // ---------------------------------------------------------------------------
 
-const ZUR_KEY: &str = "zur the enchanter";
-/// Verbatim Dominaria Remastered Oracle text (Scryfall, oracle id
-/// `d7950018-d744-48a8-81aa-0d8384703f48`).
-const ZUR_ORACLE: &str = "Flying\nWhenever Zur attacks, you may search your library for an enchantment card with mana value 3 or less, put it onto the battlefield, then shuffle.";
-/// The clause the census cites for Zur the Enchanter, verbatim from
-/// `crates/phase-ast/data/confirmed-misparses.toml`. It is also the trigger's
-/// printed Oracle line, because the card names itself by a shortened form.
-const ZUR_CENSUS_CLAUSE: &str = "Whenever Zur attacks, you may search your library for an enchantment card with mana value 3 or less, put it onto the battlefield, then shuffle.";
+/// A listed card whose fixture face has no gap but the listed one. Its row cites
+/// one clause, which is its whole Oracle text without the reminder text.
+const LISTED_KEY: &str = "dryad militant";
+const LISTED_CLAUSE: &str =
+    "If an instant or sorcery card would be put into a graveyard from anywhere, exile it instead.";
 
-/// Zur the Enchanter is not in the committed fixture, so build its face through
-/// the production MTGJSON -> Oracle path. Every printed field is verbatim from
-/// the Dominaria Remastered printing: {1}{W}{U}{B}, 1/4, Legendary Creature —
-/// Human Wizard, Flying. Only the oracle id is verified against MTGJSON; the
-/// printing id is left `None` rather than asserted unverified. Parsing through
-/// `build_oracle_face` keeps the trigger shaped exactly as card data ships it,
-/// so the coverage verdict is the shipping one.
-fn zur_the_enchanter_face() -> CardFace {
-    use engine::database::mtgjson::{AtomicCard, AtomicIdentifiers, SetRelatedCards};
-    let card = AtomicCard {
-        name: "Zur the Enchanter".to_string(),
-        mana_cost: Some("{1}{W}{U}{B}".to_string()),
-        colors: vec!["B".to_string(), "U".to_string(), "W".to_string()],
-        color_identity: vec!["B".to_string(), "U".to_string(), "W".to_string()],
-        power: Some("1".to_string()),
-        toughness: Some("4".to_string()),
-        loyalty: None,
-        defense: None,
-        text: Some(ZUR_ORACLE.to_string()),
-        layout: "normal".to_string(),
-        type_line: Some("Legendary Creature — Human Wizard".to_string()),
-        types: vec!["Creature".to_string()],
-        subtypes: vec!["Human".to_string(), "Wizard".to_string()],
-        supertypes: vec!["Legendary".to_string()],
-        keywords: Some(vec!["Flying".to_string()]),
-        side: None,
-        face_name: None,
-        mana_value: 4.0,
-        legalities: Default::default(),
-        leadership_skills: None,
-        printings: Vec::new(),
-        rulings: Vec::new(),
-        is_game_changer: false,
-        identifiers: AtomicIdentifiers {
-            scryfall_oracle_id: Some("d7950018-d744-48a8-81aa-0d8384703f48".to_string()),
-            scryfall_id: None,
-        },
-        foreign_data: Vec::new(),
-        related_cards: SetRelatedCards::default(),
-    };
-    engine::database::synthesis::build_oracle_face(&card, None)
-}
-
-/// Zur's export face stamped by the committed census list, keyed by the exact
-/// export key the census lookup uses. The `marked` count is the reach guard: a
-/// census key/spelling drift would stamp nothing, and this test would otherwise
-/// degrade into "the unmarked card is supported".
-fn stamped_zur_export() -> Value {
-    let mut face = zur_the_enchanter_face();
-    let stamp = ConfirmedMisparses::committed().stamp_all(std::iter::once((ZUR_KEY, &mut face)));
-    assert_eq!(
-        stamp.marked, 1,
-        "the committed census must key Zur the Enchanter by the exact export key {ZUR_KEY}"
-    );
-    serde_json::to_value(&face).expect("stamped Zur the Enchanter face serializes")
+fn listed_export() -> (String, Value) {
+    (LISTED_KEY.to_string(), fixture()[LISTED_KEY].clone())
 }
 
 fn deck_database(entries: impl IntoIterator<Item = (String, Value)>) -> CardDatabase {
@@ -2077,18 +2037,18 @@ fn deck_database(entries: impl IntoIterator<Item = (String, Value)>) -> CardData
 #[test]
 fn deck_compatibility_confirmed_misparse_publishes_census_clause() {
     let entry = ConfirmedMisparses::committed()
-        .get(ZUR_KEY)
-        .expect("the committed list carries Zur the Enchanter");
+        .get(LISTED_KEY)
+        .expect("the committed list carries Dryad Militant");
     assert_eq!(entry.class, MisparseClass::WrongObject);
     assert_eq!(
         entry.clauses,
-        [ZUR_CENSUS_CLAUSE],
+        [LISTED_CLAUSE],
         "the pinned clause must match the committed census row"
     );
 
-    let db = deck_database([(ZUR_KEY.to_string(), stamped_zur_export())]);
+    let db = deck_database([listed_export()]);
     let request = DeckCompatibilityRequest {
-        main_deck: vec!["Zur the Enchanter".to_string()],
+        main_deck: vec!["Dryad Militant".to_string()],
         ..Default::default()
     };
     let coverage = evaluate_deck_compatibility(&db, &request)
@@ -2097,7 +2057,7 @@ fn deck_compatibility_confirmed_misparse_publishes_census_clause() {
     assert_eq!((coverage.total_unique, coverage.supported_unique), (1, 0));
     assert_eq!(coverage.unsupported_cards.len(), 1);
     let unsupported = &coverage.unsupported_cards[0];
-    assert_eq!(unsupported.name, "Zur the Enchanter");
+    assert_eq!(unsupported.name, "Dryad Militant");
     assert_eq!(unsupported.gaps, ["Misparse:wrong_object"]);
     assert_eq!(
         unsupported.gap_details.len(),
@@ -2113,7 +2073,7 @@ fn deck_compatibility_confirmed_misparse_publishes_census_clause() {
         detail.diagnoses,
         [GapDiagnosis::Misparse {
             class: MisparseClass::WrongObject,
-            clause: ZUR_CENSUS_CLAUSE.to_string(),
+            clause: LISTED_CLAUSE.to_string(),
         }],
         "the published gap carries the typed census diagnosis"
     );
@@ -2218,11 +2178,11 @@ fn deck_gap_details_match_report_and_face_handlers() {
             "back for seconds".to_string(),
             fixture()["back for seconds"].clone(),
         ),
-        (ZUR_KEY.to_string(), stamped_zur_export()),
+        listed_export(),
     ]);
     let request = DeckCompatibilityRequest {
         main_deck: vec![
-            "Zur the Enchanter".to_string(),
+            "Dryad Militant".to_string(),
             "Back for Seconds".to_string(),
             "Druid of the Emerald Grove".to_string(),
         ],

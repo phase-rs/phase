@@ -321,6 +321,7 @@ mod census_release_batch_7;
 mod census_release_batch_8;
 mod census_release_batch_9;
 mod census_release_combat_requirements;
+mod census_release_commander_cards;
 mod census_release_cost_cards;
 mod census_release_counter_cards;
 mod census_release_damage_cards_a;
