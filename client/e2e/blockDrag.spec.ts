@@ -2,7 +2,7 @@
 // type-checked in has no DOM types of its own.
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 
 // CR 509.1a: declaring a blocker assigns it to an attacker. During declare
 // blockers a mouse drag from a creature that can block onto an attacker stages
@@ -39,7 +39,7 @@ const creature = (name: string, generic: number, shards: string[], subtypes: str
 const database = {
   "grizzly bears": creature("Grizzly Bears", 1, ["Green"], ["Bear"], 2, 2, null),
   "savannah lions": creature("Savannah Lions", 0, ["White"], ["Cat"], 2, 1, null),
-  "llanowar elves": creature("Llanowar Elves", 0, ["Green"], ["Elf", "Druid"], 1, 1, "{T}: Add {G}."),
+  "bonesplitter": { ...creature("Bonesplitter", 1, [], ["Equipment"], 0, 0, null), card_type: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] } },
 };
 type Key = keyof typeof database;
 
@@ -60,17 +60,23 @@ function boardObject(key: Key, id: number, owner: number, overrides: Record<stri
   };
 }
 
-// `exiled` is a creature card the blocker exiled: its ghost peeks out from behind the blocker.
+// `extras` puts two things on the blocker a press can start on: a creature card it exiled, whose ghost peeks out
+// from behind it, and an Equipment attached to it, whose edge peeks out beside it.
 const EXILED = 500;
+const PEEK = 600;
 
-function blockState(seats: number, exiled = false) {
+function blockState(seats: number, extras = false) {
   const objects = [
     boardObject("grizzly bears", BEARS, 0),
     boardObject("savannah lions", LIONS, 1, { tapped: true }),
   ];
   // Every other seat holds one untapped creature that is not in combat, so the 4-seat board is a real one.
-  for (let seat = 2; seat < seats; seat++) objects.push(boardObject("llanowar elves", 300 + seat, seat));
-  if (exiled) objects.push(boardObject("llanowar elves", EXILED, 1, { zone: "Exile" }));
+  for (let seat = 2; seat < seats; seat++) objects.push(boardObject("grizzly bears", 300 + seat, seat));
+  if (extras) {
+    objects[0] = boardObject("grizzly bears", BEARS, 0, { attachments: [PEEK] });
+    objects.push(boardObject("bonesplitter", PEEK, 0, { power: null, toughness: null, base_power: null, base_toughness: null, attached_to: { type: "Object", data: BEARS } }));
+    objects.push(boardObject("savannah lions", EXILED, 1, { zone: "Exile" }));
+  }
   return {
     ...nativeDefaults,
     rng_seed: 1, turn_number: 3, active_player: 1, phase: "DeclareBlockers",
@@ -78,8 +84,8 @@ function blockState(seats: number, exiled = false) {
     seat_order: Array.from({ length: seats }, (_, id) => id),
     objects: Object.fromEntries(objects.map((object) => [object.id, object])),
     battlefield: objects.map((object) => object.id).filter((id) => id !== EXILED),
-    stack: [], exile: exiled ? [EXILED] : [], command_zone: [], next_object_id: 5000,
-    exile_links: exiled ? [{ exiled_id: EXILED, source_id: BEARS, kind: "TrackedBySource" }] : [],
+    stack: [], exile: extras ? [EXILED] : [], command_zone: [], next_object_id: 5000,
+    exile_links: extras ? [{ exiled_id: EXILED, source_id: BEARS, kind: "TrackedBySource" }] : [],
     priority_player: 0, priority_passes: [],
     waiting_for: {
       type: "DeclareBlockers",
@@ -106,7 +112,7 @@ const spy = (page: Page) => page.evaluate(() => (window as unknown as { __engine
 const committedBlocks = async (page: Page) => (await spy(page)).blocks;
 const sortedPairs = (pairs: number[][]) => pairs.map(([blocker, attacker]) => [blocker, attacker]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
-async function loadPrompt(page: Page, seats: number, exiled = false) {
+async function loadPrompt(page: Page, seats: number, extras = false) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript(() => {
     const seen: EngineSpy = { blocks: [] };
@@ -156,7 +162,7 @@ async function loadPrompt(page: Page, seats: number, exiled = false) {
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(blockState(seats, exiled)));
+  await page.getByRole("textbox").fill(JSON.stringify(blockState(seats, extras)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -227,6 +233,7 @@ for (const seats of [2, 4]) {
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     await page.mouse.move(40, Math.round(VIEWPORT.height / 2), { steps: 12 });
+    await expect(pickPrompt(page)).toBeVisible();
     await page.mouse.up();
 
     await expect(page.getByRole("button", { name: /^Confirm Blockers/ })).toHaveCount(0);
@@ -250,8 +257,20 @@ for (const seats of [2, 4]) {
     await card(page, BEARS).evaluate((element) => element.releasePointerCapture(1));
     await page.mouse.move(from.x, from.y, { steps: 12 });
     await expect(pickPrompt(page)).toHaveCount(0);
-    // Released over the source card, so the browser sends it a real click.
+    // Released over the source card, so the browser sends it a real click. The record listens first, at the window.
+    await page.evaluate(() => {
+      const seen: { pointerId: number; trusted: boolean; onBlocker: boolean; event: Event }[] = [];
+      (window as unknown as { __clicks: typeof seen }).__clicks = seen;
+      window.addEventListener("click", (event) => seen.push({
+        pointerId: (event as PointerEvent).pointerId, trusted: event.isTrusted,
+        onBlocker: (event.target as Element).closest('[data-permanent-card="101"]') !== null, event,
+      }), true);
+    });
     await page.mouse.up();
+    // The drag's own mouse (pointer id 1) clicked the blocker, and that click was stopped before the card saw it.
+    expect(await page.evaluate(() => (window as unknown as { __clicks: { pointerId: number; trusted: boolean; onBlocker: boolean; event: Event }[] }).__clicks
+      .map(({ pointerId, trusted, onBlocker, event }) => ({ pointerId, trusted, onBlocker, stopped: event.defaultPrevented }))))
+      .toEqual([{ pointerId: 1, trusted: true, onBlocker: true, stopped: true }]);
     await expect(pickPrompt(page)).toHaveCount(0);
 
     // The next ordinary click works.
@@ -260,13 +279,10 @@ for (const seats of [2, 4]) {
   });
 }
 
-test("desktop 1920x1080: a drag from the exiled card's ghost does not drag its host", async ({ page }) => {
-  await page.setViewportSize(VIEWPORT);
-  await loadPrompt(page, 2, true);
-  const ghost = card(page, BEARS).locator("[data-exile-ghost]");
-  await expect(ghost).toBeVisible();
-  // A point where the ghost shows from behind its host.
-  const from = await ghost.evaluate((element) => {
+// A point where `part` shows from behind its host, or beside it.
+async function showingPoint(part: Locator) {
+  await expect(part).toBeVisible();
+  const point = await part.evaluate((element) => {
     const box = element.getBoundingClientRect();
     for (let y = box.top + 2; y < box.bottom; y += 4) {
       for (let x = box.left + 2; x < box.right; x += 4) {
@@ -275,16 +291,63 @@ test("desktop 1920x1080: a drag from the exiled card's ghost does not drag its h
     }
     return null;
   });
-  if (!from) throw new Error("no part of the exile ghost is on screen");
-  const to = await centreOf(page, LIONS);
+  if (!point) throw new Error("no part of it is on screen");
+  return point;
+}
+
+async function dragFrom(page: Page, from: { x: number; y: number }, attackerId: number) {
+  const to = await centreOf(page, attackerId);
   await page.mouse.move(from.x, from.y);
   await page.mouse.down();
   await page.mouse.move(to.x, to.y, { steps: 12 });
   await page.mouse.up();
-  await expect(confirm(page, 1)).toHaveCount(0);
-  await expect(pickPrompt(page)).toHaveCount(0);
+}
+
+const noBlockStaged = (page: Page) => expect(page.getByRole("button", { name: /^Confirm Blockers/ })).toHaveCount(0);
+
+test("desktop 1920x1080: a drag from the exiled card's ghost does not drag its host", async ({ page }) => {
+  await page.setViewportSize(VIEWPORT);
+  await loadPrompt(page, 2, true);
+  await dragFrom(page, await showingPoint(card(page, BEARS).locator("[data-exile-ghost]")), LIONS);
+  await noBlockStaged(page);
+  // The press still ends in a click on the host, as it does without a drag: the blocker is picked.
+  await expect(pickPrompt(page)).toBeVisible();
 
   // The host's own face still drags.
   await drag(page, BEARS, LIONS);
   await expect(confirm(page, 1)).toBeVisible();
 });
+
+test("desktop 1920x1080: a drag from the attached card's edge does not drag its host", async ({ page }) => {
+  await page.setViewportSize(VIEWPORT);
+  await loadPrompt(page, 2, true);
+  await dragFrom(page, await showingPoint(card(page, PEEK)), LIONS);
+  await noBlockStaged(page);
+  await expect(pickPrompt(page)).toHaveCount(0);
+
+  await drag(page, BEARS, LIONS);
+  await expect(confirm(page, 1)).toBeVisible();
+});
+
+// A button pressed or lifted while another is held reaches the page as a move, so the browser itself decides what
+// the drag sees in each order.
+for (const order of ["pressed during the drag", "held when the left button lifts first"] as const) {
+  test(`desktop 1920x1080: the right button ${order} stages nothing`, async ({ page }) => {
+    await page.setViewportSize(VIEWPORT);
+    await loadPrompt(page, 2);
+    const from = await centreOf(page, BEARS);
+    const to = await centreOf(page, LIONS);
+    await page.mouse.move(from.x, from.y);
+    await page.mouse.down();
+    await page.mouse.down({ button: "right" });
+    if (order === "pressed during the drag") {
+      await page.mouse.move(to.x, to.y, { steps: 12 });
+      await page.mouse.up();
+    } else {
+      await page.mouse.up();
+      await page.mouse.move(to.x, to.y, { steps: 12 });
+    }
+    await page.mouse.up({ button: "right" });
+    await noBlockStaged(page);
+  });
+}

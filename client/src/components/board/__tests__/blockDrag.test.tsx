@@ -544,7 +544,7 @@ describe("presses and pointers that never drag", () => {
     stubUnder(() => cardEl(ATTACKER_A));
 
     press(attached);
-    // Red if BlockDrag.begin stops checking that the press's closest
+    // Red if BlockDrag.arm stops checking that the press's closest
     // [data-permanent-card] is its own currentTarget.
     act(() => { move(attached, 40); });
     expect(useUiStore.getState().pendingBlocker).toBeNull();
@@ -561,7 +561,7 @@ describe("presses and pointers that never drag", () => {
     const pointer = { ...mouse, pointerId: 7, pointerType };
 
     press(blocker, pointer);
-    // Red if useLongPress stops gating onDrag on pointerType === "mouse".
+    // Red if BlockDrag.arm stops requiring pointerType === "mouse".
     move(blocker, 60, 10, pointer);
     expect(useUiStore.getState().pendingBlocker).toBeNull();
     expect(mainLine()).toBeNull();
@@ -635,7 +635,7 @@ describe("presses and pointers that never drag", () => {
     act(() => { useUiStore.setState({ debugInteractionMode: true }); });
     expect(mainLine()).toBeNull();
     press(blocker);
-    // Red if BlockDrag.arm stops refusing in debug mode.
+    // Red if a press taken in debug mode gets past BlockDrag's live().
     act(() => { move(blocker, 40); });
     expect(mainLine()).toBeNull();
     expect(useUiStore.getState().pendingBlocker).toBeNull();
