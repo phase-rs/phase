@@ -344,65 +344,80 @@ test("desktop 1920x1080: a drag from the attached card's edge does not drag its 
   await expect(confirm(page, 1)).toBeVisible();
 });
 
-// A button pressed or lifted while another is held reaches the page as a move, so the browser itself decides what
-// the drag sees in each order. `aim` is whether a drag is under way, read from its arrow: a left lift on the spot
-// is also an ordinary click, which picks the blocker without any drag.
+// A button pressed or lifted while another is held reaches the page as a move, so the browser itself decides what the
+// drag sees in each order. The raw input events carry the held buttons as a real mouse reports them; Playwright's own
+// mouse makes Chromium drop pointer capture when any button lifts, on a bare page too. A drag is read from its arrow:
+// a left lift on the spot is also an ordinary click, which picks the blocker without any drag.
 async function chordStart(page: Page) {
   await page.setViewportSize(VIEWPORT);
   await loadPrompt(page, 2);
   const from = await centreOf(page, BEARS);
   const to = await centreOf(page, LIONS);
-  await page.mouse.move(from.x, from.y);
-  await page.mouse.down();
-  return { from, to, mid: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 } };
+  const cdp = await page.context().newCDPSession(page);
+  let at = from;
+  let held = 0;
+  const bit = { left: 1, right: 2 };
+  const send = (type: "mouseMoved" | "mousePressed" | "mouseReleased", button: "left" | "right" | "none") =>
+    cdp.send("Input.dispatchMouseEvent", { type, x: at.x, y: at.y, button, buttons: held, clickCount: type === "mouseMoved" ? 0 : 1 });
+  const mouse = {
+    async move(point: { x: number; y: number }) {
+      const start = at;
+      for (let step = 1; step <= 6; step++) {
+        at = { x: start.x + ((point.x - start.x) * step) / 6, y: start.y + ((point.y - start.y) * step) / 6 };
+        await send("mouseMoved", held & 1 ? "left" : held & 2 ? "right" : "none");
+      }
+    },
+    async down(button: "left" | "right") { held |= bit[button]; await send("mousePressed", button); },
+    async up(button: "left" | "right") { held &= ~bit[button]; await send("mouseReleased", button); },
+  };
+  await send("mouseMoved", "none");
+  await mouse.down("left");
+  return { mouse, to, mid: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 } };
 }
 const aim = (page: Page, held: boolean) => expect(page.locator("body > svg line[stroke-width='3.5']")).toHaveCount(held ? 1 : 0);
 
 test("desktop 1920x1080: the right button pressed during the drag, then the left lifted, stages nothing", async ({ page }) => {
-  const { to, mid } = await chordStart(page);
-  await page.mouse.move(mid.x, mid.y, { steps: 6 });
+  const { mouse, to, mid } = await chordStart(page);
+  await mouse.move(mid);
   await aim(page, true);
-  await page.mouse.down({ button: "right" });
-  await page.mouse.move(to.x, to.y, { steps: 6 });
+  await mouse.down("right");
+  await mouse.move(to);
   await aim(page, true);
-  await page.mouse.up();
+  await mouse.up("left");
   await aim(page, false);
-  await page.mouse.up({ button: "right" });
+  await mouse.up("right");
   await noBlockStaged(page);
 });
 
 test("desktop 1920x1080: the left button lifted under the right one before any drag stages nothing", async ({ page }) => {
-  const { to } = await chordStart(page);
-  await page.mouse.down({ button: "right" });
-  await page.mouse.up();
-  await page.mouse.move(to.x, to.y, { steps: 12 });
+  const { mouse, to } = await chordStart(page);
+  await mouse.down("right");
+  await mouse.up("left");
+  await mouse.move(to);
   await aim(page, false);
-  await page.mouse.up({ button: "right" });
+  await mouse.up("right");
   await noBlockStaged(page);
 });
 
 test("desktop 1920x1080: the left button pressed again under the right one does not revive the press", async ({ page }) => {
-  const { to } = await chordStart(page);
-  await page.mouse.down({ button: "right" });
-  await page.mouse.up();
-  await page.mouse.down();
-  await page.mouse.move(to.x, to.y, { steps: 12 });
+  const { mouse, to } = await chordStart(page);
+  await mouse.down("right");
+  await mouse.up("left");
+  await mouse.down("left");
+  await mouse.move(to);
   await aim(page, false);
-  await page.mouse.up();
-  await page.mouse.up({ button: "right" });
+  await mouse.up("left");
+  await mouse.up("right");
   await noBlockStaged(page);
 });
 
-// Chromium takes the pointer capture back when any button lifts, and a drag that loses its capture ends.
-test("desktop 1920x1080: the right button released first ends the drag with nothing staged", async ({ page }) => {
-  const { to, mid } = await chordStart(page);
-  await page.mouse.move(mid.x, mid.y, { steps: 6 });
+test("desktop 1920x1080: the right button released first leaves the drag to the left one", async ({ page }) => {
+  const { mouse, to, mid } = await chordStart(page);
+  await mouse.move(mid);
+  await mouse.down("right");
+  await mouse.up("right");
   await aim(page, true);
-  await page.mouse.down({ button: "right" });
-  await page.mouse.up({ button: "right" });
-  await page.mouse.move(to.x, to.y, { steps: 6 });
-  await aim(page, false);
-  await page.mouse.up();
-  await noBlockStaged(page);
-  await expect(pickPrompt(page)).toHaveCount(0);
+  await mouse.move(to);
+  await mouse.up("left");
+  await expect(confirm(page, 1)).toBeVisible();
 });
