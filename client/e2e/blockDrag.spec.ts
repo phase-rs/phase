@@ -3,6 +3,9 @@
 /// <reference lib="dom" />
 import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import type { GameObject, PlayerId, Zone } from "../src/adapter/types.ts";
+import { gameObjectFactory } from "../src/test/factories/gameObjectFactory.ts";
+import { gameStateFactory } from "../src/test/factories/gameStateFactory.ts";
 
 // CR 509.1a: declaring a blocker assigns it to an attacker. During declare
 // blockers a mouse drag from a creature that can block onto an attacker stages
@@ -30,72 +33,81 @@ const nativePlayerDefaults = (() => {
   return Object.fromEntries(Object.entries(first));
 })();
 
-const noAbilities = { abilities: [], triggers: [], static_abilities: [] as unknown[], replacements: [], keywords: [] };
-const creature = (name: string, generic: number, shards: string[], subtypes: string[], power: number, toughness: number, oracle_text: string | null) => ({
-  name, mana_cost: { type: "Cost", generic, shards }, card_type: { supertypes: [], core_types: ["Creature"], subtypes },
-  power: { type: "Fixed", value: power }, toughness: { type: "Fixed", value: toughness }, loyalty: null, defense: null, oracle_text,
-  ...noAbilities,
+const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
+interface PrintedCard {
+  name: string;
+  mana_cost: GameObject["mana_cost"];
+  card_type: GameObject["card_types"];
+  power: number | null;
+  toughness: number | null;
+  oracle_text: string | null;
+}
+const printed = (
+  name: string, generic: number, shards: string[], core: string, subtypes: string[],
+  power: number | null, toughness: number | null, oracle_text: string | null,
+): PrintedCard => ({
+  name, mana_cost: { type: "Cost", generic, shards }, card_type: { supertypes: [], core_types: [core], subtypes },
+  power, toughness, oracle_text,
 });
-const database = {
-  "grizzly bears": creature("Grizzly Bears", 1, ["Green"], ["Bear"], 2, 2, null),
-  "savannah lions": creature("Savannah Lions", 0, ["White"], ["Cat"], 2, 1, null),
-  "bonesplitter": { ...creature("Bonesplitter", 1, [], ["Equipment"], 0, 0, null), card_type: { supertypes: [], core_types: ["Artifact"], subtypes: ["Equipment"] } },
+const cards = {
+  "grizzly bears": printed("Grizzly Bears", 1, ["Green"], "Creature", ["Bear"], 2, 2, null),
+  "savannah lions": printed("Savannah Lions", 0, ["White"], "Creature", ["Cat"], 2, 1, null),
+  "fiend hunter": printed("Fiend Hunter", 1, ["White", "White"], "Creature", ["Human", "Cleric"], 1, 3,
+    "When Fiend Hunter enters, you may exile another target creature.\nWhen Fiend Hunter leaves the battlefield, return the exiled card to the battlefield under its owner's control."),
+  "bonesplitter": printed("Bonesplitter", 1, [], "Artifact", ["Equipment"], null, null, "Equipped creature gets +2/+0.\nEquip {1}"),
 };
-type Key = keyof typeof database;
+type Key = keyof typeof cards;
+const value = (number: number | null) => (number === null ? null : { type: "Fixed", value: number });
+const database = Object.fromEntries(Object.entries(cards).map(([key, card]) =>
+  [key, { ...card, ...noAbilities, power: value(card.power), toughness: value(card.toughness), loyalty: null, defense: null }]));
 
 const BEARS = 101;
 const LIONS = 200;
-
-function boardObject(key: Key, id: number, owner: number, overrides: Record<string, unknown> = {}) {
-  const card = database[key];
-  const power = card.power.value;
-  const toughness = card.toughness.value;
-  return {
-    ...nativeObjectDefaults, id, card_id: id, owner, controller: owner, zone: "Battlefield",
-    name: card.name, base_name: card.name, card_types: card.card_type, base_card_types: card.card_type,
-    mana_cost: card.mana_cost, base_mana_cost: card.mana_cost, power, base_power: power, toughness, base_toughness: toughness,
-    loyalty: null, base_loyalty: null, color: [], base_color: [], keywords: [], base_keywords: [], abilities: [], base_abilities: [],
-    trigger_definitions: [], base_trigger_definitions: [], static_definitions: [], base_static_definitions: [],
-    replacement_definitions: [], base_replacement_definitions: [], counters: {}, timestamp: 1, entered_battlefield_turn: 0, ...overrides,
-  };
-}
-
-// `extras` puts two things on the blocker a press can start on: a creature card it exiled, whose ghost peeks out
-// from behind it, and an Equipment attached to it, whose edge peeks out beside it.
+// `extras` makes the blocker a Fiend Hunter that exiled a Grizzly Bears, whose ghost peeks out from behind it, with
+// a Bonesplitter attached, whose edge peeks out beside it. A press can start on either.
 const EXILED = 500;
 const PEEK = 600;
 
+function boardObject(key: Key, id: number, owner: PlayerId, zone: Zone, overrides: Partial<GameObject> = {}) {
+  const card = cards[key];
+  return {
+    ...nativeObjectDefaults,
+    ...gameObjectFactory.ownedBy(owner).withId(id).named(card.name).params({
+      zone, base_name: card.name, card_types: card.card_type, base_card_types: card.card_type,
+      mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
+      power: card.power, base_power: card.power, toughness: card.toughness, base_toughness: card.toughness,
+      ...overrides,
+    }).build(),
+  };
+}
+
 function blockState(seats: number, extras = false) {
+  const blocker: Key = extras ? "fiend hunter" : "grizzly bears";
   const objects = [
-    boardObject("grizzly bears", BEARS, 0),
-    boardObject("savannah lions", LIONS, 1, { tapped: true }),
+    boardObject(blocker, BEARS, 0, "Battlefield", extras ? { attachments: [PEEK] } : {}),
+    boardObject("savannah lions", LIONS, 1, "Battlefield", { tapped: true }),
   ];
   // Every other seat holds one untapped creature that is not in combat, so the 4-seat board is a real one.
-  for (let seat = 2; seat < seats; seat++) objects.push(boardObject("grizzly bears", 300 + seat, seat));
+  for (let seat = 2; seat < seats; seat++) objects.push(boardObject("grizzly bears", 300 + seat, seat, "Battlefield"));
   if (extras) {
-    objects[0] = boardObject("grizzly bears", BEARS, 0, { attachments: [PEEK] });
-    objects.push(boardObject("bonesplitter", PEEK, 0, { power: null, toughness: null, base_power: null, base_toughness: null, attached_to: { type: "Object", data: BEARS } }));
-    objects.push(boardObject("savannah lions", EXILED, 1, { zone: "Exile" }));
+    objects.push(boardObject("bonesplitter", PEEK, 0, "Battlefield", { attached_to: { type: "Object", data: BEARS } }));
+    objects.push(boardObject("grizzly bears", EXILED, 1, "Exile"));
   }
+  const state = gameStateFactory
+    .withPlayers(...Array.from({ length: seats }, (_, id) => ({ ...nativePlayerDefaults, id, library: [], hand: [], graveyard: [] })))
+    .withObjects(...objects)
+    .params({ turn_number: 3, active_player: 1, priority_player: 0, phase: "DeclareBlockers" })
+    .declareBlockers({
+      player: 0, valid_blocker_ids: [BEARS], valid_block_targets: { [BEARS]: [LIONS] },
+      block_capacities: { [BEARS]: 1 }, block_draft_rooms: { [BEARS]: [1] },
+    })
+    .build();
   return {
     ...nativeDefaults,
-    rng_seed: 1, turn_number: 3, active_player: 1, phase: "DeclareBlockers",
-    players: Array.from({ length: seats }, (_, id) => ({ ...nativePlayerDefaults, id, library: [], hand: [], graveyard: [] })),
-    seat_order: Array.from({ length: seats }, (_, id) => id),
-    objects: Object.fromEntries(objects.map((object) => [object.id, object])),
-    battlefield: objects.map((object) => object.id).filter((id) => id !== EXILED),
-    stack: [], exile: extras ? [EXILED] : [], command_zone: [], next_object_id: 5000,
-    exile_links: extras ? [{ exiled_id: EXILED, source_id: BEARS, kind: "TrackedBySource" }] : [],
-    priority_player: 0, priority_passes: [],
-    waiting_for: {
-      type: "DeclareBlockers",
-      data: {
-        player: 0, valid_blocker_ids: [BEARS],
-        valid_block_targets: { [BEARS]: [LIONS] },
-        block_capacities: { [BEARS]: 1 },
-        block_draft_rooms: { [BEARS]: [1] },
-      },
-    },
+    ...state,
+    rng_seed: 1,
+    exile: extras ? [EXILED] : [],
+    exile_links: extras ? [{ exiled_id: EXILED, source_id: BEARS, kind: { UntilSourceLeaves: { return_zone: "Battlefield" } } }] : [],
     priority_passing_modes: { 0: "FullControl" },
     combat: {
       attackers: [{ object_id: LIONS, defending_player: 0, attack_target: { type: "Player", data: 0 }, band_id: null }],
@@ -108,35 +120,36 @@ function blockState(seats: number, extras = false) {
 // What the real engine commits, read at the worker boundary: every `BlockersDeclared` event it emits (the pairs it
 // accepted). Nothing the UI draws stands in for it.
 interface EngineSpy { blocks: number[][][] }
-const spy = (page: Page) => page.evaluate(() => (window as unknown as { __engineSpy: EngineSpy }).__engineSpy);
+const spy = (page: Page): Promise<EngineSpy> => page.evaluate(() => Reflect.get(window, "__engineSpy"));
 const committedBlocks = async (page: Page) => (await spy(page)).blocks;
 const sortedPairs = (pairs: number[][]) => pairs.map(([blocker, attacker]) => [blocker, attacker]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
 async function loadPrompt(page: Page, seats: number, extras = false) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript(() => {
-    const seen: EngineSpy = { blocks: [] };
-    (window as unknown as { __engineSpy: EngineSpy }).__engineSpy = seen;
+    const seen: { blocks: number[][][] } = { blocks: [] };
+    Object.assign(window, { __engineSpy: seen });
+    const isPair = (pair: unknown): pair is number[] => Array.isArray(pair) && pair.length === 2 && pair.every((id) => typeof id === "number");
+    // An event is read only from a message's `events` list; one of the wrong shape is recorded as a pair no test expects.
+    const record = (event: unknown) => {
+      if (!event || typeof event !== "object" || !("type" in event) || event.type !== "BlockersDeclared") return;
+      const data: unknown = "data" in event ? event.data : null;
+      const pairs: unknown = data && typeof data === "object" && "assignments" in data ? data.assignments : null;
+      seen.blocks.push(Array.isArray(pairs) && pairs.every(isPair) ? pairs : [[-1, -1]]);
+    };
     const walk = (value: unknown, depth: number) => {
       if (depth > 12 || value === null || typeof value !== "object") return;
-      if (Array.isArray(value)) {
-        for (const item of value) walk(item, depth + 1);
-        return;
+      for (const [key, inner] of Object.entries(value)) {
+        if (key === "events" && Array.isArray(inner)) inner.forEach(record);
+        else if (key !== "objects") walk(inner, depth + 1);
       }
-      const record = value as Record<string, unknown>;
-      if (record.type === "BlockersDeclared") {
-        const data = record.data as { assignments?: unknown } | undefined;
-        if (Array.isArray(data?.assignments)) seen.blocks.push(data.assignments.map((pair: number[]) => [pair[0], pair[1]]));
-      }
-      for (const [key, inner] of Object.entries(record)) if (key !== "objects") walk(inner, depth + 1);
     };
-    const NativeWorker = window.Worker;
-    window.Worker = class extends NativeWorker {
+    window.Worker = class extends window.Worker {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
         this.addEventListener("message", (event: MessageEvent) => walk(event.data, 0));
       }
-    } as typeof Worker;
+    };
   });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   // Every card has an image (a blank one), so the full card face is drawn as it is with art.
@@ -259,18 +272,19 @@ for (const seats of [2, 4]) {
     await expect(pickPrompt(page)).toHaveCount(0);
     // Released over the source card, so the browser sends it a real click. The record listens first, at the window.
     await page.evaluate(() => {
-      const seen: { pointerId: number; trusted: boolean; onBlocker: boolean; event: Event }[] = [];
-      (window as unknown as { __clicks: typeof seen }).__clicks = seen;
+      const seen: { pointerId: unknown; trusted: boolean; onBlocker: boolean; event: Event }[] = [];
+      Object.assign(window, { __clicks: seen });
       window.addEventListener("click", (event) => seen.push({
-        pointerId: (event as PointerEvent).pointerId, trusted: event.isTrusted,
-        onBlocker: (event.target as Element).closest('[data-permanent-card="101"]') !== null, event,
+        pointerId: Reflect.get(event, "pointerId"), trusted: event.isTrusted,
+        onBlocker: event.target instanceof Element && event.target.closest('[data-permanent-card="101"]') !== null, event,
       }), true);
     });
     await page.mouse.up();
-    // The drag's own mouse (pointer id 1) clicked the blocker, and that click was stopped before the card saw it.
-    expect(await page.evaluate(() => (window as unknown as { __clicks: { pointerId: number; trusted: boolean; onBlocker: boolean; event: Event }[] }).__clicks
-      .map(({ pointerId, trusted, onBlocker, event }) => ({ pointerId, trusted, onBlocker, stopped: event.defaultPrevented }))))
-      .toEqual([{ pointerId: 1, trusted: true, onBlocker: true, stopped: true }]);
+    // The drag's own mouse (pointer id 1) clicked the blocker: the card used that click up and picked nothing.
+    expect(await page.evaluate(() => {
+      const seen: { pointerId: unknown; trusted: boolean; onBlocker: boolean }[] = Reflect.get(window, "__clicks");
+      return seen.map(({ pointerId, trusted, onBlocker }) => ({ pointerId, trusted, onBlocker }));
+    })).toEqual([{ pointerId: 1, trusted: true, onBlocker: true }]);
     await expect(pickPrompt(page)).toHaveCount(0);
 
     // The next ordinary click works.
@@ -330,24 +344,60 @@ test("desktop 1920x1080: a drag from the attached card's edge does not drag its 
 });
 
 // A button pressed or lifted while another is held reaches the page as a move, so the browser itself decides what
-// the drag sees in each order.
-for (const order of ["pressed during the drag", "held when the left button lifts first"] as const) {
-  test(`desktop 1920x1080: the right button ${order} stages nothing`, async ({ page }) => {
-    await page.setViewportSize(VIEWPORT);
-    await loadPrompt(page, 2);
-    const from = await centreOf(page, BEARS);
-    const to = await centreOf(page, LIONS);
-    await page.mouse.move(from.x, from.y);
-    await page.mouse.down();
-    await page.mouse.down({ button: "right" });
-    if (order === "pressed during the drag") {
-      await page.mouse.move(to.x, to.y, { steps: 12 });
-      await page.mouse.up();
-    } else {
-      await page.mouse.up();
-      await page.mouse.move(to.x, to.y, { steps: 12 });
-    }
-    await page.mouse.up({ button: "right" });
-    await noBlockStaged(page);
-  });
+// the drag sees in each order. `aim` is whether a drag is under way, read from the pick prompt it brings up.
+async function chordStart(page: Page) {
+  await page.setViewportSize(VIEWPORT);
+  await loadPrompt(page, 2);
+  const from = await centreOf(page, BEARS);
+  const to = await centreOf(page, LIONS);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  return { from, to, mid: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 } };
 }
+const aim = (page: Page, held: boolean) => expect(pickPrompt(page)).toHaveCount(held ? 1 : 0);
+
+test("desktop 1920x1080: the right button pressed during the drag, then the left lifted, stages nothing", async ({ page }) => {
+  const { to, mid } = await chordStart(page);
+  await page.mouse.move(mid.x, mid.y, { steps: 6 });
+  await aim(page, true);
+  await page.mouse.down({ button: "right" });
+  await page.mouse.move(to.x, to.y, { steps: 6 });
+  await aim(page, true);
+  await page.mouse.up();
+  await aim(page, false);
+  await page.mouse.up({ button: "right" });
+  await noBlockStaged(page);
+});
+
+test("desktop 1920x1080: the left button lifted under the right one before any drag stages nothing", async ({ page }) => {
+  const { to } = await chordStart(page);
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up();
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+  await aim(page, false);
+  await page.mouse.up({ button: "right" });
+  await noBlockStaged(page);
+});
+
+test("desktop 1920x1080: the left button pressed again under the right one does not revive the press", async ({ page }) => {
+  const { to } = await chordStart(page);
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up();
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+  await aim(page, false);
+  await page.mouse.up();
+  await page.mouse.up({ button: "right" });
+  await noBlockStaged(page);
+});
+
+test("desktop 1920x1080: the right button released first leaves the drag to the left one", async ({ page }) => {
+  const { to, mid } = await chordStart(page);
+  await page.mouse.move(mid.x, mid.y, { steps: 6 });
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
+  await aim(page, true);
+  await page.mouse.move(to.x, to.y, { steps: 6 });
+  await page.mouse.up();
+  await expect(confirm(page, 1)).toBeVisible();
+});

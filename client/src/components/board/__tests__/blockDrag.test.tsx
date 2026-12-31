@@ -591,7 +591,7 @@ describe("presses and pointers that never drag", () => {
 
   it.each(["touch", "pen"])("%s pointers never drag", (pointerType) => {
     setupBoard();
-    renderCards();
+    renderBoard();
     const blocker = cardEl(BLOCKER);
     stubUnder(() => cardEl(ATTACKER_A));
     const pointer = { ...mouse, pointerId: 7, pointerType };
