@@ -1162,21 +1162,36 @@ export function useDeckBuilder({
   const resolvedSearchIdentity = commanderAnswerMatches
     ? compatibilityAnswer.result.commander_color_identity ?? []
     : undefined;
-  // CR 903.4b: the engine reports an open choice separately from a fixed
-  // colorless identity, so Legal never conflates them. An open choice with
-  // nothing fixed yet sends unfiltered (any color is still eligible — the
-  // validator stays authoritative, and the filter tightens once the deck
-  // fixes a color). A fixed colorless identity (e.g. Karn) still filters to
-  // colorless. Older engines omit the flag (treated as no open choice).
+  // CR 903.4b: the engine reports the fixed identity plus how many pre-game
+  // colors search may still spend beyond it (`commander_search_wildcards`), so
+  // Legal never conflates a fixed colorless identity (Karn: no wildcards) with
+  // an open choice (Piper: one wildcard). The validator stays authoritative;
+  // the filter tightens once the deck fixes a color. Older engines omit the
+  // wildcards: an open choice from one still searches unfiltered.
   const openColorChoice = commanderAnswerMatches
     ? (compatibilityAnswer.result.commander_has_open_color_choice ?? false)
     : false;
-  const searchCommanderColorIdentity =
-    resolvedSearchIdentity !== undefined
-    && resolvedSearchIdentity.length === 0
-    && openColorChoice
-      ? undefined
-      : resolvedSearchIdentity;
+  const reportedWildcards = commanderAnswerMatches
+    ? compatibilityAnswer.result.commander_search_wildcards
+    : undefined;
+  const legacyOpenUnfiltered = reportedWildcards === undefined && openColorChoice;
+  // F2: a choice-sensitive answer goes stale when the main deck changes, even
+  // though the commanders and format match — the deck fixes the choice. Never
+  // retain it across edits: treat the scope as pending until the new answer
+  // resolves, so the grid cannot keep driving off the previous scope. Fixed
+  // identities are unaffected by main-deck edits, so retaining them still
+  // avoids a loading flash on every card add.
+  const oldChoiceSensitive = commanderAnswerMatches
+    && (openColorChoice || (reportedWildcards ?? 0) > 0);
+  const answerIsCurrentRequest = compatibilityAnswer?.request === currentDeck
+    && compatibilityAnswer.format === format;
+  const staleChoiceScope = oldChoiceSensitive && !answerIsCurrentRequest;
+  const searchCommanderColorIdentity = staleChoiceScope || legacyOpenUnfiltered
+    ? undefined
+    : resolvedSearchIdentity;
+  const searchWildcards = staleChoiceScope || legacyOpenUnfiltered
+    ? undefined
+    : (reportedWildcards ?? 0);
   // Pending (no answer yet) and failed (answer rejected after retries) are
   // distinct outcomes, but neither may read as "unrestricted Legal":
   // CardSearch shows checking while pending and an error when failed, and
@@ -1189,9 +1204,9 @@ export function useDeckBuilder({
     (formatMetadata(format)?.default_config.uses_commander ?? false)
     && commanders.length > 0;
   const searchColorIdentityPending =
-    usesCommanderIdentity && resolvedSearchIdentity === undefined && !compatibilityFailed;
+    usesCommanderIdentity && searchCommanderColorIdentity === undefined && !compatibilityFailed;
   const searchColorIdentityFailed =
-    usesCommanderIdentity && resolvedSearchIdentity === undefined && compatibilityFailed;
+    usesCommanderIdentity && searchCommanderColorIdentity === undefined && compatibilityFailed;
 
   const cardCounts = countDeckEntriesByName(deck.main);
   for (const commander of commanders) {
@@ -1254,6 +1269,7 @@ export function useDeckBuilder({
     commanderColorIdentity,
     commanderColorIdentityReady,
     searchCommanderColorIdentity,
+    searchWildcards,
     searchColorIdentityPending,
     searchColorIdentityFailed,
     cardCounts,

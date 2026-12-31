@@ -450,6 +450,14 @@ pub struct DeckCompatibilityResult {
     /// the validator stays authoritative.
     #[serde(default)]
     pub commander_has_open_color_choice: bool,
+    /// CR 903.4b + CR 903.5c: how many pre-game colors Legal search may still
+    /// spend beyond [`DeckCompatibilityResult::commander_color_identity`].
+    /// A card is search-eligible when its identity outside the fixed identity
+    /// needs at most this many colors. Zero for fixed identities (including a
+    /// fixed colorless such as Karn, which this distinguishes from an open
+    /// choice) and when the deck already exceeds what the choices cover.
+    #[serde(default)]
+    pub commander_search_wildcards: u32,
     /// Per-color distribution of known main-deck cards, in WUBRG order.
     #[serde(default)]
     pub color_distribution: Vec<DeckColorDistributionEntry>,
@@ -535,6 +543,7 @@ pub fn evaluate_deck_compatibility(
     let color_identity = collect_color_identity(db, request);
     let commander_color_identity = collect_commander_color_identity(db, request);
     let commander_has_open_color_choice = commander_has_open_color_choice(db, request);
+    let commander_search_wildcards = commander_search_wildcards(db, request);
     let color_distribution = collect_main_deck_color_distribution(db, request);
 
     let (mut selected_format_compatible, mut selected_format_reasons) =
@@ -589,6 +598,7 @@ pub fn evaluate_deck_compatibility(
         color_identity,
         commander_color_identity,
         commander_has_open_color_choice,
+        commander_search_wildcards,
         color_distribution,
         coverage: Some(coverage),
         format_legality,
@@ -641,6 +651,7 @@ fn evaluate_deck_compatibility_summary(
         color_identity: collect_color_identity(db, request),
         commander_color_identity: collect_commander_color_identity(db, request),
         commander_has_open_color_choice: commander_has_open_color_choice(db, request),
+        commander_search_wildcards: commander_search_wildcards(db, request),
         color_distribution: collect_main_deck_color_distribution(db, request),
         coverage: None,
         format_legality: BTreeMap::new(),
@@ -4671,6 +4682,46 @@ fn commander_has_open_color_choice(db: &CardDatabase, request: &DeckCompatibilit
         .first()
         .and_then(|name| db.get_face_by_name(name));
     pregame_chosen_colors(&commanders, main_deck, companion).is_empty()
+}
+
+/// CR 903.4b: how many pre-game colors Legal search may still spend beyond the
+/// request's fixed commander identity. The total choices minus the colors the
+/// starting deck already fixes for them (see [`pregame_chosen_colors`]), so an
+/// open choice admits cards needing one more color while a fixed identity —
+/// including a fixed colorless — admits none. Zero when no commander chooses a
+/// color, and when the deck already exceeds what the choices cover (no choice
+/// makes every card legal, CR 903.5c, so search reports against the fixed
+/// identity alone). Mirrors the commander/main/companion collection of
+/// [`request_commander_color_identity`].
+fn commander_search_wildcards(db: &CardDatabase, request: &DeckCompatibilityRequest) -> u32 {
+    let commanders: Vec<(&CardFace, u32)> = request
+        .commander
+        .iter()
+        .filter_map(|name| db.get_face_by_name(name))
+        .map(|face| (face, 1))
+        .collect();
+    let mut choice_count: usize = 0;
+    for (face, copies) in &commanders {
+        if let Some(choice) = face.pregame_color_choice {
+            let copy_count = usize::try_from(*copies).unwrap_or(usize::MAX);
+            choice_count =
+                choice_count.saturating_add(choice.color_count().saturating_mul(copy_count));
+        }
+    }
+    if choice_count == 0 {
+        return 0;
+    }
+    let main_deck = request
+        .main_deck
+        .iter()
+        .filter_map(|name| db.get_face_by_name(name))
+        .map(|face| (face, 1));
+    let companion = request
+        .companion
+        .first()
+        .and_then(|name| db.get_face_by_name(name));
+    let fixed = pregame_chosen_colors(&commanders, main_deck, companion).len();
+    choice_count.saturating_sub(fixed) as u32
 }
 
 /// Returns the engine-authored WUBRG color distribution for known main-deck cards.
@@ -11410,12 +11461,20 @@ mod tests {
             piper_alone.commander_has_open_color_choice,
             "Piper alone fixes no color, so the choice stays open"
         );
+        assert_eq!(
+            piper_alone.commander_search_wildcards, 1,
+            "one open choice spends one color beyond the fixed identity"
+        );
 
         let piper_colorless = check("The Prismatic Piper", expand("Sol Ring", 1));
         assert!(piper_colorless.commander_color_identity.is_empty());
         assert!(
             piper_colorless.commander_has_open_color_choice,
             "a colorless card fixes none of the choice's colors"
+        );
+        assert_eq!(
+            piper_colorless.commander_search_wildcards, 1,
+            "a colorless deck leaves the choice open"
         );
 
         let piper_green = check("The Prismatic Piper", expand("Grizzly Bears", 1));
@@ -11428,12 +11487,89 @@ mod tests {
             !piper_green.commander_has_open_color_choice,
             "a fixed choice is no longer open"
         );
+        assert_eq!(
+            piper_green.commander_search_wildcards, 0,
+            "a fixed choice spends nothing beyond the fixed identity"
+        );
 
         let karn_alone = check("Karn, Silver Golem", Vec::new());
         assert!(karn_alone.commander_color_identity.is_empty());
         assert!(
             !karn_alone.commander_has_open_color_choice,
             "Karn has no pre-game color choice, so empty means colorless"
+        );
+        assert_eq!(
+            karn_alone.commander_search_wildcards, 0,
+            "a fixed colorless identity admits no extra colors"
+        );
+    }
+
+    #[test]
+    fn open_pregame_choice_with_fixed_partner_spends_one_color_beyond_red() {
+        // CR 903.4b: Piper plus a fixed-color partner (Rograkh, red) with a
+        // colorless deck reports a red fixed identity with one open choice, so
+        // Legal search admits a mono-green card but not a two-color card that
+        // needs two colors beyond red.
+        let db_json = serde_json::json!({
+            "the prismatic piper": {
+                "name": "The Prismatic Piper",
+                "mana_cost": { "type": "Cost", "shards": [], "generic": 3 },
+                "card_type": { "supertypes": ["Legendary"], "core_types": ["Artifact", "Creature"], "subtypes": ["Golem"] },
+                "power": "3", "toughness": "3", "loyalty": null, "defense": null,
+                "oracle_text": "If The Prismatic Piper is your commander, choose a color before the game begins. The Prismatic Piper is the chosen color.\nPartner (You can have two commanders if both have partner.)",
+                "non_ability_text": null, "flavor_name": null,
+                "keywords": [], "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
+                "color_override": null, "scryfall_oracle_id": null,
+                "pregame_color_choice": {"type": "Colors", "data": 1},
+                "legalities": { "commander": "legal" }
+            },
+            "rograkh, son of rohgahh": {
+                "name": "Rograkh, Son of Rohgahh",
+                "mana_cost": { "type": "Cost", "shards": ["Red"], "generic": 0 },
+                "card_type": { "supertypes": ["Legendary"], "core_types": ["Creature"], "subtypes": ["Kobold", "Warrior"] },
+                "power": "0", "toughness": "1", "loyalty": null, "defense": null,
+                "oracle_text": "First strike, menace, trample.\nPartner (You can have two commanders if both have partner.)",
+                "non_ability_text": null, "flavor_name": null,
+                "keywords": [], "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
+                "color_override": null, "scryfall_oracle_id": null,
+                "legalities": { "commander": "legal" }
+            }
+        })
+        .to_string();
+        let db = CardDatabase::from_json_str(&db_json).unwrap();
+        let request = DeckCompatibilityRequest {
+            main_deck: Vec::new(),
+            sideboard: Vec::new(),
+            commander: vec![
+                "The Prismatic Piper".to_string(),
+                "Rograkh, Son of Rohgahh".to_string(),
+            ],
+            companion: Vec::new(),
+            planar_deck: Vec::new(),
+            scheme_deck: Vec::new(),
+            signature_spell: Vec::new(),
+            selected_format: Some(SelectedFormat::Tag(GameFormat::Commander)),
+            selected_challenge_deck: None,
+            min_deck_size: None,
+            selected_match_type: None,
+            player_count: default_player_count(),
+            summary_only: false,
+            draft_set_codes: Vec::new(),
+            ..Default::default()
+        };
+        let result = evaluate_deck_compatibility(&db, &request);
+        assert_eq!(
+            result.commander_color_identity,
+            vec![ManaColor::Red],
+            "Rograkh fixes red; the open Piper choice adds nothing yet"
+        );
+        assert!(
+            result.commander_has_open_color_choice,
+            "no deck card fixes the Piper choice"
+        );
+        assert_eq!(
+            result.commander_search_wildcards, 1,
+            "one open choice spends one color beyond red"
         );
     }
 

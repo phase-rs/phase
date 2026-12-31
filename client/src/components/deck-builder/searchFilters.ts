@@ -10,6 +10,16 @@ import type { CardSearchFilters } from "./CardSearch";
  * without pulling in the CardSearch component — and so test mocks of CardSearch
  * don't shadow it.
  */
+/**
+ * F2: whether a tile rendered under `renderedScope` may no longer add because
+ * the grid has moved to `currentScope` (e.g. the tile is still animating out
+ * after a scope switch cleared the result array). Tiles without a scope are
+ * deck-view rows, never stale.
+ */
+export function isStaleResultScope(renderedScope: string | undefined, currentScope: string): boolean {
+  return renderedScope !== undefined && renderedScope !== currentScope;
+}
+
 export function hasSearchCriteria(filters: CardSearchFilters): boolean {
   return Boolean(
     // `text` is the raw, untrimmed input box value, so a whitespace-only query

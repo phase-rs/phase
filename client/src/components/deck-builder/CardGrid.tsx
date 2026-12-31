@@ -9,7 +9,13 @@ import { mouseHoverPreview, type CardHoverHandler } from "./hoverPreview";
 
 interface CardGridProps {
   cards: ScryfallCard[];
-  onAddCard: (card: ScryfallCard) => void;
+  onAddCard: (card: ScryfallCard, scope?: string) => void;
+  /**
+   * F2: the search scope the results were fetched under. Tiles report it back
+   * on add so a tile from a previous scope — e.g. one still animating out
+   * after the result array cleared — cannot add from the new scope.
+   */
+  scopeKey?: string;
   onCardHover?: CardHoverHandler;
   cardCounts?: Map<string, number>;
   legalityFormat?: BrowserLegalityFilter;
@@ -37,6 +43,7 @@ export function CardGrid({
   cardCounts,
   legalityFormat = "all",
   allResultsEligible = false,
+  scopeKey,
 }: CardGridProps) {
   return (
     <div className="grid auto-rows-min grid-cols-[repeat(auto-fill,minmax(110px,1fr))] gap-2 overflow-y-auto p-2 sm:grid-cols-[repeat(auto-fill,minmax(130px,1fr))]">
@@ -49,6 +56,7 @@ export function CardGrid({
             count={cardCounts?.get(card.name)}
             legalityFormat={legalityFormat}
             onAddCard={onAddCard}
+            scope={scopeKey}
             onCardHover={onCardHover}
           />
         ))}
@@ -62,7 +70,8 @@ interface CardGridTileProps {
   legal: boolean;
   count: number | undefined;
   legalityFormat: BrowserLegalityFilter;
-  onAddCard: (card: ScryfallCard) => void;
+  onAddCard: (card: ScryfallCard, scope?: string) => void;
+  scope?: string;
   onCardHover?: CardHoverHandler;
 }
 
@@ -72,6 +81,7 @@ function CardGridTile({
   count,
   legalityFormat,
   onAddCard,
+  scope,
   onCardHover,
 }: CardGridTileProps) {
   const { t } = useTranslation("deck-builder");
@@ -96,7 +106,7 @@ function CardGridTile({
       firedRef.current = false;
       return;
     }
-    if (legal) onAddCard(card);
+    if (legal) onAddCard(card, scope);
   };
 
   return (

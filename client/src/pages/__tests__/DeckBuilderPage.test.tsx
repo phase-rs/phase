@@ -12,6 +12,7 @@ let capturedProps:
       searchFilters: CardSearchFilters;
       onFormatChange: (format: GameFormat) => void;
       onSearchFiltersChange: (filters: CardSearchFilters) => void;
+      onBrowseFormatChange: (filters: CardSearchFilters) => void;
       onResetSearch: () => void;
       onLegalize?: () => void;
     }
@@ -35,6 +36,7 @@ vi.mock("../../components/deck-builder/DeckBuilder", () => ({
     searchFilters: CardSearchFilters;
     onFormatChange: (format: GameFormat) => void;
     onSearchFiltersChange: (filters: CardSearchFilters) => void;
+    onBrowseFormatChange: (filters: CardSearchFilters) => void;
     onResetSearch: () => void;
     onLegalize?: () => void;
   }) => {
@@ -43,6 +45,7 @@ vi.mock("../../components/deck-builder/DeckBuilder", () => ({
       searchFilters: props.searchFilters,
       onFormatChange: props.onFormatChange,
       onSearchFiltersChange: props.onSearchFiltersChange,
+      onBrowseFormatChange: props.onBrowseFormatChange,
       onResetSearch: props.onResetSearch,
       onLegalize: props.onLegalize,
     };
@@ -145,7 +148,7 @@ describe("DeckBuilderPage format routing", () => {
     renderDeckBuilderPage("/deck-builder?format=commander");
 
     act(() => {
-      capturedProps?.onSearchFiltersChange({
+      capturedProps?.onBrowseFormatChange({
         ...capturedProps.searchFilters,
         browseFormat: "all",
       });
@@ -155,6 +158,59 @@ describe("DeckBuilderPage format routing", () => {
     act(() => {
       capturedProps?.onLegalize?.();
     });
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Commander");
+
+    act(() => {
+      capturedProps?.onFormatChange("Modern");
+    });
+    expect(capturedProps?.format).toBe("Modern");
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Modern");
+  });
+
+  it("preserves an explicit same-format pin across a later deck-format switch", () => {
+    // F3: selecting Commander while already editing Commander pins it — the
+    // pin must survive a later switch to Modern instead of following.
+    renderDeckBuilderPage("/deck-builder?format=commander");
+
+    act(() => {
+      capturedProps?.onBrowseFormatChange({
+        ...capturedProps.searchFilters,
+        browseFormat: "Commander",
+      });
+    });
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Commander");
+
+    act(() => {
+      capturedProps?.onFormatChange("Modern");
+    });
+    expect(capturedProps?.format).toBe("Modern");
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Commander");
+  });
+
+  it("does not pin the browse format on plain text edits while following", () => {
+    // F4: typing while following the deck must not freeze the browse format —
+    // a later deck-format switch still follows the new deck.
+    renderDeckBuilderPage("/deck-builder?format=commander");
+
+    act(() => {
+      capturedProps?.onSearchFiltersChange({
+        ...capturedProps.searchFilters,
+        text: "bolt",
+      });
+    });
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Commander");
+
+    act(() => {
+      capturedProps?.onFormatChange("Modern");
+    });
+    expect(capturedProps?.format).toBe("Modern");
+    expect(capturedProps?.searchFilters.browseFormat).toBe("Modern");
+  });
+
+  it("treats an invalid browseFormat as fallback state instead of a pin", () => {
+    // F3: a bogus query falls back to the deck format for display, and a later
+    // deck-format switch follows the new deck instead of promoting the fallback.
+    renderDeckBuilderPage("/deck-builder?format=commander&browseFormat=bogus");
     expect(capturedProps?.searchFilters.browseFormat).toBe("Commander");
 
     act(() => {

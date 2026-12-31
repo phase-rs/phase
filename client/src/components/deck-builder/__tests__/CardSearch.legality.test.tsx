@@ -22,9 +22,10 @@ interface HarnessProps {
   initialFilters: CardSearchFilters;
   deckFormat: GameFormat;
   legalColorIdentity?: ManaColor[];
+  legalColorIdentityWildcards?: number;
 }
 
-function Harness({ initialFilters, deckFormat, legalColorIdentity }: HarnessProps) {
+function Harness({ initialFilters, deckFormat, legalColorIdentity, legalColorIdentityWildcards }: HarnessProps) {
   const [filters, setFilters] = useState(initialFilters);
   return (
     <CardSearch
@@ -34,6 +35,7 @@ function Harness({ initialFilters, deckFormat, legalColorIdentity }: HarnessProp
       onReset={() => setFilters({ ...initialFilters, browseFormat: deckFormat })}
       deckFormat={deckFormat}
       legalColorIdentity={legalColorIdentity}
+      legalColorIdentityWildcards={legalColorIdentityWildcards}
     />
   );
 }
@@ -103,6 +105,36 @@ describe("CardSearch deck-legality defaults and toggle", () => {
         text: "ring",
         legalFormat: "commander",
         colorIdentityWithin: [],
+      }),
+    );
+  });
+
+  it("sends the engine's pre-game wildcards alongside the fixed identity", async () => {
+    // CR 903.4b: Piper alone reports a colorless fixed identity with one open
+    // choice, so Legal admits mono-color cards but not two-color ones.
+    render(
+      <Harness
+        initialFilters={{
+          text: "bears",
+          colors: [],
+          type: "",
+          sets: [],
+          browseFormat: "Commander",
+        }}
+        deckFormat="Commander"
+        legalColorIdentity={[]}
+        legalColorIdentityWildcards={1}
+      />,
+    );
+
+    await flushSearch();
+
+    expect(searchCardsMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        text: "bears",
+        legalFormat: "commander",
+        colorIdentityWithin: [],
+        colorIdentityWildcards: 1,
       }),
     );
   });

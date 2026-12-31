@@ -52,6 +52,13 @@ interface CardSearchProps {
   onSearchTrigger?: () => void;
   filters: CardSearchFilters;
   onFiltersChange: (filters: CardSearchFilters) => void;
+  /**
+   * F3/F4: the explicit browse-format menu pins its selection (the All toggle
+   * does too; Legal clears the pin via `onLegalize` instead), including the
+   * current deck format. Every other filter edit follows. Falls back to
+   * `onFiltersChange` when the owner does not split the two paths.
+   */
+  onBrowseFormatChange?: (filters: CardSearchFilters) => void;
   onReset: () => void;
   /** Legal follows the active deck: clears the pinned browseFormat param. */
   onLegalize?: () => void;
@@ -63,6 +70,12 @@ interface CardSearchProps {
    * or compatibility check still pending).
    */
   legalColorIdentity?: ManaColor[];
+  /**
+   * CR 903.4b: pre-game colors search may spend beyond `legalColorIdentity`.
+   * Undefined (legacy: no answer yet, or stale after a main-deck edit) means
+   * the scope is unresolved — Legal withholds results while pending/failed.
+   */
+  legalColorIdentityWildcards?: number;
   /**
    * True while commander color identity is still resolving with commanders
    * set. Legal search withholds results until it resolves instead of
@@ -82,10 +95,12 @@ export function CardSearch({
   onSearchTrigger,
   filters,
   onFiltersChange,
+  onBrowseFormatChange,
   onReset,
   onLegalize,
   deckFormat,
   legalColorIdentity,
+  legalColorIdentityWildcards,
   legalColorIdentityPending,
   legalColorIdentityFailed,
 }: CardSearchProps) {
@@ -140,6 +155,10 @@ export function CardSearch({
     deckFormat && filters.browseFormat === deckFormat
       ? legalColorIdentity
       : undefined;
+  const effectiveWildcards =
+    deckFormat && filters.browseFormat === deckFormat
+      ? legalColorIdentityWildcards
+      : undefined;
   const colorIdentityKey = effectiveColorIdentity?.join(",");
   const stableColorIdentity = useMemo(
     () => (colorIdentityKey === undefined ? undefined : (colorIdentityKey ? (colorIdentityKey.split(",") as ManaColor[]) : [])),
@@ -155,6 +174,7 @@ export function CardSearch({
       sets: string[],
       browseFormat: BrowserLegalityFilter,
       colorIdentityWithin: ManaColor[] | undefined,
+      colorIdentityWildcards: number | undefined,
     ) => {
       abortRef.current?.abort();
 
@@ -191,6 +211,7 @@ export function CardSearch({
           cmcMax: cmc,
           sets,
           colorIdentityWithin,
+          colorIdentityWildcards,
           legalFormat: browseFormat === "all" ? undefined : scryfallLegalityKey(browseFormat),
         });
         if (!controller.signal.aborted) {
@@ -213,7 +234,11 @@ export function CardSearch({
   );
 
   const scheduleSearch = useCallback(
-    (nextFilters: CardSearchFilters, colorIdentityWithin: ManaColor[] | undefined) => {
+    (
+      nextFilters: CardSearchFilters,
+      colorIdentityWithin: ManaColor[] | undefined,
+      colorIdentityWildcards: number | undefined,
+    ) => {
       if (hasSearchCriteria(nextFilters)) {
         onSearchTrigger?.();
       }
@@ -227,6 +252,7 @@ export function CardSearch({
           nextFilters.sets,
           nextFilters.browseFormat,
           colorIdentityWithin,
+          colorIdentityWildcards,
         ),
         DEBOUNCE_MS,
       );
@@ -249,7 +275,7 @@ export function CardSearch({
   // The search scope: format plus color identity. When it changes, the old
   // results belong to the previous scope and must stop being actionable at
   // once — the debounce must not leave them addable from the new scope.
-  const scopeKey = `${filters.browseFormat}|${colorIdentityKey ?? ""}`;
+  const scopeKey = `${filters.browseFormat}|${colorIdentityKey ?? ""}|${effectiveWildcards ?? ""}`;
   const prevScopeKeyRef = useRef(scopeKey);
 
   useEffect(() => {
@@ -277,8 +303,8 @@ export function CardSearch({
       setError(null);
     }
     prevScopeKeyRef.current = scopeKey;
-    scheduleSearch(filters, stableColorIdentity);
-  }, [filters, stableColorIdentity, scheduleSearch, legalPending, legalFailed, onResults, scopeKey, t]);
+    scheduleSearch(filters, stableColorIdentity, effectiveWildcards);
+  }, [filters, stableColorIdentity, effectiveWildcards, scheduleSearch, legalPending, legalFailed, onResults, scopeKey, t]);
 
   const handleTextChange = (value: string) => {
     onFiltersChange({
@@ -313,7 +339,7 @@ export function CardSearch({
   };
 
   const handleBrowseFormatChange = (value: BrowserLegalityFilter) => {
-    onFiltersChange({
+    (onBrowseFormatChange ?? onFiltersChange)({
       ...filters,
       browseFormat: value,
     });

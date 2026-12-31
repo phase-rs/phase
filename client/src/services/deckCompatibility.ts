@@ -79,6 +79,12 @@ export interface DeckCompatibilityResult {
    * Absent from older engines (treated as false).
    */
   commander_has_open_color_choice?: boolean;
+  /**
+   * CR 903.4b + CR 903.5c: how many pre-game colors Legal search may spend
+   * beyond `commander_color_identity`. Absent from older engines (treated as 0,
+   * unless the open-choice flag says otherwise).
+   */
+  commander_search_wildcards?: number;
   /** Engine-authored main-deck color distribution in canonical WUBRG order. */
   color_distribution: DeckColorDistributionEntry[];
   /** Engine coverage summary — how many unique cards are fully supported. */

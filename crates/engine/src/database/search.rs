@@ -55,6 +55,13 @@ pub struct CardSearchQuery {
     /// colorless cards match any allowed set, including an empty one.
     #[serde(default)]
     pub color_identity_within: Option<Vec<ManaColor>>,
+    /// CR 903.4b: how many colors beyond `color_identity_within` a card may
+    /// still need. Covers unfixed pre-game commander color choices: with one
+    /// open choice, mono-color cards of any color match a colorless fixed
+    /// identity, while two-color cards do not. `None` (and zero) is a strict
+    /// subset match.
+    #[serde(default)]
+    pub color_identity_wildcards: Option<u32>,
     /// The legality table the card must be `legal` in, named by its
     /// `LegalityFormat::as_key` key. A key no table carries fails
     /// deserialization instead of searching unfiltered.
@@ -158,11 +165,13 @@ impl CardDatabase {
                 }
             }
             if let Some(allowed) = query.color_identity_within.as_deref() {
-                if !self
+                let wildcards = query.color_identity_wildcards.unwrap_or(0) as usize;
+                let extra = self
                     .off_stack_color_identity(header)
                     .iter()
-                    .all(|color| allowed.contains(color))
-                {
+                    .filter(|color| !allowed.contains(color))
+                    .count();
+                if extra > wildcards {
                     continue;
                 }
             }
@@ -1468,6 +1477,84 @@ mod tests {
         assert_eq!(
             result_names(&res),
             vec!["Azorius Card", "Sol Ring", "White Card"]
+        );
+    }
+
+    #[test]
+    fn color_identity_wildcards_spend_pregame_choices_beyond_the_fixed_identity() {
+        // CR 903.4b: one open pre-game choice admits mono-color cards of any
+        // color beyond the fixed identity, but not two-color cards that need
+        // two choices. Zero wildcards (and None) is a strict subset match.
+        let db = db_from(&[
+            (
+                "colorless",
+                card(
+                    "Sol Ring",
+                    "o-sol",
+                    &[],
+                    1,
+                    "Artifact",
+                    &[],
+                    "",
+                    json!({}),
+                    &[],
+                ),
+            ),
+            (
+                "green",
+                card(
+                    "Grizzly Bears",
+                    "o-g",
+                    &["Green"],
+                    2,
+                    "Creature",
+                    &["Green"],
+                    "",
+                    json!({}),
+                    &[],
+                ),
+            ),
+            (
+                "boros",
+                card(
+                    "Lightning Helix",
+                    "o-rw",
+                    &["Red", "White"],
+                    2,
+                    "Instant",
+                    &["Red", "White"],
+                    "",
+                    json!({}),
+                    &[],
+                ),
+            ),
+        ]);
+
+        // Piper alone: colorless fixed identity, one open choice.
+        let res = db.search(&CardSearchQuery {
+            color_identity_within: Some(vec![]),
+            color_identity_wildcards: Some(1),
+            ..Default::default()
+        });
+        assert_eq!(result_names(&res), vec!["Grizzly Bears", "Sol Ring"]);
+
+        // Fixed colorless (Karn): no wildcards, colorless only.
+        let res = db.search(&CardSearchQuery {
+            color_identity_within: Some(vec![]),
+            color_identity_wildcards: Some(0),
+            ..Default::default()
+        });
+        assert_eq!(result_names(&res), vec!["Sol Ring"]);
+
+        // Piper plus Rograkh: red fixed, one open choice.
+        let res = db.search(&CardSearchQuery {
+            color_identity_within: Some(vec![ManaColor::Red]),
+            color_identity_wildcards: Some(1),
+            ..Default::default()
+        });
+        assert_eq!(
+            result_names(&res),
+            vec!["Grizzly Bears", "Lightning Helix", "Sol Ring"]
         );
     }
 

@@ -2,6 +2,7 @@ import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { CardGrid } from "../CardGrid";
+import { isStaleResultScope } from "../searchFilters";
 import { scryfallLegalityKey } from "../../../services/scryfall";
 import type { ScryfallCard } from "../../../services/scryfall";
 import { DECK_CONSTRUCTION_FORMATS, FORMAT_REGISTRY } from "../../../data/formatRegistry";
@@ -115,6 +116,28 @@ describe("CardGrid legality lens", () => {
       />,
     );
     expect(screen.getByRole("button")).not.toBeDisabled();
+  });
+
+  it("reports its render scope on add so a stale tile cannot add from a new scope", () => {
+    // F2: after an All→Legal switch clears the result array, a tile from the
+    // old scope may still animate out — clicking it must not add.
+    const onAddCard = vi.fn();
+    render(
+      <CardGrid
+        cards={[card("Raging Goblin", { commander: "legal" })]}
+        legalityFormat="Commander"
+        onAddCard={onAddCard}
+        allResultsEligible
+        scopeKey="all||"
+      />,
+    );
+    screen.getByRole("button").click();
+    expect(onAddCard).toHaveBeenCalledTimes(1);
+    expect(onAddCard).toHaveBeenLastCalledWith(expect.objectContaining({ name: "Raging Goblin" }), "all||");
+
+    expect(isStaleResultScope("all||", "Commander|R|")).toBe(true);
+    expect(isStaleResultScope("Commander|R|", "Commander|R|")).toBe(false);
+    expect(isStaleResultScope(undefined, "Commander|R|")).toBe(false);
   });
 
   it("the deck browser's key for each format is the engine-published one", () => {

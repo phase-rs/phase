@@ -9,9 +9,11 @@ import { CardSearch } from "./CardSearch";
 import type { CardSearchFilters } from "./CardSearch";
 import { hasSearchCriteria } from "./searchFilters";
 import { CardGrid } from "./CardGrid";
+import { isStaleResultScope } from "./searchFilters";
 import { DeckStack } from "./DeckStack";
 import type { DeckEntry } from "../../services/deckParser";
 import { useCardOracleId, useDeckEntryPrinting, useHasAlternatePrintings, type DeckCardTarget } from "./deckGrouping";
+import type { ScryfallCard } from "../../services/scryfall";
 import { DeckList } from "./DeckList";
 import { ExportDeckControl } from "./ExportDeckControl";
 import { SupplementaryDeckEditor } from "./SupplementaryDeckEditor";
@@ -35,6 +37,14 @@ interface DeckBuilderProps {
   backPath?: string;
   searchFilters: CardSearchFilters;
   onSearchFiltersChange: (filters: CardSearchFilters) => void;
+  /**
+   * F4: explicit browse-format menu selections pin; every other filter edit
+   * follows. Forwarded to both CardSearch mounts as `onBrowseFormatChange`.
+   * Optional for test harnesses that render DeckBuilder directly — they fall
+   * back to `onSearchFiltersChange`; production (DeckBuilderPage) always
+   * splits the two paths.
+   */
+  onBrowseFormatChange?: (filters: CardSearchFilters) => void;
   onResetSearch: () => void;
   onLegalize?: () => void;
 }
@@ -47,6 +57,7 @@ export function DeckBuilder({
   backPath = "/",
   searchFilters,
   onSearchFiltersChange,
+  onBrowseFormatChange,
   onResetSearch,
   onLegalize,
 }: DeckBuilderProps) {
@@ -90,6 +101,7 @@ export function DeckBuilder({
     colorDistribution,
     commanderColorIdentity,
     searchCommanderColorIdentity,
+    searchWildcards,
     searchColorIdentityPending,
     searchColorIdentityFailed,
     cardCounts,
@@ -363,6 +375,21 @@ export function DeckBuilder({
   const legalColorIdentity = usesCommanderIdentity
     ? searchCommanderColorIdentity
     : undefined;
+  const legalWildcards = usesCommanderIdentity
+    ? searchWildcards
+    : undefined;
+  // F2: the add action is scoped — a tile rendered under a previous scope must
+  // not add once the scope changes, including while its exit animation still
+  // shows it after the result array cleared. Tiles report the scope they
+  // rendered under; anything that does not match the current scope is stale.
+  const searchScopeKey =
+    `${searchFilters.browseFormat}|${(legalColorIdentity ?? []).join(",")}|${legalWildcards ?? ""}`;
+  const searchScopeRef = useRef(searchScopeKey);
+  searchScopeRef.current = searchScopeKey;
+  const handleGridAddCard = useCallback((card: ScryfallCard, scope?: string) => {
+    if (isStaleResultScope(scope, searchScopeRef.current)) return;
+    handleAddCard(card);
+  }, [handleAddCard]);
   // In Legal mode every rendered card already satisfied the engine's full
   // scope (format legality plus color identity), so the grid renders result
   // membership instead of re-deriving eligibility client-side.
@@ -396,10 +423,12 @@ export function DeckBuilder({
           onSearchTrigger={handleSearchTrigger}
           filters={searchFilters}
           onFiltersChange={onSearchFiltersChange}
+          onBrowseFormatChange={onBrowseFormatChange ?? onSearchFiltersChange}
           onReset={onResetSearch}
           onLegalize={onLegalize}
           deckFormat={format}
           legalColorIdentity={legalColorIdentity}
+          legalColorIdentityWildcards={legalWildcards}
           legalColorIdentityPending={searchColorIdentityPending}
           legalColorIdentityFailed={searchColorIdentityFailed}
         />
@@ -420,10 +449,12 @@ export function DeckBuilder({
         onSearchTrigger={handleSearchTrigger}
         filters={searchFilters}
         onFiltersChange={onSearchFiltersChange}
+        onBrowseFormatChange={onBrowseFormatChange ?? onSearchFiltersChange}
         onReset={onResetSearch}
         onLegalize={onLegalize}
         deckFormat={format}
         legalColorIdentity={legalColorIdentity}
+        legalColorIdentityWildcards={legalWildcards}
         legalColorIdentityPending={searchColorIdentityPending}
         legalColorIdentityFailed={searchColorIdentityFailed}
       />
@@ -572,11 +603,12 @@ export function DeckBuilder({
               <div className="thin-scrollbar h-full overflow-y-auto pb-16">
                 <CardGrid
                   cards={searchResults}
-                  onAddCard={handleAddCard}
+                  onAddCard={handleGridAddCard}
                   onCardHover={onCardHover}
                   cardCounts={cardCounts}
                   legalityFormat={searchFilters.browseFormat}
                   allResultsEligible={allResultsEligible}
+                  scopeKey={searchScopeKey}
                 />
               </div>
             ) : (

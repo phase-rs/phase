@@ -36,6 +36,21 @@ function parseBrowseFormat(value: string | null, deckFormat: GameFormat): Browse
   return match?.format ?? deckFormat;
 }
 
+/**
+ * F3: whether the raw `browseFormat` query param is an explicit pin. Only
+ * `"all"` and real deck-construction formats pin; anything else (including an
+ * invalid value that `parseBrowseFormat` falls back to the deck format) is
+ * fallback state, so a deck-format switch drops it instead of promoting the
+ * fallback into a pin.
+ */
+function isPinnedBrowseParam(value: string | null): boolean {
+  if (value == null || value === "") return false;
+  if (value.toLowerCase() === "all") return true;
+  return DECK_CONSTRUCTION_FORMATS.some(
+    (m) => m.format.toLowerCase() === value.toLowerCase(),
+  );
+}
+
 function parseSearchFilters(searchParams: URLSearchParams, deckFormat: GameFormat): CardSearchFilters {
   const cmcRaw = searchParams.get("cmcMax");
   const cmcMax = cmcRaw ? Number.parseInt(cmcRaw, 10) : undefined;
@@ -81,10 +96,16 @@ export function DeckBuilderPage() {
     format?: GameFormat;
     searchFilters?: CardSearchFilters;
     clearBrowseFormat?: boolean;
+    /**
+     * F3: the explicit browse-format menu pins even the current deck format —
+     * selecting Commander while editing Commander must survive a later switch
+     * to Modern. Non-menu updates never pin: following stays following.
+     */
+    pinBrowseFormat?: boolean;
   }) => {
     const params = new URLSearchParams(searchParams);
     const nextFormat = next.format ?? format;
-    const browseFollowsDeck = !searchParams.get("browseFormat");
+    const browseFollowsDeck = !isPinnedBrowseParam(searchParams.get("browseFormat"));
     const nextSearchFilters = next.searchFilters
       ?? (browseFollowsDeck ? { ...searchFilters, browseFormat: nextFormat } : searchFilters);
 
@@ -106,7 +127,7 @@ export function DeckBuilderPage() {
     if (nextSearchFilters.sets.length > 0) params.set("sets", nextSearchFilters.sets.join(","));
     else params.delete("sets");
 
-    if (next.clearBrowseFormat || (browseFollowsDeck && nextSearchFilters.browseFormat === nextFormat)) {
+    if (next.clearBrowseFormat || (!next.pinBrowseFormat && browseFollowsDeck && nextSearchFilters.browseFormat === nextFormat)) {
       params.delete("browseFormat");
     } else {
       params.set("browseFormat", nextSearchFilters.browseFormat.toLowerCase());
@@ -120,7 +141,16 @@ export function DeckBuilderPage() {
   }, [updateSearchParams]);
 
   const handleSearchFiltersChange = useCallback((nextSearchFilters: CardSearchFilters) => {
+    // Plain filter edits follow the active deck: never pin here, so typing or
+    // picking colors while following cannot freeze the browse format.
     updateSearchParams({ searchFilters: nextSearchFilters });
+  }, [updateSearchParams]);
+
+  const handleBrowseFormatChange = useCallback((nextSearchFilters: CardSearchFilters) => {
+    // F3/F4: only the explicit browse-format menu pins — including when it
+    // selects the current deck format — so a later deck-format switch keeps
+    // the explicit selection.
+    updateSearchParams({ searchFilters: nextSearchFilters, pinBrowseFormat: true });
   }, [updateSearchParams]);
 
   const handleResetSearch = useCallback(() => {
@@ -134,7 +164,7 @@ export function DeckBuilderPage() {
     // Legal follows the active deck: clear the pinned browseFormat param so
     // later deck-format changes keep following instead of sticking to the old
     // format. The explicit browse-format menu keeps pinning via
-    // handleSearchFiltersChange.
+    // handleBrowseFormatChange.
     updateSearchParams({
       searchFilters: { ...searchFilters, browseFormat: format },
       clearBrowseFormat: true,
@@ -151,6 +181,7 @@ export function DeckBuilderPage() {
         backPath={backPath}
         searchFilters={searchFilters}
         onSearchFiltersChange={handleSearchFiltersChange}
+        onBrowseFormatChange={handleBrowseFormatChange}
         onResetSearch={handleResetSearch}
         onLegalize={handleLegalize}
       />
