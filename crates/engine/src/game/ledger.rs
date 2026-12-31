@@ -468,6 +468,19 @@ fn store_turn_tally<K: Eq + std::hash::Hash>(
     }
 }
 
+/// [`store_turn_tally`] for a tally in a shared map.
+fn store_shared_turn_tally<K: Clone + Eq + std::hash::Hash>(
+    map: &mut im::HashMap<K, u32>,
+    key: K,
+    count: u32,
+) {
+    if count == 0 {
+        map.remove(&key);
+    } else {
+        map.insert(key, count);
+    }
+}
+
 pub(crate) fn loop_decision_count(
     tally: &LoopDecisionTally,
     counter: ResolvedLoopDecisionCounter,
@@ -953,27 +966,18 @@ pub fn apply_resolved_ledger_edit(
                 ResolvedTurnTally::AbilityResolved {
                     key,
                     departed_incarnation,
-                } => {
-                    fn store<K: Clone + Eq + std::hash::Hash>(
-                        map: &mut im::HashMap<K, u32>,
-                        key: K,
-                        count: u32,
-                    ) {
-                        if count == 0 {
-                            map.remove(&key);
-                        } else {
-                            map.insert(key, count);
-                        }
-                    }
-                    match departed_incarnation {
-                        Some(epoch) => store(
-                            &mut state.departed_ability_resolutions_this_turn,
-                            (key.clone(), *epoch),
-                            next,
-                        ),
-                        None => store(&mut state.ability_resolutions_this_turn, key.clone(), next),
-                    }
-                }
+                } => match departed_incarnation {
+                    Some(epoch) => store_shared_turn_tally(
+                        &mut state.departed_ability_resolutions_this_turn,
+                        (key.clone(), *epoch),
+                        next,
+                    ),
+                    None => store_shared_turn_tally(
+                        &mut state.ability_resolutions_this_turn,
+                        key.clone(),
+                        next,
+                    ),
+                },
                 ResolvedTurnTally::ObjectTapped { object } => {
                     store_turn_tally(&mut state.object_tap_count_this_turn, *object, next);
                 }
