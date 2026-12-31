@@ -411,7 +411,8 @@ function shownParts(label: Box, cover: LiveRect | null): Point[][] {
     cut(shape, "x", cover.left + cover.width, "above"),
     cut(shape, "y", cover.top, "below"),
     cut(shape, "y", cover.top + cover.height, "above"),
-  ].filter((part) => part.length > 2);
+  // A part that lies all along a side of the cover has nothing showing.
+  ].filter((part) => part.some((corner) => !covers(cover, corner)));
 }
 
 /** How a new arrow bends: the choice in BOW_CHOICES with the least cost for the names, the

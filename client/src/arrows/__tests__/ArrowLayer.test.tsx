@@ -939,6 +939,17 @@ describe("ArrowLayer", () => {
       expect(bend("7-0")).toBeCloseTo(0, 5);
     });
 
+    it("sees nothing of a name under the stack panel that lies along its side", () => {
+      // The straight arrow leaves the panel here, through the name's left side.
+      nameAt(new DOMRect(500, 285, 40, 10));
+      spell(300);
+      settle();
+      const [from, to] = [start("7-0"), tip("7-0")];
+      expect(bend("7-0")).toBeCloseTo(0, 5);
+      expect(from.y + (to.y - from.y) * (from.x - 500) / (from.x - to.x)).toBeGreaterThan(285);
+      expect(from.y + (to.y - from.y) * (from.x - 500) / (from.x - to.x)).toBeLessThan(295);
+    });
+
     it("bends round a name in its way", () => {
       const host = place("objectId", 20, 500, 250);
       const name = host.appendChild(document.createElement("span"));
