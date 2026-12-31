@@ -30,8 +30,9 @@ use engine::types::game_state::{
     CastPaymentMode, GameState, PayCostKind, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::mana::{ManaPipId, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::resolved_commands::ManaPaymentRecipient;
 use engine::types::zones::{ExileCostSourceZone, Zone};
 
 struct Board {
@@ -54,6 +55,11 @@ fn assert_pool_provenance_sound(state: &GameState, when: &str) {
             player.id
         );
     }
+}
+
+/// The units' pip ids in order; `ManaUnit` equality ignores `pip_id`.
+fn pip_ids(units: impl IntoIterator<Item = ManaUnit>) -> Vec<ManaPipId> {
+    units.into_iter().map(|unit| unit.pip_id).collect()
 }
 
 /// P0 controls Upwelling, two Forests and two Islands, holds Mind Stone, and has Uro plus five
@@ -86,6 +92,11 @@ fn retained_colorless_board() -> Board {
     let start_turn = runner.state().turn_number;
     let retained: Vec<ManaUnit> = runner.state().players[0].mana_pool.units().collect();
     assert_eq!(retained.len(), 2, "reach: {{C}}{{C}} floats");
+    let retained_pips = pip_ids(retained.clone());
+    assert!(
+        retained_pips.iter().all(|pip| pip.0 != 0) && retained_pips[0] != retained_pips[1],
+        "reach: the retained pips are stamped and distinct, got {retained_pips:?}"
+    );
 
     for _ in 0..120 {
         let state = runner.state();
@@ -123,6 +134,11 @@ fn retained_colorless_board() -> Board {
         state.players[0].mana_pool.units().collect::<Vec<_>>(),
         retained,
         "reach: the pool holds exactly the retained {{C}}{{C}}"
+    );
+    assert_eq!(
+        pip_ids(state.players[0].mana_pool.units()),
+        retained_pips,
+        "reach: the retained pips keep their ids across the turn boundary"
     );
     assert!(
         retained
@@ -182,6 +198,11 @@ fn escape_uro_then_cancel(board: &mut Board) {
         board.retained,
         "reach: the lands paid {{G}}{{G}}{{U}}{{U}}; the serialized pool is unchanged"
     );
+    assert_eq!(
+        pip_ids(state.players[0].mana_pool.units()),
+        pip_ids(board.retained.clone()),
+        "reach: the payment entry kept the retained pip ids"
+    );
     assert!(
         state.players[0].mana_pool.is_verified()
             && board
@@ -214,7 +235,12 @@ fn cancelled_escape_cast_does_not_leave_retained_pips_verified_without_producers
     assert_eq!(
         state.players[0].mana_pool.units().collect::<Vec<_>>(),
         board.retained,
-        "the cancel changes provenance only: same units, riders and pip ids"
+        "the cancel changes provenance only: same units and riders"
+    );
+    assert_eq!(
+        pip_ids(state.players[0].mana_pool.units()),
+        pip_ids(board.retained.clone()),
+        "the cancel keeps the retained pip ids"
     );
 }
 
@@ -240,6 +266,26 @@ fn retained_mana_pays_for_a_spell_after_a_cancelled_cast() {
         state.waiting_for
     );
     assert_eq!(state.objects[&board.mind_stone].zone, Zone::Stack);
+    // The journal records the spend against Mind Stone's object id; the
+    // incarnation it records is the engine's payment-time one, which this test
+    // does not pin. Uro's rewound records name a different object.
+    let mut paid: Vec<ManaPipId> = state
+        .resolved_rules_journal
+        .spent_mana()
+        .iter()
+        .filter(|spent| {
+            matches!(&spent.recipient, ManaPaymentRecipient::Object(recipient)
+                if recipient.object_id == board.mind_stone)
+        })
+        .map(|spent| spent.unit.pip_id)
+        .collect();
+    paid.sort();
+    let mut retained_pips = pip_ids(board.retained.clone());
+    retained_pips.sort();
+    assert_eq!(
+        paid, retained_pips,
+        "Mind Stone's payment spent exactly the retained pips"
+    );
     let remaining: Vec<_> = state.players[0]
         .mana_pool
         .units()
