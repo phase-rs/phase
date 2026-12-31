@@ -700,6 +700,32 @@ fn search_participants(
     Some((searcher, searched_zone_owner, library_prohibited))
 }
 
+/// CR 608.2b + CR 608.2h: the caster fallback is not evidence of a bound referent.
+pub(in crate::game) fn offered_search_participants(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<(PlayerId, PlayerId)> {
+    let Effect::SearchLibrary {
+        target_player,
+        source_zones,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    let (searcher, owner, prohibited) =
+        search_participants(state, ability, target_player.as_ref(), source_zones)?;
+    let bound = match target_player {
+        None => ability.controller,
+        Some(TargetFilter::Player) => known_search_library_owner(ability)?,
+        Some(TargetFilter::ParentTargetController) => {
+            crate::game::ability_utils::parent_target_controller(ability, state)?
+        }
+        Some(_) => return None,
+    };
+    (!prohibited && owner == bound).then_some((searcher, owner))
+}
+
 pub(super) fn optional_search_is_infeasible(state: &GameState, ability: &ResolvedAbility) -> bool {
     let Effect::SearchLibrary {
         target_player,

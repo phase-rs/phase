@@ -27,10 +27,11 @@ use crate::types::ability::{
     rewrite_player_filter_props, rewrite_quantity_expr_filter_props, AbilityCondition,
     AttachmentKind, AttachmentReferent, AttackerBlockStatus, BlockPairDirection, CardTypeSetSource,
     CastManaSpentMetric, ChoiceValue, ChosenAttribute, ChosenColorBy, ChosenCreatureTypeBy,
-    CombatRelation, CombatRelationSubject, ContinuousModification, ControllerRef, CountScope,
-    CrewRelation, FilterGrammarNode, FilterProp, Parity, ParitySource, PlayerFilter, PtStat,
-    PtValueScope, QuantityExpr, QuantityRef, ReplacementDefinition, ResolvedAbility, SharedQuality,
-    SharedQualityRelation, TargetFilter, TargetRef, TypeFilter, TypedFilter,
+    CombatRelation, CombatRelationSubject, ContinuousModification, ControllerRef,
+    CostPaidObjectSnapshot, CountScope, CrewRelation, FilterGrammarNode, FilterProp, Parity,
+    ParitySource, PlayerFilter, PtStat, PtValueScope, QuantityExpr, QuantityRef,
+    ReplacementDefinition, ResolvedAbility, SharedQuality, SharedQualityRelation, TargetFilter,
+    TargetRef, TypeFilter, TypedFilter,
 };
 use crate::types::card::CardFace;
 use crate::types::card_type::{CoreType, Supertype};
@@ -3907,7 +3908,7 @@ fn quantity_ref_contains_input(
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -9873,13 +9874,11 @@ fn filter_inner_for_object(
         // ladder (unlike `ObjectScope::CostPaidObject`'s P/T and mana-value arms
         // in `game/quantity.rs`, it does not read `sacrificed_object`): slot 1 is
         // the canonical cost-paid referent (activated/cast sacrifice-as-cost);
-        // slot 2 is an object a *Sacrifice effect* moved earlier in the SAME
-        // resolution (Descendants' Fury — "you may sacrifice one of them …
-        // shares a creature type with the sacrificed creature"), captured into
-        // `effect_context_object` by the chain resolver, never into
-        // `cost_paid_object`. Without the slot-2
-        // fallback the `SharesQuality { reference: CostPaidObject }` reference
-        // matched nothing and the reveal dug past the shared-type card.
+        // slot 2 is an object an earlier instruction of the SAME resolution
+        // acted on, captured into `effect_context_object` by the chain resolver,
+        // never into `cost_paid_object`. A `SharesQuality` reference to this
+        // filter does not come through here: it reads the snapshot in
+        // `object_shares_quality_with_reference_filter`.
         //
         // CR 400.7: this arm matches a LIVE board object, so it validates the
         // incarnation captured at binding time. An object that changed zones and
@@ -16003,7 +16002,7 @@ struct SharedQualitySource<'a> {
 /// with no name." Every name comparison, value-set or pairwise, reads this one
 /// function, so the rule has exactly one home. `FilterProp::SameName` still
 /// compares raw names (see its arm).
-fn name_value(name: &str) -> Option<&str> {
+pub(super) fn name_value(name: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 
@@ -16258,6 +16257,20 @@ fn object_shared_quality_values(
     )
 }
 
+/// CR 608.2h: an object's last known information as a shared-quality source.
+fn lki_shared_quality_source(lki: &LKISnapshot) -> SharedQualitySource<'_> {
+    SharedQualitySource {
+        names: smallvec::smallvec![lki.name.as_str()],
+        power: lki.power.read(Reader::Ability),
+        toughness: lki.toughness.read(Reader::Ability),
+        mana_value: lki.mana_value,
+        core_types: &lki.card_types,
+        subtypes: &lki.subtypes,
+        colors: &lki.colors,
+        keywords: &lki.keywords,
+    }
+}
+
 /// CR 608.2h: the values of `quality` read from an object's last known
 /// information.
 pub(crate) fn lki_shared_quality_values(
@@ -16265,20 +16278,7 @@ pub(crate) fn lki_shared_quality_values(
     quality: &SharedQuality,
     all_creature_types: &[String],
 ) -> HashSet<String> {
-    shared_quality_values(
-        SharedQualitySource {
-            names: smallvec::smallvec![lki.name.as_str()],
-            power: lki.power.read(Reader::Ability),
-            toughness: lki.toughness.read(Reader::Ability),
-            mana_value: lki.mana_value,
-            core_types: &lki.card_types,
-            subtypes: &lki.subtypes,
-            colors: &lki.colors,
-            keywords: &lki.keywords,
-        },
-        quality,
-        all_creature_types,
-    )
+    shared_quality_values(lki_shared_quality_source(lki), quality, all_creature_types)
 }
 
 /// CR 115.7d + CR 400.7 + CR 608.2h: A retained target contributes its current
@@ -16403,6 +16403,61 @@ fn parent_target_shared_quality_values(
                     lki_shared_quality_values(&snapshot.lki, quality, &state.all_creature_types)
                 })
         })
+}
+
+/// CR 608.2h + CR 608.2k: the values of `quality` of the object this ability's cost
+/// (or an earlier sacrifice) referred to: current while that object is still on the
+/// battlefield, otherwise its last known information. A sacrificed token has ceased
+/// to exist (CR 111.7) and a sacrificed card may have different characteristics in
+/// the graveyard, so neither can be read from the live object.
+///
+/// CR 205.1a + CR 613.3: that object left the battlefield, so the snapshot's subtypes
+/// are its final creature types, changeling already applied. A changeling ability it
+/// kept after losing those types adds none back.
+fn cost_paid_shared_quality_values(
+    state: &GameState,
+    snapshot: &CostPaidObjectSnapshot,
+    quality: &SharedQuality,
+) -> HashSet<String> {
+    snapshot
+        .live_object_id(state)
+        .and_then(|id| state.objects.get(&id))
+        .filter(|object| object.zone == Zone::Battlefield)
+        .map(|object| object_shared_quality_values(object, quality, &state.all_creature_types))
+        .unwrap_or_else(|| {
+            shared_quality_values(
+                SharedQualitySource {
+                    keywords: &[],
+                    ..lki_shared_quality_source(&snapshot.lki)
+                },
+                quality,
+                &state.all_creature_types,
+            )
+        })
+}
+
+/// CR 608.2c + CR 608.2k: the one object "the sacrificed <noun>" names. A permanent
+/// that an earlier instruction of this resolution sacrificed (Reweave, Descendants'
+/// Fury) outranks every payment, including the printed cost of a spell the text was
+/// spliced onto (CR 702.47c). An object an earlier instruction only destroyed or
+/// moved does not outrank the ability's own cost. The turn's sacrifice ledger is
+/// matched by object id, so an object sacrificed earlier this turn, returned and then
+/// destroyed would also count; no card the engine runs destroys an object before this
+/// comparison.
+fn sacrificed_noun_referent<'a>(
+    state: &GameState,
+    ability: &'a ResolvedAbility,
+) -> Option<&'a CostPaidObjectSnapshot> {
+    let earlier = ability.effect_context_object.as_ref();
+    earlier
+        .filter(|snapshot| {
+            state
+                .sacrificed_permanents_this_turn
+                .iter()
+                .any(|record| record.object_id == snapshot.object_id)
+        })
+        .or_else(|| ability.sacrificed_or_cost_paid_object())
+        .or(earlier)
 }
 
 fn evaluate_shares_quality(
@@ -16619,6 +16674,20 @@ fn object_shares_quality_with_reference_filter(
         return parent_target_shared_quality_values(state, source, quality).is_some_and(|values| {
             object_shares_quality_values(obj, quality, &values, &state.all_creature_types)
         });
+    }
+
+    if matches!(reference_filter, TargetFilter::CostPaidObject) {
+        return source
+            .ability
+            .and_then(|ability| sacrificed_noun_referent(state, ability))
+            .is_some_and(|snapshot| {
+                object_shares_quality_values(
+                    obj,
+                    quality,
+                    &cost_paid_shared_quality_values(state, snapshot, quality),
+                    &state.all_creature_types,
+                )
+            });
     }
 
     let event_context_references =
@@ -17316,11 +17385,12 @@ mod tests {
     use crate::types::ability::{
         filter_contains_filter_prop, filter_prop_contains, player_filter_contains,
         retarget_chosen_card_type_to_creature_type, AbilityDefinition, AbilityKind,
-        AggregateFunction, AttachmentKind, BlockPairDirection, ChosenAttribute, CombatHistoryScope,
-        Comparator, ControllerRef, CostPaidObjectSnapshot, DamageKindFilter, Effect, FaceDownBody,
-        FaceDownCause, FaceDownProfile, FilterProp, ManaContribution, ManaProduction, PlayerScope,
-        QuantityExpr, QuantityRef, ReplacementDefinition, ResolvedAbility, StaticDefinition,
-        TargetFilter, TargetRef, ThisWayCause, TriggerDefinition, TypeFilter, TypedFilter,
+        AdditionalCostOrigin, AggregateFunction, AttachmentKind, BlockPairDirection,
+        ChosenAttribute, CombatHistoryScope, Comparator, ControllerRef, CostPaidObjectSnapshot,
+        DamageKindFilter, Effect, FaceDownBody, FaceDownCause, FaceDownProfile, FilterProp,
+        ManaContribution, ManaProduction, PlayerScope, QuantityExpr, QuantityRef,
+        ReplacementDefinition, ResolvedAbility, StaticDefinition, TargetFilter, TargetRef,
+        ThisWayCause, TriggerDefinition, TypeFilter, TypedFilter,
     };
     use crate::types::card_type::{CoreType, Supertype};
     use crate::types::events::GameEvent;
@@ -17523,8 +17593,11 @@ mod tests {
             },
             PlayerFilter::PlayerAttribute {
                 relation: crate::types::ability::PlayerRelation::All,
-                attr: Box::new(QuantityRef::TargetControllerCounter {
+                attr: Box::new(QuantityRef::SinglePlayerCounter {
                     kind: crate::types::player::PlayerCounterKind::Poison,
+                    player: crate::types::ability::PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
                 }),
                 comparator: Comparator::GE,
                 value: Box::new(QuantityExpr::Fixed { value: 0 }),
@@ -17554,7 +17627,7 @@ mod tests {
                     visits.set(visits.get() + 1);
                     matches!(
                         reference,
-                        QuantityRef::TrackedSetSize | QuantityRef::TargetControllerCounter { .. }
+                        QuantityRef::TrackedSetSize | QuantityRef::SinglePlayerCounter { .. }
                     )
                 },
                 &|_, information, context| {
@@ -32104,6 +32177,111 @@ mod tests {
             ),
             "stale target id must fall through to the effect-context snapshot rung"
         );
+    }
+
+    fn add_typed_permanent(state: &mut GameState, name: &str, core_type: CoreType) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(state.next_object_id),
+            PlayerId(0),
+            name.to_string(),
+            Zone::Battlefield,
+        );
+        let object = state.objects.get_mut(&id).unwrap();
+        object.card_types.core_types.push(core_type);
+        object.base_card_types.core_types.push(core_type);
+        id
+    }
+
+    fn sacrifice_and_capture(state: &mut GameState, id: ObjectId) -> CostPaidObjectSnapshot {
+        let lki = state.objects[&id].snapshot_for_mana_spent();
+        crate::game::sacrifice::sacrifice_permanent(state, id, PlayerId(0), &mut Vec::new())
+            .unwrap();
+        assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+        CostPaidObjectSnapshot::capture_departed(state, id, lki)
+    }
+
+    /// Whether `candidate` shares `quality` with "the sacrificed <noun>" of an ability
+    /// that carries both a payment and an earlier instruction's object.
+    fn shares_with_sacrificed_noun(
+        state: &GameState,
+        quality: crate::types::ability::SharedQuality,
+        payment: &CostPaidObjectSnapshot,
+        earlier: &CostPaidObjectSnapshot,
+        candidate: ObjectId,
+    ) -> bool {
+        let filter =
+            TargetFilter::Typed(
+                TypedFilter::card().properties(vec![FilterProp::SharesQuality {
+                    quality,
+                    reference: Some(Box::new(TargetFilter::CostPaidObject)),
+                    relation: crate::types::ability::SharedQualityRelation::Shares,
+                }]),
+            );
+        let mut ability = ResolvedAbility::new(
+            Effect::unimplemented("test effect", ""),
+            vec![],
+            candidate,
+            PlayerId(0),
+        );
+        ability.cost_paid_object = Some(payment.clone());
+        ability.effect_context_object = Some(earlier.clone());
+        super::matches_target_filter(
+            state,
+            candidate,
+            &filter,
+            &FilterContext::from_ability(&ability),
+        )
+    }
+
+    /// CR 608.2c: Reweave's "the sacrificed permanent" is the one Reweave sacrificed,
+    /// not a creature paid for Anhelo, the Painter's casualty or, under splice, for
+    /// Call for Blood's own cost.
+    #[test]
+    fn sacrificed_noun_names_an_earlier_sacrifice_over_a_payment() {
+        let readings = [
+            AdditionalCostOrigin::Casualty,
+            AdditionalCostOrigin::Printed,
+        ]
+        .map(|cost_origin| {
+            let mut state = setup();
+            let paid = add_typed_permanent(&mut state, "Grizzly Bears", CoreType::Creature);
+            let sacrificed = add_typed_permanent(&mut state, "Forest", CoreType::Land);
+            let land = add_typed_permanent(&mut state, "Island", CoreType::Land);
+            let creature = add_typed_permanent(&mut state, "Raging Goblin", CoreType::Creature);
+            let mut payment = sacrifice_and_capture(&mut state, paid);
+            payment.cost_origin = cost_origin;
+            let earlier = sacrifice_and_capture(&mut state, sacrificed);
+            [land, creature].map(|candidate| {
+                shares_with_sacrificed_noun(
+                    &state,
+                    SharedQuality::CardType,
+                    &payment,
+                    &earlier,
+                    candidate,
+                )
+            })
+        });
+        assert_eq!(readings, [[true, false]; 2], "[land, creature] per origin");
+    }
+
+    /// CR 608.2k: Viridian Zealot Avatar destroys an artifact, then searches for a card
+    /// with the name of the creature its cost sacrificed, not of that artifact.
+    #[test]
+    fn sacrificed_noun_names_the_payment_over_an_earlier_destruction() {
+        let mut state = setup();
+        let paid = add_typed_permanent(&mut state, "Grizzly Bears", CoreType::Creature);
+        let destroyed = add_typed_permanent(&mut state, "Sol Ring", CoreType::Artifact);
+        let same_creature = add_typed_permanent(&mut state, "Grizzly Bears", CoreType::Creature);
+        let same_artifact = add_typed_permanent(&mut state, "Sol Ring", CoreType::Artifact);
+        let payment = sacrifice_and_capture(&mut state, paid);
+        let lki = state.objects[&destroyed].snapshot_for_mana_spent();
+        crate::game::zones::move_to_zone(&mut state, destroyed, Zone::Graveyard, &mut Vec::new());
+        let earlier = CostPaidObjectSnapshot::capture_departed(&state, destroyed, lki);
+        let readings = [same_creature, same_artifact].map(|candidate| {
+            shares_with_sacrificed_noun(&state, SharedQuality::Name, &payment, &earlier, candidate)
+        });
+        assert_eq!(readings, [true, false], "[creature name, artifact name]");
     }
 
     #[test]

@@ -17,16 +17,21 @@
 //! [`ObjectMap::ptr_eq`], [`ObjectMap::shares_object_with`] and
 //! [`ObjectMap::unshared_ids`]. Callers may use sharing only to skip work whose
 //! result it cannot change.
+//!
+//! The map also remembers which objects a few hot walks could find something
+//! on ([`ObjectMap::walk_candidates`]). That list is not part of game state
+//! either: it is never serialized, compared, hashed or printed.
 
 use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::{Index, IndexMut};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rustc_hash::FxBuildHasher;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::game::game_object::GameObject;
+use crate::game::layers::{has_combat_assignment_rule_static, is_off_zone_static_effect_source};
 use crate::types::identifiers::ObjectId;
 
 /// The persistent map backing [`ObjectMap`].
@@ -77,15 +82,49 @@ fn value_ref(object: &Arc<GameObject>) -> &GameObject {
     object
 }
 
+/// Whether one of the walks over [`ObjectMap::walk_candidates`] could find
+/// something on `object`. The map remembers the answer between writes, so this
+/// may read the object only, never other game state.
+fn is_walk_candidate(object: &GameObject) -> bool {
+    // CR 113.6b + CR 604.3
+    is_off_zone_static_effect_source(object)
+        // CR 614.1: live, base and stored-face replacements
+        || !object.replacement_definitions.is_empty()
+        || !object.base_replacement_definitions.is_empty()
+        || object
+            .back_face
+            .as_ref()
+            .is_some_and(|face| !face.replacement_definitions.is_empty())
+        // CR 613.11
+        || has_combat_assignment_rule_static(object)
+        // CR 702.95a
+        || object.paired_with.is_some()
+        // CR 611.2b
+        || !object.casting_permissions.is_empty()
+}
+
 /// Every game object in a [`GameState`](crate::types::game_state::GameState),
 /// keyed by `ObjectId`.
 ///
 /// Cloning is cheap and shares every object with the original. A write through
 /// [`get_mut`](Self::get_mut), [`IndexMut`] or
 /// [`update_where`](Self::update_where) unshares only the objects it reaches.
+///
+/// A built `candidates` list holds, in map order, every object that is a walk
+/// candidate now, except possibly the one in `unlisted_write`. Only a write can
+/// make an object a candidate. [`get_mut`](Self::get_mut) and [`IndexMut`]
+/// cannot see what the caller does with the object, so they note it and the
+/// next write to another object, or the next read of the list, looks at it.
+/// [`update_where`](Self::update_where) writes through `get_mut`; every other
+/// write forgets the list. An object that stopped being a candidate may stay
+/// listed.
 #[derive(Clone, Default)]
 pub struct ObjectMap {
     inner: Inner,
+    /// The ids of the walk candidates, in map order, once asked for.
+    candidates: OnceLock<Arc<[ObjectId]>>,
+    /// The object last handed out for writing, if it was no candidate then.
+    unlisted_write: Option<ObjectId>,
 }
 
 impl ObjectMap {
@@ -106,6 +145,7 @@ impl ObjectMap {
 
     /// Removes every object from the map.
     pub fn clear(&mut self) {
+        self.forget_candidates();
         self.inner.clear();
     }
 
@@ -133,7 +173,31 @@ impl ObjectMap {
     /// key even when the key is absent, so sweeps that usually change nothing
     /// should use [`update_where`](Self::update_where) instead.
     pub fn get_mut(&mut self, id: &ObjectId) -> Option<&mut GameObject> {
-        self.inner.get_mut(id).map(Arc::make_mut)
+        self.settle_last_write(id);
+        let object = self.inner.get_mut(id)?;
+        if !is_walk_candidate(object) {
+            self.unlisted_write = Some(*id);
+        }
+        Some(Arc::make_mut(object))
+    }
+
+    /// Forgets the list if the object last written to, unless it is `next`,
+    /// has become a candidate. A write is over once the map is used again.
+    fn settle_last_write(&mut self, next: &ObjectId) {
+        let Some(id) = self.unlisted_write.filter(|id| id != next) else {
+            return;
+        };
+        if is_walk_candidate(&self[&id]) {
+            self.candidates = OnceLock::new();
+        }
+        self.unlisted_write = None;
+    }
+
+    /// Forgets the list, for a write that can add, remove or reorder entries
+    /// or reach every object.
+    fn forget_candidates(&mut self) {
+        self.candidates = OnceLock::new();
+        self.unlisted_write = None;
     }
 
     /// Inserts an object, returning the object previously stored under `id`.
@@ -141,6 +205,7 @@ impl ObjectMap {
     /// A replaced object that is still shared with a clone of this map is
     /// cloned to produce the owned return value.
     pub fn insert(&mut self, id: ObjectId, object: GameObject) -> Option<GameObject> {
+        self.forget_candidates();
         self.inner
             .insert(id, Arc::new(object))
             .map(Arc::unwrap_or_clone)
@@ -151,6 +216,7 @@ impl ObjectMap {
     /// A removed object that is still shared with a clone of this map is
     /// cloned to produce the owned return value.
     pub fn remove(&mut self, id: &ObjectId) -> Option<GameObject> {
+        self.forget_candidates();
         self.inner.remove(id).map(Arc::unwrap_or_clone)
     }
 
@@ -160,7 +226,55 @@ impl ObjectMap {
     /// borrows held in block-tail temporaries behave as they do for the
     /// underlying map's own iterators.
     pub fn iter(&self) -> ObjectIter<'_> {
+        #[cfg(test)]
+        sweep_test_support::record_walk();
         self.inner.iter().map(entry_ref)
+    }
+
+    /// The objects one of the hot walks could find something on, in the order
+    /// of [`iter`](Self::iter). It can yield others too, so a caller filters
+    /// them as it would when walking the whole map. A new caller must first
+    /// make sure [`is_walk_candidate`] covers what it looks for.
+    pub(crate) fn walk_candidates(&self) -> impl Iterator<Item = (&ObjectId, &GameObject)> {
+        let listed = self.listed_candidates();
+        let walked = listed.is_none().then(|| self.iter());
+        listed
+            .into_iter()
+            .flatten()
+            .map(move |id| (id, &self[id]))
+            .chain(walked.into_iter().flatten())
+    }
+
+    /// The remembered list, built if needed, or `None` while the object last
+    /// written to has become a candidate the list does not know about. Then
+    /// [`walk_candidates`](Self::walk_candidates) walks the whole map instead.
+    /// That fallback and the building of the list are the production path, in
+    /// every build.
+    fn listed_candidates(&self) -> Option<&[ObjectId]> {
+        if self
+            .unlisted_write
+            .is_some_and(|id| is_walk_candidate(&self[&id]))
+        {
+            return None;
+        }
+        let ids = self.candidates.get_or_init(|| {
+            self.iter()
+                .filter(|(_, object)| is_walk_candidate(object))
+                .map(|(id, _)| *id)
+                .collect()
+        });
+        // Not the production path: with debug assertions on, every read of the
+        // list also visits every object to check the list. It goes through
+        // `inner`, so the walks the tests count do not include it.
+        debug_assert!(
+            self.inner
+                .iter()
+                .filter(|(_, object)| is_walk_candidate(object))
+                .map(|(id, _)| id)
+                .eq(ids.iter().filter(|id| is_walk_candidate(&self[id]))),
+            "a walk candidate is missing from the list"
+        );
+        Some(&ids[..])
     }
 
     /// Iterates over `(id, object)` pairs for writing, in the same order as
@@ -170,6 +284,7 @@ impl ObjectMap {
     /// from its clones. Use it only for sweeps that really write every object;
     /// otherwise prefer [`update_where`](Self::update_where).
     pub fn iter_mut(&mut self) -> ObjectIterMut<'_> {
+        self.forget_candidates();
         self.inner.iter_mut().map(entry_mut)
     }
 
@@ -180,6 +295,8 @@ impl ObjectMap {
 
     /// Iterates over the objects in the underlying map's order.
     pub fn values(&self) -> ObjectValues<'_> {
+        #[cfg(test)]
+        sweep_test_support::record_walk();
         self.inner.values().map(value_ref)
     }
 
@@ -234,6 +351,7 @@ impl ObjectMap {
                 .iter()
                 .filter_map(|id| self.inner.get(id).map(|object| (*id, Arc::clone(object))))
                 .collect(),
+            ..Self::default()
         }
     }
 
@@ -284,7 +402,10 @@ impl ObjectMap {
         for (_, object) in inner.iter_mut() {
             migrate(Arc::make_mut(object)).map_err(serde::de::Error::custom)?;
         }
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            ..Self::default()
+        })
     }
 }
 
@@ -320,7 +441,12 @@ impl IndexMut<&ObjectId> for ObjectMap {
     /// it is shared. Panics, with the underlying map's message, when the id is
     /// absent; it never inserts.
     fn index_mut(&mut self, id: &ObjectId) -> &mut GameObject {
-        Arc::make_mut(&mut self.inner[id])
+        self.settle_last_write(id);
+        let object = &mut self.inner[id];
+        if !is_walk_candidate(object) {
+            self.unlisted_write = Some(*id);
+        }
+        Arc::make_mut(object)
     }
 }
 
@@ -343,6 +469,7 @@ impl FromIterator<(ObjectId, GameObject)> for ObjectMap {
                 .into_iter()
                 .map(|(id, object)| (id, Arc::new(object)))
                 .collect(),
+            ..Self::default()
         }
     }
 }
@@ -358,7 +485,10 @@ impl Serialize for ObjectMap {
 impl<'de> Deserialize<'de> for ObjectMap {
     /// Deserializes exactly as the underlying map does.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Inner::deserialize(deserializer).map(|inner| Self { inner })
+        Inner::deserialize(deserializer).map(|inner| Self {
+            inner,
+            ..Self::default()
+        })
     }
 }
 
@@ -374,6 +504,58 @@ pub(crate) mod sweep_test_support {
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
+
+    thread_local! {
+        /// Production-path walks of a whole map on this thread: calls of
+        /// `ObjectMap::iter` and `ObjectMap::values`. Building the candidate
+        /// list and the fallback after a write that made an object a candidate
+        /// count. The debug check in `ObjectMap::listed_candidates` does not,
+        /// so a count of 0 does not mean that a debug build visited no object.
+        static WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    pub(super) fn record_walk() {
+        WALKS.with(|walks| walks.set(walks.get() + 1));
+    }
+
+    /// Runs `f` and returns its result with the production-path walks it made
+    /// (see `WALKS`).
+    pub(crate) fn counting_walks<T>(f: impl FnOnce() -> T) -> (T, usize) {
+        let before = WALKS.with(std::cell::Cell::get);
+        let result = f();
+        (result, WALKS.with(std::cell::Cell::get) - before)
+    }
+
+    /// Asserts that `read` makes one production-path walk of the whole map
+    /// after an insert, and none after two objects were tapped or untapped.
+    /// Returns its answer, which must be the same both times.
+    pub(crate) fn assert_only_first_call_walks<T: PartialEq + std::fmt::Debug>(
+        state: &mut GameState,
+        mut read: impl FnMut(&mut GameState) -> T,
+    ) -> T {
+        let ids: Vec<ObjectId> = state.objects.keys().copied().take(2).collect();
+        assert_eq!(ids.len(), 2, "the helper needs two objects to tap");
+        let unchanged = state.objects[&ids[0]].clone();
+        state.objects.insert(ids[0], unchanged);
+
+        let (answer, walks) = counting_walks(|| read(state));
+        assert_eq!(
+            walks, 1,
+            "the first read after an insert makes one production-path walk"
+        );
+
+        for &id in &ids {
+            let object = object_mut(state, id);
+            object.tapped = !object.tapped;
+        }
+        let (again, walks) = counting_walks(|| read(state));
+        assert_eq!(
+            walks, 0,
+            "tapping must not bring back the production-path walk"
+        );
+        assert_eq!(again, answer);
+        answer
+    }
 
     /// A fresh two-player state plus one object per `(owner, zone)` entry,
     /// returned with the new ids in the same order.
@@ -495,6 +677,7 @@ pub(crate) mod sweep_test_support {
 
 #[cfg(test)]
 mod tests {
+    use super::sweep_test_support::counting_walks;
     use super::*;
     use crate::types::identifiers::CardId;
     use crate::types::player::PlayerId;
@@ -541,6 +724,274 @@ mod tests {
         *seed ^= *seed >> 7;
         *seed ^= *seed << 17;
         *seed
+    }
+
+    /// The walk candidates of [`map_with_pairs`].
+    const PAIRED: [u64; 5] = [3, 9, 17, 22, 31];
+
+    fn pair(object: &mut GameObject) {
+        object.paired_with = Some(ObjectId(1));
+    }
+
+    /// Objects `1..=40`, of which those in `PAIRED` are walk candidates.
+    fn map_with_pairs() -> ObjectMap {
+        (1..=40)
+            .map(|id| {
+                let mut object = object(id);
+                if PAIRED.contains(&id) {
+                    pair(&mut object);
+                }
+                (ObjectId(id), object)
+            })
+            .collect()
+    }
+
+    /// The candidates a reader of `walk_candidates` is left with.
+    fn candidates_of(map: &ObjectMap) -> Vec<u64> {
+        map.walk_candidates()
+            .filter(|(_, object)| is_walk_candidate(object))
+            .map(|(id, _)| id.0)
+            .collect()
+    }
+
+    /// `ids` in the iteration order of `map`, which must hold them all.
+    fn in_map_order(map: &ObjectMap, ids: &[u64]) -> Vec<u64> {
+        let ordered: Vec<u64> = map
+            .keys()
+            .map(|id| id.0)
+            .filter(|id| ids.contains(id))
+            .collect();
+        assert_eq!(ordered.len(), ids.len());
+        ordered
+    }
+
+    /// Writes that make no object a candidate leave the list in place, so the
+    /// reads between them make no production-path walk. After a write that does
+    /// make one, each read makes a production-path walk until another object is
+    /// written to, and the first read after that makes one more to build the
+    /// list.
+    #[test]
+    fn walk_candidates_are_remembered_across_other_writes() {
+        let mut map = map_with_pairs();
+        let expected = in_map_order(&map, &PAIRED);
+        let before = map.clone();
+        let (found, walks) = counting_walks(|| candidates_of(&map));
+        assert_eq!((found, walks), (expected.clone(), 1));
+        assert!(map.ptr_eq(&before), "reading must not write the map");
+
+        for round in 0..100 {
+            let id = ObjectId(round * 7 % 40 + 1);
+            let tapped = map[&id].tapped;
+            if round % 2 == 0 {
+                map.get_mut(&id).expect("object exists").tapped = !tapped;
+            } else {
+                map[&id].tapped = !tapped;
+            }
+            assert_eq!(map[&id].tapped, !tapped);
+            let (found, walks) = counting_walks(|| candidates_of(&map));
+            assert_eq!((&found, walks), (&expected, 0), "round {round}");
+        }
+
+        map.insert(ObjectId(41), object(41));
+        let (found, walks) = counting_walks(|| candidates_of(&map));
+        assert_eq!((found, walks), (in_map_order(&map, &PAIRED), 1));
+
+        pair(&mut map[&ObjectId(5)]);
+        let with_5 = in_map_order(&map, &[3, 5, 9, 17, 22, 31]);
+        for read in ["first", "second"] {
+            let (found, walks) = counting_walks(|| candidates_of(&map));
+            assert_eq!((&found, walks), (&with_5, 1), "{read} fallback read");
+        }
+        map[&ObjectId(2)].tapped = true;
+        for expected_walks in [1, 0] {
+            let (found, walks) = counting_walks(|| candidates_of(&map));
+            assert_eq!((&found, walks), (&with_5, expected_walks));
+        }
+    }
+
+    /// Every way to write the map: the next read sees the change, and so does
+    /// the read after a write to another object.
+    #[test]
+    fn walk_candidates_never_outlive_a_write() {
+        type Write = fn(&mut ObjectMap);
+        const WITH_5: &[u64] = &[3, 5, 9, 17, 22, 31];
+        const WITHOUT_17: &[u64] = &[3, 9, 22, 31];
+        let writes: [(&str, Write, &[u64]); 14] = [
+            (
+                "get_mut pairs",
+                |map| pair(map.get_mut(&ObjectId(5)).unwrap()),
+                WITH_5,
+            ),
+            (
+                "get_mut unpairs",
+                |map| map.get_mut(&ObjectId(17)).unwrap().paired_with = None,
+                WITHOUT_17,
+            ),
+            (
+                "get_mut twice",
+                |map| {
+                    pair(map.get_mut(&ObjectId(5)).unwrap());
+                    map.get_mut(&ObjectId(5)).unwrap().tapped = true;
+                },
+                WITH_5,
+            ),
+            (
+                "index_mut pairs",
+                |map| pair(&mut map[&ObjectId(5)]),
+                WITH_5,
+            ),
+            (
+                "index_mut unpairs",
+                |map| map[&ObjectId(17)].paired_with = None,
+                WITHOUT_17,
+            ),
+            (
+                "insert new",
+                |map| {
+                    let mut new = object(41);
+                    pair(&mut new);
+                    map.insert(ObjectId(41), new);
+                },
+                &[3, 9, 17, 22, 31, 41],
+            ),
+            (
+                "insert over",
+                |map| {
+                    let mut new = object(5);
+                    pair(&mut new);
+                    map.insert(ObjectId(5), new);
+                },
+                WITH_5,
+            ),
+            (
+                "remove",
+                |map| {
+                    map.remove(&ObjectId(17));
+                },
+                WITHOUT_17,
+            ),
+            (
+                "iter_mut",
+                |map| {
+                    map.iter_mut()
+                        .filter(|(id, _)| id.0 == 5)
+                        .for_each(|(_, object)| pair(object));
+                },
+                WITH_5,
+            ),
+            (
+                "update_where",
+                |map| map.update_where(|id, _| id.0 == 5, |_, object| pair(object)),
+                WITH_5,
+            ),
+            ("clear", ObjectMap::clear, &[]),
+            (
+                "deserialize",
+                |map| {
+                    pair(&mut map[&ObjectId(5)]);
+                    let wire = serde_json::to_string(map).unwrap();
+                    *map = serde_json::from_str(&wire).unwrap();
+                },
+                WITH_5,
+            ),
+            (
+                "deserialize_with_migration",
+                |map| {
+                    let wire = serde_json::to_string(map).unwrap();
+                    *map = ObjectMap::deserialize_with_migration(
+                        &mut serde_json::Deserializer::from_str(&wire),
+                        |object| {
+                            if object.id == ObjectId(5) {
+                                pair(object);
+                            }
+                            Ok::<(), String>(())
+                        },
+                    )
+                    .unwrap();
+                },
+                WITH_5,
+            ),
+            (
+                "restricted_to",
+                |map| *map = map.restricted_to(&BTreeSet::from([2, 3, 9, 22, 31].map(ObjectId))),
+                WITHOUT_17,
+            ),
+        ];
+        let taps: [(&str, Write); 2] = [
+            ("get_mut", |map| {
+                map.get_mut(&ObjectId(2)).unwrap().tapped = true
+            }),
+            ("index_mut", |map| map[&ObjectId(2)].tapped = true),
+        ];
+        for (name, write, ids) in writes {
+            for (tap_name, tap) in taps {
+                let mut map = map_with_pairs();
+                let before = in_map_order(&map, &PAIRED);
+                assert!(!before.is_sorted(), "a sorted list would pass unnoticed");
+                assert_eq!(candidates_of(&map), before);
+                assert_eq!(counting_walks(|| candidates_of(&map)).1, 0);
+
+                write(&mut map);
+                let expected = in_map_order(&map, ids);
+                assert_eq!(candidates_of(&map), expected, "{name}");
+
+                if !map.is_empty() {
+                    assert!(!expected.is_sorted());
+                    tap(&mut map);
+                    assert!(map[&ObjectId(2)].tapped);
+                }
+                assert_eq!(candidates_of(&map), expected, "{name}, then {tap_name}");
+            }
+        }
+    }
+
+    /// A map and its clone each answer for their own objects, whichever of them
+    /// is written or read first.
+    #[test]
+    fn walk_candidates_of_a_clone_and_its_source_are_independent() {
+        const WITH_5: &[u64] = &[3, 5, 9, 17, 22, 31];
+        let assert_candidates = |map: &ObjectMap, ids: &[u64]| {
+            assert_eq!(candidates_of(map), in_map_order(map, ids));
+        };
+
+        // The list is built, then one side adds a candidate.
+        for clone_writes in [true, false] {
+            let mut source = map_with_pairs();
+            assert_candidates(&source, &PAIRED);
+            let mut clone = source.clone();
+            let (writer, other) = if clone_writes {
+                (&mut clone, &mut source)
+            } else {
+                (&mut source, &mut clone)
+            };
+            pair(&mut writer[&ObjectId(5)]);
+            assert_candidates(other, &PAIRED);
+            assert_candidates(writer, WITH_5);
+            writer[&ObjectId(2)].tapped = true;
+            other[&ObjectId(2)].tapped = true;
+            assert_candidates(other, &PAIRED);
+            assert_candidates(writer, WITH_5);
+        }
+
+        // Cloned while the write that added a candidate is still the last one.
+        let mut source = map_with_pairs();
+        assert_candidates(&source, &PAIRED);
+        pair(&mut source[&ObjectId(5)]);
+        let mut clone = source.clone();
+        assert_candidates(&clone, WITH_5);
+        assert_candidates(&source, WITH_5);
+        pair(&mut clone[&ObjectId(2)]);
+        source[&ObjectId(2)].tapped = true;
+        assert_candidates(&clone, &[2, 3, 5, 9, 17, 22, 31]);
+        assert_candidates(&source, WITH_5);
+
+        // No list yet: the clone drops a candidate and reads first.
+        let source = map_with_pairs();
+        assert!(source.candidates.get().is_none());
+        let mut clone = source.clone();
+        clone[&ObjectId(17)].paired_with = None;
+        assert_candidates(&clone, &[3, 9, 22, 31]);
+        assert_candidates(&source, &PAIRED);
     }
 
     /// A clone shares the root and every object allocation with its source.

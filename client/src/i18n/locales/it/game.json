@@ -1775,6 +1775,10 @@
       "subtitleReveal": "Scegli una carta da rivelare, o rifiuta",
       "subtitleChoose": "Scegli una carta",
       "subtitleRevealAnyNumber": "Scegli un numero qualsiasi di carte da rivelare",
+      "subtitleRevealCount_one": "Scegli {{count}} carta da rivelare",
+      "subtitleRevealCount_few": "Scegli {{count}} carte da rivelare",
+      "subtitleRevealCount_many": "Scegli {{count}} carte da rivelare",
+      "subtitleRevealCount_other": "Scegli {{count}} carte da rivelare",
       "subtitleChooseCount": "Scegli {{count}} carte"
     },
     "search": {
@@ -2749,6 +2753,7 @@
     "unitCounter": "segnalino {{counter}}",
     "unitDamage": "danno",
     "unitLife": "vita",
+    "unitPrevention": "danno da prevenire",
     "title": "Distribuisci {{total}} {{unit}}",
     "subtitle": "Assegna almeno 1 {{unit}} a ogni bersaglio. Rimanente: {{remaining}}",
     "subtitleAnyNumber": "Assegna almeno 1 {{unit}} a ciascuno di quelli che scegli, tra un numero qualsiasi di essi. Rimanente: {{remaining}}"
@@ -2975,6 +2980,13 @@
       "lookAtTopPlayer_many": "Guarda {{count}} carte dalla cima del grimorio di {{player}}",
       "lookAtTopPlayer_other": "Guarda {{count}} carte dalla cima del grimorio di {{player}}"
     },
+    "searchQuestion": "Vuoi passare in rassegna il tuo grimorio?",
+    "searchPlayerQuestion": "Vuoi passare in rassegna il grimorio di {{player}}?",
+    "searchBasicQuestion": "Vuoi cercare una terra base nel tuo grimorio?",
+    "searchBasicPlayerQuestion": "Vuoi cercare una terra base nel grimorio di {{player}}?",
+    "search": "Passa in rassegna il tuo grimorio",
+    "searchPlayer": "Passa in rassegna il grimorio di {{player}}",
+    "dontSearch": "Non cercare",
     "shuffleQuestion": "Rimescolare il tuo grimorio?",
     "shufflePlayerQuestion": "Rimescolare il grimorio di {{player}}?",
     "keepOrder": "Mantieni questo ordine",
