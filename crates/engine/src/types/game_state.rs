@@ -40215,6 +40215,10 @@ fn omit_client_unread_or_empty_im_hash_set<T, S>(journal: &im::HashSet<T, S>) ->
     journal.is_empty() || omit_client_unread(journal)
 }
 
+fn omit_client_unread_or_empty_im_ord_map<K, V>(journal: &im::OrdMap<K, V>) -> bool {
+    journal.is_empty() || omit_client_unread(journal)
+}
+
 fn omit_client_unread_or_empty_hash_map<K, V, S>(journal: &HashMap<K, V, S>) -> bool {
     journal.is_empty() || omit_client_unread(journal)
 }
@@ -40795,7 +40799,7 @@ declare_game_state! {
     ///
     /// Kept after the effect ends: an ability that names it can still be waiting to
     /// resolve. Effect ids are never reused, so an entry is never read for another effect.
-    #[serde(default, skip_serializing_if = "im::OrdMap::is_empty")]
+    #[serde(default, skip_serializing_if = "omit_client_unread_or_empty_im_ord_map")]
     pub merge_survivor_triggers: im::OrdMap<u64, std::ops::Range<usize>>,
     /// CR 116.2c: monotone allocator for [`EndEffectGroupId`]. Starts at 1, so
     /// `0` is never a valid group. A resolution that allocates a group and then
@@ -97456,6 +97460,7 @@ mod client_unread_journal_tests {
         "tracked_set_member_causes",
         "tracked_set_member_origins",
         "tracked_set_participants",
+        "merge_survivor_triggers",
     ];
 
     /// One Sprout Swarm cast with buyback, convoked by a Llanowar Elves, resolved on the four-seat
@@ -97606,6 +97611,7 @@ mod client_unread_journal_tests {
             }],
         );
         state.object_counter_placement_count_this_turn.insert(id, 1);
+        state.merge_survivor_triggers.insert(1, 0..1);
         state.objects_that_dealt_damage.insert(id);
         state
             .player_actions_this_turn
