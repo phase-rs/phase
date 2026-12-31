@@ -3117,6 +3117,9 @@ const PLUMES_OF_PEACE: &str = "Enchant creature\nEnchanted creature doesn't unta
 const FUNERAL_CHARM: &str = "Choose one —\n• Target player discards a card.\n• Target creature gets +2/-1 until end of turn.\n• Target creature gains swampwalk until end of turn. (It can't be blocked as long as defending player controls a Swamp.)";
 const ACERERAK: &str = "When Acererak enters, if you haven't completed Tomb of Annihilation, return Acererak to its owner's hand and venture into the dungeon.\nWhenever Acererak attacks, for each opponent, you create a 2/2 black Zombie creature token unless that player sacrifices a creature of their choice.";
 
+const BOLT_BEND: &str = "This spell costs {3} less to cast if you control a creature with power 4 or greater.\nChange the target of target spell or ability with a single target.";
+const MASKED_BANDITS: &str = "Vigilance\nMenace (This creature can't be blocked except by two or more creatures.)\n{2}, Exile this card from your hand: Target land gains \"{T}: Add {B}, {R}, or {G}\" until this card is cast from exile. You may cast this card for as long as it remains exiled.";
+
 fn is_green(runner: &GameRunner, id: ObjectId) -> bool {
     runner.state().objects[&id]
         .effective_colors()
@@ -3136,6 +3139,11 @@ fn cast_painter_naming_green(runner: &mut GameRunner, player: PlayerId, painter:
     runner.state_mut().active_player = player;
     runner.state_mut().priority_player = player;
     runner.state_mut().waiting_for = WaitingFor::Priority { player };
+    cast_painter(runner, player, painter, "green");
+}
+
+/// `player`, who has priority, casts Painter's Servant and names `color`.
+fn cast_painter(runner: &mut GameRunner, player: PlayerId, painter: ObjectId, color: &str) {
     runner.cast(painter).commit();
     runner.resolve_top();
     let WaitingFor::NamedChoice {
@@ -3149,8 +3157,8 @@ fn cast_painter_naming_green(runner: &mut GameRunner, player: PlayerId, painter:
     assert_eq!(*chooser, player);
     let choice = options
         .iter()
-        .find(|option| option.eq_ignore_ascii_case("green"))
-        .expect("green is offered")
+        .find(|option| option.eq_ignore_ascii_case(color))
+        .expect("the color is offered")
         .clone();
     runner.act(GameAction::ChooseOption { choice }).unwrap();
     assert_eq!(runner.state().objects[&painter].zone, Zone::Battlefield);
@@ -3267,10 +3275,75 @@ fn thrun_reads_a_forecast_source_as_it_last_existed_in_hand() {
     assert!(!forecast_taps_thrun(false));
 }
 
-/// CR 309.4c + CR 202.2b: the source of a room ability is the colorless dungeon card, so
-/// Storeroom can't target Gaea's Revenge.
+/// CR 608.2b + CR 601.2h: P1 exiles Masked Bandits from their hand to give P0's Dryad Arbor
+/// a mana ability. The source left the hand as a black, red and green card, so Spellbane
+/// Centaur doesn't stop it once Painter's Servant makes the card now in exile blue.
 #[test]
-fn gaeas_revenge_cant_be_the_target_of_a_dungeon_room() {
+fn spellbane_centaur_reads_an_exiled_source_as_it_last_existed_in_hand() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P1, &[ManaType::Colorless; 4]);
+    let swamps = [0, 1].map(|_| scenario.add_land(P1, "Swamp").id());
+    scenario.add_creature_from_oracle(P0, "Spellbane Centaur", 3, 2, SPELLBANE_CENTAUR);
+    scenario
+        .add_creature(P0, "Leyline of Anticipation", 0, 0)
+        .as_enchantment()
+        .from_oracle_text(LEYLINE_OF_ANTICIPATION);
+    let arbor = scenario
+        .add_creature(P0, "Dryad Arbor", 1, 1)
+        .as_land()
+        .as_creature()
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let bandits = [0, 1].map(|_| {
+        scenario
+            .add_creature_to_hand_from_oracle(P1, "Masked Bandits", 5, 5, MASKED_BANDITS)
+            .with_color(vec![ManaColor::Black, ManaColor::Red, ManaColor::Green])
+            .id()
+    });
+    let painter = painters_servant(&mut scenario, P0);
+    let mut runner = scenario.build();
+    let is_blue = |runner: &GameRunner, id: ObjectId| {
+        runner.state().objects[&id]
+            .effective_colors()
+            .contains(&ManaColor::Blue)
+    };
+    let abilities = |runner: &GameRunner| runner.state().objects[&arbor].abilities.len();
+    let printed = abilities(&runner);
+
+    activate_and_pass(&mut runner, P1, bandits[0], arbor);
+    assert_eq!(runner.state().objects[&bandits[0]].zone, Zone::Exile);
+    cast_painter(&mut runner, P0, painter, "blue");
+    assert!(is_blue(&runner, bandits[0]));
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(abilities(&runner), printed + 1);
+
+    // The other one is blue before it is exiled, so it can't target Dryad Arbor.
+    let legal = announced_legal_targets(&mut runner, P1, activate_action(bandits[1], 0));
+    assert!(swamps.iter().all(|s| legal.contains(s)), "{legal:?}");
+    assert!(!legal.contains(&arbor), "{legal:?}");
+}
+
+/// P0 ventures into Lost Mine of Phandelver three times with Acererak, up to Storeroom
+/// ("Put a +1/+1 counter on target creature"), whose target is then to be chosen.
+struct Storeroom {
+    runner: GameRunner,
+    /// P1's Gaea's Revenge.
+    revenge: ObjectId,
+    /// P1's Grizzly Bears.
+    bears: ObjectId,
+    /// The Goblin that Goblin Lair made for P0.
+    goblin: ObjectId,
+    /// P0's Painter's Servant.
+    painter: ObjectId,
+    /// P0's Shatter.
+    shatter: ObjectId,
+    /// P0's Bolt Bend.
+    bolt_bend: ObjectId,
+}
+
+fn venture_to_storeroom(paint_green: bool) -> Storeroom {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let revenge = scenario
@@ -3282,7 +3355,13 @@ fn gaeas_revenge_cant_be_the_target_of_a_dungeon_room() {
         .add_creature_to_hand_from_oracle(P0, "Acererak the Archlich", 5, 5, ACERERAK)
         .with_mana_cost(ManaCost::generic(0))
         .id();
+    let painter = painters_servant(&mut scenario, P0);
+    let shatter = free_instant(&mut scenario, P0, "Shatter", ManaColor::Red, SHATTER);
+    let bolt_bend = free_instant(&mut scenario, P0, "Bolt Bend", ManaColor::Red, BOLT_BEND);
     let mut runner = scenario.build();
+    if paint_green {
+        cast_painter(&mut runner, P0, painter, "green");
+    }
 
     // Cave Entrance, then Goblin Lair, then Storeroom.
     for (visit, room) in [None, Some(1), Some(3)].into_iter().enumerate() {
@@ -3334,32 +3413,127 @@ fn gaeas_revenge_cant_be_the_target_of_a_dungeon_room() {
         })
         .expect("Goblin Lair made a Goblin");
 
-    let WaitingFor::TriggerTargetSelection { target_slots, .. } = &runner.state().waiting_for
+    Storeroom {
+        runner,
+        revenge,
+        bears,
+        goblin,
+        painter,
+        shatter,
+        bolt_bend,
+    }
+}
+
+impl Storeroom {
+    fn offered(&self) -> Vec<ObjectId> {
+        let WaitingFor::TriggerTargetSelection { target_slots, .. } =
+            &self.runner.state().waiting_for
+        else {
+            panic!(
+                "expected Storeroom's target, got {:?}",
+                self.runner.state().waiting_for
+            )
+        };
+        objects_in(&target_slots[0].legal_targets)
+    }
+
+    fn choose(&mut self, target: ObjectId) -> Result<(), EngineError> {
+        self.runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(target)),
+            })
+            .map(|_| ())
+    }
+
+    /// Resolves the rest of the stack and returns `id`'s +1/+1 counters.
+    fn counters_after_resolving(&mut self, id: ObjectId) -> u32 {
+        while !self.runner.state().stack.is_empty() {
+            self.runner.resolve_top();
+        }
+        self.runner.state().objects[&id]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+/// CR 309.4c + CR 202.2b: the source of a room ability is the colorless dungeon card, so
+/// Storeroom can't target Gaea's Revenge.
+#[test]
+fn gaeas_revenge_cant_be_the_target_of_a_dungeon_room() {
+    let mut room = venture_to_storeroom(false);
+    let offered = room.offered();
+    assert!(offered.contains(&room.goblin), "{offered:?}");
+    assert!(offered.contains(&room.bears), "{offered:?}");
+    assert!(!offered.contains(&room.revenge), "{offered:?}");
+    assert!(room.choose(room.revenge).is_err());
+    room.choose(room.goblin).unwrap();
+    assert_eq!(room.counters_after_resolving(room.goblin), 1);
+}
+
+/// CR 309.2b + CR 613.1: the dungeon card is a card that isn't on the battlefield, so
+/// Painter's Servant makes it green and Storeroom can target Gaea's Revenge.
+#[test]
+fn gaeas_revenge_can_be_the_target_of_a_green_dungeon_card() {
+    let mut room = venture_to_storeroom(true);
+    let offered = room.offered();
+    assert!(offered.contains(&room.revenge), "{offered:?}");
+    room.choose(room.revenge).unwrap();
+    assert_eq!(room.counters_after_resolving(room.revenge), 1);
+}
+
+/// CR 608.2b: the dungeon card is still in the command zone when Storeroom resolves, so it
+/// is read as it is then: colorless again once Painter's Servant is gone.
+#[test]
+fn a_dungeon_room_reads_its_card_again_on_resolution() {
+    let mut room = venture_to_storeroom(true);
+    room.choose(room.revenge).unwrap();
+    let (painter, shatter) = (room.painter, room.shatter);
+    room.runner.cast(shatter).target_object(painter).commit();
+    assert_eq!(room.runner.state().stack.len(), 2);
+    assert_eq!(room.counters_after_resolving(room.revenge), 0);
+    assert_eq!(room.runner.state().objects[&painter].zone, Zone::Graveyard);
+}
+
+/// CR 113.7a + CR 115.7a: the same holds while Storeroom waits on the stack. Once Painter's
+/// Servant is gone, Bolt Bend can't change its target to Gaea's Revenge.
+#[test]
+fn a_waiting_dungeon_room_reads_its_card_as_it_is() {
+    let mut room = venture_to_storeroom(true);
+    room.choose(room.goblin).unwrap();
+    let ability = room.runner.state().stack[0].id;
+    room.runner
+        .cast(room.shatter)
+        .target_object(room.painter)
+        .commit();
+    room.runner.resolve_top();
+    assert_eq!(
+        room.runner.state().objects[&room.painter].zone,
+        Zone::Graveyard
+    );
+    room.runner
+        .cast(room.bolt_bend)
+        .target_object(ability)
+        .commit();
+    room.runner.resolve_top();
+    let WaitingFor::RetargetChoice {
+        legal_new_targets, ..
+    } = &room.runner.state().waiting_for
     else {
         panic!(
-            "expected Storeroom's target, got {:?}",
-            runner.state().waiting_for
+            "expected Bolt Bend's new target, got {:?}",
+            room.runner.state().waiting_for
         )
     };
-    let offered = objects_in(&target_slots[0].legal_targets);
-    assert!(offered.contains(&goblin), "{offered:?}");
-    assert!(offered.contains(&bears), "{offered:?}");
-    assert!(!offered.contains(&revenge), "{offered:?}");
-    assert!(runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(revenge)),
-        })
-        .is_err());
-    runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(goblin)),
+    let offered = objects_in(legal_new_targets);
+    assert!(offered.contains(&room.bears), "{offered:?}");
+    assert!(!offered.contains(&room.revenge), "{offered:?}");
+
+    room.runner
+        .act(GameAction::RetargetSpell {
+            new_targets: vec![Some(TargetRef::Object(room.bears))],
         })
         .unwrap();
-    runner.resolve_top();
-    assert_eq!(
-        runner.state().objects[&goblin]
-            .counters(Reader::Outside)
-            .get(&CounterType::Plus1Plus1),
-        Some(&1)
-    );
+    assert_eq!(room.counters_after_resolving(room.bears), 1);
 }
