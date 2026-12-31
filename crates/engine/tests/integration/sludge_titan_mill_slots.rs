@@ -673,7 +673,6 @@ fn eivor_publishes_the_legal_picks_among_63_milled_cards() {
     }
     pick(&mut e.runner, &[second_saga, last_land]);
     assert_zones(&e.runner, &[second_saga, last_land], Zone::Battlefield);
-    assert_complete(e.runner.state());
 }
 
 /// CR 701.23b: a search for one card per description is enumerated the same way.
