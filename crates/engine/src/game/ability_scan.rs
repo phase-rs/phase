@@ -9972,6 +9972,25 @@ fn scan_resolved_continuous_static(
             history: static_mode_axes(static_mode, mode).history,
             ..Axes::CONSERVATIVE
         },
+        // CR 305.2a + CR 805.4c: an additional land play is compared with the lands played this turn.
+        crate::types::statics::StaticMode::MayPlayAdditionalLand
+        | crate::types::statics::StaticMode::AdditionalLandDrop { count: _ } => Axes {
+            history: HistoryReads::of(HistoryMember::LandsPlayedThisTurn)
+                .or(HistoryReads::of(HistoryMember::PlayerLandsPlayedThisTurn)),
+            ..Axes::CONSERVATIVE
+        },
+        // CR 603.2d: an additional firing spends the same per-turn limit as the first. One that a
+        // control change can cause also reads its latched observation, which no member names.
+        crate::types::statics::StaticMode::DoubleTriggers { cause }
+            if !super::triggers::trigger_cause_can_match_control_change(cause) =>
+        {
+            Axes {
+                history: static_mode_axes(static_mode, mode)
+                    .history
+                    .or(HistoryReads::of(HistoryMember::TriggerFireCountsThisTurn)),
+                ..Axes::CONSERVATIVE
+            }
+        }
         // CR 601.2f: a cost modification reads the spells it applies to and its count; a
         // fixed amount reads nothing.
         crate::types::statics::StaticMode::ModifyCost {
@@ -13272,8 +13291,9 @@ mod tests {
     }
 
     /// CR 611.3a + CR 733.2a: a printed static whose rule consults no record of the turn or the game
-    /// reads no history; one that is spent or counted each turn, a combat restriction and a life
-    /// exemption are taken to read every member.
+    /// reads no history; an additional land play and a trigger doubler read their own records; a
+    /// permission spent each turn, a cast limit, a combat restriction, a life exemption and a
+    /// doubler any cause can start are taken to read every member.
     #[test]
     fn a_static_whose_rule_consults_no_record_reads_no_history() {
         use crate::types::statics::StaticModeKind as Kind;
@@ -13315,6 +13335,19 @@ mod tests {
             static_definition_history(&printed("Drannith Magistrate", Kind::CantCastFrom)),
             HistoryReads::of(HistoryMember::PlayerGraveyards)
         );
+        // Each of these reads exactly the record it is compared with or spends.
+        let lands = HistoryReads::of(HistoryMember::LandsPlayedThisTurn)
+            .or(HistoryReads::of(HistoryMember::PlayerLandsPlayedThisTurn));
+        let firings = HistoryReads::of(HistoryMember::TriggerFireCountsThisTurn);
+        for (name, kind, reads) in [
+            ("Exploration", Kind::MayPlayAdditionalLand, lands),
+            ("Azusa, Lost but Seeking", Kind::AdditionalLandDrop, lands),
+            ("Panharmonicon", Kind::DoubleTriggers, firings),
+        ] {
+            let own = printed(name, kind);
+            assert_eq!(static_definition_history(&own), reads, "{own:?}");
+            assert!(scan_resolved_continuous_static(&own, ScanMode::LoopFirewall).projected);
+        }
         for (name, kind) in [
             (
                 "Johann, Apprentice Sorcerer",
@@ -13322,9 +13355,7 @@ mod tests {
             ),
             ("Goblin Raider", Kind::CantBlock),
             ("Rule of Law", Kind::PerTurnCastLimit),
-            ("Exploration", Kind::MayPlayAdditionalLand),
-            ("Azusa, Lost but Seeking", Kind::AdditionalLandDrop),
-            ("Panharmonicon", Kind::DoubleTriggers),
+            ("Harmonic Prodigy", Kind::DoubleTriggers),
             ("Professor Hojo", Kind::ReduceAbilityCost),
             ("Lich", Kind::RuleModExemption),
         ] {

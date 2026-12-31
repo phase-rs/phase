@@ -22310,49 +22310,160 @@ fn a_loop_whose_copies_deal_more_each_time_is_offered_at_the_one_that_wins() {
 
 /// Ghostly Flicker's board at its offer beside `beside`: five Islands pay for each Flicker on
 /// Archaeomancer and Peregrine Drake ("When this creature enters, untap up to five lands."), so a
-/// repetition floats two more {U}; the repetitions the offer performed, and its count.
-fn flicker_drake_offer(beside: &[&str]) -> (u64, IterationCount) {
-    let db = shared_card_db().expect("the checked-in fixture holds the board");
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let islands = [(); 5].map(|_| scenario.add_real_card(P0, "Island", Zone::Battlefield, db));
-    for name in ["Archaeomancer", "Peregrine Drake"].iter().chain(beside) {
-        scenario.add_real_card(P0, name, Zone::Battlefield, db);
-    }
-    let flicker = scenario.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db);
-    let mut runner = scenario.build();
-    runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
-    let before = perf_counters::period_batch_counters();
-    for _ in 0..6 {
-        for island in islands {
-            let make = ability(runner.state(), island, true);
-            activate(&mut runner, island, make);
-        }
-        let creatures =
-            ["Archaeomancer", "Peregrine Drake"].map(|name| on_battlefield(runner.state(), name));
-        let first = [creatures[0], creatures[1], flicker];
-        let score = |action: &GameAction| 2 * names(&first)(action) + names(&islands)(action);
-        cast(
-            &mut runner,
-            flicker,
-            creatures.to_vec(),
-            CastPaymentMode::Auto,
-        );
-        settle(&mut runner, &score);
-        if is_offer(runner.state()) {
-            let batch = perf_counters::period_batch_counters().since(before);
-            return (batch.performed, offer_of(runner.state()).1);
-        }
-    }
-    panic!("no offer: {:?}", latest_verdict(runner.state()));
+/// repetition floats two more {U}.
+struct FlickerDrake {
+    runner: GameRunner,
+    islands: [ObjectId; 5],
+    flicker: ObjectId,
+    /// The repetitions the drive to the offer performed.
+    performed: u64,
 }
 
-/// CR 402.2 + CR 733.2a: Reliquary Tower ("You have no maximum hand size.") reads nothing a
-/// Ghostly Flicker loop grows, so the loop is offered as often beside it as without it, and the
-/// offer performs no repetition.
+impl FlickerDrake {
+    fn offered(beside: &[&str]) -> Self {
+        let db = shared_card_db().expect("the checked-in fixture holds the board");
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let islands = [(); 5].map(|_| scenario.add_real_card(P0, "Island", Zone::Battlefield, db));
+        for name in ["Archaeomancer", "Peregrine Drake"].iter().chain(beside) {
+            scenario.add_real_card(P0, name, Zone::Battlefield, db);
+        }
+        let flicker = scenario.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db);
+        for _ in 0..90 {
+            scenario.add_real_card(P0, "Swamp", Zone::Library, db);
+        }
+        let mut runner = scenario.build();
+        runner.state_mut().loop_detection = LoopDetectionMode::Interactive;
+        let mut board = Self {
+            runner,
+            islands,
+            flicker,
+            performed: 0,
+        };
+        let before = perf_counters::period_batch_counters();
+        for _ in 0..6 {
+            board.cycle();
+            if is_offer(board.runner.state()) {
+                board.performed = perf_counters::period_batch_counters()
+                    .since(before)
+                    .performed;
+                return board;
+            }
+        }
+        panic!("no offer: {:?}", latest_verdict(board.runner.state()));
+    }
+
+    fn cycle(&mut self) {
+        self.cast_flicker();
+        self.resolve_flicker();
+    }
+
+    fn creatures(&self) -> [ObjectId; 2] {
+        ["Archaeomancer", "Peregrine Drake"].map(|name| on_battlefield(self.runner.state(), name))
+    }
+
+    fn cast_flicker(&mut self) {
+        for island in self.islands {
+            let make = ability(self.runner.state(), island, true);
+            activate(&mut self.runner, island, make);
+        }
+        let targets = self.creatures().to_vec();
+        let flicker = self.flicker;
+        cast(&mut self.runner, flicker, targets, CastPaymentMode::Auto);
+        let score = self.score();
+        while !matches!(
+            self.runner.state().waiting_for,
+            WaitingFor::Priority { .. } | WaitingFor::LoopShortcut { .. }
+        ) {
+            answer(&mut self.runner, &score);
+        }
+    }
+
+    fn resolve_flicker(&mut self) {
+        let score = self.score();
+        settle(&mut self.runner, &score);
+    }
+
+    /// Flicker's targets, and Flicker for Archaeomancer's trigger, before Drake's Islands.
+    fn score(&self) -> impl Fn(&GameAction) -> i32 {
+        let ([arch, drake], islands) = (self.creatures(), self.islands);
+        let first = [arch, drake, self.flicker];
+        move |action| 2 * names(&first)(action) + names(&islands)(action)
+    }
+
+    fn count(&self) -> IterationCount {
+        offer_of(self.runner.state()).1
+    }
+
+    /// The board after `cycles` more cycles are played by hand once the offer is declined, each
+    /// ending where the offer stands: a Flicker just cast, or resolved.
+    fn by_hand(&self, cycles: u32) -> GameState {
+        let mut hand = Self {
+            runner: GameRunner::from_state(self.runner.state().clone()),
+            ..*self
+        };
+        act(&mut hand.runner, GameAction::DeclineShortcut);
+        hand.runner.state_mut().loop_detection = LoopDetectionMode::Off;
+        for _ in 0..cycles {
+            if hand.runner.state().objects[&hand.flicker].zone == Zone::Stack {
+                hand.resolve_flicker();
+                hand.cast_flicker();
+            } else {
+                hand.cycle();
+            }
+        }
+        hand.runner.state().clone()
+    }
+}
+
+/// CR 402.2 + CR 305.2 + CR 733.2a: Reliquary Tower ("You have no maximum hand size.") reads
+/// nothing a Ghostly Flicker loop grows, and Exploration ("You may play an additional land on each
+/// of your turns.") only the lands played, so the loop is offered as often beside each as without
+/// it, and the offer performs no repetition.
 #[test]
-fn a_loop_beside_reliquary_tower_is_offered_without_performing_it() {
-    let alone = flicker_drake_offer(&[]);
-    assert_eq!(alone.0, 0);
-    assert_eq!(flicker_drake_offer(&["Reliquary Tower"]), alone);
+fn a_loop_beside_a_permanent_that_reads_nothing_it_grows_is_offered_without_performing_it() {
+    let alone = FlickerDrake::offered(&[]);
+    assert_eq!(alone.performed, 0);
+    for beside in ["Reliquary Tower", "Exploration"] {
+        let board = FlickerDrake::offered(&[beside]);
+        assert_eq!(
+            (board.performed, board.count()),
+            (0, alone.count()),
+            "{beside}"
+        );
+    }
+}
+
+/// CR 603.2d + CR 733.2a: Panharmonicon ("If an artifact or creature entering causes a triggered
+/// ability of a permanent you control to trigger, that ability triggers an additional time.")
+/// makes Archaeomancer's and Peregrine Drake's abilities trigger twice. The second Archaeomancer
+/// trigger can target only the same Flicker and the second Drake trigger finds the Islands
+/// untapped, so a repetition still floats two more {U}: the count is the undoubled loop's, and a
+/// take leaves what its repetitions played by hand leave. Welcoming Vampire's "This ability
+/// triggers only once each turn." is spent before the offer, so no repetition draws a card.
+#[test]
+fn a_loop_beside_panharmonicon_is_offered_and_taken_as_its_doubled_triggers_leave_it() {
+    let alone = FlickerDrake::offered(&[]).count();
+    for beside in [
+        &["Panharmonicon"][..],
+        &["Panharmonicon", "Welcoming Vampire"],
+    ] {
+        let board = FlickerDrake::offered(beside);
+        assert_eq!((board.performed, board.count()), (0, alone.clone()));
+        let offered = &board.runner.state().players[0];
+        let taken = taken(board.runner.state(), 3);
+        assert_eq!(
+            (
+                taken.players[0].mana_pool.total(),
+                taken.players[0].library.len()
+            ),
+            (offered.mana_pool.total() + 6, offered.library.len()),
+            "{beside:?}"
+        );
+        assert_eq!(
+            crate::loop_period_remade_token_source::differing_fields(&taken, &board.by_hand(3)),
+            std::collections::BTreeSet::new(),
+            "{beside:?}"
+        );
+    }
 }
