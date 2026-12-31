@@ -103,7 +103,7 @@ async function planMembership(key: DeckLibraryPlanKey): Promise<CuratedMembershi
     const [cards, printings, preconDecks, shardsWarm] = await Promise.all([
       loadScryfallData(),
       loadPrintingsData(),
-      loadPreconDeckMap(),
+      loadPreconDeckMap("complete"),
       warmPrintingsShards(),
     ]);
     // No detail: network has a translated user-facing message already.

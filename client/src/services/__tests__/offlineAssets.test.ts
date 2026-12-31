@@ -56,8 +56,8 @@ vi.mock("../../hooks/useDecks.ts", async (importOriginal) => {
   dependencies.actual.decks = actual;
   return {
     ...actual,
-    loadPreconDeckMap: () => dependencies.useRealLoaders
-      ? actual.loadPreconDeckMap()
+    loadPreconDeckMap: (...args: Parameters<typeof actual.loadPreconDeckMap>) => dependencies.useRealLoaders
+      ? actual.loadPreconDeckMap(...args)
       : dependencies.loadPreconDeckMap(),
   };
 });
@@ -393,11 +393,17 @@ describe("prepareOfflineAssets", () => {
         mainBoard: [{ name: "Lightning Bolt", count: 1 }],
       },
     };
+    let setListAvailable = false;
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
       const url = String(input);
       if (url === "/card-data.json") return Promise.resolve(new Response(minimalCardDataExport, { status: 200 }));
       if (url === "/scryfall-data.json") return Promise.resolve(new Response(JSON.stringify(scryfallData), { status: 200 }));
       if (url === "/decks.json") return Promise.resolve(new Response(JSON.stringify(precons), { status: 200 }));
+      if (url === "/set-list.json") {
+        return Promise.resolve(setListAvailable
+          ? new Response(JSON.stringify({ TST: { code: "TST", name: "Test Set", isOnlineOnly: false } }))
+          : new Response("", { status: 503 }));
+      }
       return Promise.reject(new Error(`Unexpected fetch: ${url}`));
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -431,6 +437,13 @@ describe("prepareOfflineAssets", () => {
     dependencies.useRealLoaders = true;
     dependencies.prepareDeckLibraryForOffline.mockResolvedValue("not-installed");
     const { prepareOfflineAssets } = await loadOfflineAssets();
+
+    // Without the set list the Duel Decks are missing, so the decks are not ready for offline play.
+    await expect(prepareOfflineAssets()).resolves.toMatchObject({
+      status: "not-ready",
+      capabilities: { preconCatalog: { status: "not-ready" }, bundledAiCatalog: { status: "ready" } },
+    });
+    setListAvailable = true;
 
     await expect(prepareOfflineAssets()).resolves.toEqual({
       status: "ready",

@@ -76,7 +76,7 @@ describe("duelDeckMatchups", () => {
 const set = (code: string, name: string) => ({ code, name, isOnlineOnly: false });
 
 describe("withDuelDeckProducts", () => {
-  it("puts the product's published title in each half's listed name and keeps the half's own name", () => {
+  it("puts the product's published title in each half's listed name and leaves out a half without one", () => {
     const named = withDuelDeckProducts({
       WoodlandWarriors_DDU: half("Woodland Warriors", "DDU", "Forest"),
       IngeniousMachinists_DDU: half("Ingenious Machinists", "DDU", "Island"),
@@ -95,14 +95,15 @@ describe("withDuelDeckProducts", () => {
       "Elves vs. Inventors - Ingenious Machinists (DDU)",
       "Jace vs. Chandra - Chandra Japanese (DD2)",
       "Divine vs. Demonic - Demonic (DVD)",
-      "Unlisted (AAA)",
       "Commander (DDU)",
     ]);
     expect(named.WoodlandWarriors_DDU.name).toBe("Woodland Warriors");
   });
 
-  it("leaves the halves their plain names without the set list", () => {
-    expect(withDuelDeckProducts({ Elves_DD1: half("Elves", "DD1", "Forest") }, null).Elves_DD1.product)
-      .toBeUndefined();
+  it("leaves out only the Duel Decks without the set list", () => {
+    expect(Object.keys(withDuelDeckProducts({
+      Elves_DD1: half("Elves", "DD1", "Forest"),
+      Commander_DDU: half("Commander", "DDU", "Swamp", { type: "Commander Deck" }),
+    }, null))).toEqual(["Commander_DDU"]);
   });
 });

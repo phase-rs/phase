@@ -19,8 +19,12 @@ function validDeckMap() {
   };
 }
 
+const setList = () => new Response(JSON.stringify({
+  DD1: { code: "DD1", name: "Duel Decks: Elves vs. Goblins", isOnlineOnly: false },
+}));
+
 /** Answers what a test queues no response for: the set list, read after a valid deck map. */
-const noSetList = async (_url: string) => new Response("", { status: 404 });
+const answerSetList = async (_url: string) => setList();
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -28,7 +32,7 @@ afterEach(() => {
 
 describe("loadPreconDeckMap", () => {
   it("retries invalid loads, shares an in-flight retry, and keeps a successful map cached", async () => {
-    const fetchMock = vi.fn(noSetList);
+    const fetchMock = vi.fn(answerSetList);
     vi.stubGlobal("fetch", fetchMock);
     const { loadPreconDeckMap } = await loadDecksModule();
 
@@ -95,10 +99,10 @@ describe("loadPreconDeckMap", () => {
     expect((await loadPreconDeckMap())?.Goblins_DD1.product).toBe("Elves vs. Goblins");
   });
 
-  it("has the AI deck catalog scan again once a load succeeds after a failure", async () => {
+  it("has the deck catalogs read again once a load succeeds after a failure", async () => {
     const changed = vi.fn();
     window.addEventListener(DECKS_CHANGED_EVENT, changed);
-    const fetchMock = vi.fn(noSetList).mockRejectedValueOnce(new Error("offline"));
+    const fetchMock = vi.fn(answerSetList).mockRejectedValueOnce(new Error("offline"));
     vi.stubGlobal("fetch", fetchMock);
     const { loadPreconDeckMap } = await loadDecksModule();
 
@@ -108,6 +112,65 @@ describe("loadPreconDeckMap", () => {
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(validDeckMap()), { status: 200 }));
     await expect(loadPreconDeckMap()).resolves.not.toBeNull();
     await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+    window.removeEventListener(DECKS_CHANGED_EVENT, changed);
+  });
+
+  it.each([
+    ["is refused", () => new Response("", { status: 503 })],
+    ["is not a set list", () => new Response(JSON.stringify({ error: "unavailable" }))],
+  ])("holds the Duel Decks back while the set list %s, and asks only for it again", async (_when, failure) => {
+    const changed = vi.fn();
+    window.addEventListener(DECKS_CHANGED_EVENT, changed);
+    let setListAnswer = failure;
+    const fetchMock = vi.fn(async (url: string) => (url === "/set-list.json"
+      ? setListAnswer()
+      : new Response(JSON.stringify({
+        ...validDeckMap(),
+        Elves_DD1: { ...validDeckMap().starter, code: "DD1", name: "Elves", type: "Duel Deck" },
+      }))));
+    vi.stubGlobal("fetch", fetchMock);
+    const { loadPreconDeckMap } = await loadDecksModule();
+
+    await expect(loadPreconDeckMap()).resolves.toEqual(validDeckMap());
+    await expect(loadPreconDeckMap("complete")).resolves.toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+
+    setListAnswer = setList;
+    expect((await loadPreconDeckMap("complete"))?.Elves_DD1.product).toBe("Elves vs. Goblins");
+    await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(1));
+    expect(fetchMock.mock.calls.filter(([url]) => url === "/decks.json")).toHaveLength(1);
+    window.removeEventListener(DECKS_CHANGED_EVENT, changed);
+  });
+
+  it("announces the decks when they recover before the set list, and again with the Duel Decks", async () => {
+    const changed = vi.fn();
+    window.addEventListener(DECKS_CHANGED_EVENT, changed);
+    let online: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+      if (!online.includes(url)) return new Response("", { status: 503 });
+      return url === "/set-list.json" ? setList() : new Response(JSON.stringify(validDeckMap()));
+    }));
+    const { loadPreconDeckMap } = await loadDecksModule();
+    const load = async () => {
+      const decks = await loadPreconDeckMap();
+      await Promise.resolve();
+      return decks;
+    };
+
+    expect(await load()).toBeNull();
+    expect(changed).not.toHaveBeenCalled();
+
+    online = ["/decks.json"];
+    expect(await load()).toEqual(validDeckMap());
+    expect(changed).toHaveBeenCalledTimes(1);
+    await load();
+    expect(changed).toHaveBeenCalledTimes(1);
+
+    online = ["/decks.json", "/set-list.json"];
+    await load();
+    expect(changed).toHaveBeenCalledTimes(2);
+    await load();
+    expect(changed).toHaveBeenCalledTimes(2);
     window.removeEventListener(DECKS_CHANGED_EVENT, changed);
   });
 });

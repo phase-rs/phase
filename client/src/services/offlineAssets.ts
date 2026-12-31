@@ -66,7 +66,7 @@ export async function prepareOfflineAssets(): Promise<OfflineAssetsReadiness> {
   const [engineResult, scryfallResult, preconResult, deckLibraryResult] = await Promise.allSettled([
     getSharedAdapter().warmCardDatabase(),
     loadScryfallData(),
-    loadPreconDeckMap(),
+    loadPreconDeckMap("complete"),
     prepareDeckLibraryForOffline(),
   ]);
   const catalogResult = await Promise.allSettled([buildDeckCatalog()]);

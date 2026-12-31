@@ -30,7 +30,7 @@ interface DuelDeckPickerProps {
  */
 export function DuelDeckPicker({ open, eyebrow, onClose, onPick, returnFocusRef }: DuelDeckPickerProps) {
   const { t } = useTranslation("menu");
-  const { decks, status } = useDecks(open);
+  const { decks, status } = useDecks(open, "complete");
   const matchups = useMemo(() => (decks ? duelDeckMatchups(decks) : []), [decks]);
 
   return (

@@ -25,10 +25,10 @@ const POOLS = {
 // `useSetList` caches its first answer for the whole file, so every test serves
 // the same one.
 const SET_LIST = {
-  ISD: { type: "expansion" },
-  DKA: { type: "expansion" },
-  "2X2": { type: "masters" },
-  INR: { type: "masters" },
+  ISD: { name: "Innistrad", type: "expansion" },
+  DKA: { name: "Dark Ascension", type: "expansion" },
+  "2X2": { name: "Double Masters 2022", type: "masters" },
+  INR: { name: "Innistrad Remastered", type: "masters" },
 };
 
 const SCRYFALL_SETS = {

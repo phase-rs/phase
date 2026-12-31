@@ -44,3 +44,32 @@ it("finds both halves of a product whose title is not made of their names", asyn
   expect(screen.getByRole("heading", { name: "Elves vs. Inventors" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Play Woodland Warriors/ })).toBeInTheDocument();
 });
+
+it("keeps offering the other precons while the Duel Decks have no titles, and adds them on reopening", async () => {
+  let setListAvailable = false;
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    if (url === "/set-list.json") {
+      return setListAvailable
+        ? new Response(JSON.stringify({ DDT: { code: "DDT", name: "Duel Decks: Merfolk vs. Goblins", isOnlineOnly: false } }))
+        : new Response("", { status: 503 });
+    }
+    return new Response(JSON.stringify({
+      Goblins_DDT: deck("Goblins", "DDT", "Mountain"),
+      Secrets_SOS: { ...deck("Secrets of Strixhaven", "SOS", "Island"), type: "Commander Deck" },
+    }));
+  }));
+  // The loader keeps the catalog the test above loaded; start without one.
+  vi.resetModules();
+  const { PreconDeckModal: FreshModal } = await import("../PreconDeckModal");
+  const modal = (open: boolean) => <FreshModal open={open} onClose={vi.fn()} onImported={vi.fn()} />;
+  const { rerender } = render(modal(true));
+
+  expect(await screen.findByText("Secrets of Strixhaven")).toBeInTheDocument();
+  expect(screen.queryByText(/Goblins/)).not.toBeInTheDocument();
+
+  setListAvailable = true;
+  rerender(modal(false));
+  rerender(modal(true));
+  expect(await screen.findByText("Merfolk vs. Goblins - Goblins")).toBeInTheDocument();
+  expect(screen.getByText("Secrets of Strixhaven")).toBeInTheDocument();
+});

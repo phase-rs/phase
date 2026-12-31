@@ -64,6 +64,7 @@ beforeEach(async () => {
     if (url === "/set-list.json") {
       return new Response(JSON.stringify({
         DDF: { code: "DDF", name: "Duel Decks: Elspeth vs. Tezzeret", isOnlineOnly: false },
+        XXX: { code: "XXX", name: "Duel Decks: Fixture", isOnlineOnly: false },
       }));
     }
     return url === "/decks.json" && catalogOnline
@@ -97,7 +98,7 @@ it("offers a published half in best of one and not in best of three", async () =
   await user.click(bestOfThree);
   await waitFor(() => expect(elspeth()).not.toBeInTheDocument());
   // The one published deck with a sideboard comes back once the engine has answered.
-  await waitFor(() => expect(screen.getByText("Sideboarded (XXX)")).toBeInTheDocument());
+  await waitFor(() => expect(screen.getByText("Fixture - Sideboarded (XXX)")).toBeInTheDocument());
   expect(elspeth()).not.toBeInTheDocument();
   expect(screen.getAllByText("Rival").length).toBeGreaterThan(0);
 

@@ -21,13 +21,19 @@ export type SetList = Record<string, SetMeta>;
 let cached: SetList | null = null;
 let fetchPromise: Promise<SetList | null> | null = null;
 
+function isSetList(value: unknown): value is SetList {
+  return !!value && typeof value === "object" && !Array.isArray(value)
+    && Object.keys(value).length > 0
+    && Object.values(value).every((set) => typeof (set as Partial<SetMeta> | null)?.name === "string");
+}
+
 /** The full set-list, or `null` if it could not be loaded; a failed load is tried again on the next call. */
 export function loadSetList(): Promise<SetList | null> {
   if (!fetchPromise) {
     const pending = fetch(__SET_LIST_URL__)
-      .then((res) => (res.ok ? (res.json() as Promise<SetList>) : null))
+      .then((res): Promise<unknown> | null => (res.ok ? res.json() : null))
       .then((data) => {
-        if (data && typeof data === "object") cached = data;
+        if (isSetList(data)) cached = data;
         return cached;
       })
       .catch(() => null);

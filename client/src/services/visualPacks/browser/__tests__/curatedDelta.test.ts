@@ -220,6 +220,8 @@ const fetchStub = vi.fn(async (input: RequestInfo | URL, _init?: RequestInit): P
   if (source === "/decks.json") return jsonResponse({
     fixture: { code: "TST", name: "Fixture precon", type: "Commander", coveragePct: 100, mainBoard: [] },
   });
+  // The deck library plans only with the whole precon catalog, which needs the set list.
+  if (source === "/set-list.json") return jsonResponse({ TST: { code: "TST", name: "Fixture set", isOnlineOnly: false } });
   // The card back, served with the SAME bytes as Bolt's newest normal rung.
   // Content addressing then gives both packs one cache entry, so "an image
   // another pack still uses" is a real shared path rather than a claim about

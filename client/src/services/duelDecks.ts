@@ -65,14 +65,18 @@ const PRODUCT_LINE = /^Duel Decks(?: Anthology)?: /;
  * "Elves" alone does not say which deck it was built to face, and the set code only does
  * to a player who knows it. The title is the set's own, because the halves' names do not
  * always give it: "Elves vs. Inventors" holds "Woodland Warriors" and "Ingenious
- * Machinists". Without the set list the halves keep their plain names. The title becomes
- * part of saved deck names, so it stays the same in every UI language.
+ * Machinists".
+ *
+ * The title is part of the name a saved copy is found by, so it stays the same in every UI
+ * language, and a Duel Deck without one is left out: a copy saved under its plain name would
+ * be lost as soon as the title was known.
  */
 export function withDuelDeckProducts(decks: DeckMap, sets: SetList | null): DeckMap {
   return Object.fromEntries(
-    Object.entries(decks).map(([deckId, deck]) => {
-      const product = isDuelDeck(deck) ? sets?.[deck.code]?.name.replace(PRODUCT_LINE, "") : undefined;
-      return [deckId, product ? { ...deck, product } : deck];
+    Object.entries(decks).flatMap(([deckId, deck]) => {
+      if (!isDuelDeck(deck)) return [[deckId, deck]];
+      const product = sets?.[deck.code]?.name.replace(PRODUCT_LINE, "");
+      return product ? [[deckId, { ...deck, product }]] : [];
     }),
   );
 }

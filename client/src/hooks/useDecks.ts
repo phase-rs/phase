@@ -42,9 +42,13 @@ export function preconFormat(deck: DeckEntry): GameFormat | undefined {
   return isDuelDeck(deck) ? "Freeform" : undefined;
 }
 
+/** The published decks as downloaded, kept so that only the set list is requested again. */
+let published: DeckMap | null = null;
+/** The complete catalog. Stays `null` while the set list, and so every Duel Deck, is missing. */
 let cached: DeckMap | null = null;
 let fetchPromise: Promise<DeckMap | null> | null = null;
-let lastLoadFailed = false;
+/** What the last load to settle had to offer; `null` before the first one. Only ever grows. */
+let lastOffered: PreconCatalogNeed | "nothing" | null = null;
 
 function isDeckMap(value: unknown): value is DeckMap {
   if (!value || typeof value !== "object" || Array.isArray(value) || !Object.keys(value).length) {
@@ -73,31 +77,42 @@ function isDeckMap(value: unknown): value is DeckMap {
   });
 }
 
-export function loadPreconDeckMap(): Promise<DeckMap | null> {
+/**
+ * What a caller can use when the set list could not be loaded, which leaves the Duel Decks
+ * without their titles: `"available"` takes the other decks, `"complete"` takes only the
+ * whole catalog.
+ */
+export type PreconCatalogNeed = "available" | "complete";
+
+/** The published decks, or `null` if what `need` asks for could not be loaded; the next call tries again. */
+export function loadPreconDeckMap(need: PreconCatalogNeed = "available"): Promise<DeckMap | null> {
   if (!fetchPromise) {
     const pending = (async () => {
-      const response = await fetch(__DECKS_URL__);
-      if (!response.ok) return null;
-      const data: unknown = await response.json();
-      if (!isDeckMap(data)) return null;
-      cached = withDuelDeckProducts(data, await loadSetList());
-      return cached;
+      if (!published) {
+        const response = await fetch(__DECKS_URL__);
+        if (!response.ok) return null;
+        const data: unknown = await response.json();
+        if (!isDeckMap(data)) return null;
+        published = data;
+      }
+      const sets = await loadSetList();
+      const decks = withDuelDeckProducts(published, sets);
+      if (sets) cached = decks;
+      return decks;
     })()
       .catch(() => null);
     fetchPromise = pending;
-    void pending.then((data) => {
-      if (!data) {
-        lastLoadFailed = true;
-        if (fetchPromise === pending) fetchPromise = null;
-      } else if (lastLoadFailed) {
-        // The deck grid and the AI deck catalog were built from the failed load without the
-        // published decks; have both read them again.
-        lastLoadFailed = false;
-        window.dispatchEvent(new Event(DECKS_CHANGED_EVENT));
-      }
+    void pending.then(() => {
+      if (!cached && fetchPromise === pending) fetchPromise = null;
+      const offered = cached ? "complete" : published ? "available" : "nothing";
+      const grew = lastOffered !== null && lastOffered !== offered;
+      lastOffered = offered;
+      // The deck grid and the AI deck catalog were built without the decks this load
+      // added; have both read them again.
+      if (grew) window.dispatchEvent(new Event(DECKS_CHANGED_EVENT));
     });
   }
-  return fetchPromise;
+  return need === "complete" ? fetchPromise.then(() => cached) : fetchPromise;
 }
 
 export type UseDecksStatus = "loading" | "success" | "error";
@@ -110,32 +125,35 @@ export interface UseDecksResult {
 
 /**
  * Returns the preconstructed deck catalog keyed by deck id (MTGJSON filename
- * stem, e.g. `RedDeckB_10E`). Includes every deck above MIN_DECK_CARDS — each
+ * stem, e.g. `RedDeckB_10E`). Includes every deck above MIN_DECK_CARDS, except
+ * Duel Decks still waiting for their titles (see `PreconCatalogNeed`) — each
  * entry carries a `coveragePct`, so consumers (e.g. the precon picker) can
  * apply their own coverage-floor filter rather than dropping decks at build
  * time.
  *
  * Loads when `active` turns true, so a picker that stays mounted while closed
- * tries again after a failed load each time it is opened.
+ * tries again after an incomplete load each time it is opened. Decks already
+ * loaded stay listed meanwhile.
  */
-export function useDecks(active: boolean): UseDecksResult {
+export function useDecks(active: boolean, need: PreconCatalogNeed = "available"): UseDecksResult {
   const [loaded, setLoaded] = useState<DeckMap | null>(null);
   const [status, setStatus] = useState<UseDecksStatus>("loading");
-  const decks = loaded ?? cached;
+  const complete = cached !== null;
+  const decks = cached ?? loaded;
 
   useEffect(() => {
-    if (!active || decks) return;
+    if (!active || complete) return;
     let current = true;
     setStatus("loading");
-    void loadPreconDeckMap().then((d) => {
+    void loadPreconDeckMap(need).then((d) => {
       if (!current) return;
-      setLoaded(d);
+      if (d) setLoaded(d);
       setStatus(d ? "success" : "error");
     });
     return () => {
       current = false;
     };
-  }, [active, decks]);
+  }, [active, complete, need]);
 
   return { decks, status: decks ? "success" : status };
 }
