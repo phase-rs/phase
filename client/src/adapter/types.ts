@@ -5403,8 +5403,12 @@ export interface DerivedViews {
   /** Chooser-private printed creature types, ranked by deck frequency. */
   named_choice_suggestions?: string[];
   /** CR 608.2d: every selection the engine accepts for a choice of one card per
-   *  description. Absent on other prompts and when there are too many to list. */
-  legal_description_picks?: ObjectId[][];
+   *  description: how many cards each pick takes from every group. Absent on
+   *  other prompts. */
+  legal_description_picks?: { groups: ObjectId[][]; picks: number[][] };
+  /** The ability that asks for the open choice of cards; `~` in its text is its
+   *  name. Absent when the viewer may not know the source. */
+  card_choice_source?: { name: string; description: string };
   unique_authorized_submitter?: PlayerId;
   /**
    * CR 805.5a + CR 724.5: each living seat entitled to answer the live

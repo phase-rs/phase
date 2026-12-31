@@ -4,6 +4,7 @@ use crate::types::game_state::RandomDraw;
 use rand::seq::IndexedRandom; // rand 0.9: `choose_multiple` on `[T]` lives here.
 
 use super::change_zone::battlefield_pick_gate;
+use crate::game::derived_views::LegalDescriptionPicks;
 use crate::game::filter::{matches_target_filter, scan_linked_pile, FilterContext};
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::players;
@@ -3305,13 +3306,11 @@ pub fn selection_satisfies_constraint(
     )
 }
 
-/// The most selections [`legal_description_picks`] lists.
-const DESCRIPTION_PICK_LIST_CAP: usize = 1024;
-
 /// CR 608.2d: every selection the open prompt accepts when each picked card must fill a
-/// description of its own, so that a client can tell a legal selection without judging
-/// the cards. `None` for any other prompt, and when there are too many to list.
-pub(crate) fn legal_description_picks(state: &GameState) -> Option<Vec<Vec<ObjectId>>> {
+/// description of its own, so that a client can tell a legal selection without judging the
+/// cards. Cards that fit the same descriptions are interchangeable, so the list is bounded by
+/// the number of printed descriptions, not by the number of cards. `None` for any other prompt.
+pub(crate) fn legal_description_picks(state: &GameState) -> Option<LegalDescriptionPicks> {
     let (cards, count, up_to, constraint) = match &state.waiting_for {
         WaitingFor::ChooseFromZoneChoice {
             cards,
@@ -3334,33 +3333,52 @@ pub(crate) fn legal_description_picks(state: &GameState) -> Option<Vec<Vec<Objec
         ),
         _ => return None,
     };
-    // Each entry carries the index of the next card it can grow by. Leaving a card out of a
-    // legal selection keeps it legal, so growing the legal ones finds them all.
-    let mut picks: Vec<(Vec<ObjectId>, usize)> = vec![(Vec::new(), 0)];
+    let ChooseFromZoneConstraint::MatchEachFilter { filters } = constraint else {
+        return None;
+    };
+    let mut by_fit: BTreeMap<Vec<bool>, Vec<ObjectId>> = BTreeMap::new();
+    for &card in cards {
+        let fits: Vec<bool> = filters
+            .iter()
+            .map(|filter| matches_target_filter(state, card, filter, &FilterContext::neutral()))
+            .collect();
+        if fits.contains(&true) {
+            by_fit.entry(fits).or_default().push(card);
+        }
+    }
+    let groups: Vec<Vec<ObjectId>> = by_fit.into_values().collect();
+    // Each entry carries the first group it can still grow by. Leaving a card out of a legal
+    // selection keeps it legal, so growing the legal ones finds them all.
+    let mut picks: Vec<(Vec<usize>, usize)> = vec![(vec![0; groups.len()], 0)];
     let mut grown = 0;
     while let Some((base, next)) = picks.get(grown).cloned() {
         grown += 1;
-        if base.len() == count {
+        if base.iter().sum::<usize>() == count {
             continue;
         }
-        for (index, &card) in cards.iter().enumerate().skip(next) {
+        for (index, group) in groups.iter().enumerate().skip(next) {
+            if base[index] == group.len() {
+                continue;
+            }
             let mut pick = base.clone();
-            pick.push(card);
-            if selection_satisfies_constraint(state, &pick, Some(constraint)) {
-                if picks.len() == DESCRIPTION_PICK_LIST_CAP {
-                    return None;
-                }
-                picks.push((pick, index + 1));
+            pick[index] += 1;
+            let sample: Vec<ObjectId> = groups
+                .iter()
+                .zip(&pick)
+                .flat_map(|(group, &taken)| &group[..taken])
+                .copied()
+                .collect();
+            if selection_satisfies_constraint(state, &sample, Some(constraint)) {
+                picks.push((pick, index));
             }
         }
     }
-    Some(
-        picks
-            .into_iter()
-            .map(|(pick, _)| pick)
-            .filter(|pick| up_to || pick.len() == count)
-            .collect(),
-    )
+    let picks = picks
+        .into_iter()
+        .map(|(pick, _)| pick)
+        .filter(|pick| up_to || pick.iter().sum::<usize>() == count)
+        .collect();
+    Some(LegalDescriptionPicks { groups, picks })
 }
 
 pub(crate) fn selection_satisfies_constraint_with_mv_reading(

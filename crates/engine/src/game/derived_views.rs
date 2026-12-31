@@ -2722,6 +2722,22 @@ pub struct OwnTouchView {
     pub from_revision: u64,
 }
 
+/// CR 608.2d: the legal answers to a choice of one card per description.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LegalDescriptionPicks {
+    /// The offered cards, grouped by the descriptions they fit.
+    pub groups: Vec<Vec<ObjectId>>,
+    /// The legal selections, each as the number of cards taken from every group.
+    pub picks: Vec<Vec<usize>>,
+}
+
+/// The name and rules text (with `~` for the name) of the ability that asks for a choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardChoiceSource {
+    pub name: String,
+    pub description: String,
+}
+
 /// Engine-authored projections used by the display layer. Keep this struct
 /// small — every field becomes mandatory payload on every state snapshot
 /// the client receives. Add a new field only when the frontend would
@@ -2763,10 +2779,13 @@ pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub named_choice_suggestions: Vec<String>,
     /// CR 608.2d: for the player answering a choice that takes one card per description,
-    /// every selection the engine accepts. Omitted on other prompts and when there are too
-    /// many to list; the submission is checked either way.
+    /// every selection the engine accepts. Omitted on other prompts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub legal_description_picks: Option<Vec<Vec<ObjectId>>>,
+    pub legal_description_picks: Option<LegalDescriptionPicks>,
+    /// The ability whose resolution asks for the open choice of cards. Omitted when this viewer
+    /// may not know its source.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_choice_source: Option<CardChoiceSource>,
     /// The sole player currently authorized to answer the live prompt. Omitted
     /// when there is no actor or multiple distinct authorized submitters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5596,6 +5615,7 @@ pub fn derive_filtered_views(
         .and_then(|_| {
             crate::game::effects::choose_from_zone::legal_description_picks(authoritative_state)
         });
+    views.card_choice_source = card_choice_source(filtered_state);
     // CR 605.3b + CR 724.5: whether the live prompt accepts an undo reads the
     // parked optional offer's payment (`optional_effect_pays_mana`), which the
     // viewer projection does not carry. The answer names only permanents whose
@@ -6483,6 +6503,37 @@ fn departed_copy_order_details(
             (id, row)
         })
         .collect()
+}
+
+/// CR 113.7a + CR 400.2: the ability that asks for the open choice of cards, as its stack row
+/// showed it. A trigger keeps the name it captured after its source went to a hidden zone; any
+/// other source is named only while this viewer sees it.
+fn card_choice_source(filtered_state: &GameState) -> Option<CardChoiceSource> {
+    let source_id = match &filtered_state.waiting_for {
+        WaitingFor::ChooseFromZoneChoice { source_id, .. } => *source_id,
+        WaitingFor::DigChoice { source_id, .. } => (*source_id)?,
+        _ => return None,
+    };
+    let entry = filtered_state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| entry.source_id == source_id)?;
+    let captured = matches!(
+        &entry.kind,
+        StackEntryKind::TriggeredAbility { source_name, .. } if !source_name.is_empty()
+    );
+    let visible = filtered_state
+        .objects
+        .get(&source_id)
+        .is_some_and(|object| object.display_visible_to_viewer);
+    if !captured && !visible {
+        return None;
+    }
+    let row = stack_entry_detail(filtered_state, entry);
+    Some(CardChoiceSource {
+        name: row.source_name,
+        description: row.ability_description?,
+    })
 }
 
 fn stack_entry_details(state: &GameState) -> HashMap<ObjectId, StackEntryDisplay> {

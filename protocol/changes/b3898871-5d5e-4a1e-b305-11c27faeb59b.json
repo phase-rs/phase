@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Publish the legal selections of a one-card-per-description choice in derived views"
+  "reason": "Publish the legal selections of a one-card-per-description choice and the ability that asks for a card choice in derived views"
 }

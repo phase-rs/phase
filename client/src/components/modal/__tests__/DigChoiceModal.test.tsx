@@ -1,11 +1,11 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameObject, StackEntry, WaitingFor } from "../../../adapter/types.ts";
+import type { DerivedViews, GameObject, WaitingFor } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { buildGameObject } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayer, buildStackEntry } from "../../../test/factories/gameStateFactory.ts";
+import { buildGameState, buildPlayer } from "../../../test/factories/gameStateFactory.ts";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
 
 const dispatchMock = vi.fn();
@@ -30,19 +30,17 @@ function makeObject(id: number, name: string, generic = 1): GameObject {
 function setWaitingFor(
   waitingFor: WaitingFor,
   objects: Record<string, GameObject>,
-  resolvingEntry?: StackEntry,
-  legalPicks?: number[][],
+  derived?: Partial<DerivedViews>,
 ) {
   const state = buildGameState({
     players: [buildPlayer({ id: 0, library: [42] }), buildPlayer({ id: 1 })],
     objects,
     waiting_for: waitingFor,
-    resolving_stack_entry: resolvingEntry,
     next_object_id: 100,
   });
   useGameStore.setState({
     gameMode: "online",
-    gameState: { ...state, derived: { ...state.derived, legal_description_picks: legalPicks } },
+    gameState: { ...state, derived: { ...state.derived, ...derived } },
     waitingFor,
   });
 }
@@ -86,8 +84,7 @@ describe("DigChoice modal", () => {
       | { type: "TotalManaValue"; comparator: string; value: number }
       | { type: "MatchEachFilter"; filters: Record<string, unknown>[] },
     keepCount = 3,
-    showSource = false,
-    legalPicks?: number[][],
+    derived?: Partial<DerivedViews>,
   ) {
     setWaitingFor(
       {
@@ -101,7 +98,7 @@ describe("DigChoice modal", () => {
           selectable_cards: [42, 43, 44],
           kept_destination: "Battlefield",
           rest_destination: "Library",
-          source_id: showSource ? 45 : null,
+          source_id: null,
           constraint,
         },
       },
@@ -109,26 +106,8 @@ describe("DigChoice modal", () => {
         42: makeObject(42, "Mox A", 2),
         43: makeObject(43, "Mox B", 2),
         44: makeObject(44, "Mox C", 2),
-        45: buildGameObject({
-          id: 45,
-          name: "Lazav, the Multifarious",
-          zone: "Battlefield",
-          display_visible_to_viewer: true,
-        }),
       },
-      showSource ? buildStackEntry({
-        id: 46,
-        source_id: 45,
-        kind: {
-          type: "TriggeredAbility",
-          data: {
-            source_id: 45,
-            description: ojerKaslemTrigger,
-            ability: { targets: [] },
-          },
-        },
-      }) : undefined,
-      legalPicks,
+      derived,
     );
   }
 
@@ -162,7 +141,9 @@ describe("DigChoice modal", () => {
         { type: "Typed", type_filters: ["Creature"] },
         { type: "Typed", type_filters: ["Land"] },
       ],
-    }, 2, false, [[], [42], [43], [44], [42, 44], [43, 44]]);
+    }, 2, {
+      legal_description_picks: { groups: [[42, 43], [44]], picks: [[0, 0], [1, 0], [0, 1], [1, 1]] },
+    });
 
     render(<CardChoiceModal />);
 
@@ -188,7 +169,10 @@ describe("DigChoice modal", () => {
         { type: "Typed", type_filters: ["Creature"] },
         { type: "Typed", type_filters: ["Land"] },
       ],
-    }, 2, true);
+    }, 2, {
+      legal_description_picks: { groups: [[42], [43]], picks: [[0, 0], [1, 0], [0, 1], [1, 1]] },
+      card_choice_source: { name: "Lazav, the Multifarious", description: ojerKaslemTrigger },
+    });
 
     render(<CardChoiceModal />);
 
@@ -202,7 +186,6 @@ describe("DigChoice modal", () => {
     fireEvent.click(cards[0]);
     fireEvent.click(cards[1]);
 
-    // Which cards fit which description is the engine's call.
     fireEvent.click(confirm);
     expect(dispatchMock).toHaveBeenCalledWith({
       type: "SelectCards",

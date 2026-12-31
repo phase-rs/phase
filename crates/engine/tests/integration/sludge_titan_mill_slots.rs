@@ -10,7 +10,7 @@ use std::collections::HashSet;
 use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
-use engine::game::derived_views::derive_filtered_views;
+use engine::game::derived_views::{derive_filtered_views, DerivedViews};
 use engine::game::effects::attach::attach_to;
 use engine::game::layers::flush_layers;
 use engine::game::replay::ReplayPlayer;
@@ -268,12 +268,45 @@ fn assert_refused(runner: &mut GameRunner, cards: &[ObjectId]) {
     assert_eq!(after, zones);
 }
 
-/// The selections published to `viewer` for the open prompt.
-fn published_picks(runner: &GameRunner, viewer: PlayerId) -> Option<Vec<HashSet<ObjectId>>> {
+fn views(runner: &GameRunner, viewer: PlayerId) -> DerivedViews {
     let filtered = filter_state_for_viewer(runner.state(), viewer);
     derive_filtered_views(runner.state(), &filtered, Some(viewer))
-        .legal_description_picks
-        .map(|picks| picks.iter().map(|pick| id_set(pick)).collect())
+}
+
+/// Every way to add `taken` cards of `group` to one of `picks`.
+fn add_cards(
+    picks: Vec<HashSet<ObjectId>>,
+    group: &[ObjectId],
+    taken: usize,
+) -> Vec<HashSet<ObjectId>> {
+    if taken == 0 {
+        return picks;
+    }
+    let mut all = Vec::new();
+    for (index, &card) in group.iter().enumerate() {
+        let grown = picks.iter().map(|pick| {
+            let mut pick = pick.clone();
+            pick.insert(card);
+            pick
+        });
+        all.extend(add_cards(grown.collect(), &group[index + 1..], taken - 1));
+    }
+    all
+}
+
+/// The selections published to `viewer` for the open prompt, card by card.
+fn published_picks(runner: &GameRunner, viewer: PlayerId) -> Option<Vec<HashSet<ObjectId>>> {
+    let legal = views(runner, viewer).legal_description_picks?;
+    let expand = |pick: &Vec<usize>| {
+        legal
+            .groups
+            .iter()
+            .zip(pick)
+            .fold(vec![HashSet::new()], |picks, (group, &taken)| {
+                add_cards(picks, group, taken)
+            })
+    };
+    Some(legal.picks.iter().flat_map(expand).collect())
 }
 
 /// The card sets the engine offers as answers.
@@ -612,6 +645,37 @@ fn a_land_behind_twelve_sagas_is_still_among_the_answers() {
     assert_zones(&e.runner, &[saga, arbor], Zone::Battlefield);
 }
 
+/// CR 608.2d: 31 Sagas and 32 lands make 1,056 legal selections, and every one is published.
+#[test]
+fn eivor_publishes_the_legal_picks_among_63_milled_cards() {
+    let mut names = ["History of Benalia"; 63];
+    names[31..].fill("Forest");
+    let mut e = eivor_connects_for(63, main_phase(), names, |scenario| {
+        scenario.with_life(P1, 100);
+    });
+    let (cards, count) = offered(&e.runner);
+    assert_eq!((cards.len(), count), (63, 2));
+
+    let legal = views(&e.runner, P0)
+        .legal_description_picks
+        .expect("the picks are published");
+    assert_eq!((legal.groups.len(), legal.picks.len()), (2, 4));
+    let published = published_picks(&e.runner, P0).expect("the picks are published");
+    assert_eq!(published.len(), 1 + 63 + 31 * 32);
+    let [first_saga, second_saga] = [e.cards[0], e.cards[1]];
+    let [first_land, last_land] = [e.cards[31], e.cards[62]];
+    for legal in [vec![], vec![second_saga], vec![second_saga, last_land]] {
+        assert!(published.contains(&id_set(&legal)), "{legal:?} is legal");
+    }
+    for illegal in [[first_saga, second_saga], [first_land, last_land]] {
+        assert!(!published.contains(&id_set(&illegal)));
+        assert_refused(&mut e.runner, &illegal);
+    }
+    pick(&mut e.runner, &[second_saga, last_land]);
+    assert_zones(&e.runner, &[second_saga, last_land], Zone::Battlefield);
+    assert_complete(e.runner.state());
+}
+
 /// CR 701.23b: a search for one card per description is enumerated the same way.
 #[test]
 fn a_plains_behind_twelve_forests_is_still_among_krosan_verges_answers() {
@@ -701,20 +765,40 @@ fn eivors_prompt_keeps_its_text_after_condemn() {
     assert_eq!(*source_id, eivor);
     let view = filter_state_for_viewer(runner.state(), P0);
     assert_ne!(view.objects[&eivor].name, "Eivor, Wolf-Kissed");
-    let entry = view.resolving_stack_entry.as_ref().expect("the trigger");
-    assert_eq!(entry.source_id, eivor);
-    let StackEntryKind::TriggeredAbility {
-        source_name,
-        description,
-        ..
-    } = &entry.kind
+    let source = views(&runner, P0)
+        .card_choice_source
+        .expect("the prompt names its ability");
+    assert_eq!(source.name, "Eivor, Wolf-Kissed");
+    assert!(source
+        .description
+        .contains("You may put a Saga card and/or a land card"));
+
+    // An ability with no captured name takes its source's, so it says nothing once that is
+    // hidden.
+    let mut runner = runner;
+    let Some(StackEntryKind::TriggeredAbility { source_name, .. }) = runner
+        .state_mut()
+        .resolving_stack_entry
+        .as_mut()
+        .map(|entry| &mut entry.kind)
     else {
         panic!("expected a triggered ability");
     };
-    assert_eq!(source_name, "Eivor, Wolf-Kissed");
-    assert!(description
-        .as_deref()
-        .is_some_and(|text| text.contains("You may put a Saga card and/or a land card")));
+    source_name.clear();
+    assert_eq!(views(&runner, P0).card_choice_source, None);
+}
+
+/// The prompt of an ability whose source is in play carries its name and text.
+#[test]
+fn sludge_titans_prompt_carries_its_text() {
+    let t = titan_enters(MIXED, |_| {});
+    for viewer in [P0, P1] {
+        let source = views(&t.runner, viewer)
+            .card_choice_source
+            .expect("the prompt names its ability");
+        assert_eq!(source.name, "Sludge Titan");
+        assert!(source.description.contains("mill five cards"));
+    }
 }
 
 /// CR 608.2d + CR 614.17d: a card that can't enter the battlefield is not an option.

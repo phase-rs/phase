@@ -1,11 +1,11 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { ChooseFromZoneConstraint, GameObject, PublicZoneChoice, StackEntry } from "../../../adapter/types.ts";
+import type { ChooseFromZoneConstraint, DerivedViews, GameObject, PublicZoneChoice } from "../../../adapter/types.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { buildStackEntry, gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
 import { setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { CardChoiceModal } from "../CardChoiceModal.tsx";
 
@@ -26,13 +26,13 @@ function artifactCreature(id: number, manaValue: number) {
 
 function seed(cards: GameObject[], {
   count = cards.length, upTo = true, constraint = budget, player = 0, sourceId = 1, priorChoices,
-  source, resolvingEntry, legalPicks,
+  derived,
 }: {
   count?: number; upTo?: boolean; constraint?: ChooseFromZoneConstraint | null;
   player?: number; sourceId?: number; priorChoices?: PublicZoneChoice[];
-  source?: GameObject; resolvingEntry?: StackEntry; legalPicks?: number[][];
+  derived?: Partial<DerivedViews>;
 } = {}) {
-  const gameState = gameStateFactory.withPlayers(0, 1).withObjects(...cards, ...(source ? [source] : []))
+  const gameState = gameStateFactory.withPlayers(0, 1).withObjects(...cards)
     .chooseFromZoneChoice({
       player, source_id: sourceId, cards: cards.map((card) => card.id),
       count, up_to: upTo, constraint, prior_choices: priorChoices,
@@ -40,8 +40,7 @@ function seed(cards: GameObject[], {
   setGameStoreForTest({
     gameState: {
       ...gameState,
-      resolving_stack_entry: resolvingEntry,
-      derived: { ...gameState.derived, legal_description_picks: legalPicks },
+      derived: { ...gameState.derived, ...derived },
     },
     gameMode: "online",
   });
@@ -173,8 +172,6 @@ describe("ChooseFromZone modal", () => {
   it.each([true, false])("names one pick per description with the source's text (slots: %s)", (slots) => {
     const creature = gameObjectFactory.creature().inGraveyard().withId(42).named("Grizzly Bears").build();
     const land = gameObjectFactory.land().inGraveyard().withId(43).named("Forest").build();
-    const source = gameObjectFactory.creature().onBattlefield().withId(45).named("Sludge Titan")
-      .params({ display_visible_to_viewer: true }).build();
     seed([creature, land], {
       constraint: slots ? {
         type: "MatchEachFilter",
@@ -183,20 +180,13 @@ describe("ChooseFromZone modal", () => {
           { type: "Typed", type_filters: ["Land"] },
         ],
       } : null,
-      source,
-      sourceId: 45,
-      resolvingEntry: buildStackEntry({
-        id: 46,
-        source_id: 45,
-        kind: {
-          type: "TriggeredAbility",
-          data: {
-            source_id: 45,
-            description: "Whenever ~ enters or attacks, mill five cards. You may put a creature card and/or a land card from among them into your hand.",
-            ability: { targets: [] },
-          },
+      derived: {
+        legal_description_picks: { groups: [[42], [43]], picks: [[0, 0], [1, 0], [0, 1], [1, 1]] },
+        card_choice_source: {
+          name: "Sludge Titan",
+          description: "Whenever ~ enters or attacks, mill five cards. You may put a creature card and/or a land card from among them into your hand.",
         },
-      }),
+      },
     });
     render(<CardChoiceModal />);
     const perDescription = "Choose up to 2 cards, one for each listed description";
@@ -229,7 +219,11 @@ describe("ChooseFromZone modal", () => {
     seed([bears, dreadmaw, forest], {
       count: 2,
       constraint: oneCreatureOneLand,
-      legalPicks: [[], [42], [43], [44], [42, 44], [43, 44]],
+      derived: {
+        legal_description_picks: {
+          groups: [[42, 43], [44]], picks: [[0, 0], [1, 0], [0, 1], [1, 1]],
+        },
+      },
     });
     render(<CardChoiceModal />);
     confirm([]);
@@ -240,43 +234,6 @@ describe("ChooseFromZone modal", () => {
     select(forest);
     confirm([43, 44]);
   });
-
-  it.each(["Eivor, Wolf-Kissed", undefined])(
-    "shows a hidden source's text only under its captured name (%s)",
-    (capturedName) => {
-      const land = gameObjectFactory.land().inGraveyard().withId(43).named("Forest").build();
-      // Condemn put Eivor into the library, where the viewer can't see her.
-      const source = gameObjectFactory.creature().withId(45).named("Hidden Card")
-        .params({ zone: "Library", display_visible_to_viewer: false }).build();
-      seed([land], {
-        count: 2,
-        constraint: oneCreatureOneLand,
-        source,
-        sourceId: 45,
-        resolvingEntry: buildStackEntry({
-          id: 46,
-          source_id: 45,
-          kind: {
-            type: "TriggeredAbility",
-            data: {
-              source_id: 45,
-              source_name: capturedName,
-              description: "Whenever ~ deals combat damage to a player, you mill that many cards.",
-              ability: { targets: [] },
-            },
-          },
-        }),
-      });
-      render(<CardChoiceModal />);
-      expect(screen.getByRole("button", { name: "Confirm" })).toBeInTheDocument();
-      const rules = screen.queryByText(/deals combat damage to a player, you mill/);
-      if (capturedName) {
-        expect(rules).toHaveTextContent(`Whenever ${capturedName} deals combat damage`);
-      } else {
-        expect(rules).not.toBeInTheDocument();
-      }
-    },
-  );
 
   it("requires one public recipient and submits the reselected card", () => {
     const first = gameObjectFactory.creature().onBattlefield().withId(10).named("Runeclaw Bear").build();

@@ -1248,7 +1248,7 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
   const selectedIds = useMemo(() => Array.from(selectedSet), [selectedSet]);
   const selectionRule = data.constraint;
   const matchEachDescription = selectionRule?.type === "MatchEachFilter";
-  const sourceRules = useChoiceSourceRules(data.source_id, matchEachDescription);
+  const sourceRules = useChoiceSourceRules();
   const legalDescriptionPick = useLegalDescriptionPick(selectedIds);
   const selectionValid =
     !!objects &&
@@ -1322,7 +1322,7 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
       footer={<ConfirmButton onClick={handleConfirm} disabled={!canConfirm} />}
     >
       <PriorZoneChoices choices={data.prior_choices} />
-      {sourceRules && (
+      {matchEachDescription && sourceRules && (
         <p className="mx-auto mb-3 max-w-xl whitespace-pre-line px-4 text-sm text-gray-300">
           {sourceRules}
         </p>

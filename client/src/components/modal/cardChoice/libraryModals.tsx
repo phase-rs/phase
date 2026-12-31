@@ -743,7 +743,7 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
   const [selected, setSelected] = useState<ObjectId[]>([]);
 
   const matchEachDescription = data.constraint?.type === "MatchEachFilter";
-  const sourceRules = useChoiceSourceRules(data.source_id, matchEachDescription);
+  const sourceRules = useChoiceSourceRules();
   const legalDescriptionPick = useLegalDescriptionPick(selected);
   const isUpTo = data.up_to ?? false;
   const selectableSet = new Set(data.selectable_cards ?? data.cards);
@@ -776,7 +776,7 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
   const countReady = isUpTo
     ? selected.length <= data.keep_count
     : selected.length === data.keep_count;
-  const isReady = countReady && legalDescriptionPick;
+  const isReady = countReady && (!matchEachDescription || legalDescriptionPick);
 
   const destLabel =
     placesOnTop
@@ -816,7 +816,7 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
         <ConfirmButton onClick={handleConfirm} disabled={!isReady} label={confirmLabel} />
       }
     >
-      {sourceRules && (
+      {matchEachDescription && sourceRules && (
         <p className="mx-auto mb-3 max-w-xl whitespace-pre-line px-4 text-sm text-gray-300">
           {sourceRules}
         </p>
