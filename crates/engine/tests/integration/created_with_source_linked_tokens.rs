@@ -2,8 +2,9 @@
 //! object's own linked ability put onto the battlefield.
 //!
 //! The class cards (Faerie Artisans, Tombstone Stairwell, Arcane Artisan, Dual Nature, Tetravus)
-//! are built from their verbatim Oracle text, so every row runs the parser too. Every survival
-//! assertion is paired, in the same test, with an earlier linked token that did leave.
+//! are built from their verbatim Oracle text, so those rows run the parser too. The mutate rows
+//! for Arcane Artisan and Dual Nature use the card fixture's parsed records instead. Every
+//! survival assertion is paired, in the same test, with an earlier linked token that did leave.
 
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::{GameObject, ObjectIncarnationRefExt};

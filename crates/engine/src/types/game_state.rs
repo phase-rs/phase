@@ -61277,7 +61277,8 @@ fn _gamestate_partition_is_total(s: &GameState) {
         next_continuous_effect_id: _,
         // EXCLUDED from `impl PartialEq for GameState`: keyed by never-reused effect ids, so comparing
         // it would split every cycle that contains a merge. An ability that reads an entry names its
-        // effect id, which `stack` compares.
+        // effect id: `stack` compares that id here, and loop normalization clears it with the rest of
+        // the ability's source provenance, leaving the ability's own effect to tell triggers apart.
         merge_survivor_triggers: _,
         next_end_effect_group_id: _,
         attribution: _,
