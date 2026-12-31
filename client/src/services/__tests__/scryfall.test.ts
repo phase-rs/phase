@@ -2469,6 +2469,24 @@ describe("per-oracle printings accessor", () => {
     expect(calledUrls(fetchMock)).not.toContain(__SCRYFALL_PRINTINGS_URL__);
   });
 
+  it("reports a definitive empty list only after a shard loads, not after a transient failure", async () => {
+    const served = printingsFixtureFetch(witnessCatalog);
+    let failShard = true;
+    const fetchMock = vi.fn(async (url: string) => {
+      if (failShard && url.includes("scryfall-printings-shard-")) {
+        failShard = false;
+        return new Response(null, { status: 503 });
+      }
+      return served(url);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    const { getCardPrintingsIfKnown } = await loadScryfallModule();
+
+    await expect(getCardPrintingsIfKnown(WITNESS_ORACLE)).resolves.toBeNull();
+    await expect(getCardPrintingsIfKnown(WITNESS_ORACLE)).resolves.toEqual(WITNESS_ROWS);
+    await expect(getCardPrintingsIfKnown(SEEDSHIP_ORACLE)).resolves.toEqual([]);
+  });
+
   it("joins a full-catalog load already in flight instead of fetching the shard", async () => {
     const gate = deferred();
     const served = printingsFixtureFetch(witnessCatalog);

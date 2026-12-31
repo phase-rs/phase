@@ -17,6 +17,7 @@ async function renderToken(name: string, search: () => Promise<string>, hasAbili
     fetchTokenImageUrl,
     findPrintingById: vi.fn(),
     getCardPrintings: vi.fn().mockResolvedValue([]),
+    getCardPrintingsIfKnown: vi.fn().mockResolvedValue([]),
     imageUrlSize: vi.fn().mockReturnValue(null),
     isCardImageFlipLayoutSync: vi.fn().mockReturnValue(false),
     isCardImageRotatedSync: vi.fn().mockReturnValue(false),

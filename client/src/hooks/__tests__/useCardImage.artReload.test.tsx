@@ -33,6 +33,7 @@ async function setup(installedSrc?: string) {
     fetchTokenImageUrl: vi.fn().mockRejectedValue(new Error("no printing")),
     findPrintingById: vi.fn(),
     getCardPrintings: vi.fn().mockResolvedValue([]),
+    getCardPrintingsIfKnown: vi.fn().mockResolvedValue([]),
     imageUrlSize: vi.fn(() => null),
     isCardImageFlipLayoutSync: vi.fn(() => false),
     isCardImageRotatedSync: vi.fn(() => false),

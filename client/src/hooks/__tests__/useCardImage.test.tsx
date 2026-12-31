@@ -69,6 +69,7 @@ function mockNoRemoteScryfall(
     fetchTokenImageUrl: remoteWork,
     findPrintingById: vi.fn(),
     getCardPrintings: remoteWork,
+    getCardPrintingsIfKnown: remoteWork,
     imageUrlSize: vi.fn(() => null),
     isCardImageFlipLayoutSync,
     isCardImageRotatedSync,
@@ -155,6 +156,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl: vi.fn(),
       findPrintingById: vi.fn(),
       getCardPrintings,
+      getCardPrintingsIfKnown: getCardPrintings,
       imageUrlSize: vi.fn(() => null),
       isCardImageFlipLayoutSync: vi.fn(() => false),
       isCardImageRotatedSync: vi.fn(() => false),
@@ -219,6 +221,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl: vi.fn(),
       findPrintingById: vi.fn(),
       getCardPrintings,
+      getCardPrintingsIfKnown: getCardPrintings,
       imageUrlSize: vi.fn(() => null),
       isCardImageFlipLayoutSync: vi.fn(() => false),
       isCardImageRotatedSync: vi.fn(() => false),
@@ -428,6 +431,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl,
       findPrintingById: vi.fn(),
       getCardPrintings: vi.fn().mockResolvedValue([]),
+      getCardPrintingsIfKnown: vi.fn().mockResolvedValue([]),
       imageUrlSize: vi.fn().mockReturnValue(null),
       isCardImageFlipLayoutSync: vi.fn().mockReturnValue(false),
       isCardImageRotatedSync: vi.fn().mockReturnValue(false),
@@ -490,6 +494,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl: vi.fn(),
       findPrintingById: vi.fn(),
       getCardPrintings: vi.fn().mockResolvedValue([]),
+      getCardPrintingsIfKnown: vi.fn().mockResolvedValue([]),
       imageUrlSize: vi.fn().mockReturnValue(null),
       isCardImageFlipLayoutSync: vi.fn().mockReturnValue(false),
       isCardImageRotatedSync: vi.fn().mockReturnValue(false),
@@ -741,6 +746,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl,
       findPrintingById: vi.fn(),
       getCardPrintings: vi.fn().mockResolvedValue([]),
+      getCardPrintingsIfKnown: vi.fn().mockResolvedValue([]),
       imageUrlSize: vi.fn().mockReturnValue(null),
       isCardImageFlipLayoutSync: vi.fn().mockReturnValue(false),
       isCardImageRotatedSync: vi.fn().mockReturnValue(false),
@@ -1134,6 +1140,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl: remoteWork,
       findPrintingById: vi.fn(),
       getCardPrintings: remoteWork,
+      getCardPrintingsIfKnown: remoteWork,
       imageUrlSize: vi.fn(() => null),
       isCardImageFlipLayoutSync: vi.fn(() => false),
       isCardImageRotatedSync: vi.fn(() => false),
@@ -1370,6 +1377,7 @@ describe("useCardImage", () => {
       findPrintingById: vi.fn((printings: Array<{ id: string }>, id: string) =>
         printings.find((candidate) => candidate.id === id)),
       getCardPrintings: vi.fn().mockResolvedValue([printing]),
+      getCardPrintingsIfKnown: vi.fn().mockResolvedValue([printing]),
       imageUrlSize: vi.fn(() => null),
       isCardImageFlipLayoutSync: vi.fn(() => false),
       isCardImageRotatedSync: vi.fn((_oracleId: unknown, _cardName: unknown, faceIndex: unknown) =>
@@ -1556,6 +1564,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl,
       findPrintingById: vi.fn(),
       getCardPrintings,
+      getCardPrintingsIfKnown: getCardPrintings,
       imageUrlSize: vi.fn(() => null),
       isCardImageFlipLayoutSync: vi.fn(() => false),
       isCardImageRotatedSync: vi.fn(() => false),
@@ -1640,6 +1649,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl: vi.fn(),
       findPrintingById: vi.fn(),
       getCardPrintings: vi.fn(),
+      getCardPrintingsIfKnown: vi.fn(),
       imageUrlSize: vi.fn(() => null),
       isCardImageFlipLayoutSync: vi.fn(() => false),
       isCardImageRotatedSync: vi.fn(() => false),
@@ -1719,6 +1729,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl: vi.fn(),
       findPrintingById: vi.fn(),
       getCardPrintings: vi.fn(),
+      getCardPrintingsIfKnown: vi.fn(),
       imageUrlSize: vi.fn(() => null),
       isCardImageFlipLayoutSync: vi.fn(() => false),
       isCardImageRotatedSync: vi.fn(() => false),
@@ -1795,6 +1806,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl: vi.fn(),
       findPrintingById: vi.fn(),
       getCardPrintings: vi.fn(),
+      getCardPrintingsIfKnown: vi.fn(),
       imageUrlSize: vi.fn(() => null),
       isCardImageFlipLayoutSync: vi.fn(() => false),
       isCardImageRotatedSync: vi.fn(() => false),
@@ -1870,6 +1882,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl: vi.fn(),
       findPrintingById: vi.fn(),
       getCardPrintings: vi.fn(() => new Promise(() => {})),
+      getCardPrintingsIfKnown: vi.fn(() => new Promise(() => {})),
       imageUrlSize: vi.fn(() => null),
       isCardImageFlipLayoutSync: vi.fn(() => false),
       isCardImageRotatedSync: vi.fn(() => false),
@@ -1930,6 +1943,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl: vi.fn(),
       findPrintingById: vi.fn(),
       getCardPrintings: vi.fn(() => new Promise(() => {})),
+      getCardPrintingsIfKnown: vi.fn(() => new Promise(() => {})),
       imageUrlSize: vi.fn(() => null),
       isCardImageFlipLayoutSync: vi.fn(() => false),
       isCardImageRotatedSync: vi.fn(() => false),
@@ -1989,6 +2003,58 @@ describe("useCardImage", () => {
     const normalOf = (index: number) => WITNESS_ROWS[index].faces[0].normal;
     const WC04_PIN = WITNESS_ROWS[5].id;
     const SLD_1522 = { setCode: "SLD", collectorNumber: "1522" };
+
+    it("retries art selection after a transient printings failure instead of caching no printings", async () => {
+      vi.doMock("../../services/visualPacks/repository.ts", () => ({
+        visualPackRepository: {
+          currentRevision: () => "0",
+          subscribe: () => () => {},
+          resolve: vi.fn(async ({ remote }: { remote: { src: string } }) => ({
+            revision: "0",
+            sources: [{ kind: "remote" as const, src: remote.src }, { kind: "fallback" as const, src: null }],
+          })),
+        },
+      }));
+      let releaseCatalog!: () => void;
+      const catalogGate = new Promise<void>((resolve) => { releaseCatalog = resolve; });
+      let shardAttempts = 0;
+      const served = printingsFixtureFetch({ [WITNESS_ORACLE]: WITNESS_ROWS }, (url) =>
+        url === "/scryfall-data.json" ? jsonResponse({ "eternal witness": WITNESS_DATA }) : jsonResponse({}));
+      const fetchMock = vi.fn(async (url: string) => {
+        if (url === "/scryfall-data.json") {
+          await catalogGate;
+          return jsonResponse({ "eternal witness": WITNESS_DATA });
+        }
+        if (url.includes("scryfall-printings-shard-")) {
+          shardAttempts += 1;
+          if (shardAttempts === 1) return new Response(null, { status: 503 });
+        }
+        return served(url);
+      });
+      vi.stubGlobal("fetch", fetchMock);
+
+      const { usePreferencesStore } = await import("../../stores/preferencesStore");
+      usePreferencesStore.getState().clearAllArtOverrides();
+      usePreferencesStore.getState().setArtChain([
+        { type: "set", setCode: "2x2", label: "Double Masters 2022" },
+      ]);
+
+      const { useCardImage } = await import("../useCardImage");
+      const { result } = renderHook(() =>
+        useCardImage("Eternal Witness", { oracleId: WITNESS_ORACLE }));
+      await waitFor(() => expect(shardAttempts).toBe(1));
+      // Let the failed read settle before releasing the catalog so the post-
+      // metadata override attempt is a genuine retry, not a coalesced read.
+      await act(async () => {
+        for (let index = 0; index < 10; index += 1) await Promise.resolve();
+      });
+      releaseCatalog();
+
+      await waitFor(() => expect(result.current.src).toBe(normalOf(3)));
+      expect(shardAttempts).toBe(2);
+      expect(calledUrls(fetchMock)).not.toContain("/scryfall-printings.json");
+      usePreferencesStore.getState().setArtChain([]);
+    });
 
     it("walks past a chain entry that matches no printing and applies the next one", async () => {
       const fetchMock = stubWitnessPrintings();
@@ -2206,6 +2272,7 @@ describe("useCardImage", () => {
       fetchTokenImageUrl: vi.fn(),
       findPrintingById: vi.fn(),
       getCardPrintings: vi.fn().mockResolvedValue([]),
+      getCardPrintingsIfKnown: vi.fn().mockResolvedValue([]),
       imageUrlSize: vi.fn().mockReturnValue(null),
       isCardImageFlipLayoutSync: vi.fn().mockReturnValue(false),
       isCardImageRotatedSync: vi.fn().mockReturnValue(false),
