@@ -6,7 +6,7 @@
 //! choice every option of which continues it is offered.
 
 use engine::game::object_reads::Reader;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use engine::ai_support::{
     legal_actions, legal_actions_for_viewer, legal_actions_full, LegalActionsFull,
@@ -21,7 +21,7 @@ use engine::analysis::resource::{
     functioning_comparator_seats_for_tests, ObjectGrowthVerdict, PeriodSignature, ResourceAxis,
     SignatureScope,
 };
-use engine::game::derived_views::derive_filtered_views;
+use engine::game::derived_views::{derive_filtered_views, derive_views, UnboundedFamily};
 use engine::game::engine::{apply, EngineError};
 use engine::game::game_object::{AttachTarget, GameObject};
 use engine::game::interaction::{
@@ -891,8 +891,7 @@ const ANCHOR: Board = Board {
 
 /// Synthetic mechanism fixture for the comparator's multiplicity rule, not a printed card.
 /// Its nearest printed card is Angel of Salvation, whose ETB targets and divides prevention
-/// (CR 603.3d + CR 601.2c-d: triggers announce targets and division). The parser does not yet
-/// model those printed semantics; parser bring-up is separate scope. The real Angel is NOT
+/// (CR 603.3d + CR 601.2c-d: triggers announce targets and division). The real Angel is NOT
 /// exercised here.
 const SYNTHETIC_SHIELD_CREATURE: &str =
     "When this creature enters, prevent the next 5 damage that would be dealt this turn.";
@@ -2507,6 +2506,45 @@ fn complete_headline(state: &GameState) -> (PlayerId, &str, u32) {
     (card.player, card.card.name.as_str(), card.damage)
 }
 
+/// CR 104.2a + CR 106.4 + CR 119.3: each Worldgorger Dragon return makes P1's Carnival of Souls
+/// ("Whenever a creature enters, you lose 1 life and add {B}.") cost P1 1 life and add {B} to P1's
+/// pool, so P0 wins the forced loop and its ∞ mana badge is P1's.
+#[test]
+fn a_forced_win_marks_mana_for_the_player_whose_pool_it_raises() {
+    let board = Board {
+        p1_cards: &["Carnival of Souls"],
+        ..PLAIN
+    };
+    for drive in EVERY_DRIVE {
+        let Some(won) = run(board, LoopDetectionMode::Interactive, drive, 60) else {
+            return;
+        };
+        assert_eq!(won.terminal, Terminal::GameOver(Some(P0)), "{drive:?}");
+        assert!(won.life(P1) > 0, "{drive:?}: won before the drain ended");
+        let mana = ResourceAxis::Mana(P1, ManaType::Black);
+        assert_eq!(
+            won.state().unbounded_resources,
+            BTreeMap::from([(P0, BTreeSet::from([mana, ResourceAxis::Life(P1)]))]),
+            "{drive:?}"
+        );
+        assert_eq!(
+            won.state().unbounded_rising,
+            BTreeMap::from([(P0, BTreeSet::from([mana]))]),
+            "{drive:?}"
+        );
+        let badges: Vec<(PlayerId, UnboundedFamily)> = derive_views(won.state(), Some(P1))
+            .unbounded_families
+            .iter()
+            .map(|badge| (badge.player, badge.family))
+            .collect();
+        assert_eq!(
+            badges,
+            [(P1, UnboundedFamily::Mana), (P1, UnboundedFamily::Life)],
+            "{drive:?}"
+        );
+    }
+}
+
 fn forced_winning_loop_is_won(drive: Drive) {
     let board = Board {
         tremors: true,
@@ -2534,6 +2572,11 @@ fn forced_winning_loop_is_won(drive: Drive) {
         finished_game(won.state()).damage_count,
         DamageCount::Partial,
         "{leg}: the repetitions that would have won were not played"
+    );
+    let departures = &finished_game(won.state()).departures;
+    assert!(
+        departures.is_empty(),
+        "{leg}: nobody left, so there is no final blow: {departures:?}"
     );
     let Some(off) = run(board, LoopDetectionMode::Off, drive, 250) else {
         return;

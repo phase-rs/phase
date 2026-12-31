@@ -4458,3 +4458,117 @@ fn compel_brutality_planeswalker_mode_acts_on_a_recipient_that_prevents_its_dama
     assert_eq!(acted_on, vec![TargetRef::Object(recipient)]);
     assert_eq!(damage, 0, "the engine's current result");
 }
+
+/// P0 casts a creature spell with two lands left open and `energy` P1 pays
+/// into Aether Spike; returns at P0's unless prompt.
+fn aether_spike_unless_prompt(energy: Option<u32>, generic: u32) -> (GameRunner, ObjectId) {
+    let (mut runner, bear_spell, _) = counter_board(
+        "Aether Spike",
+        AETHER_SPIKE,
+        ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 1,
+        },
+    );
+    for _ in 0..2 {
+        let card_id = CardId(runner.state().next_object_id);
+        let land = create_object(
+            runner.state_mut(),
+            card_id,
+            P0,
+            "Forest".to_string(),
+            Zone::Battlefield,
+        );
+        let object = runner.state_mut().objects.get_mut(&land).expect("land");
+        object.card_types.core_types.push(CoreType::Land);
+        object.card_types.subtypes.push("Forest".to_string());
+        object.base_card_types = object.card_types.clone();
+    }
+    runner.resolve_top();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { .. }
+        ),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect {
+            accept: energy.is_some(),
+        })
+        .expect("answer the optional payment");
+    if let Some(amount) = energy {
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::PayAmountChoice { player, max: 2, .. } if player == P1
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::SubmitPayAmount { amount })
+            .expect("pay energy");
+    }
+    match &runner.state().waiting_for {
+        WaitingFor::UnlessPayment { player, cost, .. } => {
+            assert_eq!(*player, P0);
+            assert_eq!(
+                *cost,
+                AbilityCost::Mana {
+                    cost: ManaCost::generic(generic)
+                }
+            );
+        }
+        other => panic!("expected the unless prompt, got {other:?}"),
+    }
+    (runner, bear_spell)
+}
+
+fn untapped_lands(runner: &GameRunner, player: PlayerId) -> usize {
+    let state = runner.state();
+    state
+        .battlefield
+        .iter()
+        .filter_map(|id| state.objects.get(id))
+        .filter(|o| {
+            o.controller == player && o.card_types.core_types.contains(&CoreType::Land) && !o.tapped
+        })
+        .count()
+}
+
+#[test]
+fn aether_spike_tax_is_the_energy_paid() {
+    for paid in [2, 1] {
+        let (mut runner, bear_spell) = aether_spike_unless_prompt(Some(paid), paid);
+        runner
+            .act(GameAction::PayUnlessCost { pay: false })
+            .expect("decline the tax");
+        assert_eq!(runner.state().objects[&bear_spell].zone, Zone::Graveyard);
+    }
+}
+
+#[test]
+fn aether_spike_tax_paid_keeps_the_spell() {
+    let (mut runner, bear_spell) = aether_spike_unless_prompt(Some(2), 2);
+    let before = untapped_lands(&runner, P0);
+    runner
+        .act(GameAction::PayUnlessCost { pay: true })
+        .expect("pay the tax");
+    assert_eq!(runner.state().objects[&bear_spell].zone, Zone::Stack);
+    assert_eq!(before - untapped_lands(&runner, P0), 2);
+}
+
+/// CR 118.5: a {0} tax, whether zero energy was paid or the payment declined.
+#[test]
+fn aether_spike_without_energy_paid_asks_for_zero() {
+    for energy in [Some(0), None] {
+        let (mut runner, bear_spell) = aether_spike_unless_prompt(energy, 0);
+        runner
+            .act(GameAction::PayUnlessCost { pay: true })
+            .expect("pay {0}");
+        assert_eq!(runner.state().objects[&bear_spell].zone, Zone::Stack);
+        assert_eq!(runner.state().players[P1.0 as usize].energy, 2);
+    }
+}

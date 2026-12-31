@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "WaitingFor::RevealChoice gains a typed purpose (default: pick from already revealed cards; SelectCardsToReveal: the selection is the reveal) for counted hand reveals such as Blackmail. An older peer would drop it and treat the hand owner's selection as a post-reveal pick."
+}

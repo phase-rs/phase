@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { Fragment, useCallback, useState } from "react";
 import { motion, Reorder } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import { create } from "zustand";
@@ -6,7 +6,6 @@ import { create } from "zustand";
 import type { ObjectId, WaitingFor } from "../../../adapter/types";
 import { CardImage } from "../../card/CardImage";
 import { objectImageProps } from "../../../services/cardImageLookup";
-import { renderDescription } from "../../../utils/description.ts";
 import { stackEntryDescription } from "../../../utils/stackEntryDescription.ts";
 import { useGameStore } from "../../../stores/gameStore";
 import { dispatchInteraction } from "../../../game/dispatch";
@@ -744,17 +743,12 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
   const [selected, setSelected] = useState<ObjectId[]>([]);
 
   const matchEachDescription = data.constraint?.type === "MatchEachFilter";
-  const source = data.source_id == null ? undefined : objects?.[data.source_id];
+  const source = useGameStore((s) => s.gameState?.derived?.choice_source);
   let sourceRules: string | undefined;
-  if (
-    matchEachDescription &&
-    source?.display_visible_to_viewer &&
-    resolvingEntry?.source_id === source.id
-  ) {
-    sourceRules = stackEntryDescription(resolvingEntry, undefined, source.name);
+  if (matchEachDescription && resolvingEntry && resolvingEntry.source_id === data.source_id) {
+    sourceRules = stackEntryDescription(resolvingEntry, undefined, "~");
     if (!sourceRules && "ability" in resolvingEntry.kind.data) {
-      const description = resolvingEntry.kind.data.ability?.description;
-      if (description) sourceRules = renderDescription(description, source.name);
+      sourceRules = resolvingEntry.kind.data.ability?.description ?? undefined;
     }
   }
   const isUpTo = data.up_to ?? false;
@@ -821,6 +815,7 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
 
   return (
     <ChoiceOverlay
+      source={source}
       title={t("cardChoice.dig.title")}
       subtitle={subtitle}
       footer={
@@ -829,7 +824,9 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
     >
       {sourceRules && (
         <p className="mx-auto mb-3 max-w-xl whitespace-pre-line px-4 text-sm text-gray-300">
-          {sourceRules}
+          {sourceRules.split("~").map((part, i) => (
+            <Fragment key={i}>{i > 0 && <bdi>{source?.name ?? t("cipher.cardFallback")}</bdi>}{part}</Fragment>
+          ))}
         </p>
       )}
       <ScrollableCardStrip>
@@ -890,12 +887,14 @@ export function DigModal({ data }: { data: DigChoice["data"] }) {
 }
 
 function DigTopOrderModal({ data }: { data: DigChoice["data"] }) {
+  const source = useGameStore((s) => s.gameState?.derived?.choice_source);
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const [order, setOrder] = useState(data.cards);
 
   return (
     <ChoiceOverlay
+      source={source}
       title={t("cardChoice.dig.titleReorder")}
       subtitle={t("cardChoice.dig.subtitleReorder")}
       footer={
@@ -1080,6 +1079,7 @@ export function DigRestSplitModal({ data }: { data: DigRestSplitChoice["data"] }
 }
 
 export function RevealModal({ data }: { data: RevealChoice["data"] }) {
+  const source = useGameStore((s) => s.gameState?.derived?.choice_source);
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
@@ -1091,6 +1091,8 @@ export function RevealModal({ data }: { data: RevealChoice["data"] }) {
   const exactCount =
     data.cardinality === "AnyNumber" ? null : (data.cardinality?.Exactly.count ?? 1);
   const isAnyNumber = exactCount === null;
+  // CR 701.20a: the hand's owner picks which cards to reveal; nothing is shown yet.
+  const selectsCardsToReveal = data.purpose === "SelectCardsToReveal";
   const canConfirm = exactCount === null || selected.length === exactCount;
 
   const handleConfirm = useCallback(() => {
@@ -1123,19 +1125,22 @@ export function RevealModal({ data }: { data: RevealChoice["data"] }) {
 
   return (
     <ChoiceOverlay
+      source={source}
       title={
-        isOptional || isAnyNumber
+        isOptional || isAnyNumber || selectsCardsToReveal
           ? t("cardChoice.reveal.titleReveal")
           : t("cardChoice.reveal.titleOpponentHand")
       }
       subtitle={
         isAnyNumber
           ? t("cardChoice.reveal.subtitleRevealAnyNumber")
-          : isOptional
-            ? t("cardChoice.reveal.subtitleReveal")
-            : exactCount === 1
-              ? t("cardChoice.reveal.subtitleChoose")
-              : t("cardChoice.reveal.subtitleChooseCount", { count: exactCount })
+          : selectsCardsToReveal
+            ? t("cardChoice.reveal.subtitleRevealCount", { count: exactCount })
+            : isOptional
+              ? t("cardChoice.reveal.subtitleReveal")
+              : exactCount === 1
+                ? t("cardChoice.reveal.subtitleChoose")
+                : t("cardChoice.reveal.subtitleChooseCount", { count: exactCount })
       }
       footer={
         // Two 320px buttons are wider than the 576px a short screen's footer keeps clear of the

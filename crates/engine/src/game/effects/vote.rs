@@ -820,6 +820,7 @@ fn build_per_ballot_ability(
 ) -> ResolvedAbility {
     let mut ability = build_vote_result(state, template, source_id, controller, chain_root_targets);
     ability.scoped_player = Some(voter);
+    ability.scoped_player_target_slot = None;
     ability.original_controller = Some(controller);
     ability
 }
@@ -1130,6 +1131,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             kind: AbilityKind::Spell,
             sub_ability: None,
@@ -1159,6 +1161,7 @@ mod tests {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: Default::default(),
             distribute: None,
             player_scope: None,
             starting_with: None,
@@ -1168,6 +1171,7 @@ mod tests {
             cost_paid_objects: Vec::new(),
             effect_context_object: None,
             amassed_army_object: None,
+            sacrificed_object: None,
             ability_index: None,
             may_trigger_origin: None,
             target_selection_mode: crate::types::ability::TargetSelectionMode::Chosen,
@@ -1274,6 +1278,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             kind: AbilityKind::Spell,
             sub_ability: None,
@@ -1303,6 +1308,7 @@ mod tests {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: Default::default(),
             distribute: None,
             player_scope: None,
             starting_with: None,
@@ -1312,6 +1318,7 @@ mod tests {
             cost_paid_objects: Vec::new(),
             effect_context_object: None,
             amassed_army_object: None,
+            sacrificed_object: None,
             ability_index: None,
             may_trigger_origin: None,
             target_selection_mode: crate::types::ability::TargetSelectionMode::Chosen,
@@ -1775,6 +1782,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             kind: AbilityKind::Spell,
             sub_ability: None,
@@ -1804,6 +1812,7 @@ mod tests {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: Default::default(),
             distribute: None,
             player_scope: None,
             starting_with: None,
@@ -1813,6 +1822,7 @@ mod tests {
             cost_paid_objects: Vec::new(),
             effect_context_object: None,
             amassed_army_object: None,
+            sacrificed_object: None,
             ability_index: None,
             may_trigger_origin: None,
             target_selection_mode: crate::types::ability::TargetSelectionMode::Chosen,
@@ -1976,6 +1986,7 @@ mod tests {
             controller,
             original_controller: None,
             scoped_player: None,
+            scoped_player_target_slot: None,
             target_chooser: None,
             kind: AbilityKind::Spell,
             sub_ability: None,
@@ -2005,6 +2016,7 @@ mod tests {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: Default::default(),
             distribute: None,
             player_scope: None,
             starting_with: None,
@@ -2014,6 +2026,7 @@ mod tests {
             cost_paid_objects: Vec::new(),
             effect_context_object: None,
             amassed_army_object: None,
+            sacrificed_object: None,
             ability_index: None,
             may_trigger_origin: None,
             target_selection_mode: crate::types::ability::TargetSelectionMode::Chosen,

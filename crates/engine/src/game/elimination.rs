@@ -3,7 +3,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::game::engine::EngineError;
 use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef};
-use crate::types::counter::CounterType;
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
     ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameEndCause, GameState,
@@ -194,8 +193,9 @@ fn abandon_pending_casts(
         }
         let object_id = pending.object_id;
         dilemma_chooser = dilemma_chooser.or(pending.ability.context.mode_chooser);
-        // CR 800.4a + CR 701.68a: retire this cast's parked Blight placement
-        // with the cast, even if the borrowed recipient survives the caster.
+        // CR 800.4a: retire this cast's parked counter-cost placement (a Blight, or
+        // counters on a chosen permanent) with the cast, even if the borrowed
+        // recipient survives the caster.
         let boundary = state
             .pending_replacement
             .as_ref()
@@ -208,7 +208,7 @@ fn abandon_pending_casts(
                     placement: CounterPlacement::Object {
                         actor,
                         object_id,
-                        counter_type: CounterType::Minus1Minus1,
+                        counter_type: _,
                         cause: CounterCause::Other,
                         ability_tag: _,
                     },
@@ -740,6 +740,8 @@ pub(crate) fn resolving_entry_is_restorable_to_stack(
 pub(crate) struct DepartureOutcome {
     pub(crate) resume: DepartureResume,
     pub(crate) looked_back: Option<LookedBackDeparture>,
+    /// CR 601.2h: a spell and its caster, if the departure left one of its costs unpayable.
+    pub(crate) unpayable_cast: Option<(PlayerId, Box<PendingCast>)>,
 }
 
 /// CR 603.10a + CR 603.2c: a departure's look-back collection, held by a caller
@@ -820,6 +822,7 @@ pub(crate) fn eliminate_players(
     events: &mut Vec<GameEvent>,
 ) -> DepartureOutcome {
     let mut resume = DepartureResume::Settled;
+    let mut unpayable_cast = None;
     let first_event = events.len();
     let first_record = state.zone_changes_this_turn.len();
     // CR 117.2e + CR 117.5: reconciliation may finish and retire an interrupted
@@ -931,6 +934,10 @@ pub(crate) fn eliminate_players(
         state,
         &leaving_set,
     );
+    // CR 800.4a + CR 605.3b: so does a mana ability that already added its mana and waits
+    // in a later instruction. The prompt it was used from comes back first, so the code
+    // below treats the departure as one at that prompt.
+    super::mana_abilities::retire_departed_produced_activation(state, &leaving_set);
 
     // CR 800.4a: elimination can remove frozen stack entries and a session's
     // canonical representative. Restore the pre-overlay preferences before
@@ -1048,6 +1055,7 @@ pub(crate) fn eliminate_players(
         return DepartureOutcome {
             resume,
             looked_back: None,
+            unpayable_cast: None,
         };
     }
     mark_left_game_departures_simultaneous(state, events, first_event, first_record);
@@ -1263,6 +1271,10 @@ pub(crate) fn eliminate_players(
                 events,
             ) {
                 Ok(settlement) => settlement,
+                Err(EngineError::SpellCastReversed { player, pending }) => {
+                    unpayable_cast = Some((player, pending));
+                    super::engine_resolution_choices::DepartureSettlement::NotSettled
+                }
                 Err(error) => {
                     tracing::error!(%error, "parked replacement was not reconciled after a departure");
                     debug_assert!(
@@ -1582,12 +1594,14 @@ pub(crate) fn eliminate_players(
                     super::engine_resolution_choices::DepartureSettlement::NotSettled
                 }
             };
-        // CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: an open zone choice whose
-        // chooser is still in the game (Expropriate's money ballot whose voter
-        // left) loses the candidates this departure moved out of their zone. It
-        // is re-offered with the rest, or, with none left, answered with nothing
-        // chosen so the resolution goes on (the next ballot). Placed with the
-        // departed-seat settlements above, for the same reasons.
+        // CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: an open zone choice
+        // (Expropriate's money ballot whose voter left) loses the candidates this
+        // departure moved out of their zone. It is re-offered with the rest, or, with
+        // none left, answered with nothing chosen so the resolution goes on (the next
+        // ballot). A pick whose chooser had only taken control of the spell passes to
+        // its controller first (CR 109.5), and an open election of a substitute chooser
+        // is settled or held anew (CR 800.4h). Placed with the departed-seat settlements
+        // above, for the same reasons.
         let zone_choice_candidates =
             match super::engine_resolution_choices::settle_zone_choice_candidates_after_departure(
                 state,
@@ -2316,6 +2330,7 @@ pub(crate) fn eliminate_players(
     DepartureOutcome {
         resume,
         looked_back,
+        unpayable_cast,
     }
 }
 
@@ -3311,6 +3326,35 @@ fn try_departure_announcement_tail(
     }
 }
 
+/// CR 104.3a + CR 601.2h + CR 734.1: reverses the cast that a concession left unpayable
+/// ([`DepartureOutcome::unpayable_cast`]). `before` is the game before the concession, which
+/// isn't undone: the inverse of the cast is rebased on it first.
+pub(super) fn reverse_unpayable_cast(
+    state: &mut GameState,
+    before: &GameState,
+    leaver: PlayerId,
+    caster: PlayerId,
+    pending_cast: &PendingCast,
+    events: &mut Vec<GameEvent>,
+) -> DepartureResume {
+    try_departure_announcement_tail(state, events, |state, events| {
+        super::engine_casting::preserve_independent_cast_action(
+            state,
+            before,
+            leaver,
+            leaver,
+            crate::types::actions::GameAction::Concede { player_id: leaver },
+        )?;
+        super::engine_casting::prefer_whole_cast_inverse(state);
+        super::engine_casting::reverse_pending_cast(state, caster, pending_cast, events)
+    })
+    .unwrap_or_else(|error| {
+        // The payment stays paused, with its choice still open.
+        tracing::debug!(%error, "an unpayable cast could not be reversed after a concession");
+        DepartureResume::Settled
+    })
+}
+
 /// CR 601.2c + CR 601.2e + CR 734.1: reverse an announcement whose required
 /// target declaration has no legal target left on the surviving board. CR 601.2c
 /// cannot be satisfied, and CR 601.2e returns an illegal proposal to the moment
@@ -3776,6 +3820,17 @@ fn abandon_pending_zone_change_member_for_player_left(
         .resolution_stack
         .visit_active_zone_change_owners_mut(|owner| match owner {
             ZoneChangeOwnerMut::Batch(pending) => {
+                // CR 800.4a: a deferred remainder is not among the kept
+                // requests. Retire the departing card from both tails.
+                if let Some(crate::types::game_state::BatchCompletion::RevealRestPile {
+                    rest_cards,
+                    clear_markers,
+                    ..
+                }) = &mut pending.completion
+                {
+                    rest_cards.retain(|id| *id != identity.object_id);
+                    clear_markers.retain(|id| *id != identity.object_id);
+                }
                 pending.remaining.retain(|id| *id != identity.object_id);
                 pending
                     .requests
@@ -6599,6 +6654,7 @@ mod tests {
                 )),
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Library],
             },
             vec![TargetRef::Player(PlayerId(1))],
@@ -6669,6 +6725,7 @@ mod tests {
                     )),
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones,
                 },
                 vec![TargetRef::Player(PlayerId(1))],

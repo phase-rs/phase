@@ -31,10 +31,10 @@ use crate::types::game_state::{
     CollectedTriggerContextBatch, DamageRecord, DelayedTrigger, DepartingOwnerAfterAuthority,
     DistributionUnit, GameState, LatchedBatchedTrigger, LatchedSuppressTrigger,
     LogicalZoneChangeGroup, LogicalZoneChangeTerminalOutcome, MayTriggerAutoChoiceKey,
-    MayTriggerOrigin, PersistedRestoreError, ProductionOverride, StackEntry, StackEntryKind,
-    StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance, TapsForManaOccurrence,
-    TargetSelectionConstraint, TargetSelectionSlot, TriggerObservationTime, TriggerSourceContext,
-    TriggerSourceRead, WaitingFor, ZoneChangeAnnouncement,
+    MayTriggerOrigin, PersistedRestoreError, ProductionOverride, SolvedTriggerRules, StackEntry,
+    StackEntryKind, StackObjectClass, SubjectIncarnationScope, SyntheticTriggerProvenance,
+    TapsForManaOccurrence, TargetSelectionConstraint, TargetSelectionSlot, TriggerObservationTime,
+    TriggerSourceContext, TriggerSourceRead, WaitingFor, ZoneChangeAnnouncement,
 };
 use crate::types::identifiers::{
     DelayedInstallIdentity, DelayedTriggerInstanceId, DelayedTriggerOrigin, DelayedTriggerToken,
@@ -267,10 +267,15 @@ pub struct ConsumedTriggerEventOccurrence {
     pub scope: ConsumedTriggerEventScope,
 }
 
-/// CR 603.7b: delayed watchers offered a departure before its final claim.
+/// CR 603.7b: which zone changes an `AllCollectors` claim first offers to
+/// every installed delayed trigger.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum DelayedDepartureHandoff {
-    PinnedOnly,
+    /// All but battlefield entries. A resumed owner's entries have their own
+    /// single offer (entry custody, or
+    /// `collect_logical_zone_entry_delayed_observers`).
+    AllButEntries,
+    /// Every zone change being claimed.
     AllWatchers,
 }
 
@@ -2470,12 +2475,29 @@ fn damage_fires_per_player_recipient(trig_def: &TriggerDefinition) -> bool {
     }
 }
 
+/// CR 603.2c + CR 102.3 + CR 805.10a: a controller-batched damage trigger whose
+/// source filter is scoped to "an opponent" fires once per opponent whose
+/// sources dealt the damage. Two-Headed Giant's attacking team, for example,
+/// has two attacking players (CR 805.10a), and "that opponent" names one of
+/// them (cf. CR 805.10c).
+fn damage_fires_per_source_controller(trig_def: &TriggerDefinition) -> bool {
+    trig_def.batched
+        && trig_def.mode == TriggerMode::DamageDoneOnceByController
+        && trig_def
+            .valid_source
+            .as_ref()
+            .and_then(TargetFilter::controller_scope)
+            == Some(ControllerRef::Opponent)
+}
+
 /// CR 510.2 + CR 120.4b + CR 603.2c: combat damage is dealt simultaneously,
-/// then player-recipient damage triggers fire once for each recipient. Preserve
-/// first-seen recipient order and normalize each candidate before retaining it,
+/// then a controller-batched damage trigger fires once per occurrence: once
+/// for each damaged player when `damage_fires_per_player_recipient`, and once
+/// for each source controller when `damage_fires_per_source_controller`.
+/// Preserve first-seen order and normalize each candidate before retaining it,
 /// so resolution sees only the source amounts that satisfied the trigger.
 #[allow(clippy::too_many_arguments)] // The shared per-candidate filter chain needs each input.
-fn matching_damage_events_by_player_recipient(
+fn matching_damage_once_events_by_occurrence(
     state: &GameState,
     event_batch: &[GameEvent],
     trig_def: &TriggerDefinition,
@@ -2485,7 +2507,12 @@ fn matching_damage_events_by_player_recipient(
     active_suppress_triggers: &[ActiveSuppressTriggerStatic],
     conditions: FiringConditions<'_>,
 ) -> Vec<Vec<(usize, GameEvent)>> {
-    let mut groups: Vec<(PlayerId, Vec<(usize, GameEvent)>)> = Vec::new();
+    let per_recipient = damage_fires_per_player_recipient(trig_def);
+    let per_source_controller = damage_fires_per_source_controller(trig_def);
+    // Key: (damaged player, source controller), each `None` when that axis
+    // does not split this trigger's occurrences.
+    type OccurrenceKey = (Option<PlayerId>, Option<PlayerId>);
+    let mut groups: Vec<(OccurrenceKey, Vec<(usize, GameEvent)>)> = Vec::new();
     for (index, candidate) in event_batch.iter().enumerate() {
         let player_id = match candidate {
             GameEvent::CombatDamageDealtToPlayer { player_id, .. }
@@ -2517,12 +2544,17 @@ fn matching_damage_events_by_player_recipient(
         else {
             continue;
         };
-        match groups
-            .iter_mut()
-            .find(|(recipient, _)| *recipient == player_id)
-        {
-            Some((_, events)) => events.push((index, normalized)),
-            None => groups.push((player_id, vec![(index, normalized)])),
+        let occurrences = if per_source_controller {
+            super::trigger_matchers::split_damage_event_by_source_controller(state, normalized)
+        } else {
+            vec![(None, normalized)]
+        };
+        for (source_controller, occurrence) in occurrences {
+            let key = (per_recipient.then_some(player_id), source_controller);
+            match groups.iter_mut().find(|(existing, _)| *existing == key) {
+                Some((_, events)) => events.push((index, occurrence)),
+                None => groups.push((key, vec![(index, occurrence)])),
+            }
         }
     }
     groups.into_iter().map(|(_, events)| events).collect()
@@ -3239,8 +3271,10 @@ fn trigger_firing_groups(
             FiringGroup::with_damage_total(state, members, total)
         })
         .collect()
-    } else if damage_fires_per_player_recipient(trig_def) {
-        indexed_groups(matching_damage_events_by_player_recipient(
+    } else if damage_fires_per_player_recipient(trig_def)
+        || damage_fires_per_source_controller(trig_def)
+    {
+        indexed_groups(matching_damage_once_events_by_occurrence(
             state,
             event_batch,
             trig_def,
@@ -3545,6 +3579,25 @@ fn is_keyword_companion_producer(producer: &TriggerGrantProducerKey) -> bool {
     matches!(producer, TriggerGrantProducerKey::KeywordCompanion { .. })
 }
 
+fn is_keyword_companion_entry(entry: &TriggerEntry) -> bool {
+    matches!(
+        entry.occurrence,
+        TriggerDefinitionOccurrenceRef::KeywordCompanion { .. }
+    )
+}
+
+/// Whether `obj` holds any trace of a keyword companion: a trigger entry or the
+/// grant that produced one.
+fn has_keyword_companion(obj: &GameObject) -> bool {
+    obj.trigger_definitions
+        .iter_all()
+        .any(is_keyword_companion_entry)
+        || obj
+            .trigger_occurrence_state
+            .active_grants()
+            .any(|(producer, _)| is_keyword_companion_producer(producer))
+}
+
 /// Produces the exact keyword-companion candidates for one off-zone source.
 /// The off-zone characteristics pass retains the continuous-effect occurrence
 /// that supplied each final keyword, so no payload comparison or base-keyword
@@ -3594,12 +3647,7 @@ fn with_keyword_companions<'a>(
 ) -> impl Iterator<Item = &'a TriggerEntry> + 'a {
     current
         .iter_all()
-        .filter(|entry| {
-            !matches!(
-                entry.occurrence,
-                TriggerDefinitionOccurrenceRef::KeywordCompanion { .. }
-            )
-        })
+        .filter(|entry| !is_keyword_companion_entry(entry))
         .chain(companions)
 }
 
@@ -3613,7 +3661,9 @@ fn with_keyword_companions<'a>(
 /// clones before any object is committed, so an allocation/duplicate failure
 /// cannot leave a partial off-zone generation visible to collection. An object
 /// whose grant state and rebuilt trigger list already equal what it holds is
-/// not written, so it stays shared with earlier copies of the state.
+/// not written, so it stays shared with earlier copies of the state. A card that
+/// holds no companion and that no effect could give a keyword with an off-zone
+/// trigger is not queried.
 fn reconcile_off_zone_keyword_triggers(state: &mut GameState) {
     let object_ids = [Zone::Graveyard, Zone::Exile, Zone::Stack, Zone::Command]
         .into_iter()
@@ -3630,6 +3680,14 @@ fn reconcile_off_zone_keyword_triggers(state: &mut GameState) {
                 let Some(obj) = state.objects.get(&object_id) else {
                     continue;
                 };
+                // No companion to add and none to remove.
+                if !has_keyword_companion(obj)
+                    && !crate::game::off_zone_characteristics::can_be_granted_off_zone_trigger_keyword(
+                        state, object_id,
+                    )
+                {
+                    continue;
+                }
                 let candidates = off_zone_keyword_trigger_candidates(state, obj);
                 let mut occurrence_state = obj.trigger_occurrence_state.clone();
                 let companions = occurrence_state
@@ -5265,6 +5323,8 @@ fn collect_matching_triggers_inner(
                     None
                 };
                 let mut pending_ability = ability.clone();
+                pending_ability.context.triggering_spell_target =
+                    cast_population_target(state, &trigger_event, &pending_ability);
                 if let GameEvent::CreatureEnlisted {
                     tapped_snapshot, ..
                 } = &trigger_event
@@ -5359,8 +5419,8 @@ fn collect_matching_triggers_inner(
 /// Lists the objects in `zone` that may be the source of a trigger at the
 /// collector's current observation boundary.
 ///
-/// The graveyard and exile scans ask every card in the zone for its off-zone
-/// keywords against one unchanged state, so each shares one keyword gather.
+/// The graveyard and exile scans read one unchanged state, so each shares one
+/// keyword gather.
 fn trigger_source_ids_for_zone(state: &GameState, zone: Zone) -> Vec<ObjectId> {
     match zone {
         // CR 702.26b: Phased-out permanents don't trigger.
@@ -5432,6 +5492,9 @@ fn source_has_trigger_in_zone(state: &GameState, source_id: ObjectId, zone: Zone
         super::functioning_abilities::active_trigger_definitions(state, obj)
             .any(|active| trigger_definition_functions_in_zone(active.definition, zone))
             || (zone != Zone::Battlefield
+                && crate::game::off_zone_characteristics::can_be_granted_off_zone_trigger_keyword(
+                    state, source_id,
+                )
                 && synthesize_granted_keyword_triggers(
                     obj,
                     crate::game::off_zone_characteristics::effective_off_zone_keywords(
@@ -6899,6 +6962,7 @@ pub(super) fn tap_mana_frame_left_occurrence(
     start: usize,
 ) -> bool {
     unclaimed_mana_frame_events(state, events, start)
+        .delayed
         .events
         .iter()
         .filter(|event| {
@@ -6941,6 +7005,12 @@ pub(super) fn resolve_tap_mana_triggers_inline(
     events: &mut Vec<GameEvent>,
     events_before: usize,
 ) {
+    // CR 605.4a: a triggered mana ability resolves immediately after the mana ability that
+    // triggered it. While that one still waits in a later instruction, the tap keeps its
+    // unresolved marker, and the activation settles it when it finishes.
+    if state.has_produced_mana_root() {
+        return;
+    }
     // CR 603.2: Resolve against the post-layer live trigger surface,
     // then restore the serde-skipped index if this is the first post-deserialize
     // consult. Layer evaluation remains the authority for granted definitions.
@@ -7015,6 +7085,27 @@ pub(super) fn resolve_tap_mana_triggers_inline(
             );
         }
         for (definition, ability) in coupled {
+            // CR 605.1b + CR 106.4: this trigger fires for the tap, so its mana
+            // would also go with an undo of another recorded tap that drains its
+            // source (Mana Flare for a second Forest).
+            if let GameEvent::TappedForMana {
+                player_id,
+                source_id,
+                ..
+            }
+            | GameEvent::ManaAbilityProduced {
+                player_id,
+                source_id,
+                ..
+            } = &tap_event
+            {
+                super::mana_sources::revoke_undo_for_triggered_mana(
+                    state,
+                    *player_id,
+                    *source_id,
+                    definition.source.object_id,
+                );
+            }
             // CR 901.7 + CR 605.4a: an undo of the tap wouldn't return a plane's mana. A tap
             // that asked for a color (Birds of Paradise) was recorded before it produced any.
             if state.command_zone.contains(&definition.source.object_id) {
@@ -7087,9 +7178,9 @@ pub(super) fn resolve_tap_mana_triggers_inline(
 fn collect_mana_frame_triggers(
     state: &mut GameState,
     events: &[GameEvent],
-    unclaimed: Option<&UnclaimedTriggerEvents>,
+    unclaimed: Option<&UnclaimedManaFrame>,
 ) -> (Vec<AcceptedTriggeredMana>, Vec<PendingTriggerContext>) {
-    let ordinary_events = unclaimed.map_or(events, |batch| batch.events.as_slice());
+    let ordinary_events = unclaimed.map_or(events, |frame| frame.ordinary.as_slice());
     let seed = collect_triggers_for_batch(state, ordinary_events);
     let (collected, _) = collect_pending_and_delayed_triggers_reporting_terminalized(
         state,
@@ -7097,9 +7188,16 @@ fn collect_mana_frame_triggers(
         events,
         DelayedTriggerEventScope::Any,
         None,
-        unclaimed,
+        unclaimed.map(|frame| &frame.delayed),
     );
     partition_collected_mana_frame_contexts(state, collected.contexts)
+}
+
+/// The unclaimed suffix of one mana frame, per collector: a claim can hide an
+/// occurrence from ordinary triggers alone.
+struct UnclaimedManaFrame {
+    ordinary: Vec<GameEvent>,
+    delayed: UnclaimedTriggerEvents,
 }
 
 /// CR 603.2c: the logical owner already observed claimed deaths for pinned
@@ -7108,18 +7206,22 @@ fn unclaimed_mana_frame_events(
     state: &GameState,
     events: &[GameEvent],
     events_before: usize,
-) -> UnclaimedTriggerEvents {
-    let mut unclaimed = unclaimed_trigger_events_from(
-        events,
-        events_before,
-        TriggerCollectionRequester::Delayed,
-        &state.consumed_before_priority_trigger_events,
-    );
+) -> UnclaimedManaFrame {
+    let unclaimed_by = |requester| {
+        unclaimed_trigger_events_from(
+            events,
+            events_before,
+            requester,
+            &state.consumed_before_priority_trigger_events,
+        )
+    };
+    let ordinary = unclaimed_by(TriggerCollectionRequester::Ordinary).events;
+    let mut delayed = unclaimed_by(TriggerCollectionRequester::Delayed);
     // Claims were matched against the full buffer. The matcher uses the suffix.
-    for position in &mut unclaimed.positions {
+    for position in &mut delayed.positions {
         *position -= events_before;
     }
-    unclaimed
+    UnclaimedManaFrame { ordinary, delayed }
 }
 
 /// CR 603.2 + CR 603.3b: collect the normal and delayed triggers of the
@@ -8939,15 +9041,16 @@ pub(crate) fn mark_logical_zone_events_consumed_before_priority(
     state: &mut GameState,
     group: &LogicalZoneChangeGroup,
     events: &[GameEvent],
-    scope: ConsumedTriggerEventScope,
 ) {
     mark_logical_zone_events_consumed_before_priority_for(
         state,
         group,
         events,
         EntryOccurrenceCollector::Owner,
-        scope,
-        DelayedDepartureHandoff::PinnedOnly,
+        ConsumedTriggerEventScope::OrdinaryCollectorsOnly,
+        // An ordinary-only claim offers nothing: the post-action delayed scan
+        // still reads these events.
+        DelayedDepartureHandoff::AllButEntries,
     );
 }
 
@@ -8994,6 +9097,32 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
         .filter(|event| owner_collects_occurrence(collector, event))
         .cloned()
         .collect();
+    // CR 603.10a + CR 603.2g: a departure that a co-departing suppressor
+    // (Hushbringer) suppressed stays hidden from delayed triggers too: the
+    // post-action scan reads the live board, where that suppressor is gone. A
+    // suppressor with a trigger-source filter depends on the watcher, so it is
+    // not decided here (passing no trigger source skips it). A group without a
+    // latch keeps the plain scope.
+    let suppressors = (scope == ConsumedTriggerEventScope::OrdinaryCollectorsOnly)
+        .then(|| group.immediately_before_latches().ok())
+        .flatten()
+        .map(|(_, suppressors)| suppressors);
+    let claim_scope = |event: &GameEvent| {
+        let suppressed = battlefield_entry_key(event).is_none()
+            && suppressors.is_some_and(|suppressors| {
+                event_is_suppressed_by_static_triggers_cached(
+                    state,
+                    event,
+                    None,
+                    &latched_suppress_trigger_statics(suppressors, event),
+                )
+            });
+        if suppressed {
+            ConsumedTriggerEventScope::AllCollectors
+        } else {
+            scope
+        }
+    };
     let occurrences: Vec<_> = events
         .iter()
         .enumerate()
@@ -9011,7 +9140,7 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
                     ConsumedTriggerEventOccurrence {
                         event: event.clone(),
                         occurrence: trigger_event_occurrence(events, index),
-                        scope,
+                        scope: claim_scope(event),
                     }
                 })
         })
@@ -9022,85 +9151,54 @@ pub(super) fn mark_logical_zone_events_consumed_before_priority_from(
         })
         .collect();
     if scope == ConsumedTriggerEventScope::AllCollectors {
-        // CR 603.7b + CR 603.10a: preserve the shared pinned-only seam;
-        // sole-collector SBA/merged owners offer every installed watcher.
-        match delayed_handoff {
-            DelayedDepartureHandoff::PinnedOnly => {
-                let mut deaths = Vec::new();
-                let mut pins = HashSet::new();
-                for claim in &occurrences {
-                    if matches!(
-                        claim.event,
-                        GameEvent::ZoneChanged {
-                            to: Zone::Graveyard,
-                            ..
-                        }
-                    ) {
-                        if let Some(pin) = recorded_battlefield_departure_pin(&claim.event) {
-                            pins.insert(pin);
-                            deaths.push(claim.event.clone());
-                        }
-                    }
-                }
-                if !deaths.is_empty() {
-                    let (_, suppressors) = group
-                        .immediately_before_latches()
-                        .expect("completed departure owner must have an immediately-before latch");
-                    let matched = collect_matching_delayed_triggers_with(
-                        state,
-                        &deaths,
-                        DelayedTriggerEventScope::Any,
-                        AsEntersRollScan::Held,
-                        Some(suppressors),
-                        Some(&|delayed| {
-                            departure_watch(delayed).is_some_and(|pin| pins.contains(&pin))
-                        }),
-                        None,
-                    );
-                    resolve_and_apply_trigger_collection(
-                        state,
-                        ResolvedTriggerCollection::DeferPending {
-                            contexts: matched.contexts,
-                        },
-                    )
-                    .expect("logical departure trigger collection must have a live cause");
-                }
-            }
-            DelayedDepartureHandoff::AllWatchers => {
-                // CR 603.2c: offer each occurrence once. Origin-agnostic
-                // watchers still see individual merged-component arrivals.
-                let zone_changes: Vec<_> = occurrences
-                    .iter()
-                    .map(|claim| claim.event.clone())
-                    .filter(|event| {
-                        !claimed_for_delayed_watchers(
-                            event,
-                            &state.consumed_before_priority_trigger_events,
-                        )
-                    })
-                    .collect();
-                if !zone_changes.is_empty() {
-                    let (_, suppressors) = group
-                        .immediately_before_latches()
-                        .expect("completed departure owner must have an immediately-before latch");
-                    let matched = collect_matching_delayed_triggers_with(
-                        state,
-                        &zone_changes,
-                        DelayedTriggerEventScope::Any,
-                        AsEntersRollScan::Held,
-                        Some(suppressors),
-                        None,
-                        None,
-                    );
-                    resolve_and_apply_trigger_collection(
-                        state,
-                        ResolvedTriggerCollection::DeferPending {
-                            contexts: matched.contexts,
-                        },
-                    )
-                    .expect("logical departure trigger collection must have a live cause");
-                }
-            }
+        // CR 603.6c + CR 603.7b + CR 603.10a: a claim that hides departures
+        // from delayed triggers offers them to every installed watcher first.
+        let offered: Vec<_> = match delayed_handoff {
+            // Read the group, not the buffer: a move held across a pause may
+            // not be in this action's buffer.
+            DelayedDepartureHandoff::AllButEntries => group
+                .all_origin_occurrences
+                .iter()
+                .map(|occurrence| &occurrence.event)
+                .filter(|event| {
+                    owner_collects_occurrence(collector, event)
+                        && battlefield_entry_key(event).is_none()
+                })
+                .cloned()
+                .collect(),
+            // CR 603.2c: offer each occurrence once. Origin-agnostic
+            // watchers still see individual merged-component arrivals.
+            DelayedDepartureHandoff::AllWatchers => occurrences
+                .iter()
+                .map(|claim| claim.event.clone())
+                .collect(),
+        };
+        let zone_changes: Vec<_> = offered
+            .into_iter()
+            .filter(|event| {
+                !claimed_for_delayed_watchers(event, &state.consumed_before_priority_trigger_events)
+            })
+            .collect();
+        if !zone_changes.is_empty() {
+            let (_, suppressors) = group
+                .immediately_before_latches()
+                .expect("completed departure owner must have an immediately-before latch");
+            let matched = collect_matching_delayed_triggers_with(
+                state,
+                &zone_changes,
+                DelayedTriggerEventScope::Any,
+                AsEntersRollScan::Held,
+                Some(suppressors),
+                None,
+                None,
+            );
+            resolve_and_apply_trigger_collection(
+                state,
+                ResolvedTriggerCollection::DeferPending {
+                    contexts: matched.contexts,
+                },
+            )
+            .expect("logical departure trigger collection must have a live cause");
         }
     }
     resolve_and_apply_trigger_collection(
@@ -17122,6 +17220,35 @@ pub(super) fn allocate_trigger_entry(state: &mut GameState) -> ObjectId {
     id
 }
 
+/// CR 603.2 + CR 608.2k: Bind “other” before the spell can change targets.
+fn cast_population_target(
+    state: &GameState,
+    event: &GameEvent,
+    ability: &ResolvedAbility,
+) -> Option<ObjectIncarnationRef> {
+    let QuantityExpr::Ref {
+        qty:
+            QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(population),
+            },
+    } = ability.repeat_for.as_ref()?
+    else {
+        return None;
+    };
+    if !population.properties.iter().any(|prop| {
+        matches!(prop, FilterProp::DistinctFrom { reference }
+            if matches!(**reference, TargetFilter::EventTarget))
+    }) {
+        return None;
+    }
+    let entry = match super::targeting::triggering_spell_for_event(state, event)? {
+        super::targeting::TriggeringSpell::OnStack(entry) => entry,
+        super::targeting::TriggeringSpell::Departed(record) => &record.entry,
+        super::targeting::TriggeringSpell::Gone => return None,
+    };
+    super::filter::only_object_target(state, entry)
+}
+
 /// The one constructor of a non-copy triggered stack entry on the live stack
 /// (CR 603.3). It emits the occurrence's `AbilityTriggered { Some(entry) }`
 /// right after the push (CR 603.2); copies use `push_copy_to_stack` and never
@@ -17500,6 +17627,8 @@ fn assign_pending_trigger_entry_ability(
     // CR 400.7 + CR 603.3d: the event pins captured at collection (with the
     // batch ordinal) survive target construction; seeding then fills only gaps.
     if let (Some(provisional), Some(event)) = (provisional_ability.as_ref(), trigger_event) {
+        assigned_ability.context.triggering_spell_target =
+            provisional.context.triggering_spell_target;
         carry_event_referent_pins(state, provisional, &mut assigned_ability, event);
     }
     seed_event_referent_pins(state, &mut assigned_ability, trigger_event, 0);
@@ -17654,7 +17783,10 @@ fn prepare_trigger_targets_with_policy(
     let mut prepared_trigger = trigger.clone();
     if target_slots.is_empty() {
         if prepared_trigger.distribute.is_some() {
-            prepared_trigger.ability.distribution = Some(Vec::new());
+            super::ability_utils::record_announced_division(
+                &mut prepared_trigger.ability,
+                Vec::new(),
+            );
         }
         return PreparedTriggerTargets::NoTargets {
             trigger: prepared_trigger,
@@ -18289,11 +18421,14 @@ fn dispatch_pending_trigger_context_core(
                     let assigned_targets =
                         super::ability_utils::distribution_targets(&prepared_trigger.ability);
                     match assigned_targets.as_slice() {
-                        [] => prepared_trigger.ability.distribution = Some(Vec::new()),
-                        [target] => {
-                            prepared_trigger.ability.distribution =
-                                Some(vec![(target.clone(), total)]);
-                        }
+                        [] => super::ability_utils::record_announced_division(
+                            &mut prepared_trigger.ability,
+                            Vec::new(),
+                        ),
+                        [target] => super::ability_utils::record_announced_division(
+                            &mut prepared_trigger.ability,
+                            vec![(target.clone(), total)],
+                        ),
                         _ => {
                             // CR 601.2d + CR 603.3d: Distribute-among with targets
                             // already chosen but division still pending. Push the
@@ -18423,9 +18558,10 @@ fn is_accepted_triggered_mana_pause(waiting_for: &WaitingFor) -> bool {
 /// `before` to `after` left an interaction unanswered: a whitelisted wait the
 /// frame raised, or an open replacement question. It reads the frame, not who
 /// raised it, so it covers a triggered mana ability (Overabundance's damage
-/// under Furnace of Rath and Torbran) and an activated mana ability's own
-/// effect (Battlefield Forge's damage under Urza's Armor and Furnace of Rath)
-/// alike. A payment with no resume root can carry neither (tracker #11908).
+/// under Furnace of Rath and Torbran) and an activated mana ability alike,
+/// although automatic payment leaves out one that would ask after its mana
+/// (`mana_abilities::automatic_activation_would_ask`). A payment with no
+/// resume root can carry neither (tracker #11908).
 pub(crate) fn mana_frame_left_interaction_unanswered(
     before: &GameState,
     after: &GameState,
@@ -18644,7 +18780,7 @@ pub(crate) fn collect_mana_action_trigger_batch(
 fn settle_collected_mana_action_triggers(
     state: &mut GameState,
     raw_batch: &[GameEvent],
-    unclaimed: Option<&UnclaimedTriggerEvents>,
+    unclaimed: Option<&UnclaimedManaFrame>,
     outer_resume: crate::types::game_state::ManaTriggerFixedPointResume,
 ) -> Option<WaitingFor> {
     // The dispatch buffer is frame-local, exactly as baseline `process_triggers`
@@ -18686,10 +18822,15 @@ fn settle_collected_mana_action_triggers(
 /// The collected state records what observing bound (`ActivationObservers`):
 /// any admitted trigger, counted at match time — before an auto-inert context
 /// (a remembered accept with no legal target) is pruned, since admission alone
-/// may have spent a "triggers only once each turn" limit. A bound observation revokes any undo
-/// already recorded for this source (CR 605.3b; a replacement-paused
-/// activation reaches this boundary only on resume), and
-/// `mana_sources::record_undoable_mana_tap` never records one for it.
+/// may have spent a "triggers only once each turn" limit. Every activation withdraws any undo
+/// already recorded whose drained objects include this activation's source:
+/// the source itself, or an object whose tap has it as a coupled trigger source
+/// (`mana_sources::revoke_undo_for_new_activation`, CR 605.3b; a
+/// replacement-paused activation reaches this boundary only on resume): that
+/// undo would also remove this activation's mana. A record that meets this
+/// tap only at one of the tap's coupled trigger sources is withdrawn when that
+/// trigger fires for the tap (`resolve_tap_mana_triggers_inline`).
+/// `mana_sources::record_undoable_mana_tap` never records a bound activation.
 pub(crate) fn collect_activation_event_at_boundary(
     state: &mut GameState,
     events: &mut [GameEvent],
@@ -18745,9 +18886,7 @@ pub(crate) fn collect_activation_event_at_boundary(
         *trigger_state =
             crate::types::events::ActivationTriggerState::CollectedAtActivation { observers };
     }
-    if observers == crate::types::events::ActivationObservers::Bound {
-        super::mana_sources::revoke_undoable_mana_tap(state, player, source);
-    }
+    super::mana_sources::revoke_undo_for_new_activation(state, player, source);
     resolve_and_apply_trigger_collection(
         state,
         crate::types::resolved_commands::ResolvedTriggerCollection::DeferPending {
@@ -18990,7 +19129,15 @@ pub(crate) fn finish_accepted_triggered_mana_action(
         state.active_accepted_triggered_mana_node.is_none(),
         "readiness must run outside the resumed occurrence's own scope"
     );
-    let emitted: Vec<GameEvent> = events[event_start.min(events.len())..].to_vec();
+    // CR 603.2c: one answer can finish a mana ability, go on with the one it pays for and
+    // pause at that one's trigger. What the first already collected isn't collected again.
+    let emitted = unclaimed_trigger_events_from(
+        events,
+        event_start,
+        TriggerCollectionRequester::Delayed,
+        &state.consumed_before_priority_trigger_events,
+    )
+    .events;
     let exclude = state
         .pending_triggered_mana_resume
         .as_ref()
@@ -21505,9 +21652,10 @@ pub(crate) fn filter_consumed_trigger_events(
 ///    only after `drain_pending_batch_deliveries` has moved it out and
 ///    re-assembled it, so its ordinals use a re-ordered buffer. See the warning
 ///    on [`filter_consumed_trigger_events_from`]. Staged ChangeZone and Destroy
-///    population completions claim ordinary collectors only; legacy drains and
-///    the shared synchronous arm of `move_arranged_batch_then` claim all
-///    collectors. Its callers are `move_owner_arranged_batch_then`,
+///    population completions and the shared synchronous arm of
+///    `move_arranged_batch_then` claim ordinary collectors only; legacy drains
+///    claim all collectors, after offering the departures to delayed triggers.
+///    That arm's callers are `move_owner_arranged_batch_then`,
 ///    `move_objects_simultaneously_then`, and `move_component_batch_then`.
 /// 2. `state.deferred_triggers` — the `ZoneChanged` values carried by contexts
 ///    that [`complete_logical_zone_trigger_collection`] and
@@ -22523,18 +22671,12 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
             // from an unrelated discover — a resolution-published ledger.
             BindingReader::HypotheticalResolution(_) => true,
         },
-        // CR 115.1 + CR 109.4: the controller of the node's first object target
-        // (`ability_utils::parent_target_controller`), and the mana value of
-        // its first object target matching `filter`.
-        QuantityRef::TargetControllerCounter { .. } => match reader {
-            // The fire-time resolver is handed `targets = &[]`.
-            BindingReader::DelayedTriggerFireTime => true,
-            // CR 106.7 + CR 608.2c: decidable once an earlier instruction handed
-            // the node its objects.
-            BindingReader::HypotheticalResolution(bindings) => {
-                bindings.targets == HypotheticalTargets::Unchosen
-            }
-        },
+        // CR 115.1 + CR 109.4: the player its scope names; a parent-target
+        // scope reads the controller of the node's first object target
+        // (`ability_utils::parent_target_controller`).
+        QuantityRef::SinglePlayerCounter { player, .. } => player_scope_unbound(player, reader),
+        // CR 115.1: the mana value of the node's first object target matching
+        // `filter`.
         QuantityRef::TargetObjectManaValue { filter } => match reader {
             BindingReader::DelayedTriggerFireTime => true,
             BindingReader::HypotheticalResolution(bindings) => {
@@ -23110,6 +23252,7 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         }
         FilterProp::HasAttachment { controller, .. }
         | FilterProp::HasAnyAttachmentOf { controller, .. }
+        | FilterProp::CastFromZone { owner: controller, .. }
         | FilterProp::NameMatchesAnyPermanent { controller } => controller
             .as_ref()
             .is_some_and(|controller| controller_ref_binding_diverges(controller, reader)),
@@ -23285,7 +23428,6 @@ fn filter_prop_binding_diverges(prop: &FilterProp, reader: BindingReader) -> boo
         // CR 608.2c: per-TURN history keyed by the OBJECT, not by a resolution —
         // both legs read the same turn's record.
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
         | FilterProp::WasKicked
         | FilterProp::WasDealtDamageThisTurn
         | FilterProp::DealtDamageThisTurn { .. }
@@ -23349,7 +23491,7 @@ fn count_scope_binding_diverges(scope: &crate::types::ability::CountScope) -> bo
 pub(crate) fn player_filter_binding_diverges(player: &PlayerFilter, reader: BindingReader) -> bool {
     match player {
         PlayerFilter::AllExcept { exclude, .. } => player_filter_binding_diverges(exclude, reader),
-        PlayerFilter::AnyOf { filters } => filters
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .any(|filter| player_filter_binding_diverges(filter, reader)),
         // CR 109.4 + CR 115.1 + CR 601.2a: the anchor lives on the resolving ability
@@ -23438,7 +23580,10 @@ pub(crate) fn player_filter_binding_diverges(player: &PlayerFilter, reader: Bind
         | PlayerFilter::HighestSpeed
         | PlayerFilter::OpponentLostLife
         | PlayerFilter::OpponentGainedLife
-        | PlayerFilter::OpponentAttackingEnchantedPlayer => false,
+        | PlayerFilter::OpponentAttackingEnchantedPlayer
+        // CR 506.3 + CR 508.6: live combat state, read the same way by every
+        // reader.
+        | PlayerFilter::BeingAttacked => false,
     }
 }
 
@@ -24782,6 +24927,7 @@ pub(crate) fn process_collected_triggers_with_delayed_phase_events(
         state,
         normal_pending,
         delayed_events,
+        delayed_events,
         DelayedTriggerEventScope::PhaseChangedOnly,
         None,
         events_out,
@@ -24800,6 +24946,7 @@ pub(crate) fn process_collected_triggers_with_delayed_events(
         state,
         normal_pending,
         delayed_events,
+        delayed_events,
         DelayedTriggerEventScope::Any,
         None,
         events_out,
@@ -24808,17 +24955,22 @@ pub(crate) fn process_collected_triggers_with_delayed_events(
 
 /// CR 603.2c: pinned death watchers already observed the answer in the
 /// claimed-event-aware priority scan or at the logical owner's handoff.
-/// Preserve the answer replay for legacy delayed watchers.
+/// Preserve the answer replay for legacy delayed watchers, over
+/// `unclaimed_events` only: the occurrences of the answer no delayed collector
+/// has claimed. Reflexive triggers still expire against all of `answer_events`
+/// (CR 603.12).
 pub(crate) fn process_collected_triggers_with_sba_answer_events(
     state: &mut GameState,
     normal_pending: Vec<PendingTriggerContext>,
-    delayed_events: &[GameEvent],
+    answer_events: &[GameEvent],
+    unclaimed_events: &[GameEvent],
     events_out: &mut Vec<GameEvent>,
 ) -> TriggerBatchOutcome {
     process_collected_triggers_with_delayed_events_scoped(
         state,
         normal_pending,
-        delayed_events,
+        unclaimed_events,
+        answer_events,
         DelayedTriggerEventScope::Any,
         Some(&|delayed| departure_watch(delayed).is_none()),
         events_out,
@@ -24829,6 +24981,7 @@ fn process_collected_triggers_with_delayed_events_scoped(
     state: &mut GameState,
     normal_pending: Vec<PendingTriggerContext>,
     delayed_events: &[GameEvent],
+    closing_events: &[GameEvent],
     delayed_scope: DelayedTriggerEventScope,
     admits_watcher: Option<&dyn Fn(&DelayedTrigger) -> bool>,
     events_out: &mut Vec<GameEvent>,
@@ -24852,7 +25005,7 @@ fn process_collected_triggers_with_delayed_events_scoped(
         None,
     )
     .0;
-    terminalize_unmatched_reflexives_for_closed_batch(state, delayed_events, delayed_scope);
+    terminalize_unmatched_reflexives_for_closed_batch(state, closing_events, delayed_scope);
 
     // CR 603.3b (issue #770 cluster): a truly-empty batch for *this* event
     // must still surface an orphaned `pending_trigger`/`deferred_triggers`
@@ -24976,6 +25129,7 @@ pub(crate) fn process_triggers_with_delayed_declaration_events(
         process_collected_triggers_with_delayed_events_scoped(
             state,
             pending,
+            &delayed_events,
             &delayed_events,
             DelayedTriggerEventScope::DeclarationSettlement,
             None,
@@ -26626,6 +26780,15 @@ fn evaluate_trigger_condition_with_source(
         TriggerCondition::SourceIsHarnessed => {
             source_context.is_some_and(|source| source.source_read(state).harnessed())
         }
+        // CR 702.169c + CR 720.3b: a Case's Solved triggered ability triggers
+        // only while the Case has the solved designation. An older recording
+        // was played without that condition and replays without it.
+        TriggerCondition::SourceIsSolved => match state.solved_trigger_rules {
+            SolvedTriggerRules::OnlyWhileSolved => {
+                source_context.is_some_and(|source| source.source_read(state).case_is_solved())
+            }
+            SolvedTriggerRules::AlsoWhileUnsolved => true,
+        },
         TriggerCondition::AttractionVisitRoll { min, max } => trigger_event
             .and_then(|e| match e {
                 GameEvent::AttractionVisited { roll, .. } => Some(*roll),
@@ -27219,12 +27382,15 @@ fn evaluate_trigger_condition_with_source(
             // CR 508.6: a set-valued attacking-the-enchanted-player predicate is
             // likewise set-valued — no single-player "whose turn" semantic.
             | PlayerFilter::OpponentAttackingEnchantedPlayer
+            // CR 508.6: "players being attacked" is likewise set-valued.
+            | PlayerFilter::BeingAttacked
             | PlayerFilter::All
             // CR 608.2c: a set-valued "all players except an anchor" population
             // has no single-player "whose turn" semantic. Fail-closed. A union
-            // of player sets is likewise set-valued.
+            // or intersection of player sets is likewise set-valued.
             | PlayerFilter::AllExcept { .. }
             | PlayerFilter::AnyOf { .. }
+            | PlayerFilter::AllOf { .. }
             | PlayerFilter::HighestSpeed
             | PlayerFilter::ZoneChangedThisWay
             | PlayerFilter::PerformedActionThisWay { .. }
@@ -28604,13 +28770,17 @@ pub(crate) fn indicated_action_limit(
 ) -> Option<Cow<'_, TriggerDefinitionRef>> {
     let key = ability.trigger_definition_ref.as_ref()?;
     let definition = ability.triggered_definition()?;
+    has_indicated_action_limit(definition).then(|| key.limit_ledger_ref(definition))
+}
+
+/// CR 603.2h: "Do this only once each turn" limits taking the indicated action.
+pub(super) fn has_indicated_action_limit(definition: &TriggerDefinition) -> bool {
     matches!(
         definition.constraint,
         Some(TriggerConstraint::OncePerTurn {
             spent_by: TriggerLimitSpend::IndicatedAction
         })
     )
-    .then(|| key.limit_ledger_ref(definition))
 }
 
 /// CR 603.2h + CR 608.2d: has this instance's controller already taken the indicated
@@ -31621,7 +31791,7 @@ pub mod tests {
             },
         ];
 
-        let batches = matching_damage_events_by_player_recipient(
+        let batches = matching_damage_once_events_by_occurrence(
             &state,
             &event_batch,
             &trigger,
@@ -31659,6 +31829,260 @@ pub mod tests {
                 total_damage: 1,
                 source_incarnations: vec![],
             }]
+        );
+    }
+
+    /// Norn's Decree's first trigger shape: "Whenever one or more creatures an
+    /// opponent controls deal combat damage to you".
+    fn opponent_creatures_damage_you_trigger() -> TriggerDefinition {
+        let mut trigger = make_trigger(TriggerMode::DamageDoneOnceByController);
+        trigger.batched = true;
+        trigger.damage_kind = crate::types::ability::DamageKindFilter::CombatOnly;
+        trigger.valid_target = Some(TargetFilter::Controller);
+        trigger.valid_source = Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::Opponent),
+        ));
+        trigger
+    }
+
+    /// A creature named `name` under `controller` on the battlefield.
+    fn battlefield_creature(
+        state: &mut GameState,
+        card: u64,
+        controller: PlayerId,
+        name: &str,
+    ) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(card),
+            controller,
+            name.to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&id)
+            .expect("creature exists")
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+        id
+    }
+
+    /// Group `event_batch` for `trigger` on P0's `watcher`, dropping indices.
+    fn damage_once_occurrences(
+        state: &GameState,
+        watcher: ObjectId,
+        trigger: &TriggerDefinition,
+        event_batch: &[GameEvent],
+    ) -> Vec<Vec<GameEvent>> {
+        let source_context = trigger_source_context_for_latch(
+            state,
+            state.objects.get(&watcher).expect("Watcher exists"),
+        );
+        matching_damage_once_events_by_occurrence(
+            state,
+            event_batch,
+            trigger,
+            &source_context,
+            PlayerId(0),
+            super::super::trigger_matchers::match_damage_done_once_by_controller,
+            &[],
+            FiringConditions::printed(trigger, None),
+        )
+        .into_iter()
+        .map(|group| group.into_iter().map(|(_, event)| event).collect())
+        .collect()
+    }
+
+    /// CR 603.2c: only a batched controller-batched damage trigger whose
+    /// source filter is scoped to "an opponent" splits per source controller.
+    #[test]
+    fn damage_fires_per_source_controller_requires_an_opponent_scoped_batched_source() {
+        let mut trigger = opponent_creatures_damage_you_trigger();
+        assert!(damage_fires_per_source_controller(&trigger));
+        assert!(
+            !damage_fires_per_player_recipient(&trigger),
+            "Norn's Decree's \"to you\" recipient is not the per-recipient axis"
+        );
+
+        trigger.valid_source = Some(TargetFilter::Or {
+            filters: vec![TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::Opponent),
+            )],
+        });
+        assert!(
+            damage_fires_per_source_controller(&trigger),
+            "the scope is read through a disjunction"
+        );
+
+        trigger.valid_source = Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You),
+        ));
+        assert!(!damage_fires_per_source_controller(&trigger), "you control");
+
+        trigger.valid_source = Some(TargetFilter::Typed(TypedFilter::creature()));
+        assert!(
+            !damage_fires_per_source_controller(&trigger),
+            "an unscoped source names no single opponent"
+        );
+
+        let mut unbatched = opponent_creatures_damage_you_trigger();
+        unbatched.batched = false;
+        assert!(!damage_fires_per_source_controller(&unbatched));
+
+        for mode in [TriggerMode::DamageDone, TriggerMode::DamageDoneOnce] {
+            let mut other_mode = opponent_creatures_damage_you_trigger();
+            other_mode.mode = mode.clone();
+            assert!(
+                !damage_fires_per_source_controller(&other_mode),
+                "{mode:?} is not controller-batched"
+            );
+        }
+    }
+
+    /// CR 603.2c + CR 102.3 + CR 805.10a: in Two-Headed Giant one
+    /// aggregate combat damage event to P0 from P2's and P3's creatures is two
+    /// occurrences, each narrowed to one controller's sources and total.
+    #[test]
+    fn damage_done_once_by_controller_splits_an_aggregate_per_opposing_controller() {
+        let mut state = GameState::new(
+            crate::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        let watcher = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Watcher".to_string(),
+            Zone::Battlefield,
+        );
+        let a = battlefield_creature(&mut state, 2, PlayerId(2), "A");
+        let b = battlefield_creature(&mut state, 3, PlayerId(3), "B");
+        let trigger = opponent_creatures_damage_you_trigger();
+        let event_batch = vec![GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(0),
+            source_amounts: vec![(a, 2), (b, 3)],
+            total_damage: 5,
+            source_incarnations: vec![],
+        }];
+
+        let groups = damage_once_occurrences(&state, watcher, &trigger, &event_batch);
+
+        assert_eq!(
+            groups,
+            vec![
+                vec![GameEvent::CombatDamageDealtToPlayer {
+                    player_id: PlayerId(0),
+                    source_amounts: vec![(a, 2)],
+                    total_damage: 2,
+                    source_incarnations: vec![],
+                }],
+                vec![GameEvent::CombatDamageDealtToPlayer {
+                    player_id: PlayerId(0),
+                    source_amounts: vec![(b, 3)],
+                    total_damage: 3,
+                    source_incarnations: vec![],
+                }],
+            ],
+            "one occurrence per opposing controller, in first-seen order"
+        );
+    }
+
+    /// Nelly Borca, Impulsive Accuser: "Whenever one or more creatures an
+    /// opponent controls deal combat damage to one or more of your opponents,
+    /// you and the controller of those creatures each draw a card." A
+    /// whole-batch opponent-scoped trigger keys by source controller across
+    /// recipients. In a free-for-all game only the active player's creatures
+    /// attack (CR 506.2), so P2's creatures hitting P1 and P3 in one combat
+    /// damage step are one occurrence holding both events (CR 603.2c).
+    #[test]
+    fn damage_done_once_by_controller_groups_by_opposing_controller_across_recipients() {
+        let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 4, 42);
+        let watcher = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Nelly Borca, Impulsive Accuser".to_string(),
+            Zone::Battlefield,
+        );
+        let a = battlefield_creature(&mut state, 2, PlayerId(2), "A");
+        let c = battlefield_creature(&mut state, 4, PlayerId(2), "C");
+        let mut trigger = opponent_creatures_damage_you_trigger();
+        trigger.valid_target = Some(TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::Opponent),
+        ));
+        trigger.damage_received_grouping = DamageReceivedGrouping::WholeBatch;
+        assert!(!damage_fires_per_player_recipient(&trigger));
+        let event_batch = vec![
+            GameEvent::CombatDamageDealtToPlayer {
+                player_id: PlayerId(1),
+                source_amounts: vec![(a, 2)],
+                total_damage: 2,
+                source_incarnations: vec![],
+            },
+            GameEvent::CombatDamageDealtToPlayer {
+                player_id: PlayerId(3),
+                source_amounts: vec![(c, 4)],
+                total_damage: 4,
+                source_incarnations: vec![],
+            },
+        ];
+
+        let groups = damage_once_occurrences(&state, watcher, &trigger, &event_batch);
+
+        assert_eq!(
+            groups,
+            vec![event_batch.clone()],
+            "one opponent's creatures hitting two recipients are one occurrence"
+        );
+    }
+
+    /// A noncombat `DamageDealt` member is a single-source event. It is
+    /// not split; it is keyed by its referent controller, so two of P2's hits
+    /// share one occurrence and P3's hit is its own. No printed card has a
+    /// noncombat "one or more creatures an opponent controls deal damage to
+    /// you" head; the nearest printed card is Norn's Decree, whose
+    /// `CombatOnly` filter removes noncombat members before this split. The
+    /// test pins the split's fall-through for any other damage event.
+    #[test]
+    fn damage_done_once_by_controller_keys_noncombat_hits_by_source_controller() {
+        let mut state = GameState::new(
+            crate::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        let watcher = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Watcher".to_string(),
+            Zone::Battlefield,
+        );
+        let a = battlefield_creature(&mut state, 2, PlayerId(2), "A");
+        let b = battlefield_creature(&mut state, 3, PlayerId(3), "B");
+        let c = battlefield_creature(&mut state, 4, PlayerId(2), "C");
+        let mut trigger = opponent_creatures_damage_you_trigger();
+        trigger.damage_kind = crate::types::ability::DamageKindFilter::Any;
+        let hit = |source_id: ObjectId, amount: u32| GameEvent::DamageDealt {
+            source_id,
+            target: TargetRef::Player(PlayerId(0)),
+            amount,
+            is_combat: false,
+            excess: 0,
+            source_incarnation: None,
+            target_incarnation: None,
+            damage_batch_id: Default::default(),
+        };
+        let event_batch = vec![hit(a, 2), hit(b, 3), hit(c, 1)];
+
+        let groups = damage_once_occurrences(&state, watcher, &trigger, &event_batch);
+
+        assert_eq!(
+            groups,
+            vec![vec![hit(a, 2), hit(c, 1)], vec![hit(b, 3)]],
+            "noncombat hits group by their source's controller, unsplit"
         );
     }
 
@@ -31763,7 +32187,7 @@ pub mod tests {
             },
         ];
 
-        let batches = matching_damage_events_by_player_recipient(
+        let batches = matching_damage_once_events_by_occurrence(
             &state,
             &event_batch,
             &trigger,
@@ -36037,6 +36461,7 @@ pub mod tests {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -36055,6 +36480,7 @@ pub mod tests {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -40754,10 +41180,13 @@ pub mod tests {
                 )),
             ),
             (
-                "TargetControllerCounter",
+                "SinglePlayerCounter",
                 Axis::Targets,
-                quantity_leaf(QuantityRef::TargetControllerCounter {
+                quantity_leaf(QuantityRef::SinglePlayerCounter {
                     kind: PlayerCounterKind::Poison,
+                    player: PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
                 }),
             ),
             (
@@ -42583,6 +43012,20 @@ pub mod tests {
         (state, a, b, group, events)
     }
 
+    /// A recurring "whenever ... changes zones this turn" watcher, which is
+    /// offered every occurrence of a batch.
+    fn watch_every_zone_change(state: &mut GameState) {
+        let source = state.delayed_triggers[0].source_id;
+        let latched = trigger_source_context_for_latch(state, &state.objects[&source]);
+        state.delayed_triggers[0].ability.trigger_source = Some(latched);
+        state.delayed_triggers[0].condition = DelayedTriggerCondition::WheneverEvent {
+            trigger: Box::new(crate::types::ability::TriggerDefinition::new(
+                crate::types::triggers::TriggerMode::ChangesZone,
+            )),
+            expiry: crate::types::ability::WheneverEventExpiry::EndOfTurn,
+        };
+    }
+
     /// CR 603.2c + CR 603.7b: offer only previously unclaimed occurrences.
     #[test]
     fn all_collectors_handoff_skips_a_claimed_departure_and_fires_the_fresh_one() {
@@ -42617,20 +43060,55 @@ pub mod tests {
         assert!(matches!(event, GameEvent::ZoneChanged { object_id, .. } if *object_id == b));
     }
 
-    /// CR 603.7b: the shared seam does not collect an unpinned duration watcher.
+    /// CR 603.6c + CR 603.7b: a claim that hides departures from delayed
+    /// triggers offers them to every installed watcher, once.
     #[test]
-    fn shared_all_collectors_handoff_does_not_fire_an_unpinned_watcher() {
+    fn all_but_entries_handoff_offers_departures_to_every_watcher() {
         let (mut state, _, _, group, events) = handoff_fixture();
+        watch_every_zone_change(&mut state);
+        for _ in 0..2 {
+            mark_logical_zone_events_consumed_before_priority_for(
+                &mut state,
+                &group,
+                &events,
+                EntryOccurrenceCollector::Owner,
+                ConsumedTriggerEventScope::AllCollectors,
+                DelayedDepartureHandoff::AllButEntries,
+            );
+            assert_eq!(state.deferred_triggers.len(), 2);
+        }
+    }
+
+    /// CR 603.7b: a resumed owner's entries have their own single offer, so
+    /// the departure claim offers the departure only.
+    #[test]
+    fn all_but_entries_handoff_leaves_battlefield_entries_to_their_own_offer() {
+        let (mut state, a, _, _, _) = handoff_fixture();
+        watch_every_zone_change(&mut state);
+        let entrant = create_object(
+            &mut state,
+            CardId(99),
+            PlayerId(0),
+            "Entrant".to_string(),
+            Zone::Hand,
+        );
+        let mut group = allocate_logical_zone_change_group(
+            &mut state,
+            &ZoneChangeAnnouncement::all(&[a, entrant], Zone::Graveyard),
+        );
+        let mut events = vec![];
+        crate::game::zones::move_to_zone(&mut state, a, Zone::Graveyard, &mut events);
+        crate::game::zones::move_to_zone(&mut state, entrant, Zone::Battlefield, &mut events);
+        group.append_delivery_events(&events).unwrap();
         mark_logical_zone_events_consumed_before_priority_for(
             &mut state,
             &group,
             &events,
             EntryOccurrenceCollector::Owner,
             ConsumedTriggerEventScope::AllCollectors,
-            DelayedDepartureHandoff::PinnedOnly,
+            DelayedDepartureHandoff::AllButEntries,
         );
-        assert!(state.deferred_triggers.is_empty());
-        assert_eq!(state.delayed_triggers.len(), 1);
+        assert_eq!(state.deferred_triggers.len(), 1);
     }
 
     #[test]
@@ -46491,6 +46969,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -46509,6 +46988,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -46730,6 +47210,7 @@ pub mod tests {
                         AbilityDefinition::new(
                             AbilityKind::Database,
                             Effect::Token {
+                                attack_requirement: None,
                                 enters_blocking: None,
                                 name: "Illusion".to_string(),
                                 power: crate::types::ability::PtValue::Quantity(
@@ -51337,6 +51818,7 @@ pub mod tests {
     fn extract_target_skips_mass_phase_out_permanents_you_control() {
         let effect = Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You)),
+            scope: crate::types::ability::EffectScope::All,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_none(),
@@ -51357,6 +51839,7 @@ pub mod tests {
         ] {
             let effect = Effect::PhaseOut {
                 target: TargetFilter::Typed(TypedFilter::creature().controller(controller)),
+                scope: crate::types::ability::EffectScope::All,
             };
             assert!(
                 extract_target_filter_from_effect(&effect).is_none(),
@@ -51370,6 +51853,7 @@ pub mod tests {
     fn extract_target_keeps_targeted_phase_out_creature() {
         let effect = Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::creature()),
+            scope: crate::types::ability::EffectScope::Single,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -51387,6 +51871,7 @@ pub mod tests {
                     .with_type(TypeFilter::Non(Box::new(TypeFilter::Land)))
                     .controller(ControllerRef::You),
             ),
+            scope: crate::types::ability::EffectScope::Single,
         };
         assert!(
             extract_target_filter_from_effect(&effect).is_some(),
@@ -53621,6 +54106,7 @@ pub mod tests {
                 has_x_in_cost: true,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -53648,6 +54134,7 @@ pub mod tests {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -53676,6 +54163,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53694,6 +54182,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53725,6 +54214,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53743,6 +54233,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53772,6 +54263,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53790,6 +54282,7 @@ pub mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53808,6 +54301,7 @@ pub mod tests {
                     has_x_in_cost: true,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -53837,6 +54331,7 @@ pub mod tests {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -62165,6 +62660,7 @@ pub mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             ));
@@ -62266,6 +62762,7 @@ pub mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             ));
@@ -62775,6 +63272,7 @@ pub mod tests {
             end_permission: None,
             granting_object: None,
             duration_event_source: None,
+            chosen_direction: None,
             source_name: "Jhoira".to_string(),
             public_source_name: Default::default(),
             bound_actor: None,
@@ -63228,9 +63726,10 @@ pub mod tests {
     ///
     /// The transient grants a keyword, so every off-zone keyword gather on this
     /// board checks its liveness and is `ContextDependent`: in each scope frame
-    /// the first query gathers in the `Pending` arm of
-    /// `collect_applicable_off_zone_keyword_effects` and every later query in its
-    /// `ContextDependent` arm, both reading the frame's one source list.
+    /// the first gather runs in the `Pending` arm of
+    /// `gather_shared_keyword_effects`, a narrower gather then answers whether a
+    /// trigger keyword can be granted, and every later query runs in the
+    /// `ContextDependent` arm, all three reading the frame's one source list.
     /// `off_zone_keyword_scopes_during` records each frame's walks
     /// (`off_zone_static_source_scan_count`) and tallies.
     ///
@@ -63681,6 +64180,121 @@ pub mod tests {
         assert_eq!(reconciled, expected);
     }
 
+    /// Trigger collection asks once per scope whether an off-zone card can gain
+    /// a keyword with an off-zone trigger. Sedris grants unearth and Viral
+    /// Spawning's own static flashback; neither has one, so no card is queried.
+    /// Unnatural Speed's haste makes the scope's gather context-dependent, and
+    /// still no card is queried. A query per card would raise `matched` above 1.
+    #[test]
+    fn trigger_collection_asks_once_whether_off_zone_cards_can_gain_a_trigger_keyword() {
+        use crate::game::off_zone_characteristics::{
+            effective_off_zone_keywords, off_zone_keyword_scopes_during,
+        };
+        use crate::game::scenario::GameScenario;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let sedris = scenario
+            .add_creature_from_oracle(
+                PlayerId(0),
+                "Sedris, the Traitor King",
+                5,
+                5,
+                "Each creature card in your graveyard has unearth {2}{B}. ({2}{B}: Return the \
+                 card to the battlefield. The creature gains haste. Exile it at the beginning of \
+                 the next end step or if it would leave the battlefield. Unearth only as a \
+                 sorcery.)",
+            )
+            .id();
+        let speed = scenario
+            .add_spell_to_hand_from_oracle(
+                PlayerId(0),
+                "Unnatural Speed",
+                true,
+                "Target creature gains haste until end of turn.",
+            )
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let isamaru = scenario
+            .add_creature_to_graveyard(PlayerId(0), "Isamaru, Hound of Konda", 2, 2)
+            .id();
+        let runeclaw = scenario
+            .add_creature_to_graveyard(PlayerId(0), "Runeclaw Bear", 2, 2)
+            .id();
+        let spawning = scenario
+            .add_spell_to_graveyard(PlayerId(0), "Viral Spawning", false)
+            .from_oracle_text(
+                "Create a 3/3 green Phyrexian Beast creature token with toxic 1. (Players dealt \
+                 combat damage by it also get a poison counter.)\nCorrupted — As long as an \
+                 opponent has three or more poison counters and this card is in your graveyard, \
+                 it has flashback {2}{G}. (You may cast this card from your graveyard for its \
+                 flashback cost. Then exile it.)",
+            )
+            .id();
+        let grizzly = scenario
+            .add_creature_to_exile(PlayerId(0), "Grizzly Bears", 2, 2)
+            .id();
+        let mut runner = scenario.build();
+        let state = runner.state().clone();
+        let cards = [
+            (isamaru, Zone::Graveyard),
+            (runeclaw, Zone::Graveyard),
+            (spawning, Zone::Graveyard),
+            (grizzly, Zone::Exile),
+        ];
+        for (id, zone) in cards {
+            assert_eq!(state.objects[&id].zone, zone, "reach-guard");
+        }
+        assert!(
+            effective_off_zone_keywords(&state, isamaru)
+                .iter()
+                .any(|keyword| keyword.kind() == KeywordKind::Unearth),
+            "reach-guard: Sedris's grant is live"
+        );
+        assert!(
+            !state.objects[&spawning].base_static_definitions.is_empty(),
+            "reach-guard: Viral Spawning has a static of its own"
+        );
+
+        runner.cast(speed).target_object(sedris).resolve();
+        let hasted = runner.state().clone();
+        assert!(
+            hasted.objects[&sedris].has_keyword(&Keyword::Haste),
+            "reach-guard: Unnatural Speed resolved"
+        );
+
+        // `(matched, fills, hits, context_fall_opens, unmatched)` of each scope.
+        for (label, mut state, expected) in [
+            ("no transient", state, (1, 1, 0, 0, 0)),
+            ("haste until end of turn", hasted, (1, 0, 0, 1, 0)),
+        ] {
+            let mut sources = Vec::new();
+            for frames in [
+                off_zone_keyword_scopes_during(|| reconcile_off_zone_keyword_triggers(&mut state)),
+                off_zone_keyword_scopes_during(|| sources = off_zone_trigger_source_caches(&state)),
+            ] {
+                let counts: Vec<_> = frames
+                    .iter()
+                    .map(|frame| frame.counts)
+                    .map(|c| {
+                        (
+                            c.matched,
+                            c.fills,
+                            c.hits,
+                            c.context_fall_opens,
+                            c.unmatched,
+                        )
+                    })
+                    .collect();
+                assert_eq!(counts, [expected], "{label}: one question, no card query");
+            }
+            assert!(sources.iter().all(|cache| cache.source_ids.is_empty()));
+            for (id, _) in cards {
+                assert!(!holds_keyword_companion(&state, id), "{label}");
+            }
+        }
+    }
+
     /// Whether `id` holds at least one keyword-companion trigger entry.
     fn holds_keyword_companion(state: &GameState, id: ObjectId) -> bool {
         state.objects[&id]
@@ -63856,6 +64470,109 @@ pub mod tests {
         );
     }
 
+    /// A keyword with exile triggers still reaches an exiled card whose own static
+    /// grants it, and one whose granter chose it. The grants are constructed: no
+    /// printed static grants suspend, recover or gravestorm. The nearest printed
+    /// shapes are Viral Spawning (its own static gives it flashback) and
+    /// Greymond, Avacyn's Stalwart ("Humans you control have each of the chosen
+    /// abilities.").
+    #[test]
+    fn own_static_and_chosen_trigger_keywords_reach_their_off_zone_card() {
+        use crate::types::object_map::sweep_test_support::assert_sweep_matches_reference;
+
+        type Grant<'a> = &'a dyn Fn(&mut GameState, ObjectId);
+
+        let suspend = || Keyword::Suspend {
+            count: crate::types::keywords::SuspendCount::Fixed(0),
+            cost: ManaCost::generic(1),
+        };
+        let own_static = |state: &mut GameState, recipient: ObjectId| {
+            let recipient = state.objects.get_mut(&recipient).unwrap();
+            std::sync::Arc::make_mut(&mut recipient.base_static_definitions).push(
+                StaticDefinition::continuous()
+                    .affected(TargetFilter::SelfRef)
+                    .modifications(vec![ContinuousModification::AddKeyword {
+                        keyword: suspend(),
+                    }]),
+            );
+        };
+        let chosen_keyword = |state: &mut GameState, recipient: ObjectId| {
+            let source = make_creature(state, PlayerId(0), "Keyword Granter", 1, 1);
+            let source = state.objects.get_mut(&source).unwrap();
+            source
+                .chosen_attributes
+                .push(ChosenAttribute::Keyword(suspend()));
+            source.static_definitions.push(
+                StaticDefinition::continuous()
+                    .affected(TargetFilter::SpecificObject { id: recipient })
+                    .modifications(vec![ContinuousModification::AddChosenKeyword]),
+            );
+        };
+        let grants: [(&str, Grant<'_>); 2] = [
+            ("own static", &own_static),
+            ("chosen keyword", &chosen_keyword),
+        ];
+        for (label, grant) in grants {
+            let mut state = setup();
+            let recipient = off_zone_test_card(&mut state, 0, Zone::Exile);
+            let bystander = off_zone_test_card(&mut state, 1, Zone::Exile);
+            grant(&mut state, recipient);
+
+            let granted = |id| granted_keyword_triggers_in_zone(&state, &state.objects[&id]).len();
+            assert_eq!(
+                (granted(recipient), granted(bystander)),
+                (2, 0),
+                "reach-guard, {label}: CR 702.62a gives suspend two exile triggers"
+            );
+            assert_eq!(
+                trigger_source_ids_for_zone(&state, Zone::Exile),
+                [recipient],
+                "{label}"
+            );
+            let (actual, _) = assert_sweep_matches_reference(
+                &state,
+                &[recipient],
+                reconcile_off_zone_keyword_triggers,
+                reference_reconcile_off_zone_keyword_triggers,
+            );
+            assert!(holds_keyword_companion(&actual, recipient), "{label}");
+            assert!(!holds_keyword_companion(&actual, bystander), "{label}");
+        }
+    }
+
+    /// Once its grant has ended, a card that holds only half of a companion, the
+    /// producing grant or the trigger entry, is still reconciled. Fails if
+    /// either half of `has_keyword_companion` is dropped.
+    #[test]
+    fn a_card_holding_half_a_companion_is_still_reconciled() {
+        use crate::types::object_map::sweep_test_support::assert_sweep_matches_reference;
+
+        let mut state = setup();
+        let grant_only = off_zone_test_card(&mut state, 0, Zone::Exile);
+        let entry_only = off_zone_test_card(&mut state, 1, Zone::Exile);
+        let granters = [grant_only, entry_only]
+            .map(|id| grant_off_zone_trigger_keywords(&mut state, None, Some(id)));
+        reconcile_off_zone_keyword_triggers(&mut state);
+        for id in [grant_only, entry_only] {
+            assert!(holds_keyword_companion(&state, id), "reach-guard");
+        }
+        for granter in granters {
+            let granter = state.objects.get_mut(&granter).unwrap();
+            granter.static_definitions = Default::default();
+        }
+        let card = state.objects.get_mut(&grant_only).unwrap();
+        card.trigger_definitions = Default::default();
+        let card = state.objects.get_mut(&entry_only).unwrap();
+        card.trigger_occurrence_state = Default::default();
+
+        assert_sweep_matches_reference(
+            &state,
+            &[grant_only, entry_only],
+            reconcile_off_zone_keyword_triggers,
+            reference_reconcile_off_zone_keyword_triggers,
+        );
+    }
+
     /// A permanent transient grant of `keyword` to `recipient` from `source`.
     fn transient_keyword_grant(
         id: u64,
@@ -63878,6 +64595,7 @@ pub mod tests {
             end_permission: None,
             granting_object: None,
             duration_event_source: None,
+            chosen_direction: None,
             source_name: "Keyword Granter".to_string(),
             public_source_name: Default::default(),
             bound_actor: None,
@@ -64002,6 +64720,7 @@ pub mod tests {
                 end_permission: None,
                 granting_object: None,
                 duration_event_source: None,
+                chosen_direction: None,
                 source_name: "Grant source".to_string(),
                 public_source_name: Default::default(),
                 bound_actor: None,
@@ -64155,6 +64874,7 @@ pub mod tests {
                     end_permission: None,
                     granting_object: None,
                     duration_event_source: None,
+                    chosen_direction: None,
                     source_name: "Jhoira of the Ghitu".to_string(),
                     public_source_name: Default::default(),
                     bound_actor: None,

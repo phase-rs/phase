@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 
 import { useUiStore } from "../stores/uiStore.ts";
-import { calloutPassesStillMouse, elementInCardPress, pointerOverCardHover, pointerOverPermanent } from "../utils/cardHoverProbe.ts";
+import { calloutPassesStillMouse, elementInCardPress, focusInspects, pointerOverCardHover, pointerOverPermanent } from "../utils/cardHoverProbe.ts";
 
 const HOVER_CHECK_MS = 300;
 
@@ -72,7 +72,8 @@ export function usePreviewDismiss() {
       // same "over a card or its info panel" test the old sample performed.
       // Exempt controls do not sustain a hover preview.
       // The stack's bubble passing over a still mouse has not taken it off the card.
-      if (!pointerOverCardHover() && !calloutPassesStillMouse()) {
+      // A name focused by keyboard holds the preview it opened, with no pointer on it.
+      if (!pointerOverCardHover() && !calloutPassesStillMouse() && !focusInspects(inspectedObjectId)) {
         dismissPreview();
       }
     }, HOVER_CHECK_MS);

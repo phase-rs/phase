@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "FilterProp::CastFromZone gains an owner and SpellCastRecord gains from_zone_owner; an older peer drops both and counts a spell cast from another player's graveyard as cast from yours"
+}

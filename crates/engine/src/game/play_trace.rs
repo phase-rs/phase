@@ -300,6 +300,7 @@ fn cost_destination(kind: &PayCostKind) -> Option<Zone> {
         PayCostKind::PutIntoLibrary { .. } => Some(Zone::Library),
         PayCostKind::Reveal { shared_quality: _ }
         | PayCostKind::UnattachFrom { .. }
+        | PayCostKind::PutCounters { .. }
         | PayCostKind::RemoveCounter { .. }
         | PayCostKind::TapCreatures { .. }
         | PayCostKind::Behold {
@@ -3344,6 +3345,7 @@ mod tests {
             optional: false,
             decline_runs_continuation: false,
             cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+            purpose: crate::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         };
         let may = WaitingFor::OptionalEffectChoice {

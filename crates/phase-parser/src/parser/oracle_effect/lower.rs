@@ -402,8 +402,20 @@ pub(super) fn patch_population_head_tap_anaphor(def: &mut AbilityDefinition) {
         }
     }
 
-    fn walk(def: &mut AbilityDefinition, carried_population: bool) {
-        let active_population = if is_population_publisher(&def.effect) {
+    fn walk(def: &mut AbilityDefinition, carried_population: bool, prior_publisher: bool) {
+        // CR 608.2c: "untap them" names the removed attackers. An earlier
+        // publisher would leave unrelated members in the chain's union.
+        let removal = matches!(
+            def.effect.as_ref(),
+            Effect::RemoveFromCombat {
+                scope: EffectScope::All,
+                ..
+            }
+        );
+        let publisher = is_population_publisher(&def.effect);
+        let active_population = if removal {
+            !prior_publisher
+        } else if publisher {
             true
         } else {
             match def.effect.target_filter() {
@@ -443,10 +455,17 @@ pub(super) fn patch_population_head_tap_anaphor(def: &mut AbilityDefinition) {
                     }
                 }
             }
-            walk(sub, active_population);
+            walk(
+                sub,
+                active_population,
+                prior_publisher
+                    || publisher
+                    || removal
+                    || super::publishes_tracked_set_from_resolution(&def.effect),
+            );
         }
     }
-    walk(def, false);
+    walk(def, false, false);
 }
 
 /// CR 608.2c: After a "choose a card …" interactive selection, the chained
@@ -5101,12 +5120,14 @@ pub(crate) fn rewrite_those_tokens_from_antecedent(cur: &mut Effect, antecedent:
             attach_to,
             enters_attacking,
             attack_destination,
+            attack_requirement,
             enters_blocking,
             supertypes,
             static_abilities,
             enter_with_counters,
             ..
         } => Some(Effect::Token {
+            attack_requirement: attack_requirement.clone(),
             name: name.clone(),
             power: power.clone(),
             toughness: toughness.clone(),
@@ -6071,9 +6092,10 @@ pub(super) fn filter_tree_has_chosen_card(filter: &TargetFilter) -> bool {
 /// family — `PumpAll` (the Zenos witness), `PutCounterAll`, `ChangeZoneAll`,
 /// `DestroyAll`, `BounceAll`, `CounterAll`, `GainControlAll`, `GoadAll`,
 /// `DamageAll`, `DoublePTAll`, `ExploreAll`, `FreeCastFromZones`,
-/// `SeparateIntoPiles` — so those carry explicit arms here, mirroring
-/// `patch_population_head_tap_anaphor::is_population_publisher`. A missed
-/// reader is fail-closed: Gate B keeps today's parse rather than splicing.
+/// `SeparateIntoPiles`, scope-`All` `PhaseOut`/`PhaseIn` — so the macro-covered
+/// population filters go through the shared `mass_population_filter` and the
+/// explicit arms below cover the non-macro shapes. A missed reader is
+/// fail-closed: Gate B keeps today's parse rather than splicing.
 fn effect_mentions_chosen_card(effect: &Effect) -> bool {
     if effect
         .target_filter()
@@ -6081,17 +6103,13 @@ fn effect_mentions_chosen_card(effect: &Effect) -> bool {
     {
         return true;
     }
+    if super::mass_population_filter(effect).is_some_and(filter_tree_has_chosen_card) {
+        return true;
+    }
     match effect {
-        Effect::PumpAll { target, .. }
-        | Effect::PutCounterAll { target, .. }
-        | Effect::ChangeZoneAll { target, .. }
-        | Effect::DestroyAll { target, .. }
-        | Effect::BounceAll { target, .. }
-        | Effect::CounterAll { target, .. }
-        | Effect::GainControlAll { target, .. }
-        | Effect::GoadAll { target, .. }
-        | Effect::DamageAll { target, .. }
-        | Effect::DoublePTAll { target, .. } => filter_tree_has_chosen_card(target),
+        Effect::ChangeZoneAll { target, .. } | Effect::GoadAll { target } => {
+            filter_tree_has_chosen_card(target)
+        }
         Effect::ExploreAll { filter } => filter_tree_has_chosen_card(filter),
         Effect::FreeCastFromZones { filter, .. } => filter_tree_has_chosen_card(filter),
         Effect::SeparateIntoPiles { object_filter, .. } => {
@@ -7002,7 +7020,7 @@ fn absorb_last_created_riders(
 /// the effect-level `target` and each static grant's `affected` recipient, since
 /// a "those tokens gain haste" grant carries `LastCreated` on the static, not
 /// the effect target.
-fn effect_targets_last_created(effect: &Effect) -> bool {
+pub(super) fn effect_targets_last_created(effect: &Effect) -> bool {
     match effect {
         Effect::GenericEffect {
             static_abilities,
@@ -8046,44 +8064,59 @@ fn scan_fanout_target_spec(
     })
 }
 
-/// CR 107.1: Strip trailing "for each [quantity]" repeat suffixes whose base
-/// action should be repeated rather than have an embedded amount replaced. The
-/// repeat count is an integer per-each quantity (count templating), not the
-/// CR 609.3 "do as much as possible" rule.
-/// CR 707.10 + CR 608.2c: Strip Zada's trailing "each copy targets a different
-/// one of those creatures" rider before lifting the `for each` repeat suffix.
-/// Returns whether the rider was present so chain lowering can stamp
-/// `RetargetEachCopyToIterationMember` even after sentence splitting.
-fn parse_zada_distinct_copy_target_rider_clause(i: &str) -> OracleResult<'_, ()> {
-    all_consuming((
-        tag("each copy targets a different one of those creatures"),
-        opt(tag(".")),
-        multispace0::<_, OracleError<'_>>,
+/// CR 707.10d: The rider must restate the copy population.
+fn copy_rider_noun(input: &str) -> OracleResult<'_, TypeFilter> {
+    all_consuming(terminated(
+        preceded(
+            tag("each copy targets a different one "),
+            map_opt(nom_quantity::parse_population_anaphor, |noun| match noun {
+                nom_quantity::PopulationAnaphor::Restated(ty) => Some(ty),
+                _ => None,
+            }),
+        ),
+        (opt(tag(".")), multispace0),
     ))
-    .parse(i)
-    .map(|(rest, _)| (rest, ()))
+    .parse(input)
 }
 
-pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> (bool, String) {
+/// CR 707.10d: True when the copies are made for each object of the rider's noun.
+fn copy_population_matches(qty: &QuantityExpr, noun: &TypeFilter) -> bool {
+    matches!(qty, QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(tf) },
+    } if tf.type_filters.as_slice() == std::slice::from_ref(noun)
+        && zada_repeat_for_implies_distinct_copy_targets(qty))
+}
+
+/// CR 707.10d: Drop a trailing "Each copy targets a different one of those
+/// [nouns]" rider when the copy instruction before it is made for each of those
+/// objects. Any other rider stays in the text; [`copy_rider_matches_previous`]
+/// then decides whether the split sentence is dropped or stays visible as a gap.
+pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> &str {
     let lower = text.to_ascii_lowercase();
-    if let Some(((consumed, ()), _remainder)) = nom_on_lower(text, &lower, |input| {
-        let before = input.len();
-        let (rest, _) = terminated(
-            take_until("each copy targets a different one of those creatures"),
-            parse_zada_distinct_copy_target_rider_clause,
-        )
-        .parse(input)?;
-        Ok((rest, (before - rest.len(), ())))
-    }) {
-        (
-            true,
-            text[..consumed]
-                .trim_end()
-                .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
-                .to_string(),
-        )
+    let Some((start, noun, _)) =
+        nom_primitives::scan_last_at_word_boundaries_with_offset(&lower, copy_rider_noun)
+    else {
+        return text;
+    };
+    let prefix = text[..start].trim_end().trim_end_matches('.').trim_end();
+    let (qty, head) = parse_repeat_suffix(prefix);
+    let head = head.to_ascii_lowercase();
+    let mut copy_head = all_consuming((
+        alt((
+            tag::<_, _, OracleError<'_>>("copy "),
+            tag("that player copies "),
+        )),
+        alt((tag("that "), tag("the "))),
+        tag("spell"),
+    ));
+    if qty
+        .as_ref()
+        .is_some_and(|q| copy_population_matches(q, &noun))
+        && copy_head.parse(head.as_str()).is_ok()
+    {
+        prefix
     } else {
-        (false, text.to_string())
+        text
     }
 }
 
@@ -8103,13 +8136,25 @@ fn filter_has_could_be_targeted_by_triggering_spell(filter: &TargetFilter) -> bo
     }
 }
 
-/// CR 707.10 + CR 608.2c: True when a clause chunk is only Zada's distinct-copy
-/// target rider (already stripped at chain level when possible; this absorbs a
-/// residual standalone sentence after period splitting).
-pub(super) fn recognize_zada_copy_distinct_target_rider(lower: &str) -> bool {
-    all_consuming(parse_zada_distinct_copy_target_rider_clause)
-        .parse(lower.trim())
-        .is_ok()
+/// CR 707.10d: True when a clause is only the rider (left over after sentence
+/// splitting) and the copy instruction before it is made for each of its objects.
+/// A creature rider after a copy instruction with no parsed population
+/// (Mirrorwing Dragon) also matches, so it is dropped without a visible gap.
+pub(super) fn copy_rider_matches_previous(lower: &str, previous: Option<&ClauseIr>) -> bool {
+    let Ok((_, noun)) = copy_rider_noun(lower.trim()) else {
+        return false;
+    };
+    let Some(previous) = previous else {
+        return false;
+    };
+    if !matches!(previous.parsed.effect, Effect::CopySpell { .. }) {
+        return false;
+    }
+    match previous.repeat_for.as_ref() {
+        Some(qty) => copy_population_matches(qty, &noun),
+        // Preserve the legacy creature rider on incomplete copy instructions.
+        None => noun == TypeFilter::Creature,
+    }
 }
 
 /// CR 707.10 + CR 115.1: Zada's `for each other creature ... the spell could
@@ -8139,9 +8184,16 @@ fn split_for_each_suffix(text: &str) -> Option<(usize, String)> {
     Some((base.len(), tail.to_string()))
 }
 
+/// CR 107.1: Strip trailing "for each [quantity]" repeat suffixes whose base
+/// action should be repeated rather than have an embedded amount replaced. The
+/// repeat count is an integer per-each quantity (count templating), not the
+/// CR 609.3 "do as much as possible" rule.
 pub(super) fn strip_for_each_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
-    let (_, text) = strip_each_copy_targets_distinct_member_suffix(text);
-    if let Some((base_len, tail)) = split_for_each_suffix(&text) {
+    parse_repeat_suffix(strip_each_copy_targets_distinct_member_suffix(text))
+}
+
+fn parse_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
+    if let Some((base_len, tail)) = split_for_each_suffix(text) {
         if let Ok((_, qty)) = all_consuming(terminated(
             nom_quantity::parse_for_each_clause_ref,
             opt(tag::<_, _, OracleError<'_>>(".")),
@@ -8167,7 +8219,7 @@ pub(super) fn strip_for_each_repeat_suffix(text: &str) -> (Option<QuantityExpr>,
             }
         }
     }
-    (None, text)
+    (None, text.to_string())
 }
 
 /// CR 701.16a + CR 608.2c: Lift a trailing "[once] for each ⟨set⟩" multiplier off a
@@ -9680,8 +9732,10 @@ fn strip_performed_action_this_way_clause(
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::AllExcept { .. }
         | PlayerFilter::AnyOf { .. }
+        | PlayerFilter::AllOf { .. }
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::PerformedActionThisWay { .. }
@@ -10557,6 +10611,35 @@ fn bare_dealt_damage_relative_clause_owns_suffix(input: &str) -> bool {
         .is_ok()
 }
 
+/// CR 505.1 + CR 505.1a + CR 603.7b: "at the beginning of your next main phase
+/// [this turn]" fires once, at whichever main phase of yours begins next, so it
+/// watches both. "Your" (`Controller`) is bound to a player at creation.
+fn parse_your_next_main_phase(input: &str) -> OracleResult<'_, DelayedTriggerCondition> {
+    use crate::types::ability::{DelayedTriggerLifetime, TriggerDefinition};
+    let watch = |phase| {
+        Box::new(
+            TriggerDefinition::new(crate::types::triggers::TriggerMode::Phase)
+                .phase(phase)
+                .valid_target(TargetFilter::Controller),
+        )
+    };
+    map(
+        preceded(
+            tag("at the beginning of your next main phase"),
+            opt(tag(" this turn")),
+        ),
+        move |this_turn: Option<&str>| DelayedTriggerCondition::WhenNextEvent {
+            trigger: watch(Phase::PreCombatMain),
+            or_trigger: Some(watch(Phase::PostCombatMain)),
+            lifetime: match this_turn {
+                Some(_) => DelayedTriggerLifetime::ThisTurn,
+                None => DelayedTriggerLifetime::Persistent,
+            },
+        },
+    )
+    .parse(input)
+}
+
 /// CR 603.7a + CR 500.1: clause-final "at the beginning of {your next <step> |
 /// that player's next <step> | the <step> on your next turn}" for one named step.
 /// The player is a placeholder rewritten from `binding` at delayed-trigger
@@ -10571,7 +10654,7 @@ fn parse_player_next_step_suffix(
     input: &str,
 ) -> OracleResult<'_, (usize, DelayedTriggerCondition)> {
     use crate::types::ability::{DelayedTriggerPlayerBinding, TurnGate};
-    // A grouped name ("main phase") is two steps, so it is left to the table.
+    // A grouped name ("main phase") is two steps, so it has its own branch below.
     let step = || {
         map_opt(
             super::conditions::parse_phase_name_set,
@@ -10635,23 +10718,30 @@ fn parse_player_next_step_suffix(
             )
         },
     );
-    let (rest, (kept, (binding, gate, phase))) = terminated(
-        alt((map(player_next_step, |shape| (0, shape)), owner_their)),
-        eof,
-    )
-    .parse(input)?;
-    Ok((
-        rest,
-        (
-            kept,
-            DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase,
-                player: crate::types::player::PlayerId(0),
-                gate,
-                binding,
-            },
+    let single_step = map(
+        terminated(
+            alt((map(player_next_step, |shape| (0, shape)), owner_their)),
+            eof,
         ),
+        |(kept, (binding, gate, phase))| {
+            (
+                kept,
+                DelayedTriggerCondition::AtNextPhaseForPlayer {
+                    phase,
+                    player: crate::types::player::PlayerId(0),
+                    gate,
+                    binding,
+                },
+            )
+        },
+    );
+    alt((
+        map(terminated(parse_your_next_main_phase, eof), |condition| {
+            (0, condition)
+        }),
+        single_step,
     ))
+    .parse(input)
 }
 
 /// CR 603.7a: Strip temporal suffix indicating a delayed trigger condition.
@@ -10659,13 +10749,20 @@ fn parse_player_next_step_suffix(
 /// Duration = "effect is active during this period"; DelayedTriggerCondition = "fire once at this
 /// future point".
 ///
-/// CR 505.1: "your next main phase" binds the trigger to the ability's
-/// controller — the `player` field is a compile-time placeholder
-/// (`PlayerId(0)`) rewritten to `ability.controller` at resolution time in
-/// `effects::delayed_trigger::resolve`. Mirrors the existing
-/// `RestrictionScope::SourcesControlledBy` placeholder pattern.
+/// CR 505.1: "your next main phase" watches both main phases for `Controller`,
+/// which `effects::delayed_trigger::resolve` binds to a player at creation.
 pub(super) fn strip_temporal_suffix(text: &str) -> (&str, Option<DelayedTriggerCondition>) {
     let lower = text.to_lowercase();
+    // CR 608.2c: after "and", the phrase opens the following instruction (Pygmy
+    // Hippo: "... and at the beginning of your next main phase this turn, you
+    // add ..."), so it must not delay the instruction before it.
+    if nom_primitives::scan_at_word_boundaries(&lower, |i| {
+        terminated(preceded(tag("and "), parse_your_next_main_phase), eof).parse(i)
+    })
+    .is_some()
+    {
+        return (text, None);
+    }
     if let Some((offset, (kept, condition), _)) =
         nom_primitives::scan_last_at_word_boundaries_with_offset(
             &lower,
@@ -10701,17 +10798,6 @@ pub(super) fn strip_temporal_suffix(text: &str) -> (&str, Option<DelayedTriggerC
             " at end of combat",
             DelayedTriggerCondition::AtNextPhase {
                 phase: Phase::EndCombat,
-            },
-        ),
-        // CR 505.1: Precombat main phase of the controller. "Your" binds
-        // `player` to the ability's controller; resolved at resolve time.
-        (
-            " at the beginning of your next main phase",
-            DelayedTriggerCondition::AtNextPhaseForPlayer {
-                phase: Phase::PreCombatMain,
-                player: crate::types::player::PlayerId(0),
-                gate: crate::types::ability::TurnGate::None,
-                binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
             },
         ),
         // CR 603.7a + CR 500.7: anaphoric "that turn's end step" — the extra
@@ -10926,18 +11012,8 @@ pub(crate) fn strip_temporal_prefix(text: &str) -> (&str, Option<DelayedTriggerC
                 },
                 tag("at the beginning of that player's next end step, "),
             ),
-            // CR 505.1 + CR 603.7a: "your next main phase" → PreCombatMain.
-            // PlayerId(0) rewritten to ability.controller at resolve time
-            // in effects::delayed_trigger::resolve.
-            value(
-                DelayedTriggerCondition::AtNextPhaseForPlayer {
-                    phase: Phase::PreCombatMain,
-                    player: crate::types::player::PlayerId(0),
-                    gate: crate::types::ability::TurnGate::None,
-                    binding: crate::types::ability::DelayedTriggerPlayerBinding::Controller,
-                },
-                tag("at the beginning of your next main phase, "),
-            ),
+            // CR 505.1: "your next main phase" is either main phase.
+            terminated(parse_your_next_main_phase, tag(", ")),
             // CR 603.7a + CR 500.6: "at the beginning of that combat" names the
             // combat phase the preceding instruction added (Moraug, Fury of
             // Akoum; World at War; Swinging Ship). That combat need not be the
@@ -12806,7 +12882,9 @@ fn parse_leading_command_return_destination(input: &str) -> OracleResult<'_, Ret
 /// damage and the assign step deadlocks (each chosen target must receive at
 /// least one). "Any number" always permits zero targets, even when the pool is
 /// fixed and positive (Stolen Goodies).
-fn multi_target_for_distribute_among(distribution_amount: &QuantityExpr) -> MultiTargetSpec {
+pub(super) fn multi_target_for_distribute_among(
+    distribution_amount: &QuantityExpr,
+) -> MultiTargetSpec {
     let (inner, _) = distribution_amount.peel_up_to();
     MultiTargetSpec::bounded_expr(QuantityExpr::Fixed { value: 0 }, inner.clone())
 }
@@ -12954,6 +13032,7 @@ pub(super) fn try_parse_distribute_damage(
     let untargeted = match distribute_kind {
         DistributionUnit::Damage => parse_untargeted_division_recipient(target_text),
         DistributionUnit::EvenSplitDamage
+        | DistributionUnit::Prevention
         | DistributionUnit::Counters(_)
         | DistributionUnit::Life => None,
     };
@@ -13093,75 +13172,57 @@ pub(super) fn try_parse_distribute_counters(lower: &str, text: &str) -> Option<P
     })
 }
 
-/// CR 601.2d + CR 615.7: Parse "prevent [qty] damage divided/distributed among [targets]"
-/// → Effect::PreventDamage with distribute flag. Called from the Prevent intercept arm
-/// in `lower_imperative_family_ast` before the standard prevent resolver.
+/// CR 601.2d: ", divided as you choose" printed after the recipients (Remedy).
+/// [`parse_division_marker`] reads the order that names them last.
+fn parse_trailing_division(i: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag(", divided as "),
+            verify(parse_division_chooser, Option::is_none),
+            opt(tag(".")),
+            eof,
+        ),
+    )
+    .parse(i)
+}
+
+/// CR 601.2d + CR 615.7: a counted prevention divided among its targets (Remedy).
+/// The ordinary prevention parser reads everything before the division; the amount
+/// caps the number of targets. A trailing "where X is" (Serra's Hymn, CR 107.3c) is
+/// only stripped here: `apply_where_x_ability_expression` binds it in both.
 pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectClause> {
     let lower = text.to_lowercase();
-    // Quick-reject: require a distribution marker before spending effort on parsing.
-    if !scan_contains_phrase(&lower, "distributed among")
-        && !scan_contains_phrase(&lower, "divided as you choose among")
-    {
-        return None;
-    }
-    // Parse "prevent " prefix via nom combinator.
-    let (after_prevent, _) = tag::<_, _, OracleError<'_>>("prevent ")
-        .parse(lower.as_str())
+    let clause = TextPair::new(text, &lower);
+    let clause = strip_terminal_where_x(clause).map_or(clause, |(head, _)| head);
+    let (_, undivided) = terminated(take_until(", divided as "), parse_trailing_division)
+        .parse(clause.lower)
         .ok()?;
-    // CR 615.7: strip the optional "the next "/"next " quantifier and parse the
-    // counted shield through the shared prevention-amount authority.
-    let (qty, rem) = super::imperative::parse_counted_prevention_quantity(after_prevent)?;
-    // CR 615.7: Require "damage" immediately after the quantity.
-    let (after_damage, _) = tag::<_, _, OracleError<'_>>("damage").parse(rem).ok()?;
+    let (undivided, _) = clause.split_at(undivided.len());
 
-    // Locate the distribution keyword using TextPair-style strip_after.
-    let tp = TextPair::new(text, &lower);
-    // Reconstruct byte offset into after_damage in the lower string.
-    let after_damage_offset = lower.len() - after_damage.len();
-    let (_, after_damage_tp) = tp.split_at(after_damage_offset);
-
-    let target_tp = after_damage_tp
-        .strip_after("divided as you choose among ")
-        .or_else(|| after_damage_tp.strip_after("distributed among "))?;
-    let target_text = target_tp.original.trim();
-
-    let (stripped_target, multi_target) =
-        strip_distribute_among_target_quantifier(target_text, &qty);
-    let (target, _) = parse_target(stripped_target);
-
-    // Convert the parsed QuantityExpr to PreventionAmount.
-    // CR 615.7: Fixed amounts use Next(n); dynamic amounts use amount_dynamic.
-    let (amount, amount_dynamic) = match &qty {
-        QuantityExpr::Fixed { value } => (PreventionAmount::Next(*value as u32), None),
-        _ => (PreventionAmount::All, Some(qty)),
+    let effect =
+        super::imperative::parse_prevent_effect_with_context(undivided.original, false, None);
+    let Effect::PreventDamage {
+        amount: PreventionAmount::Next(n),
+        amount_dynamic,
+        recipient_scope: EffectScope::Single,
+        ..
+    } = &effect
+    else {
+        return None;
     };
+    let pool = amount_dynamic.clone().unwrap_or(QuantityExpr::Fixed {
+        value: i32::try_from(*n).ok()?,
+    });
+    let mut multi_target = super::imperative::parse_prevent_recipient_count(undivided.original)?;
+    if multi_target.max.is_none() {
+        multi_target = multi_target_for_distribute_among(&pool);
+    }
 
-    Some(ParsedEffectClause {
-        history: Vec::new(),
-        damage_source_subject: None,
-        head_text: None,
-        optional_targeting: false,
-        unlowered_guard: None,
-        linked_exile_return: None,
-        effect: Effect::PreventDamage {
-            amount,
-            amount_dynamic,
-            target,
-            recipient_scope: EffectScope::Single,
-            scope: PreventionScope::AllDamage,
-            damage_source_filter: None,
-            prevention_duration: None,
-            lifetime: crate::types::ability::RedirectionLifetime::Continuous,
-        },
-        duration: None,
-        sub_ability: None,
-        distribute: Some(DistributionUnit::Damage),
-        multi_target,
-        condition: None,
-        optional: false,
-        unless_pay: None,
-        entry_onset: ContinuousEffectOnset::WhenFollowed,
-    })
+    let mut clause = parsed_clause(effect);
+    clause.multi_target = Some(multi_target);
+    clause.distribute = Some(DistributionUnit::Prevention);
+    Some(clause)
 }
 
 /// CR 615.1a + CR 608.2c: Parse "prevent [amount] [combat] damage
@@ -13173,8 +13234,7 @@ pub(super) fn try_parse_prevent_distribute(text: &str) -> Option<ParsedEffectCla
 /// `SequentialSibling` — a recipient-scoped ("to") shield and a
 /// source-scoped-only ("by") shield with no recipient restriction. Called from
 /// the Prevent intercept arm in `lower_imperative_family_ast` BEFORE
-/// `try_parse_prevent_distribute` — mutually exclusive markers in the corpus
-/// (no card combines "distributed among" with "dealt to and dealt by").
+/// `try_parse_prevent_distribute`.
 /// Issue #1094 (Maze of Ith).
 pub(super) fn try_parse_bidirectional_prevent(
     text: &str,
@@ -18267,6 +18327,7 @@ mod tests {
         let mut creator = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 name: "Soldier".to_string(),
                 power: PtValue::Fixed(1),
                 toughness: PtValue::Fixed(1),
@@ -19228,32 +19289,41 @@ mod tests {
 
     #[test]
     fn distribute_prevent_damage_fixed() {
-        // Gap 3: fixed-N prevent-divide
-        use crate::types::ability::PreventionAmount;
+        use crate::types::ability::{Duration, PreventionAmount};
         use crate::types::game_state_kinds::DistributionUnit;
-        let text =
-            "prevent the next 5 damage divided as you choose among any number of target creatures";
-        let clause = super::try_parse_prevent_distribute(text).expect("Gap 3 should parse");
-        assert!(matches!(clause.distribute, Some(DistributionUnit::Damage)));
-        assert!(clause.multi_target.is_some());
-        assert!(matches!(
-            clause.effect,
-            Effect::PreventDamage {
-                amount: PreventionAmount::Next(5),
-                ..
-            }
-        ));
+        let text = "prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
+        let clause =
+            super::try_parse_prevent_distribute(text).expect("Remedy's divided prevention");
+        assert_eq!(clause.distribute, Some(DistributionUnit::Prevention));
+        assert_eq!(clause.multi_target, Some(MultiTargetSpec::fixed(0, 5)));
+        assert!(
+            matches!(
+                clause.effect,
+                Effect::PreventDamage {
+                    amount: PreventionAmount::Next(5),
+                    amount_dynamic: None,
+                    target: TargetFilter::Any,
+                    recipient_scope: EffectScope::Single,
+                    prevention_duration: Some(Duration::UntilEndOfTurn),
+                    ..
+                }
+            ),
+            "got {:?}",
+            clause.effect
+        );
+        let redeem =
+            "prevent all damage that would be dealt this turn to up to two target creatures.";
+        assert!(super::try_parse_prevent_distribute(redeem).is_none());
     }
 
     /// CR 615 (issue #1094): the bidirectional interceptor must NOT claim a
-    /// "distributed among" clause — it lacks the "dealt to and dealt by"
+    /// divided prevention (Remedy) — it lacks the "dealt to and dealt by"
     /// marker, so `try_parse_bidirectional_prevent` returns `None` and the
     /// distribute path (tried next in the family arm) still owns it. Regression
     /// guard on the step-9 ordering.
     #[test]
     fn bidirectional_prevent_ignores_distribute_clause() {
-        let text =
-            "prevent the next 5 damage divided as you choose among any number of target creatures";
+        let text = "prevent the next 5 damage that would be dealt this turn to any number of targets, divided as you choose.";
         assert!(
             super::try_parse_bidirectional_prevent(text, true).is_none(),
             "distribute clause must not be claimed by the bidirectional interceptor"
@@ -19809,6 +19879,7 @@ mod tests {
         let token_creator = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 name: "Warrior".to_string(),
                 power: PtValue::Fixed(1),
                 toughness: PtValue::Fixed(1),
@@ -21998,6 +22069,7 @@ mod where_x_tests {
     #[test]
     fn apply_where_x_effect_expression_rewrites_token_count_and_pt() {
         let mut effect = Effect::Token {
+            attack_requirement: None,
             name: "Ooze".to_string(),
             power: PtValue::Variable("X".to_string()),
             toughness: PtValue::Variable("X".to_string()),
@@ -22609,6 +22681,7 @@ mod token_anaphor_rewrite_tests {
             scope: NamedDefenderScope::Player,
         };
         let antecedent = Effect::Token {
+            attack_requirement: None,
             name: "Goblin".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),

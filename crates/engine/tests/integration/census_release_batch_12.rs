@@ -1,12 +1,7 @@
 //! Runtime witness for the one `wrong_object` row released in batch 12:
 //! Nine-Ringed Bo.
 //!
-//! Examined-but-fenced cards keep their rows: Bramblewood Paragon's and Oona's
-//! Blackguard's "each other ... creature you control enters with an additional
-//! +1/+1 counter" rider misses a creature reanimated from an opponent's
-//! graveyard under your control (Reanimate): it enters without the counter
-//! because the ordinary-entry filter reads the graveyard object's controller
-//! (`zone_pipeline.rs`, `filter.rs`); Ravenous Slime's +1/+1 counter
+//! Examined-but-fenced cards keep their rows: Ravenous Slime's +1/+1 counter
 //! rider after "instead exile it" puts 0 counters on it on main; Void Maw's
 //! third clause ("Put a card exiled with this creature into its owner's
 //! graveyard") is an exile-as-cost payment the engine cannot make

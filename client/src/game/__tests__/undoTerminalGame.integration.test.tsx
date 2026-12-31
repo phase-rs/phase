@@ -24,7 +24,7 @@ import type {
   TrustedGameStateEnvelope,
   PersistedGameState,
 } from "../../adapter/types";
-import { persistedGameStateView } from "../../adapter/types";
+import { AdapterErrorCode, persistedGameStateView } from "../../adapter/types";
 import { UndoButton } from "../../components/board/UndoButton";
 import { formatMetadata } from "../../data/formatRegistry";
 import { loadGameStrict } from "../../services/gamePersistence";
@@ -388,6 +388,23 @@ it.each(["undo", "debug"] as const)("preserves the game ended by a lethal Bolt d
   const beforeLethal = (replay_seek_js(recorded - 1) as { state: GameState }).state;
   expect(beforeLethal.waiting_for).toEqual({ type: "Priority", data: { player: AI_SEAT } });
   expect(beforeLethal.stack).toHaveLength(1);
+}, 60_000);
+
+it("types the engine's refusal of an earlier version's save, and no other restore failure", async () => {
+  startAtFirstMain();
+  const installed = export_game_state_json();
+  const older = JSON.parse(installed) as TrustedGameStateEnvelope;
+  // Earlier versions saved one total for the previous turn, without saying who cast the spells.
+  Object.assign(older.state, { spells_cast_last_turn: 1 });
+  await expect(adapter.restoreState(older)).rejects.toMatchObject({
+    code: AdapterErrorCode.RESTORE_INCOMPATIBLE,
+    message: expect.stringContaining("restore a save taken after a turn in which no spell was cast"),
+  });
+
+  const damaged = JSON.parse(installed) as TrustedGameStateEnvelope;
+  Object.assign(damaged.state, { phase: "NoSuchPhase" });
+  await expect(adapter.restoreState(damaged)).rejects.toEqual(expect.stringContaining("NoSuchPhase"));
+  expect(export_game_state_json()).toBe(installed);
 }, 60_000);
 
 it("restores the checkpoint of a game in progress", async () => {

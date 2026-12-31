@@ -83,7 +83,6 @@ use super::functioning_abilities::{active_static_definitions, static_kind_presen
 use super::game_object::{GameObject, ObjectIncarnationRefExt, PreparedState, PrototypeFormState};
 use super::layers::remove_core_type;
 use super::mana_payment;
-use super::mana_sources::ManualManaAbilityScope;
 use super::priority;
 use super::quantity::resolve_quantity;
 use super::restrictions;
@@ -2031,17 +2030,19 @@ fn graveyard_spell_objects_available_to_cast(
         // CR 702.34 / CR 702.81 / CR 702.127 / CR 702.138 / CR 702.180:
         // Cards in graveyard with graveyard-cast keywords. Escape and Retrace
         // must have enough eligible non-mana additional-cost material available.
-        if has_effective_graveyard_cast_keyword(state, player, obj_id, obj)
-            && (has_harmonize_keyword(state, obj_id)
-                || has_flashback_keyword(state, obj_id)
-                || has_aftermath_keyword(state, obj_id)
-                || has_disturb_keyword(state, obj_id)
-                || retrace_has_discardable_land(state, player, obj_id)
-                || jumpstart_has_discardable_card(state, player, obj_id)
-                || can_pay_escape_additional_cost(state, player, obj_id)
-                // CR 702.187b: Mayhem is eligible only while the card was
-                // discarded this turn.
-                || mayhem_castable_from_graveyard(state, player, obj_id))
+        // A split card's aftermath is on its other half, so it has its own test.
+        if graveyard_aftermath_half_offered(state, obj, player)
+            || (has_effective_graveyard_cast_keyword(state, player, obj_id, obj)
+                && (has_harmonize_keyword(state, obj_id)
+                    || has_flashback_keyword(state, obj_id)
+                    || has_aftermath_keyword(state, obj_id)
+                    || has_disturb_keyword(state, obj_id)
+                    || retrace_has_discardable_land(state, player, obj_id)
+                    || jumpstart_has_discardable_card(state, player, obj_id)
+                    || can_pay_escape_additional_cost(state, player, obj_id)
+                    // CR 702.187b: Mayhem is eligible only while the card was
+                    // discarded this turn.
+                    || mayhem_castable_from_graveyard(state, player, obj_id)))
         {
             keyword_objects.push(obj_id);
         }
@@ -2178,6 +2179,14 @@ fn has_aftermath_keyword(state: &GameState, object_id: ObjectId) -> bool {
 /// CR 702.127a: Check the effective keyword of the proposed spell face.
 fn aftermath_prohibits_cast_from_zone(state: &GameState, object_id: ObjectId, zone: Zone) -> bool {
     zone != Zone::Graveyard && has_aftermath_keyword(state, object_id)
+}
+
+/// CR 702.127a: "If this spell was cast from a graveyard, exile it instead of
+/// putting it anywhere else any time it would leave the stack." The rule reads
+/// where the spell was cast from, whatever permission allowed the cast.
+pub(super) fn aftermath_spell_cast_from_graveyard(state: &GameState, object_id: ObjectId) -> bool {
+    spell_cast_origin(state, object_id) == Some(Zone::Graveyard)
+        && has_aftermath_keyword(state, object_id)
 }
 
 /// CR 702.133: Check if an object has the Jump-start keyword.
@@ -3071,6 +3080,26 @@ pub(crate) fn spell_cast_provenance(
     } else {
         CastProvenance::Zone(spell_cast_origin_zone(state, obj))
     })
+}
+
+/// CR 601.2a: the origin that `OriginConstraint::matches_cast_origin` compares when
+/// `caster` casts `object_id` from `zone`. "Your hand" and "their hand" are the
+/// caster's own, and a hand holds only its owner's cards (CR 400.1 + CR 400.3), so a
+/// card cast from another player's hand is cast from somewhere else: `None`, as for a
+/// copy created outside the game (CR 707.13 + CR 400.11).
+pub fn cast_origin_for_caster(
+    state: &GameState,
+    object_id: ObjectId,
+    caster: PlayerId,
+    zone: Zone,
+) -> Option<Zone> {
+    state
+        .objects
+        .get(&object_id)
+        .is_none_or(|object| {
+            !object.created_outside_game && (zone != Zone::Hand || object.owner == caster)
+        })
+        .then_some(zone)
 }
 
 /// CR 118.9a + CR 601.2b: a spell may elect its printed alternative cost only
@@ -14533,6 +14562,23 @@ pub(super) fn lock_in_total_cost(
     CostLockOutcome::Locked(locked_cost_with(state, player, pending, &ctx))
 }
 
+/// CR 601.2f: freeze the announced quantities before a mana ability can
+/// change their inputs. Object eligibility and available balances stay live.
+pub(super) fn lock_spell_cost_quantities(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    costs: &mut std::collections::VecDeque<crate::types::game_state::UnpaidSpellCost>,
+) {
+    for leg in costs {
+        leg.cost.for_each_quantity_expr_mut(&mut |amount| {
+            *amount = QuantityExpr::Fixed {
+                value: super::quantity::resolve_quantity_with_targets(state, amount, ability)
+                    .max(0),
+            };
+        });
+    }
+}
+
 /// Recompute the locked total under `ctx`, falling back to applying `ctx.extra`
 /// directly when no announcement-time base was captured.
 ///
@@ -15392,8 +15438,13 @@ pub(super) fn build_choose_x_cost_previews(
             // CR 601.2f: when X is how many permanents to sacrifice, they aren't
             // chosen yet, so the total above doesn't count them.
             if let Some(chosen) = sacrifices.get(..x as usize).filter(|_| x > 0) {
-                casting_costs::discount_total_for_sacrifices(
-                    state, player, pending, chosen, &mut total,
+                casting_costs::discount_total_for_chosen(
+                    state,
+                    player,
+                    pending,
+                    chosen,
+                    crate::types::ability::ThisWayCause::Sacrificed,
+                    &mut total,
                 );
             }
             (x, total)
@@ -16139,6 +16190,13 @@ fn collect_self_spell_cost_modifiers(
                     ..
                 },
             ) => casting_costs::chosen_sacrifices_this_way(state, spell_id, quantity),
+            // CR 601.2f: "tapped this way" is likewise what this cast has chosen to
+            // tap for its cost (Explosive Singularity).
+            Some(QuantityRef::FilteredTrackedSetSize {
+                filter,
+                caused_by: Some(crate::types::ability::ThisWayCause::Tapped),
+                destination: None,
+            }) => casting_costs::chosen_taps_this_way(state, spell_id, filter),
             Some(quantity) => {
                 let qty_expr = crate::types::ability::QuantityExpr::Ref {
                     qty: quantity.clone(),
@@ -18528,8 +18586,9 @@ fn alternative_spell_layout(obj: &crate::game::game_object::GameObject) -> Optio
 /// MDFCs. This covers spell//spell splits (Life // Death) and Room split
 /// enchantments (Spiked Corridor // Torture Pit), whose halves are both cast as
 /// the Room enchantment (CR 709.3) — without the choice only the front half
-/// (left door) is ever reachable. Fuse split cards (Breaking // Entering) keep
-/// the existing `CastingVariant::Fuse` prompt instead.
+/// (left door) is ever reachable. CR 702.102a: fuse applies only in a hand,
+/// where the casting-variant prompt handles each half and the fused spell.
+/// Outside the hand, a fuse card uses the ordinary choice of one half.
 fn split_spell_face_choice_available(obj: &crate::game::game_object::GameObject) -> bool {
     let Some(back) = obj.back_face.as_ref() else {
         return false;
@@ -18537,11 +18596,7 @@ fn split_spell_face_choice_available(obj: &crate::game::game_object::GameObject)
     if back.layout_kind != Some(LayoutKind::Split) {
         return false;
     }
-    if obj
-        .keywords
-        .iter()
-        .any(|k| matches!(k, crate::types::keywords::Keyword::Fuse))
-    {
+    if obj.zone == Zone::Hand && obj.has_keyword(&Keyword::Fuse) {
         return false;
     }
     is_castable_split_face(&obj.card_types) && is_castable_split_face(&back.card_types)
@@ -20010,6 +20065,16 @@ fn trial_resolution_cost_selection(
     })
 }
 
+fn trial_held_sacrifices(
+    pending: &PendingCast,
+) -> impl Iterator<Item = (ObjectId, ReservedUse)> + '_ {
+    pending
+        .deferred_sacrificed_permanents
+        .iter()
+        .filter_map(|sacrifice| sacrifice.selected_object())
+        .map(|id| (id, ReservedUse::Present))
+}
+
 /// CR 601.2g + CR 118.10: whether mana abilities may still pay `pending`'s mana
 /// though the planner found no payment. The sacrifices it already holds and
 /// `chosen`, held for `reserved_use`, can't pay it. An ability like Ashnod's
@@ -20023,11 +20088,7 @@ fn trial_resolution_mana_beside_held(
     chosen: &[ObjectId],
     reserved_use: ReservedUse,
 ) -> bool {
-    let held: Vec<_> = pending
-        .deferred_sacrificed_permanents
-        .iter()
-        .filter_map(|sacrifice| sacrifice.selected_object())
-        .map(|id| (id, ReservedUse::Present))
+    let held: Vec<_> = trial_held_sacrifices(pending)
         .chain(chosen.iter().map(|&id| (id, reserved_use)))
         .collect();
     let prompt = Some(prompt);
@@ -20069,6 +20130,58 @@ fn trial_resolution_mana_may_be_paid(
             &[],
             ReservedUse::Present,
         )
+}
+
+/// CR 601.2g + CR 601.2h: the queued costs are still owed when mana
+/// abilities are activated. A permanent to exile or return may tap for mana
+/// first, but it must survive the window alongside any chosen sacrifices.
+fn trial_resolution_payment(
+    state: &GameState,
+    player: PlayerId,
+    prompt: &WaitingFor,
+    pending: &PendingCast,
+    tap_payment: Option<ConvokeMode>,
+    used: &TrialCount,
+) -> bool {
+    let costs: Vec<_> = pending
+        .unpaid_spell_costs
+        .iter()
+        .map(|leg| leg.cost.clone())
+        .collect();
+    let legs = super::cost_payability::reservable_battlefield_legs(
+        state,
+        player,
+        pending.object_id,
+        &costs,
+    );
+    if legs.is_empty() {
+        return trial_resolution_mana_may_be_paid(state, player, prompt, pending, tap_payment);
+    }
+
+    let mut held = trial_held_sacrifices(pending).collect();
+    // Count every partial selection against the same limit as targets and X.
+    used.start();
+    casting_costs::assign_reserved_legs_until(
+        &legs,
+        &|_| false,
+        &mut held,
+        &mut || used.is_spent(),
+        &|held| {
+            #[cfg(test)]
+            record_resolution_cast_projection_measurement(|measurements| {
+                measurements.trial_cost_selections += 1;
+            });
+            !casting_costs::mana_refusal_is_final(
+                state,
+                player,
+                pending,
+                Some(prompt),
+                &pending.cost,
+                held,
+            )
+        },
+    )
+    .unwrap_or(true)
 }
 
 /// CR 700.2a + CR 601.2c + CR 601.2f: the required cost must be payable under a legal
@@ -20136,7 +20249,14 @@ fn trial_resolution_required_cost(
         } => used.any(
             super::ability_utils::generate_modal_index_sequences(modal)
                 .into_iter()
-                .filter(|indices| indices.iter().all(|idx| !unavailable_modes.contains(idx))),
+                .filter(|indices| {
+                    indices.iter().all(|&idx| {
+                        !crate::types::game_state::UnavailableMode::contains_index(
+                            unavailable_modes,
+                            idx,
+                        )
+                    })
+                }),
             |indices| {
                 #[cfg(test)]
                 record_resolution_cast_projection_measurement(|measurements| {
@@ -20519,7 +20639,7 @@ fn trial_resolution_required_cost(
         // still pay alone or share the locked generic cost with one helper.
         WaitingFor::ManaPayment { convoke_mode, .. }
         | WaitingFor::AssistChoosePlayer { convoke_mode, .. } => {
-            trial_resolution_mana_may_be_paid(state, player, &prompt, pending, *convoke_mode)
+            trial_resolution_payment(state, player, &prompt, pending, *convoke_mode, used)
         }
         _ => false,
     }
@@ -20591,11 +20711,10 @@ pub(crate) fn current_resolution_cast_permission_index(
 /// CR 608.2g: whether this in-flight cast was granted by a resolving effect.
 /// The authority is the cast-during-resolution permission — an
 /// `ExileWithAltCost` carrying `resolution_cleanup: Some(_)`, the same
-/// predicate `evaluate_cascade_constraint_with_resulting_mv` uses to
+/// predicate `evaluate_resolution_cast_constraint` uses to
 /// distinguish a during-resolution cast from a standing grant (which carries
-/// `None`). The index survives the constraint check: the evaluation re-homes a
-/// neutral permission with the same cleanup at the same index until the stack
-/// move removes it.
+/// `None`). The selected slot retains its constraint and cleanup through
+/// payment until the stack move removes it.
 pub(crate) fn resolution_cast_is_in_flight(state: &GameState, pending: &PendingCast) -> bool {
     let Some(object) = state.objects.get(&pending.object_id) else {
         return false;
@@ -20686,7 +20805,8 @@ pub(crate) fn take_resolution_cast_cleanup(
     Ok(Some(cleanup))
 }
 
-/// Validate the indexed cleanup receipt without consuming its permission.
+/// Validate the indexed cleanup receipt without consuming its permission. Once the mana value
+/// limit of an offer was checked (CR 702.85a, CR 701.57a), its permission has no limit anymore.
 pub(super) fn resolution_cast_cleanup(
     state: &GameState,
     player: PlayerId,
@@ -20710,7 +20830,11 @@ pub(super) fn resolution_cast_cleanup(
             constraint,
             resolution_cleanup: Some(cleanup),
             ..
-        } if *grantee == player && *constraint == cleanup.face_policy.constraint => cleanup,
+        } if *grantee == player
+            && (constraint.is_none() || *constraint == cleanup.face_policy.constraint) =>
+        {
+            cleanup
+        }
         _ => return Ok(None),
     };
     super::engine_resolution_choices::validate_resolution_cast_cleanup_authority(player, cleanup)?;
@@ -20798,6 +20922,22 @@ fn graveyard_adventure_face_offered(state: &GameState, obj: &GameObject, player:
         && alternative_spell_layout(obj) == Some(LayoutKind::Adventure)
 }
 
+/// CR 702.127a: whether the half of a split card that isn't showing has aftermath.
+fn back_half_has_aftermath(obj: &GameObject) -> bool {
+    obj.back_face.as_ref().is_some_and(|back| {
+        // allow-raw-authority: the half that isn't showing is a printed face, not a live object
+        back.layout_kind == Some(LayoutKind::Split) && back.keywords.contains(&Keyword::Aftermath)
+    })
+}
+
+/// CR 702.127a + CR 109.5: "You may cast this half of this split card from your
+/// graveyard."
+fn graveyard_aftermath_half_offered(state: &GameState, obj: &GameObject, player: PlayerId) -> bool {
+    graveyard_keyword_routes_open(state, obj, player)
+        && cast_spell_face_choice_available(obj)
+        && back_half_has_aftermath(obj)
+}
+
 /// CR 702.185a + CR 716.3 / CR 721.3: a warped card in exile may be cast by its owner
 /// on a later turn, and that permission doesn't name a face, so the owner may cast it
 /// as its Adventure or Omen. The permission an Adventure grants as it resolves never
@@ -20855,13 +20995,19 @@ fn adventure_face_choice_offered_from_zone(
 /// CR 709.3 + CR 712.8b: Spell//spell split cards and spell//spell MDFCs need a
 /// cast-time face choice from any zone that permits casting the card, not only
 /// hand or command (#3987 — Life // Death from graveyard via Jace, Telepath
-/// Unbound).
+/// Unbound). Outside a graveyard a card with an aftermath half has only its other
+/// half to cast, so it offers no choice (CR 702.127a).
 fn cast_spell_face_choice_offered_from_zone(
     state: &GameState,
     player: PlayerId,
     obj: &crate::game::game_object::GameObject,
 ) -> bool {
     if !cast_spell_face_choice_available(obj) {
+        return false;
+    }
+    if back_half_has_aftermath(obj)
+        && crate::game::game_object::CastOrigin::effective(obj).zone != Zone::Graveyard
+    {
         return false;
     }
     cast_face_choice_offered_from_zone(state, obj)
@@ -20899,8 +21045,9 @@ fn library_spell_face_is_granted(
 /// CR 709.3a + CR 712.8c: Only the chosen face of a split card or spell//spell
 /// MDFC is evaluated to see whether it can be cast. A library cast must also be
 /// admitted by a top-of-library grant for that face. The single authority for
-/// the face election's gate in every zone, and for a library election's
-/// offered faces and `ChooseModalFace` answer.
+/// the face election's gate in every zone, and for the offered faces and
+/// `ChooseModalFace` answer of an election that
+/// [`spell_face_choice_is_filtered`] covers.
 pub(crate) fn spell_face_is_castable(
     state: &GameState,
     player: PlayerId,
@@ -20912,11 +21059,14 @@ pub(crate) fn spell_face_is_castable(
     }) && can_cast_modal_face_now(state, player, object_id, face == ModalCardFace::Back)
 }
 
-pub(crate) fn library_spell_face_choice(state: &GameState, object_id: ObjectId) -> bool {
-    state
-        .objects
-        .get(&object_id)
-        .is_some_and(|obj| obj.zone == Zone::Library && cast_spell_face_choice_available(obj))
+/// CR 709.3a: whether the face prompt for `object_id` lists, and accepts, only the
+/// faces castable now. From a library or a graveyard the permission can cover one
+/// face and not the other: a top-of-library grant's filter, or an aftermath half's
+/// own graveyard permission (CR 702.127a).
+pub(crate) fn spell_face_choice_is_filtered(state: &GameState, object_id: ObjectId) -> bool {
+    state.objects.get(&object_id).is_some_and(|obj| {
+        matches!(obj.zone, Zone::Library | Zone::Graveyard) && cast_spell_face_choice_available(obj)
+    })
 }
 
 fn casting_variant_for_alternative_spell(layout: LayoutKind) -> CastingVariant {
@@ -27120,9 +27270,9 @@ pub(super) struct SpellModeChoice {
     pub(super) modal: crate::types::ability::ModalChoice,
     /// The spell's modes, one ability per printed mode.
     pub(super) mode_abilities: Vec<crate::types::ability::AbilityDefinition>,
-    /// Modes that can't be chosen: repeat constraints and, CR 700.2a, modes
-    /// with no legal target assignment.
-    pub(super) unavailable_modes: Vec<usize>,
+    /// Modes that can't be chosen and why: repeat constraints and, CR 700.2a,
+    /// modes with no legal target assignment.
+    pub(super) unavailable_modes: Vec<crate::types::game_state::UnavailableMode>,
 }
 
 /// CR 700.2a + CR 601.2b: The mode choice a modal spell presents when cast,
@@ -27257,7 +27407,9 @@ fn castable_spell_modes_in_flushed_state(
     )
     .then(|| {
         (0..modal.mode_count)
-            .filter(|idx| !unavailable_modes.contains(idx))
+            .filter(|&idx| {
+                !crate::types::game_state::UnavailableMode::contains_index(&unavailable_modes, idx)
+            })
             .collect()
     })
 }
@@ -28161,7 +28313,7 @@ fn prepared_price_is_payable(
                 probe,
             )
         })
-        || optional_sacrifice_makes_prepared_payable(state, player, prepared)
+        || optional_variable_cost_makes_prepared_payable(state, player, prepared)
         // CR 601.2b + CR 601.2f: a cast from another zone, or one with a cost imposed on it
         // (Terror of the Peaks), can have a required cost. The checks of such a cost count
         // the mana for every symbol, so they would refuse the cast after the offer.
@@ -28177,18 +28329,19 @@ fn prepared_price_is_payable(
             .is_some())
 }
 
-/// CR 601.2b + CR 601.2f: whether the permanents `prepared` may sacrifice for
-/// its own optional cost reduce its total enough to pay (Dargo, the Shipwrecker).
-fn optional_sacrifice_makes_prepared_payable(
+/// CR 601.2b + CR 601.2f: whether the permanents `prepared` may sacrifice or tap for
+/// its own optional cost reduce its total enough to pay (Dargo, the Shipwrecker;
+/// Explosive Singularity).
+fn optional_variable_cost_makes_prepared_payable(
     state: &GameState,
     player: PlayerId,
     prepared: &PreparedSpellCast,
 ) -> bool {
-    let Some(target) = state
+    let Some(choice) = state
         .objects
         .get(&prepared.object_id)
         .and_then(|spell| spell.additional_cost.as_ref())
-        .and_then(casting_costs::optional_variable_sacrifice_target)
+        .and_then(casting_costs::VariableCostChoice::of_optional)
     else {
         return false;
     };
@@ -28203,11 +28356,11 @@ fn optional_sacrifice_makes_prepared_payable(
             ..CastPricing::OFFER
         },
     );
-    casting_costs::optional_sacrifice_reduction_makes_payable(
+    casting_costs::variable_cost_reduction_makes_payable(
         state,
         player,
         &prepared_declaration_pending(prepared, player),
-        target,
+        choice,
         &totals,
         PaymentReservation::NONE,
         &|cost, reserved| {
@@ -28256,17 +28409,13 @@ fn printed_cost_may_be_payable_by_hand(
     player: PlayerId,
     spell: ObjectId,
 ) -> bool {
-    use super::mana_sources::{ManaCoverage, ManualManaAbilityScope};
+    use super::mana_sources::ManaCoverage;
 
     let printed_cost = &state.objects[&spell].mana_cost;
     super::mana_sources::reserved_offer_coverage(state, player, spell, printed_cost, &[])
         == ManaCoverage::MayFallShort
         || super::mana_sources::has_activatable_player_choice_mana_ability_for_payment(
-            state,
-            player,
-            None,
-            None,
-            ManualManaAbilityScope::AnyManual,
+            state, player, None, None,
         )
 }
 
@@ -29076,7 +29225,11 @@ fn target_pricing_chains(
     let constraints = target_constraints_from_modal(&modal);
     super::ability_utils::generate_modal_index_sequences(&modal)
         .into_iter()
-        .filter(|indices| indices.iter().all(|idx| !unavailable_modes.contains(idx)))
+        .filter(|indices| {
+            indices.iter().all(|&idx| {
+                !crate::types::game_state::UnavailableMode::contains_index(&unavailable_modes, idx)
+            })
+        })
         .filter_map(|indices| {
             let chain = super::ability_utils::build_chained_resolved(
                 &mode_abilities,
@@ -30044,8 +30197,9 @@ pub fn can_pay_cost_after_auto_tap_with_probe(
 ///
 /// It is the last resort: `None` where tapping for the whole cost pays. A caster with a
 /// manual route makes the mana by hand first, as before. It doesn't cover:
-/// - a cast with other costs that wait for the mana: that payment always makes mana for the
-///   whole cost first (`auto_activate_spell_mana_abilities_before_deferred_sacrifice`).
+/// - a cast with other costs that wait for the mana: that payment taps for the symbols
+///   elected for mana once the caster has chosen
+///   (`auto_activate_spell_mana_abilities_before_deferred_sacrifice`).
 /// - a cast from another zone than the hand, and any cast while a card imposes an additional
 ///   cost that isn't mana (Terror of the Peaks): [`prepared_price_is_payable`] doesn't ask for
 ///   those, because the checks of a required cost count the mana for every symbol.
@@ -30386,13 +30540,13 @@ pub(super) fn can_feasibly_pay_mana_cost(
     can_feasibly_pay_mana_cost_with_probe(state, player, source_id, cost, None)
 }
 
-/// CR 601.2g + CR 117.1d: whether a mana ability in `scope` that auto-tap
+/// CR 601.2g + CR 117.1d: whether a mana ability that auto-tap
 /// cannot activate can be activated for this spell's payment.
+#[cfg(test)]
 pub(crate) fn has_manual_mana_ability_for_spell_payment(
     state: &GameState,
     player: PlayerId,
     source_id: ObjectId,
-    scope: ManualManaAbilityScope,
 ) -> bool {
     let spell_meta = build_spell_meta(state, player, source_id);
     let spell_ctx = spell_meta.as_ref().map(PaymentContext::Spell);
@@ -30401,7 +30555,6 @@ pub(crate) fn has_manual_mana_ability_for_spell_payment(
         player,
         Some(source_id),
         spell_ctx.as_ref(),
-        scope,
     )
 }
 
@@ -31176,7 +31329,6 @@ fn manual_mana_payment_route(
         player,
         source_id,
         spell_ctx.as_ref(),
-        ManualManaAbilityScope::AnyManual,
     ) {
         return ManualPaymentRoute::Infeasible;
     }
@@ -31744,17 +31896,12 @@ pub(super) fn has_manual_mana_ability_for_effect_payment(
     player: PlayerId,
 ) -> bool {
     let context = Some(&PaymentContext::Effect);
+    let gates = super::mana_abilities::ManaActivationGates::compute(state);
     witness_mana_ability_candidates(state, player)
         .iter()
         .any(|(object_id, index, ability)| {
             super::mana_sources::player_choice_mana_ability_usable_for_payment(
-                state,
-                player,
-                *object_id,
-                *index,
-                ability,
-                context,
-                ManualManaAbilityScope::AnyManual,
+                state, player, *object_id, *index, ability, context, &gates,
             ) || super::mana_sources::auto_tap_may_underuse_mana_ability(
                 state, player, *object_id, *index, ability, context,
             )
@@ -31817,9 +31964,8 @@ pub(super) fn can_pay_effect_mana_cost_after_auto_tap(
     let settlement = super::triggers::settle_echo_bonuses_for_preview(&mut simulated, &tap_events);
     // CR 608.2g + CR 605.3b + CR 605.4a + CR 616.1: a payment with no resume
     // root cannot suspend for an interaction its mana frame leaves unanswered
-    // (Overabundance's damage under Furnace of Rath and Torbran; Battlefield
-    // Forge's under Urza's Armor and Furnace of Rath), so a source whose frame
-    // leaves one cannot fund it, whatever the pool already covers (tracker
+    // (Overabundance's damage under Furnace of Rath and Torbran), so a source
+    // whose frame leaves one cannot fund it, whatever the pool already covers (tracker
     // #11908). Same refusal as the cost-move pause above.
     if !resumable && super::triggers::mana_frame_left_interaction_unanswered(state, &simulated) {
         return false;
@@ -34116,76 +34262,24 @@ impl DiscardCostSelection {
     /// among other cards still prompts, so the prompt never reveals how many
     /// hidden cards match.
     ///
-    /// CR 601.2g + CR 601.2h: on a spell's additional cost, which the engine pays
-    /// before the spell's mana abilities, a selection with no choice stays a
-    /// prompt while a reveal-then-mana ability could still reveal the card for
-    /// mana; see [`DiscardCostRoute`].
+    /// CR 601.2g + CR 601.2h: when a spell's cost is settled, every
+    /// opportunity to reveal a card for mana has already passed. Activation
+    /// and mana-ability costs reach this constructor in their own order.
     pub(crate) fn new(
         state: &GameState,
         player: PlayerId,
         source: ObjectId,
         count: usize,
         eligible: Vec<ObjectId>,
-        route: DiscardCostRoute,
     ) -> Self {
         if count == 1
             && eligible.len() == count
             && find_eligible_discard_targets(state, player, source, None, None).len()
                 == eligible.len()
-            && !route.card_may_still_be_revealed_for_mana(state, player, source)
         {
             Self::Forced(eligible)
         } else {
             Self::Prompt { count, eligible }
-        }
-    }
-}
-
-/// CR 601.2b + CR 601.2h (CR 602.2b for an activation): the route that pays a
-/// discard cost, which fixes when its card moves relative to the mana
-/// abilities activated for the same payment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DiscardCostRoute {
-    /// A spell's additional cost. The engine pays it before the spell's mana
-    /// abilities, although CR 601.2g has mana abilities activated before costs are paid.
-    SpellAdditionalCost,
-    /// An activated ability's cost leg.
-    ActivationCost,
-    /// A mana ability's own cost, paid with the rest of its cost after its mana
-    /// sub-cost window (CR 605.3a).
-    ManaAbilityCost,
-    /// A deferred "discard your hand", paid at the payment commit.
-    DeferredWholeHand,
-    /// A turn-face-up cost (CR 702.37e): a single leaf with no mana.
-    TurnFaceUp,
-}
-
-impl DiscardCostRoute {
-    /// CR 601.2g + CR 107.1c: whether moving the card now could remove a legal
-    /// line. A reveal-then-mana ability could still reveal it for mana before
-    /// the discard is paid. Hand-spending mana abilities can't: the forced
-    /// card is the whole discardable hand, so spending it leaves the discard
-    /// unpayable (CR 601.2h). CR 400.2: reads the payer's battlefield, never
-    /// the card. A spell cast without paying its mana cost still answers
-    /// `true` on a reader board, which keeps the conservative prompt.
-    fn card_may_still_be_revealed_for_mana(
-        self,
-        state: &GameState,
-        player: PlayerId,
-        source: ObjectId,
-    ) -> bool {
-        match self {
-            Self::SpellAdditionalCost => has_manual_mana_ability_for_spell_payment(
-                state,
-                player,
-                source,
-                ManualManaAbilityScope::HandReveal,
-            ),
-            // The activation is offered or refused by `activation_verdict`,
-            // whose auto-tap dry run never activates a reader, so a prompt here
-            // changes no offer. That dry run also never offers an activation only a reader could fund.
-            Self::ActivationCost => false,
-            Self::ManaAbilityCost | Self::DeferredWholeHand | Self::TurnFaceUp => false,
         }
     }
 }
@@ -34744,9 +34838,9 @@ pub(crate) fn find_eligible_exile_for_cost_targets(
                         .iter()
                         .copied()
                         .filter(|&id| {
-                            // CR 111.8: a token that a mana ability just put here can't
-                            // move again.
                             (id != source || source_card == ExileCostSource::Ability)
+                                // CR 111.8: a token that a mana ability just put here can't
+                                // move again.
                                 && state.objects.get(&id).is_some_and(|card| !card.is_token)
                                 // CR 118.3: a card committed to another leg of a
                                 // cost being paid can't pay this one.
@@ -36358,7 +36452,7 @@ fn is_sacrifice_cost_candidate(
         )
 }
 
-fn may_sacrifice_for_cost(
+pub(super) fn may_sacrifice_for_cost(
     state: &GameState,
     player: PlayerId,
     id: ObjectId,
@@ -36942,7 +37036,7 @@ fn mana_ability_window_life_witness(
         }
         crate::game::perf_counters::record_state_clone_for_legality();
         let mut next = witness.clone();
-        let resolved = super::mana_abilities::activate_mana_ability(
+        let resolved = super::mana_abilities::activate_mana_ability_on_copy(
             &mut next,
             mana_source,
             player,
@@ -38187,13 +38281,6 @@ fn manual_activation_untap_witness_successors(
             // succeeds or fails by itself.
             WitnessSearch::GraveyardExile(exile) => {
                 if exile.reserved.contains(&src)
-                    || super::mana_sources::mana_window_use(
-                        witness,
-                        player,
-                        src,
-                        &def,
-                        exile.payers.contains(&src),
-                    ) != super::mana_sources::WindowUse::PlayerChoice
                     || !super::mana_abilities::mana_ability_ready_without_simulation_gated(
                         witness,
                         player,
@@ -38203,6 +38290,14 @@ fn manual_activation_untap_witness_successors(
                         super::mana_abilities::ManaPayabilityMode::Planning,
                         &gates,
                     )
+                    || super::mana_sources::mana_window_use(
+                        witness,
+                        player,
+                        src,
+                        &def,
+                        exile.payers.contains(&src),
+                        &gates,
+                    ) != super::mana_sources::WindowUse::PlayerChoice
                 {
                     continue;
                 }
@@ -38212,7 +38307,7 @@ fn manual_activation_untap_witness_successors(
             break;
         };
         let mut events = Vec::new();
-        let Ok(waiting) = super::mana_abilities::activate_mana_ability(
+        let Ok(waiting) = super::mana_abilities::activate_mana_ability_on_copy(
             &mut next,
             src,
             player,
@@ -38760,8 +38855,10 @@ fn settle_witness_mana_ability(
         // CR 601.2g + CR 605.3b: every interactive prompt a simulated
         // automatic mana-ability activation can return is settled above
         // (Priority, mana-ability PayCost, ChooseManaColor, RevealChoice,
-        // PayAmountChoice, CollectEvidenceChoice, PayManaAbilityMana). Any
-        // other prompt is not produced on that path and fails closed.
+        // PayAmountChoice, CollectEvidenceChoice, PayManaAbilityMana). A later
+        // instruction's equal tied rolls and replacement orders are answered on
+        // the copy (`follow_mana_tails_on_copy`). What it asks besides those
+        // stays open here, and a board with an open question pays for nothing.
         _ => search.left_answers_untried(),
     }
 }
@@ -38987,11 +39084,12 @@ pub(super) fn sacrifice_remaining_payers(
     player: PlayerId,
     search: &mut ExileWindowSearch,
 ) {
-    let gates = super::mana_abilities::ManaActivationGates::compute_for(
-        board,
-        super::mana_abilities::ManaActivationPurpose::Explicit,
-    );
     for (id, index, ability) in witness_mana_ability_candidates(board, player) {
+        // An activation in this loop changes the board.
+        let gates = super::mana_abilities::ManaActivationGates::compute_for(
+            board,
+            super::mana_abilities::ManaActivationPurpose::Explicit,
+        );
         if !search.payers.contains(&id)
             || !(super::mana_sources::has_unambiguous_self_sacrifice_component(&ability.cost)
                 || super::mana_sources::may_sacrifice_source_on_resolution(&ability))
@@ -39025,11 +39123,12 @@ fn tap_for_mana_before_sacrifice(
     sacrificed: &[ObjectId],
     mana_cost: &ManaCost,
 ) {
-    let gates = super::mana_abilities::ManaActivationGates::compute_for(
-        board,
-        super::mana_abilities::ManaActivationPurpose::Explicit,
-    );
     for &id in sacrificed {
+        // An activation in this loop changes the board.
+        let gates = super::mana_abilities::ManaActivationGates::compute_for(
+            board,
+            super::mana_abilities::ManaActivationPurpose::Explicit,
+        );
         let ready = board.objects.get(&id).and_then(|object| {
             object
                 .abilities
@@ -39051,7 +39150,19 @@ fn tap_for_mana_before_sacrifice(
                 .map(|(index, ability)| (index, ability.clone()))
         });
         if let Some((index, ability)) = ready {
-            activate_mana_ability_in_place(board, player, id, index, &ability, mana_cost);
+            // CR 605.3b + CR 608.2c: with nothing to follow after its mana, the ability asks
+            // nothing then and is used on the board itself.
+            if super::mana_abilities::instructions_after_mana(&ability).is_none() {
+                activate_mana_ability_in_place(board, player, id, index, &ability, mana_cost);
+                continue;
+            }
+            // Otherwise the tap is kept only when the ability finished. One that still asks
+            // something can't pay for anything yet.
+            crate::game::perf_counters::record_state_clone_for_legality();
+            let mut tapped = board.clone();
+            if activate_mana_ability_in_place(&mut tapped, player, id, index, &ability, mana_cost) {
+                *board = tapped;
+            }
         }
     }
 }
@@ -39068,7 +39179,7 @@ fn activate_mana_ability_in_place(
     mana_cost: &ManaCost,
 ) -> bool {
     let mut events = Vec::new();
-    let mut waiting = super::mana_abilities::activate_mana_ability(
+    let mut waiting = super::mana_abilities::activate_mana_ability_on_copy(
         board,
         source_id,
         player,
@@ -42128,14 +42239,7 @@ fn activate_with_cost_carrier_inner(
                 );
                 pending_discard.activation_phyrexian_intent = phyrexian_intent.clone();
                 pending_discard.activation_cost = Some(cost.clone());
-                return match DiscardCostSelection::new(
-                    state,
-                    player,
-                    source_id,
-                    count,
-                    eligible,
-                    DiscardCostRoute::ActivationCost,
-                ) {
+                return match DiscardCostSelection::new(state, player, source_id, count, eligible) {
                     DiscardCostSelection::Forced(cards) => casting_costs::handle_discard_for_cost(
                         state,
                         player,
@@ -42659,8 +42763,9 @@ fn activate_with_cost_carrier_inner(
         pending_target.target_constraints = target_constraints;
         // CR 601.2d: propagate the divided-effect flag so a targeted activated
         // ability that divides damage/counters among its targets (Captain
-        // America's Throw) reaches the `DistributeAmong` step after its costs are
-        // paid. Mirrors the spell target-selection path (`pending_targets.distribute`).
+        // America's Throw) reaches the `DistributeAmong` step: before its costs are
+        // paid, or after them when the total depends on the cost. Mirrors the spell
+        // target-selection path (`pending_targets.distribute`).
         pending_target.distribute = ability_def.distribute.clone();
         return super::casting_targets::begin_activated_target_selection(
             state,
@@ -43286,7 +43391,7 @@ pub fn handle_cancel_cast(
     // type as a `ChosenAttribute::CreatureType` on the spell object
     // (`casting_costs::handle_cost_type_choice`). If it survived the rewind, the
     // `already_chosen` guard in the behold cost dispatch
-    // (`casting_costs::pay_additional_cost_with_source`) would skip the type
+    // (`casting_costs::pay_cost_leg`) would skip the type
     // prompt on the next cast attempt and silently reuse the stale type — so
     // remove it here and let a re-cast re-prompt from a clean slate.
     clear_cast_scoped_creature_type_choice(state, pending.object_id);
@@ -43315,32 +43420,31 @@ pub fn handle_cancel_cast(
             .expect("a present convoked creature accepts its untap");
         }
     }
-    // CR 734.1: an activation has no cast reversal to restore its payments, so
-    // the tap markers in the activator's pool are undone with their taps; no
-    // other player paid for this activation. No abilities trigger, so no event
-    // follows.
-    if pending.activation_ability_index.is_some() {
-        let activator = pending.ability.controller;
-        let tapped_for_payment = state
-            .players
-            .iter()
-            .filter(|player| player.id == activator)
-            .flat_map(|player| player.mana_pool.shapes())
-            .filter(|(unit, _)| unit.is_convoke_payment())
-            .map(|(unit, _)| unit.source_id)
-            .collect::<Vec<_>>();
-        for object_id in tapped_for_payment {
-            if crate::game::object_state::resolve_and_apply_object_edit(
-                state,
-                object_id,
-                crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
-                false,
-            )
-            .is_ok_and(|untapped| untapped)
-            {
-                crate::game::public_state::mark_public_state_object_dirty(state, object_id);
-                crate::game::public_state::mark_mana_display_dirty(state);
-            }
+    // CR 734.1: an activation has no cast reversal to restore its payments, and
+    // a spell whose whole cast can't be reversed keeps the taps made before its
+    // payment. The tap markers in the payer's pool are undone with their taps;
+    // no other player taps permanents for the cost this way. No abilities
+    // trigger, so no event follows.
+    let payer = pending.ability.controller;
+    let tapped_for_payment = state
+        .players
+        .iter()
+        .filter(|player| player.id == payer)
+        .flat_map(|player| player.mana_pool.shapes())
+        .filter(|(unit, _)| unit.is_convoke_payment())
+        .map(|(unit, _)| unit.source_id)
+        .collect::<Vec<_>>();
+    for object_id in tapped_for_payment {
+        if crate::game::object_state::resolve_and_apply_object_edit(
+            state,
+            object_id,
+            crate::types::resolved_commands::ResolvedObjectStatus::Tapped,
+            false,
+        )
+        .is_ok_and(|untapped| untapped)
+        {
+            crate::game::public_state::mark_public_state_object_dirty(state, object_id);
+            crate::game::public_state::mark_mana_display_dirty(state);
         }
     }
     // CR 734.1: a cancel drops the cast's delve and convoke markers; a terminal
@@ -44176,7 +44280,8 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::LandsPlayedThisTurn { player, .. }
         | QuantityRef::PlayerChosenNumber { player }
         | QuantityRef::CardsDiscardedThisTurn { player }
-        | QuantityRef::PlayerActionsThisTurn { player, .. } => {
+        | QuantityRef::PlayerActionsThisTurn { player, .. }
+        | QuantityRef::SinglePlayerCounter { player, .. } => {
             player_scope_reads_chosen_target(player, read)
         }
         QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
@@ -44193,7 +44298,6 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         }
         // Named for a target outright.
         QuantityRef::TargetObjectManaValue { .. }
-        | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::TargetZoneCardCount { .. } => read.includes_bindable(),
         // CR 601.2h: "mana spent to cast" the ability's target.
         QuantityRef::ManaSpentToCast { scope, .. } => {
@@ -44380,7 +44484,7 @@ fn player_filter_reads_chosen_target(filter: &PlayerFilter, read: TargetRead) ->
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. } => true,
         PlayerFilter::AllExcept { exclude, .. } => player_filter_reads_chosen_target(exclude, read),
-        PlayerFilter::AnyOf { filters } => filters
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .any(|f| player_filter_reads_chosen_target(f, read)),
         PlayerFilter::OpponentDealtDamage { source, .. } => source
@@ -44405,6 +44509,7 @@ fn player_filter_reads_chosen_target(filter: &PlayerFilter, read: TargetRead) ->
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -44585,6 +44690,9 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         }
         | FilterProp::HasAttachment { controller, .. }
         | FilterProp::HasAnyAttachmentOf { controller, .. }
+        | FilterProp::CastFromZone {
+            owner: controller, ..
+        }
         | FilterProp::NameMatchesAnyPermanent { controller } => controller
             .as_ref()
             .is_some_and(|x| controller_ref_reads_chosen_target(x, read)),
@@ -44616,7 +44724,6 @@ fn filter_prop_reads_chosen_target(prop: &FilterProp, read: TargetRead) -> bool 
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -50941,5 +51048,65 @@ mod holder_bound_condition_tests {
         assert!(!holder_bound_condition_is_modeled(&attacked_with_token(
             CountScope::All
         )));
+    }
+}
+
+#[cfg(test)]
+mod tap_before_sacrifice_tests {
+    use super::*;
+    use crate::game::scenario::{GameScenario, P0};
+    use crate::types::phase::Phase;
+
+    /// P0's board after a search tapped an artifact with `text` before sacrificing it, the
+    /// board before that, and the artifact.
+    fn tapped_first(text: &str) -> (GameState, GameState, ObjectId) {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_library_top(P0, &["Card A", "Card B"]);
+        let artifact = scenario
+            .add_artifact_from_oracle(P0, "Test Relic", text)
+            .id();
+        let before = scenario.build().state().clone();
+        let mut after = before.clone();
+        tap_for_mana_before_sacrifice(&mut after, P0, &[artifact], &ManaCost::generic(1));
+        (before, after, artifact)
+    }
+
+    #[test]
+    fn an_artifact_that_finishes_its_mana_ability_pays_before_its_sacrifice() {
+        let (_, after, artifact) = tapped_first("{T}: Add {C}.");
+        assert!(after.objects[&artifact].tapped);
+        assert_eq!(after.players[0].mana_pool.total(), 1);
+    }
+
+    /// CR 605.3b + CR 608.2c: its mana ability isn't finished while the scry is open.
+    /// No printed artifact has this ability. The nearest is Ham Sandwich, which also asks
+    /// after its mana ("{T}: Add one mana of any color. This artifact deals 1 damage to each
+    /// opponent. You may remove a counter from a permanent you control.").
+    #[test]
+    fn an_artifact_that_still_asks_something_pays_nothing() {
+        let (before, after, artifact) = tapped_first("{T}: Add {C}. Scry 1.");
+        // The ability can be used, and it stops at the scry with its mana made.
+        let mut used = before.clone();
+        let ability = used.objects[&artifact].abilities[0].clone();
+        let asked = crate::game::mana_abilities::activate_mana_ability_on_copy(
+            &mut used,
+            artifact,
+            P0,
+            0,
+            &ability,
+            &mut Vec::new(),
+            ManaAbilityResume::Priority,
+            None,
+        );
+        assert!(
+            matches!(asked, Ok(WaitingFor::ScryChoice { .. })),
+            "{asked:?}"
+        );
+        assert_eq!(used.players[0].mana_pool.total(), 1);
+        assert!(!after.objects[&artifact].tapped);
+        assert_eq!(after.players[0].mana_pool.total(), 0);
+        assert!(after.pending_cost_move_resume.is_none());
+        assert_eq!(after.waiting_for, before.waiting_for);
     }
 }

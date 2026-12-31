@@ -2,7 +2,8 @@
 //!
 //! **Single authority for the phrase→`Duration` grammar** (oracle-parser
 //! SKILL §7). Parses: "until end of turn", "until end of combat", "until the
-//! end of your/their next turn", "until your/their next turn", the
+//! end of your/their next turn", "until your/their next turn", "until that
+//! player's/that opponent's next turn", the
 //! `until [the beginning of] <possessor> next <step>` step-deadline family
 //! ("until your next end step", "until the next end step", "until your next
 //! upkeep", "until its controller's next untap step"), "until ~/this creature
@@ -33,7 +34,7 @@ use super::condition::{parse_inner_condition, parse_recipient_has_counters};
 use super::context::ParseContext;
 use super::error::{oracle_err, OracleError, OracleResult};
 use super::filter::parse_enters_origin_zone;
-use super::primitives::scan_contains;
+use super::primitives::{parse_singular_possessive_mark, scan_contains};
 use crate::parser::oracle_trigger::parse_trigger_condition;
 use crate::types::ability::{
     ControllerRef, Duration, ObjectScope, OriginConstraint, PlayerScope, StaticCondition,
@@ -343,6 +344,38 @@ fn parse_controller_possessive_pronoun(input: &str) -> OracleResult<'_, PlayerSc
     .parse(input)
 }
 
+/// CR 611.2a + CR 608.2c + CR 115.1: the declared-player possessor of an
+/// "until that player's/that opponent's next turn" duration. "that
+/// player"/"that opponent" names the player chosen as this spell's or
+/// ability's target, so the window is target-relative (`PlayerScope::Target`)
+/// on the existing duration axis — not the ability controller's turn. The
+/// strict singular possessive mark accepts `'s`/`’s` and rejects a bare
+/// apostrophe or a missing possessive. Not used by `parse_during_body`:
+/// "during that player's next turn" stays owned by the CR 724.1
+/// control-next-turn grammar.
+fn parse_declared_player_possessive(input: &str) -> OracleResult<'_, PlayerScope> {
+    value(
+        PlayerScope::Target,
+        terminated(
+            preceded(tag("that "), alt((tag("player"), tag("opponent")))),
+            parse_singular_possessive_mark,
+        ),
+    )
+    .parse(input)
+}
+
+/// CR 611.2a + CR 608.2c + CR 115.1: one possessor selector for both
+/// "until … next turn" arms (beginning of the next turn and end of the next
+/// turn). Controller `your`/`their` stays `PlayerScope::Controller`; the
+/// declared-player possessive emits `PlayerScope::Target`.
+fn parse_until_next_turn_possessor(input: &str) -> OracleResult<'_, PlayerScope> {
+    alt((
+        parse_controller_possessive_pronoun,
+        parse_declared_player_possessive,
+    ))
+    .parse(input)
+}
+
 /// CR 611.2a + CR 500.4: `until [the beginning of ]<possessor> next <step>` —
 /// the step-deadline duration production.
 ///
@@ -489,20 +522,26 @@ fn parse_next_step_name(input: &str) -> OracleResult<'_, Phase> {
 }
 
 fn parse_until_end_of_next_turn(input: &str) -> OracleResult<'_, Duration> {
-    // CR 514.2: "until the end of [your/their] next turn" persists through the
-    // whole next turn (cleanup), distinct from "until [your/their] next turn"
-    // (beginning of next turn). CR 108.3: third-person "their" appears in
-    // grants whose grantee is not the ability's controller (Suspend
-    // Aggression, Expedited Inheritance); the grantee binding resolves the
-    // Controller scope at prune time.
+    // CR 611.2a + CR 514.2: "until the end of [your/their/that player's/that
+    // opponent's] next turn" persists through the whole next turn (cleanup),
+    // distinct from "until … next turn" (beginning of next turn). CR 608.2c +
+    // CR 115.1: a declared-player possessive ("that player's"/"that
+    // opponent's") reads the player chosen as the spell's or ability's target
+    // (`PlayerScope::Target`); "their" stays controller-scoped for grants
+    // whose grantee is not the ability's controller (Suspend Aggression,
+    // Expedited Inheritance), resolved by the grantee binding at prune time.
     let (rest, _) = tag("the end of ").parse(input)?;
-    let (rest, player) = parse_controller_possessive_pronoun(rest)?;
+    let (rest, player) = parse_until_next_turn_possessor(rest)?;
     let (rest, _) = tag(" next turn").parse(rest)?;
     Ok((rest, Duration::UntilEndOfNextTurnOf { player }))
 }
 
 fn parse_until_next_turn(input: &str) -> OracleResult<'_, Duration> {
-    let (rest, player) = parse_controller_possessive_pronoun(input)?;
+    // CR 611.2a + CR 608.2c + CR 115.1: "until [your/their/that
+    // player's/that opponent's] next turn" expires at the beginning of that
+    // player's next turn; the declared-player possessor reads the targeted
+    // player (`PlayerScope::Target`).
+    let (rest, player) = parse_until_next_turn_possessor(input)?;
     let (rest, _) = tag(" next turn").parse(rest)?;
     Ok((rest, Duration::UntilNextTurnOf { player }))
 }
@@ -868,6 +907,121 @@ mod tests {
 
     #[test]
     fn test_parse_duration_their_next_turn() {
+        let (rest, d) = parse_duration("until their next turn.").unwrap();
+        assert_eq!(
+            d,
+            Duration::UntilNextTurnOf {
+                player: PlayerScope::Controller,
+            }
+        );
+        assert_eq!(rest, ".");
+    }
+
+    /// CR 611.2a + CR 608.2c + CR 115.1: "until that player's/that opponent's
+    /// next turn" reads the targeted player (`PlayerScope::Target`) on the
+    /// existing next-turn duration axis. Straight and curly singular
+    /// possessives are the same grammatical mark; Teferi's Reproach (straight)
+    /// and Firestorm Phoenix print the `that player's` form, while
+    /// `that opponent's` is the synthetic class-axis extension.
+    #[test]
+    fn test_parse_duration_declared_player_next_turn() {
+        for (text, expected_rest) in [
+            (
+                "until that player's next turn, they gain protection from everything",
+                ", they gain protection from everything",
+            ),
+            ("until that player\u{2019}s next turn.", "."),
+            ("until that opponent's next turn", ""),
+            ("until that opponent\u{2019}s next turn.", "."),
+        ] {
+            let (rest, d) = parse_duration(text).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            assert_eq!(
+                d,
+                Duration::UntilNextTurnOf {
+                    player: PlayerScope::Target,
+                },
+                "{text}"
+            );
+            assert_eq!(rest, expected_rest, "{text}");
+        }
+    }
+
+    /// CR 611.2a + CR 608.2c + CR 115.1: the synthetic class-axis extension
+    /// combining "the end of" with a declared-player possessive; nearest
+    /// printed cards are Teferi's Reproach (declared `until … next turn`) and
+    /// Light Up the Stage (controller `until the end of … next turn`).
+    #[test]
+    fn test_parse_duration_declared_end_of_next_turn() {
+        for (text, expected_rest) in [
+            ("until the end of that player's next turn", ""),
+            ("until the end of that player\u{2019}s next turn.", "."),
+            ("until the end of that opponent's next turn", ""),
+            ("until the end of that opponent\u{2019}s next turn.", "."),
+        ] {
+            let (rest, d) = parse_duration(text).unwrap_or_else(|e| panic!("{text}: {e:?}"));
+            assert_eq!(
+                d,
+                Duration::UntilEndOfNextTurnOf {
+                    player: PlayerScope::Target,
+                },
+                "{text}"
+            );
+            assert_eq!(rest, expected_rest, "{text}");
+        }
+    }
+
+    /// CR 611.2a + CR 608.2c + CR 115.1: malformed declared-player possessives
+    /// fail closed; the `during` window keeps its own CR 724.1 ownership
+    /// (`parse_during_body` is not extended), while controller possessives keep
+    /// their `PlayerScope::Controller` readings.
+    #[test]
+    fn test_parse_duration_declared_player_negative_forms() {
+        for text in [
+            "until that player next turn",
+            "until that opponent next turn",
+            "until that player' next turn",
+            "until that player\u{2019} next turn",
+            "until that opponents next turn",
+            "until that opponent's next end step",
+            "until its controller's next turn",
+        ] {
+            assert!(parse_duration(text).is_err(), "{text}");
+        }
+        // Positive reach guards: the same declared prefix parses with the
+        // strict singular mark, and the untouched `during`/controller rows keep
+        // their existing readings.
+        let (rest, d) = parse_duration("until that player's next turn").unwrap();
+        assert_eq!(
+            d,
+            Duration::UntilNextTurnOf {
+                player: PlayerScope::Target,
+            }
+        );
+        assert_eq!(rest, "");
+        let (rest, d) = parse_duration("during target opponent's next turn").unwrap();
+        assert_eq!(
+            d,
+            Duration::UntilEndOfNextTurnOf {
+                player: PlayerScope::Target,
+            }
+        );
+        assert_eq!(rest, "");
+        let (rest, d) = parse_duration("until your next turn and").unwrap();
+        assert_eq!(
+            d,
+            Duration::UntilNextTurnOf {
+                player: PlayerScope::Controller,
+            }
+        );
+        assert_eq!(rest, " and");
+        let (rest, d) = parse_duration("until the end of their next turn.").unwrap();
+        assert_eq!(
+            d,
+            Duration::UntilEndOfNextTurnOf {
+                player: PlayerScope::Controller,
+            }
+        );
+        assert_eq!(rest, ".");
         let (rest, d) = parse_duration("until their next turn.").unwrap();
         assert_eq!(
             d,
@@ -1495,10 +1649,7 @@ mod tests {
             (
                 "a noncreature spell",
                 Some(typed(
-                    vec![
-                        TypeFilter::Card,
-                        TypeFilter::Non(Box::new(TypeFilter::Creature)),
-                    ],
+                    vec![TypeFilter::Non(Box::new(TypeFilter::Creature))],
                     vec![],
                 )),
             ),
@@ -1519,7 +1670,7 @@ mod tests {
             (
                 "a multicolored spell",
                 Some(typed(
-                    vec![],
+                    vec![TypeFilter::Card],
                     vec![FilterProp::ColorCount {
                         comparator: Comparator::GE,
                         count: 2,

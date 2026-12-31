@@ -363,7 +363,7 @@ fn seat_and_delegation() {
                 flatten_targets_in_chain(ability).contains(&TargetRef::Object(find(&r, "Shock")))
             );
             if caster != actor {
-                // CR 723.5a: P1 makes the decision for P0, who pays.
+                // CR 724.5a: P1 makes the decision for P0, who pays.
                 assert_eq!(r.life(actor), 20);
                 assert_eq!(zone(&r, find(&r, "Counterspell")), Zone::Hand);
             }

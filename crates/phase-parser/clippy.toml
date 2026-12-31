@@ -1,0 +1,3 @@
+disallowed-methods = [
+  { path = "phase_ast::types::mana::parse_mtgjson_mana_cost", reason = "it drops text it can't read; Oracle text goes through oracle_nom::primitives::parse_mana_cost" },
+]

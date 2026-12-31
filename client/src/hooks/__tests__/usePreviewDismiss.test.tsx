@@ -11,6 +11,8 @@ function PreviewDismissHarness() {
       <div data-card-hover="true" data-testid="card" />
       <div data-card-preview="true" data-testid="preview" />
       <div data-testid="outside" />
+      <span tabIndex={0} data-focus-inspects={9} data-testid="name" />
+      <button />
     </>
   );
 }
@@ -45,6 +47,35 @@ describe("usePreviewDismiss", () => {
       expect(useUiStore.getState().hoveredObjectId).toBeNull();
     });
   }
+
+  it("keeps a preview while the name that opened it has focus, and no other", () => {
+    useUiStore.setState({ previewSticky: false });
+    render(<PreviewDismissHarness />);
+    act(() => screen.getByTestId("name").focus());
+    act(() => vi.advanceTimersByTime(2000));
+    expect(useUiStore.getState().inspectedObjectId).toBe(9);
+
+    // Another object's preview is not the focused name's to hold.
+    act(() => useUiStore.setState({ inspectedObjectId: 10 }));
+    act(() => vi.advanceTimersByTime(700));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+
+    // Nor does focus on some other control hold one.
+    act(() => useUiStore.setState({ inspectedObjectId: 9 }));
+    act(() => screen.getByRole("button").focus());
+    act(() => vi.advanceTimersByTime(700));
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
+
+  it("still dismisses a focused name's preview on a pointerdown elsewhere", () => {
+    useUiStore.setState({ previewSticky: false });
+    render(<PreviewDismissHarness />);
+    act(() => screen.getByTestId("name").focus());
+    vi.spyOn(document, "elementFromPoint").mockReturnValue(screen.getByTestId("outside"));
+    act(() => vi.advanceTimersByTime(700));
+    fireEvent.pointerDown(document, { clientX: 200, clientY: 200 });
+    expect(useUiStore.getState().inspectedObjectId).toBeNull();
+  });
 
   it("does not count a hidden, exiting preview as a click inside", () => {
     render(<PreviewDismissHarness />);

@@ -661,20 +661,21 @@ pub(crate) fn try_parse_cost_modification(
         None
     };
 
-    let nth_qualified_spell = match parse_nth_qualified_spell_filter(lower) {
-        // CR 601.2f: A recognized "the first … spell <timing> costs …" subject
-        // whose qualifier/timing can't be lowered to a filter + once-per-turn
-        // gate (e.g. "the first kicked spell you cast each turn costs {1} less").
-        // Declining here is mandatory — falling through to the generic
-        // cost-modifier path would emit a filterless, conditionless reducer that
-        // drops both the printed "first … each turn" restriction and the
-        // qualifier, reducing every spell the controller casts.
+    // The subject ends at the cost verb; the reader refuses text it can't read.
+    let cost_subject =
+        nom_primitives::split_once_on(lower, " costs ").map_or(lower, |(_, (subject, _))| subject);
+    let nth_qualified_spell = match parse_nth_qualified_spell_filter(cost_subject) {
+        // CR 601.2f: an ordinal subject the reader refuses (Head of the Class's
+        // "that targets a creature") gives no static. The generic cost-modifier
+        // path would drop the ordinal and the qualifier and reduce every spell the
+        // controller casts.
         NthQualifiedSpell::UnsupportedQualifier => return None,
         NthQualifiedSpell::NotApplicable => None,
         NthQualifiedSpell::Supported {
             filter,
             timing,
             ordinal,
+            ..
         } => Some((filter, timing, ordinal)),
     };
     let nth_qualified_spell_filter = nth_qualified_spell.as_ref().map(|(filter, _, _)| filter);
@@ -693,6 +694,10 @@ pub(crate) fn try_parse_cost_modification(
         let Some(cost_idx) = lower.find(" cost") else {
             break 'origin None;
         };
+        // The ordinal reader has already put its subject's origin in the filter.
+        if nth_qualified_spell.is_some() {
+            break 'origin None;
+        }
         // Use the first " from " to capture compound patterns like
         // "from graveyards or from exile".
         let Ok((from_text, _)) =
@@ -1895,14 +1900,15 @@ pub(crate) fn apply_raw_parenthetical_cant_cast_gate(
     }
 }
 
-/// CR 611.3a: Attach an optional parsed static gate to a prohibition static.
-/// When `gate_condition_text` is present but `parse_static_condition` declines,
-/// return `None` so the caller does not enforce the restriction unconditionally.
+/// CR 611.3a: Attach an optional parsed static gate to a static that must never
+/// be published without its printed gate (prohibitions, extra blocks, forced
+/// blocks). When `gate_condition_text` is present but `parse_static_condition` declines,
+/// return `None` so the caller does not enforce the static unconditionally.
 ///
 /// CR 118.12a: a condition this static's ENFORCEMENT POINT can never satisfy
 /// declines the same way — `parse_static_condition` accepts a bare
-/// `"you pay {N}"` as `UnlessPay`, and the prohibition modes this helper serves
-/// have no payment prompt (see [`accept_enforceable_condition`]).
+/// `"you pay {N}"` as `UnlessPay`, and the modes this helper serves have no
+/// payment prompt (see [`accept_enforceable_condition`]).
 pub(crate) fn attach_parsed_static_gate(
     def: StaticDefinition,
     gate_condition_text: Option<&str>,
@@ -1914,6 +1920,39 @@ pub(crate) fn attach_parsed_static_gate(
             let condition = accept_enforceable_condition(&def.mode, condition)?;
             Some(def.condition(condition))
         }
+    }
+}
+
+/// What a line turned out to be to [`parse_optionally_gated_static`].
+pub(crate) enum OptionallyGatedStatic {
+    /// Not the static `parse_body` reads, with or without a gate.
+    NotThisStatic,
+    /// That static behind a gate the engine can't read or enforce. CR 611.3a:
+    /// the caller must decline the line, never publish the static ungated.
+    UnreadableGate,
+    Parsed(Box<StaticDefinition>),
+}
+
+/// CR 611.3a: read a whole-line static that may carry a trailing "as long as
+/// <condition>" / "if <condition>" gate. `parse_body` reads the ungated
+/// sentence and nothing more. A printed leading gate ("As long as <condition>,
+/// …") arrives here already rewritten to the trailing form.
+pub(crate) fn parse_optionally_gated_static(
+    tp: &TextPair<'_>,
+    parse_body: impl Fn(&str) -> Option<StaticDefinition>,
+) -> OptionallyGatedStatic {
+    if let Some(def) = parse_body(tp.original) {
+        return OptionallyGatedStatic::Parsed(Box::new(def));
+    }
+    let Some((body, gate)) = split_trailing_gate_condition_with_body(tp) else {
+        return OptionallyGatedStatic::NotThisStatic;
+    };
+    match parse_body(body) {
+        None => OptionallyGatedStatic::NotThisStatic,
+        Some(def) => match attach_parsed_static_gate(def, Some(gate)) {
+            Some(def) => OptionallyGatedStatic::Parsed(Box::new(def)),
+            None => OptionallyGatedStatic::UnreadableGate,
+        },
     }
 }
 
@@ -2324,10 +2363,8 @@ pub(crate) fn gate_static_condition(
 /// Call sites (all fail-closed prohibition/permission gates):
 ///
 /// - [`attach_parsed_static_gate`] (this module) — the shared trailing-gate
-///   attach for prohibition statics.
+///   attach, which [`parse_optionally_gated_static`] also uses.
 /// - `oracle_static::dispatch`'s `"can't play lands … as long as X"` arm.
-/// - `oracle_static::dispatch`'s `"can block an additional creature … as long
-///   as X"` arm.
 pub(crate) fn accept_enforceable_condition(
     mode: &StaticMode,
     condition: StaticCondition,

@@ -10,7 +10,7 @@ use crate::parser::oracle::{
 use crate::parser::oracle_keyword::{
     expand_protection_parts, keyword_display_name, parse_granted_keyword_fragment,
 };
-use crate::parser::oracle_util::{apply_bracket_mode, strip_reminder_text, BracketMode};
+use crate::parser::oracle_util::strip_reminder_text;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, AbilityTag,
@@ -45,176 +45,13 @@ use crate::types::text_grammar::parse_typecycling_card_type_phrase;
 use crate::types::triggers::TriggerMode;
 use crate::types::zones::Zone;
 
+pub use crate::database::mtgjson::{map_layout, LayoutKind};
+pub(crate) use phase_parser::card_input::parse_oracle_with_cleave_brackets;
+pub use phase_parser::card_input::{prepare_oracle_parser_input, OracleParserInput};
+
 // ---------------------------------------------------------------------------
 // Shared helpers for building card faces from MTGJSON data
 // ---------------------------------------------------------------------------
-
-/// Exact primary Oracle-parser input prepared by the production face builder.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OracleParserInput {
-    pub oracle_text: String,
-    pub card_name: String,
-    pub keyword_names: Vec<String>,
-    pub types: Vec<String>,
-    pub subtypes: Vec<String>,
-    pub has_cleave_variant: bool,
-    cleave_oracle_text: Option<String>,
-}
-
-/// Prepare the single primary parse performed by `build_oracle_face_inner`.
-pub fn prepare_oracle_parser_input(
-    mtgjson: &AtomicCard,
-    skip_mtgjson_keywords: bool,
-) -> OracleParserInput {
-    let mtgjson_keyword_names = mtgjson
-        .keywords
-        .as_ref()
-        .map(|keywords| {
-            keywords
-                .iter()
-                .map(|keyword| keyword.to_ascii_lowercase())
-                .collect()
-        })
-        .unwrap_or_default();
-    let keyword_names = if skip_mtgjson_keywords {
-        vec!["__force_keyword_extract__".to_string()]
-    } else {
-        mtgjson_keyword_names
-    };
-    let raw_oracle_text = mtgjson.text.as_deref().unwrap_or("");
-    let (oracle_text, cleave_text) = prepare_cleave_oracle_text(raw_oracle_text, &keyword_names);
-    OracleParserInput {
-        oracle_text,
-        card_name: mtgjson
-            .face_name
-            .as_deref()
-            .unwrap_or(&mtgjson.name)
-            .to_string(),
-        keyword_names,
-        types: mtgjson.types.clone(),
-        subtypes: mtgjson.subtypes.clone(),
-        has_cleave_variant: cleave_text.is_some(),
-        cleave_oracle_text: cleave_text,
-    }
-}
-
-/// CR 702.148a-b + CR 612: Cleave removes bracketed rules text as a text-changing effect.
-fn prepare_cleave_oracle_text(
-    raw_oracle_text: &str,
-    keyword_names: &[String],
-) -> (String, Option<String>) {
-    if keyword_names.iter().any(|name| name == "cleave") {
-        (
-            apply_bracket_mode(raw_oracle_text, BracketMode::KeepContent),
-            Some(apply_bracket_mode(raw_oracle_text, BracketMode::RemoveSpan)),
-        )
-    } else {
-        (raw_oracle_text.to_string(), None)
-    }
-}
-
-/// CR 702.148a-b + CR 612: Parse a face's Oracle text under Cleave's
-/// text-changing semantics, returning the printed-cost parse and (when the face
-/// has Cleave) the bracket-removed cleave variant.
-///
-/// Single authority for the cleave bracket prep so the real card-data build
-/// pipeline (`build_oracle_face_inner`) and the test scenario harness
-/// (`scenario::build_face_from_oracle`) cannot silently diverge:
-///   * The base parse keeps the bracketed clause but drops the bracket
-///     characters (`BracketMode::KeepContent`) so the printed-cost spell parses
-///     correctly. For non-cleave faces the strip is a no-op (the text never
-///     enters the strip), preserving every other parse — and the strip is GATED
-///     on the face having Cleave so the ~362 planeswalkers using `[+N]`/`[−N]`
-///     loyalty brackets are never corrupted.
-///   * When the face has Cleave, a SECOND parse over the bracket-removed text
-///     (`BracketMode::RemoveSpan`) is stashed in the returned `CleaveVariant`.
-///     The casting flow swaps this onto the stack object when the spell is cast
-///     for its cleave cost. This is a leaf parse — never re-projected, so there
-///     is no cleave recursion.
-pub(crate) fn parse_oracle_with_cleave_brackets(
-    raw_oracle_text: &str,
-    card_name: &str,
-    keyword_names: &[String],
-    types: &[String],
-    subtypes: &[String],
-) -> (
-    crate::parser::oracle::ParsedAbilities,
-    Option<CleaveVariant>,
-) {
-    let (base_oracle_text, cleave_text) =
-        prepare_cleave_oracle_text(raw_oracle_text, keyword_names);
-    parse_prepared_oracle_text(
-        &base_oracle_text,
-        cleave_text.as_deref(),
-        card_name,
-        keyword_names,
-        types,
-        subtypes,
-    )
-}
-
-fn parse_prepared_oracle_text(
-    base_oracle_text: &str,
-    cleave_text: Option<&str>,
-    card_name: &str,
-    keyword_names: &[String],
-    types: &[String],
-    subtypes: &[String],
-) -> (
-    crate::parser::oracle::ParsedAbilities,
-    Option<CleaveVariant>,
-) {
-    let parsed = parse_oracle_text(base_oracle_text, card_name, keyword_names, types, subtypes);
-
-    let cleave_variant = if let Some(cleave_text) = cleave_text {
-        let cleave_parsed =
-            parse_oracle_text(cleave_text, card_name, keyword_names, types, subtypes);
-        Some(CleaveVariant {
-            abilities: cleave_parsed.abilities,
-            triggers: cleave_parsed.triggers,
-            static_abilities: cleave_parsed.statics,
-            replacements: cleave_parsed.replacements,
-        })
-    } else {
-        None
-    };
-
-    (parsed, cleave_variant)
-}
-
-/// Internal layout classification from MTGJSON layout strings.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LayoutKind {
-    Single,
-    Split,
-    Flip,
-    Transform,
-    Meld,
-    Adventure,
-    Modal,
-    /// CR 702.xxx: Prepare (Strixhaven) — Adventure-family two-face layout.
-    /// Assign when WotC publishes SOS CR update.
-    Prepare,
-    /// Digital-only Specialize (Alchemy Horizons: Baldur's Gate).
-    Specialize,
-}
-
-pub fn map_layout(layout_str: &str) -> LayoutKind {
-    match layout_str {
-        "normal" | "saga" | "class" | "case" | "leveler" => LayoutKind::Single,
-        "split" => LayoutKind::Split,
-        "flip" => LayoutKind::Flip,
-        "transform" => LayoutKind::Transform,
-        "meld" => LayoutKind::Meld,
-        "adventure" => LayoutKind::Adventure,
-        "modal_dfc" => LayoutKind::Modal,
-        // CR 702.xxx: Prepare frame (Strixhaven) — two-face card whose face `b`
-        // is a "prepare spell". Assign when WotC publishes SOS CR update.
-        "prepare" => LayoutKind::Prepare,
-        "specialize" => LayoutKind::Specialize,
-        _ => LayoutKind::Single,
-    }
-}
 
 pub fn build_card_type(mtgjson: &AtomicCard) -> CardType {
     let supertypes = mtgjson
@@ -910,6 +747,7 @@ fn build_mobilize_trigger(qty: &QuantityExpr) -> TriggerDefinition {
     use crate::types::triggers::TriggerMode;
 
     let token_effect = Effect::Token {
+        attack_requirement: None,
         name: "Warrior".to_string(),
         power: PtValue::Fixed(1),
         toughness: PtValue::Fixed(1),
@@ -1072,6 +910,7 @@ fn synthesize_etb_token_attach_keyword(
     types.extend(subtype_list.iter().map(|s| s.to_string()));
 
     let token_effect = Effect::Token {
+        attack_requirement: None,
         name: token_name.to_string(),
         power: PtValue::Fixed(power),
         toughness: PtValue::Fixed(toughness),
@@ -2606,6 +2445,7 @@ pub fn cycling_ability_for_keyword(keyword: &Keyword) -> Option<AbilityDefinitio
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             )
@@ -2694,6 +2534,7 @@ pub fn synthesize_transmute(face: &mut CardFace) {
                         target_player: None,
                         selection_constraint: SearchSelectionConstraint::None,
                         split: None,
+                        zone_selection: Default::default(),
                         source_zones: vec![crate::types::zones::Zone::Library],
                     },
                 )
@@ -2791,6 +2632,7 @@ pub fn synthesize_transfigure(face: &mut CardFace) {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             )
@@ -4456,6 +4298,7 @@ fn build_fabricate_trigger(n: u32) -> TriggerDefinition {
     let servos_branch = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::Token {
+            attack_requirement: None,
             name: "Servo".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),
@@ -5100,6 +4943,7 @@ fn build_afterlife_trigger(count: u32) -> TriggerDefinition {
     // token with flying. Colors carry both White and Black (CR 105.2b
     // multicolored).
     let token_effect = Effect::Token {
+        attack_requirement: None,
         name: "Spirit".to_string(),
         power: PtValue::Fixed(1),
         toughness: PtValue::Fixed(1),
@@ -6293,9 +6137,9 @@ fn is_flanking_trigger(t: &TriggerDefinition) -> bool {
 /// and pumps `SelfRef`, mirroring self-trigger handling in `build_dethrone_trigger`.
 fn build_bushido_trigger(mode: TriggerMode, n: u32) -> TriggerDefinition {
     // CR 702.45a: "it gets +N/+N" — the Bushido creature itself. Target `SelfRef`,
-    // NOT `TriggeringSource`: for a `BecomesBlocked` event the triggering source
-    // resolves to the *blocker* (ambiguous/None with multiple blockers), so
-    // `TriggeringSource` would pump the wrong creature. The pending trigger's
+    // NOT `TriggeringSource`: on the `Blocks` half the triggering source is the
+    // blocker and on the bare `BecomesBlocked` half it is the blocked attacker;
+    // both are this creature, but the ability names itself. The pending trigger's
     // own source is this creature, so `SelfRef` is correct on both the blocks
     // and becomes-blocked halves. Mirrors the self-trigger Dethrone, not Exalted
     // (which watches other attacking creatures).
@@ -10815,6 +10659,7 @@ pub fn synthesize_partner_with(face: &mut CardFace) {
             },
             count: QuantityExpr::Fixed { value: 1 },
             reveal: true,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             // CR 702.124j: the target player searches their own library.
             target_player: Some(TargetFilter::Player),
@@ -11220,17 +11065,11 @@ fn build_oracle_face_inner(
     let face_name = parser_input.card_name.as_str();
 
     // CR 702.148a-b + CR 612: Cleave's text-changing effect removes every
-    // square-bracketed span from the spell's rules text. `parse_oracle_with_cleave_brackets`
+    // square-bracketed span from the spell's rules text. `parse_prepared_oracle_text`
     // is the single authority for the dual (printed-cost / cleave-cost) parse,
     // shared with the test scenario harness so the two pipelines cannot diverge.
-    let (parsed, cleave_variant) = parse_prepared_oracle_text(
-        &parser_input.oracle_text,
-        parser_input.cleave_oracle_text.as_deref(),
-        &parser_input.card_name,
-        &parser_input.keyword_names,
-        &parser_input.types,
-        &parser_input.subtypes,
-    );
+    let (parsed, cleave_parsed) = parser_input.parse();
+    let cleave_variant = cleave_parsed.map(CleaveVariant::from);
 
     let extracted_keywords = parsed.extracted_keywords;
     let extracted_has_craft = extracted_keywords
@@ -20497,7 +20336,7 @@ mod prepare_layout_invariant_tests {
 
     #[test]
     fn mtgjson_layout_prepare_maps_to_layout_kind_prepare() {
-        // `map_layout` returns the synthesis-local LayoutKind; the
+        // `map_layout` returns `mtgjson::LayoutKind`; the
         // `"prepare"` string is the MTGJSON-side marker for the Strixhaven
         // two-face Adventure-family frame.
         assert_eq!(map_layout("prepare"), LayoutKind::Prepare);
@@ -26565,6 +26404,7 @@ mod living_weapon_synthesis_tests {
                         },
                         count: QuantityExpr::Fixed { value: 1 },
                         reveal: true,
+                        zone_selection: Default::default(),
                         source_zones: vec![Zone::Library],
                         target_player: Some(TargetFilter::Player),
                         selection_constraint: SearchSelectionConstraint::None,

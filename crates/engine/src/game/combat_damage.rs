@@ -3,8 +3,8 @@ use crate::game::combat::{
     DamageAssignment, DamageTarget, TrampleKind,
 };
 use crate::game::effects::deal_damage::{
-    apply_damage_after_replacement, combat_object_damage_result_chooser, damage_is_not_fixed,
-    delivery_group, owed_toxic_poison, pre_replacement_damage_gate,
+    apply_damage_after_replacement_with_dealer, combat_object_damage_result_chooser,
+    damage_is_not_fixed, delivery_group, owed_toxic_poison, pre_replacement_damage_gate,
     settle_parked_player_damage_results, split_damage_recipient, tally_map_from_record_entries,
     wither_infect_post_counter_core, CombatDamageForecast, DamageContext, DamageGateOutcome,
     DamagePostLossDrainOutcome, DamageResult, PostCounterFlow,
@@ -12,6 +12,9 @@ use crate::game::effects::deal_damage::{
 use crate::game::effects::life::{ReplacementDeferred, StagedLifeGain};
 use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_record::{
+    DamageAttribution, DamageNoteDealer, ShownDamageDealer, ShownDamageDealers,
+};
 use crate::game::lethal_damage::{self, AssignedThisStep};
 use crate::game::object_reads::Reader;
 use crate::game::replacement;
@@ -19,7 +22,8 @@ use crate::game::sba;
 use crate::game::triggers;
 use crate::game::turns;
 use crate::types::ability::{
-    DamageAssignmentBasis, DamageBatchOrigin, DamageContextSnapshot, ShieldKind, TargetRef,
+    DamageAssignmentBasis, DamageBatchOrigin, DamageBatchSplit, DamageContextSnapshot, ShieldKind,
+    TargetRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::display_only::DisplayOnly;
@@ -29,9 +33,10 @@ use crate::types::game_state::{
 };
 use crate::types::game_state::{
     CombatDamageAssignmentMode, CombatDamageSplit, CombatDamageSubStep, CombatPreventionTally,
-    DamageSlot, GameState, PendingCombatDamageEntry, PendingCombatDamageReplacement,
-    PendingCombatLeg, PendingCombatLegProgress, PendingCombatLifelink, PendingCombatPhaseCRemnant,
-    PendingLifelinkGain, PerPlayerCombatDamage, PreventedDamageEntry, WaitingFor,
+    DamagePostLossStage, DamageSlot, GameState, PendingCombatDamageEntry,
+    PendingCombatDamageReplacement, PendingCombatLeg, PendingCombatLegProgress,
+    PendingCombatLifelink, PendingCombatPhaseCRemnant, PendingLifelinkGain, PerPlayerCombatDamage,
+    PreventedDamageEntry, WaitingFor,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::keywords::Keyword;
@@ -297,8 +302,8 @@ fn return_exiled_before_combat_batch(
         triggers::TriggerCollectionRequester::Ordinary,
         &consumed,
     );
-    // CR 603.7: the return's own delivery claimed the entry after collecting only its
-    // ordinary triggers, so this batch's delayed scan reads every event of it.
+    // CR 603.7: the return's own delivery collected only ordinary triggers, so
+    // this batch's delayed scan reads every event of the return.
     delayed_events.extend_from_slice(&all_events[returns_before..]);
     pending.extend(triggers::collect_triggers_for_batch(state, &returned));
     claim_combat_batch_events_for_ordinary_collection(state, all_events, returns_before);
@@ -357,6 +362,12 @@ pub fn resolve_combat_damage(
     }
 
     let combat = state.combat.as_ref()?.clone();
+    // CR 510.1: a saved assignment cursor means this sub-step asked for a division.
+    let attribution = if combat.damage_step_index.is_none() {
+        DamageAttribution::Live
+    } else {
+        DamageAttribution::Unnamed
+    };
 
     // Guard: regular damage already applied (re-entry from triggers during regular step).
     if combat.regular_damage_done {
@@ -382,7 +393,12 @@ pub fn resolve_combat_damage(
         }
         // All first-strike assignments collected — apply simultaneously (CR 510.2).
         let pending = take_pending_damage(state);
-        let batch = apply_combat_damage(state, &pending, CombatDamageSubStep::FirstStrike);
+        let batch = apply_combat_damage(
+            state,
+            &pending,
+            CombatDamageSubStep::FirstStrike,
+            attribution,
+        );
         let batch_event_start = events.len();
         events.extend_from_slice(batch.events());
         claim_combat_batch_events_for_ordinary_collection(state, events, batch_event_start);
@@ -427,7 +443,7 @@ pub fn resolve_combat_damage(
     }
     // All regular assignments collected — apply simultaneously (CR 510.2).
     let pending = take_pending_damage(state);
-    let batch = apply_combat_damage(state, &pending, CombatDamageSubStep::Regular);
+    let batch = apply_combat_damage(state, &pending, CombatDamageSubStep::Regular, attribution);
     let batch_event_start = events.len();
     events.extend_from_slice(batch.events());
     claim_combat_batch_events_for_ordinary_collection(state, events, batch_event_start);
@@ -2242,11 +2258,15 @@ pub fn preview_unblocked_combat_damage(
             ))
         })
         .collect();
-    let damage_events =
-        match apply_combat_damage(&mut preview, &assignments, CombatDamageSubStep::Regular) {
-            CombatDamageBatch::Complete(events) => events,
-            CombatDamageBatch::Paused { .. } => return None,
-        };
+    let damage_events = match apply_combat_damage(
+        &mut preview,
+        &assignments,
+        CombatDamageSubStep::Regular,
+        DamageAttribution::Unnamed,
+    ) {
+        CombatDamageBatch::Complete(events) => events,
+        CombatDamageBatch::Paused { .. } => return None,
+    };
     let waiting_for = preview.waiting_for.clone();
     let mut events = Vec::new();
     for fired in triggers::collect_triggers_for_batch(&mut preview, &damage_events) {
@@ -2338,9 +2358,12 @@ fn preview_first_step(
     let mut preview = state.clone();
     seed_forecast_combat(&mut preview, attacker, blockers);
     let before = CombatParticipation::capture(&preview, attacker.id);
-    if let CombatDamageBatch::Paused { .. } =
-        apply_combat_damage(&mut preview, assignments, CombatDamageSubStep::FirstStrike)
-    {
+    if let CombatDamageBatch::Paused { .. } = apply_combat_damage(
+        &mut preview,
+        assignments,
+        CombatDamageSubStep::FirstStrike,
+        DamageAttribution::Unnamed,
+    ) {
         return Err(());
     }
 
@@ -2714,6 +2737,7 @@ fn fold_combat_leg_amount(
     state: &mut GameState,
     leg: &PendingCombatLeg,
     actual_amount: u32,
+    dealer: Option<&ShownDamageDealer>,
     accums: &mut PhaseCAccumulators,
 ) {
     // CR 119.3 + CR 702.15b: accumulate this source's lifelink over the batch
@@ -2784,6 +2808,7 @@ fn fold_combat_leg_amount(
 
         // CR 704.6c: Track commander combat damage for the 21-damage loss condition.
         if leg.source_is_commander && actual_amount > 0 {
+            super::game_record::note_commander_damage(state, *player_id, source_id, dealer);
             if let Some(entry) = state
                 .commander_damage
                 .iter_mut()
@@ -2917,9 +2942,10 @@ pub(crate) enum GainStageOutcome {
     /// The gain's replacement choices are made: its final post-replacement
     /// amount is owed, to be settled with the batch's other gains.
     Staged(PendingLifelinkGain),
-    /// Nothing is owed: the gain never reached the pipeline, was fully
-    /// replaced, or settled inline with its substitute (Lich class).
-    Done,
+    /// No gain is owed and no post-replacement action ran.
+    Suppressed,
+    /// A post-replacement action ran inline; nothing is left to settle.
+    SettledInline,
     Paused(GainStagePause),
     GameOver,
 }
@@ -2974,9 +3000,10 @@ pub(crate) fn stage_damage_lifelink_gain(
                 false,
                 "a staged life gain must stay a LifeGain, got {other:?}"
             );
-            GainStageOutcome::Done
+            GainStageOutcome::Suppressed
         }
-        Ok(StagedLifeGain::Settled(_)) => GainStageOutcome::Done,
+        Ok(StagedLifeGain::Suppressed) => GainStageOutcome::Suppressed,
+        Ok(StagedLifeGain::SettledInline) => GainStageOutcome::SettledInline,
         Err(ReplacementDeferred::ReplacementChoice) => {
             GainStageOutcome::Paused(GainStagePause::ReplacementChoice)
         }
@@ -3015,14 +3042,17 @@ pub(crate) fn stage_damage_lifelink_gain(
 /// source is removed from the sums and its remaining legs'
 /// `lifelink_controller` markers are cleared, so the later fold cannot gain it
 /// again. A pause carries the kind of answer the batch is awaiting.
+/// An inline substitute invalidates later readings, but the current hit's
+/// own gain is already a result of that hit.
 fn stage_earlier_apnap_lifelink(
     state: &mut GameState,
     legs: &mut [PendingCombatLeg],
     index: usize,
     rank: usize,
     accums: &mut PhaseCAccumulators,
+    dealers: &mut ShownDamageDealers,
     events: &mut Vec<GameEvent>,
-) -> Option<GainStagePause> {
+) -> Result<(), GainStagePause> {
     let leg_may_prompt = combat_leg_may_prompt(state, &legs[index]);
     let damages_player = matches!(
         &legs[index].survivor,
@@ -3061,6 +3091,8 @@ fn stage_earlier_apnap_lifelink(
         .collect();
     due.sort_by_key(|&(gain_rank, ..)| gain_rank);
     for (_, source_id, controller, amount) in due {
+        let own_gain =
+            legs[index].ctx.source_id == source_id && legs[index].lifelink_controller.is_some();
         accums
             .lifelink_by_source
             .retain(|(id, _, _)| *id != source_id);
@@ -3076,12 +3108,13 @@ fn stage_earlier_apnap_lifelink(
         };
         match stage_damage_lifelink_gain(state, gain, events) {
             GainStageOutcome::Staged(staged) => accums.staged_gains.push(staged),
-            GainStageOutcome::Done => {}
-            GainStageOutcome::Paused(pause) => return Some(pause),
+            GainStageOutcome::SettledInline => dealers.truncate(index + usize::from(own_gain)),
+            GainStageOutcome::Suppressed => {}
+            GainStageOutcome::Paused(pause) => return Err(pause),
             GainStageOutcome::GameOver => break,
         }
     }
-    None
+    Ok(())
 }
 
 /// CR 616.1 + CR 101.4 + CR 702.15e: the tail gain queue, one gain per
@@ -3124,13 +3157,24 @@ fn run_phase_c_legs(
     state: &mut GameState,
     legs: &mut [PendingCombatLeg],
     accums: &mut PhaseCAccumulators,
+    attribution: DamageAttribution,
     events: &mut Vec<GameEvent>,
 ) -> PhaseCRunOutcome {
+    // CR 510.2: every assigned hit is dealt before the first one's results.
+    let mut dealers = attribution.read_batch(
+        state,
+        legs.iter().map(|leg| {
+            let hit = leg.survivor.as_ref().filter(|_| {
+                leg.source_is_commander || !DamageContext::from(leg.ctx).guarantees_player_poison()
+            });
+            (leg.ctx.controller, hit)
+        }),
+    );
     for index in 0..legs.len() {
         // CR 616.1 + CR 101.4: stage gains whose choices precede this result.
         if let Some(rank) = survivor_apnap_rank(state, &legs[index]) {
-            if let Some(pause) =
-                stage_earlier_apnap_lifelink(state, legs, index, rank, accums, events)
+            if let Err(pause) =
+                stage_earlier_apnap_lifelink(state, legs, index, rank, accums, &mut dealers, events)
             {
                 return PhaseCRunOutcome::PausedOnGain { index, pause };
             }
@@ -3139,7 +3183,9 @@ fn run_phase_c_legs(
             }
         }
         let leg = &legs[index];
-        let actual_amount = match leg.survivor.clone() {
+        let dealer = dealers.get(index);
+        let before = state.resolution_stack.last_post_replacement_frame_id();
+        let actual_amount = match leg.survivor.as_ref() {
             // CR 120.3 + CR 120.4b: Apply the post-replacement event WITHOUT
             // re-running the replacement pipeline.
             Some(survivor_event) => {
@@ -3150,27 +3196,34 @@ fn run_phase_c_legs(
                 // survivor's `dealt_amount` (players have no excess).
                 let had_loss_stash = state.pending_damage_post_loss.is_some();
                 let had_counter_stash = state.pending_damage_post_counter.is_some();
-                // CR 120.4b: the post-replacement amount this leg deals, read
-                // before the apply consumes the event (a counter pause leaves
-                // no stash to read it from).
-                let dealt_amount = match &survivor_event {
+                // CR 120.4b: the amount on the surviving damage event, for
+                // a counter pause that leaves no stash to read it from.
+                let dealt_amount = match survivor_event {
                     ProposedEvent::Damage { amount, .. } => *amount,
                     _ => 0,
                 };
                 let ctx = DamageContext::from(leg.ctx);
-                match apply_damage_after_replacement(state, &ctx, survivor_event, true, events) {
+                match apply_damage_after_replacement_with_dealer(
+                    state,
+                    &ctx,
+                    survivor_event,
+                    true,
+                    dealer.map(DamageNoteDealer::Shown),
+                    events,
+                ) {
                     DamageResult::Applied(amt) => amt,
                     DamageResult::NeedsChoice => {
-                        let mut loss_pause_amount = None;
-                        if !had_loss_stash {
-                            if let Some(stashed) = state.pending_damage_post_loss.as_ref() {
-                                if stashed.is_combat {
-                                    loss_pause_amount = Some(stashed.actual_amount);
-                                }
-                            }
-                        }
-                        if let Some(amt) = loss_pause_amount {
-                            fold_combat_leg_amount(state, leg, amt, accums);
+                        if let Some(stashed) = state
+                            .pending_damage_post_loss
+                            .as_ref()
+                            .filter(|stashed| !had_loss_stash && stashed.is_combat)
+                        {
+                            let amount = stashed.actual_amount;
+                            let dealer = match stashed.stage {
+                                DamagePostLossStage::EmitAndRecord => None,
+                                DamagePostLossStage::LifelinkGain => dealer,
+                            };
+                            fold_combat_leg_amount(state, leg, amount, dealer, accums);
                             return PhaseCRunOutcome::PausedOnReplacement { index };
                         }
                         // CR 120.3d + CR 616.1: a `-1/-1` counter placement paused —
@@ -3181,7 +3234,7 @@ fn run_phase_c_legs(
                             if let Some(stashed) = state.pending_damage_post_counter.as_ref() {
                                 if stashed.is_combat {
                                     let amt = stashed.actual_amount;
-                                    fold_combat_leg_amount(state, leg, amt, accums);
+                                    fold_combat_leg_amount(state, leg, amt, None, accums);
                                     return PhaseCRunOutcome::PausedOnCounter { index };
                                 }
                             }
@@ -3213,7 +3266,7 @@ fn run_phase_c_legs(
                             ),
                             "stashless combat leg pause must be a counter-addition choice"
                         );
-                        fold_combat_leg_amount(state, leg, dealt_amount, accums);
+                        fold_combat_leg_amount(state, leg, dealt_amount, dealer, accums);
                         return PhaseCRunOutcome::PausedOnReplacement { index };
                     }
                 }
@@ -3221,7 +3274,11 @@ fn run_phase_c_legs(
             // Fully prevented or skipped — no damage applied.
             None => 0,
         };
-        fold_combat_leg_amount(state, leg, actual_amount, accums);
+        fold_combat_leg_amount(state, leg, actual_amount, dealer, accums);
+        // A result dispatched its own replacement action between hits.
+        if state.resolution_stack.last_post_replacement_frame_id() != before {
+            dealers.clear();
+        }
     }
     PhaseCRunOutcome::Complete
 }
@@ -3322,7 +3379,13 @@ fn complete_combat_phase_c_remnant(
         source_incarnations,
         staged_gains,
     };
-    match run_phase_c_legs(state, &mut remaining, &mut accums, &mut record.batch_events) {
+    match run_phase_c_legs(
+        state,
+        &mut remaining,
+        &mut accums,
+        DamageAttribution::Unnamed,
+        &mut record.batch_events,
+    ) {
         PhaseCRunOutcome::Complete => {
             record.damage_to_players = build_combat_damage_to_players_aggregate(
                 accums.combat_damage_to_players,
@@ -3429,10 +3492,11 @@ fn order_batch_by_affected_seat(
     }
 }
 
-pub(crate) fn apply_combat_damage(
+pub(super) fn apply_combat_damage(
     state: &mut GameState,
     assignments: &[(ObjectId, DamageAssignment)],
     sub_step: CombatDamageSubStep,
+    attribution: DamageAttribution,
 ) -> CombatDamageBatch {
     let events = Vec::new();
 
@@ -3516,7 +3580,7 @@ pub(crate) fn apply_combat_damage(
     // CR 608.2f + CR 700.1: the pass reads the printed guards once, as the batch opens.
     let mut pass = replacement::CombatDamageReplacementPass::new(state, proposed_events);
     pass.entries = entries;
-    let mut batch = run_combat_damage_replacements(state, record, pass, None);
+    let mut batch = run_combat_damage_replacements(state, record, pass, None, attribution);
     let events = match &mut batch {
         CombatDamageBatch::Complete(events) | CombatDamageBatch::Paused { events, .. } => events,
     };
@@ -3559,6 +3623,7 @@ fn run_combat_damage_replacements(
     mut record: PendingCombatLifelink,
     mut pass: replacement::CombatDamageReplacementPass,
     resume: Option<replacement::CombatDamageReplacementResume>,
+    attribution: DamageAttribution,
 ) -> CombatDamageBatch {
     match replacement::replace_combat_damage_batch(
         state,
@@ -3573,7 +3638,7 @@ fn run_combat_damage_replacements(
                 return CombatDamageBatch::Complete(record.batch_events);
             }
             let entries = std::mem::take(&mut pass.entries);
-            apply_combat_damage_survivors(state, record, entries, pass)
+            apply_combat_damage_survivors(state, record, entries, pass, attribution)
         }
         replacement::CombatDamageReplacementOutcome::Paused { waiting_for } => {
             // CR 616.1: nothing of this batch has been dealt; park all of it.
@@ -3628,8 +3693,15 @@ fn resume_combat_damage_replacements(
         unpreventable_damage_riders: std::mem::take(&mut record.unpreventable_damage_riders),
         one_shot_applications: parked.one_shot_applications,
         settled_guards: parked.settled_guards,
+        split: DamageBatchSplit::default(),
     };
-    run_combat_damage_replacements(state, record, pass, Some(resume))
+    run_combat_damage_replacements(
+        state,
+        record,
+        pass,
+        Some(resume),
+        DamageAttribution::Unnamed,
+    )
 }
 
 /// True when the parked combat-damage batch is waiting on the CR 616.1 ordering
@@ -3730,6 +3802,7 @@ fn apply_combat_damage_survivors(
     mut record: PendingCombatLifelink,
     entries: Vec<PendingCombatDamageEntry>,
     pass: replacement::CombatDamageReplacementPass,
+    attribution: DamageAttribution,
 ) -> CombatDamageBatch {
     // Deterministic order: the tally arrives as a `HashMap`, but it is stored in
     // `PendingCombatLifelink` (which is `Serialize`/`Deserialize`, so a parked
@@ -3753,6 +3826,12 @@ fn apply_combat_damage_survivors(
         survivors.len(),
         "batch survivor count must align with collected entries"
     );
+    // A split's residual and redirect are not independently attributable.
+    let attribution = if pass.split == DamageBatchSplit::Split {
+        DamageAttribution::Unnamed
+    } else {
+        attribution
+    };
     let mut legs: Vec<PendingCombatLeg> = entries
         .into_iter()
         .zip(survivors)
@@ -3779,7 +3858,13 @@ fn apply_combat_damage_survivors(
         source_incarnations: Vec::new(),
         staged_gains: Vec::new(),
     };
-    let park = match run_phase_c_legs(state, &mut legs, &mut accums, &mut record.batch_events) {
+    let park = match run_phase_c_legs(
+        state,
+        &mut legs,
+        &mut accums,
+        attribution,
+        &mut record.batch_events,
+    ) {
         PhaseCRunOutcome::Complete => None,
         PhaseCRunOutcome::PausedOnReplacement { index } => Some((index + 1, false)),
         // CR 120.3d + CR 616.1: a `-1/-1` counter placement paused — park
@@ -3866,7 +3951,7 @@ fn drain_combat_lifelink(
         };
         match stage_damage_lifelink_gain(state, gain, &mut record.batch_events) {
             GainStageOutcome::Staged(staged) => record.staged_gains.push(staged),
-            GainStageOutcome::Done => {}
+            GainStageOutcome::Suppressed | GainStageOutcome::SettledInline => {}
             GainStageOutcome::Paused(pause) => {
                 record.awaiting_staged_gain = pause == GainStagePause::ReplacementChoice;
                 let waiting_for = state.waiting_for.clone();
@@ -4807,10 +4892,16 @@ mod tests {
         accums.lifelink_by_source.push((ObjectId(10), P0, 1));
         let mut events = Vec::new();
         let rank2 = crate::game::topology::apnap_team_rank(state, PlayerId(2));
-        assert!(
-            stage_earlier_apnap_lifelink(state, &mut legs, 0, rank2, &mut accums, &mut events)
-                .is_some()
-        );
+        assert!(stage_earlier_apnap_lifelink(
+            state,
+            &mut legs,
+            0,
+            rank2,
+            &mut accums,
+            &mut ShownDamageDealers::default(),
+            &mut events,
+        )
+        .is_err());
         assert_eq!(
             paused_gain(state),
             Some((P0, 3)),
@@ -4844,10 +4935,16 @@ mod tests {
         let mut accums = empty_accums();
         let mut events = Vec::new();
         let rank2 = crate::game::topology::apnap_team_rank(state, PlayerId(2));
-        assert!(
-            stage_earlier_apnap_lifelink(state, &mut legs, 0, rank2, &mut accums, &mut events)
-                .is_none()
-        );
+        assert!(stage_earlier_apnap_lifelink(
+            state,
+            &mut legs,
+            0,
+            rank2,
+            &mut accums,
+            &mut ShownDamageDealers::default(),
+            &mut events,
+        )
+        .is_ok());
         assert_eq!(paused_gain(state), None, "(b)");
         assert_eq!(legs[1].lifelink_controller, Some(P0));
         assert_eq!(legs[2].lifelink_controller, Some(P0));
@@ -4878,9 +4975,16 @@ mod tests {
             let mut accums = empty_accums();
             let mut events = Vec::new();
             let rank2 = crate::game::topology::apnap_team_rank(state, PlayerId(2));
-            let paused =
-                stage_earlier_apnap_lifelink(state, &mut legs, 0, rank2, &mut accums, &mut events);
-            assert_eq!(paused.is_some(), !eliminated, "(d) eliminated={eliminated}");
+            let paused = stage_earlier_apnap_lifelink(
+                state,
+                &mut legs,
+                0,
+                rank2,
+                &mut accums,
+                &mut ShownDamageDealers::default(),
+                &mut events,
+            );
+            assert_eq!(paused.is_err(), !eliminated, "(d) eliminated={eliminated}");
             assert_eq!(
                 legs[1].lifelink_controller,
                 (eliminated).then_some(P1),
@@ -4937,9 +5041,10 @@ mod tests {
                 0,
                 leg_rank,
                 &mut accums,
+                &mut ShownDamageDealers::default(),
                 &mut events,
             );
-            assert_eq!(paused.is_some(), expect_settled, "(c) leg at P{leg_player}");
+            assert_eq!(paused.is_err(), expect_settled, "(c) leg at P{leg_player}");
             assert_eq!(
                 paused_gain(&state),
                 expect_settled.then_some((PlayerId(mate), 2)),
@@ -4982,10 +5087,16 @@ mod tests {
         let mut accums = empty_accums();
         let mut events = Vec::new();
         let rank1 = crate::game::topology::apnap_team_rank(state, P1);
-        assert!(
-            stage_earlier_apnap_lifelink(state, &mut legs, 0, rank1, &mut accums, &mut events)
-                .is_none()
-        );
+        assert!(stage_earlier_apnap_lifelink(
+            state,
+            &mut legs,
+            0,
+            rank1,
+            &mut accums,
+            &mut ShownDamageDealers::default(),
+            &mut events,
+        )
+        .is_ok());
         assert_eq!(
             accums.staged_gains,
             vec![PendingLifelinkGain {
@@ -5086,7 +5197,13 @@ mod tests {
         let mut legs = legs_at(other);
         let mut accums = empty_accums();
         let mut events = Vec::new();
-        let outcome = run_phase_c_legs(&mut state, &mut legs, &mut accums, &mut events);
+        let outcome = run_phase_c_legs(
+            &mut state,
+            &mut legs,
+            &mut accums,
+            DamageAttribution::Unnamed,
+            &mut events,
+        );
         assert!(
             matches!(outcome, PhaseCRunOutcome::PausedOnGain { index: 0, .. }),
             "(a) staged gain pause before the leg"
@@ -5101,7 +5218,13 @@ mod tests {
         let mut legs = legs_at(0);
         let mut accums = empty_accums();
         let mut events = Vec::new();
-        let outcome = run_phase_c_legs(&mut state, &mut legs, &mut accums, &mut events);
+        let outcome = run_phase_c_legs(
+            &mut state,
+            &mut legs,
+            &mut accums,
+            DamageAttribution::Unnamed,
+            &mut events,
+        );
         assert!(
             matches!(outcome, PhaseCRunOutcome::PausedOnGain { index: 0, .. }),
             "(b) the equal-rank gain is staged before the leg"
@@ -5931,6 +6054,7 @@ mod tests {
                 end_permission: None,
                 granting_object: None,
                 duration_event_source: None,
+                chosen_direction: None,
                 source_name: String::new(),
                 public_source_name: Default::default(),
                 bound_actor: None,
@@ -6066,9 +6190,12 @@ mod tests {
             })
             .collect();
 
-        let CombatDamageBatch::Complete(events) =
-            apply_combat_damage(&mut state, &assignments, CombatDamageSubStep::Regular)
-        else {
+        let CombatDamageBatch::Complete(events) = apply_combat_damage(
+            &mut state,
+            &assignments,
+            CombatDamageSubStep::Regular,
+            DamageAttribution::Unnamed,
+        ) else {
             panic!("batch must complete: this scenario has no competing life-gain replacement");
         };
 
@@ -6124,9 +6251,12 @@ mod tests {
                 },
             ),
         ];
-        let CombatDamageBatch::Complete(events) =
-            apply_combat_damage(&mut state, &assignments, CombatDamageSubStep::Regular)
-        else {
+        let CombatDamageBatch::Complete(events) = apply_combat_damage(
+            &mut state,
+            &assignments,
+            CombatDamageSubStep::Regular,
+            DamageAttribution::Unnamed,
+        ) else {
             panic!("batch must complete: this scenario has no competing life-gain replacement");
         };
 
@@ -6615,9 +6745,12 @@ mod tests {
                 },
             ),
         ];
-        let CombatDamageBatch::Complete(events) =
-            apply_combat_damage(&mut state, &assignments, CombatDamageSubStep::Regular)
-        else {
+        let CombatDamageBatch::Complete(events) = apply_combat_damage(
+            &mut state,
+            &assignments,
+            CombatDamageSubStep::Regular,
+            DamageAttribution::Unnamed,
+        ) else {
             panic!("batch must complete: this scenario has no competing life-gain replacement");
         };
 
@@ -8302,6 +8435,7 @@ mod tests {
 
         let mut token = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Inkling".to_string(),
                 power: PtValue::Fixed(2),
@@ -10398,9 +10532,12 @@ mod tests {
                 },
             )
         });
-        let CombatDamageBatch::Complete(events) =
-            apply_combat_damage(&mut state, &assignments, CombatDamageSubStep::Regular)
-        else {
+        let CombatDamageBatch::Complete(events) = apply_combat_damage(
+            &mut state,
+            &assignments,
+            CombatDamageSubStep::Regular,
+            DamageAttribution::Unnamed,
+        ) else {
             panic!("the single shield must not ask for a choice");
         };
 

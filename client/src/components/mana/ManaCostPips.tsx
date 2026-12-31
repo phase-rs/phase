@@ -31,14 +31,11 @@ const PIP_SIZES: Record<PipSize, { container: string; gap: string; backdrop: str
 // CR 709.3 + CR 712.8b: a card whose player chooses a spell face at cast time
 // carries TWO payable costs, rendered `front // back`. The pair must not grow
 // past the 32cqi a single five-symbol cost spans, or it runs through the card
-// name (or, on a rotated split card, the second half's own name). The class —
-// every non-fuse spell//spell split card and every spell//spell MDFC — is 127
-// pairs in card-data.json (125 cards plus the Arena-rebalanced A-Rowan //
-// A-Will and A-Alrund // A-Hakka, counted beside their originals) whose two
-// costs together carry 2–8 symbols (2:2, 3:14, 4:43, 5:45, 6:20, 7:2, 8:1;
-// the 8 is Esika, God of the Tree // The Prismatic Bridge, {1}{G}{G} //
-// {W}{U}{B}{R}{G}). The row holds n pips AND the separator, so it has n gaps;
-// the separator is a declared 2.4cqi wide (two slashes at a 3cqi font,
+// name (or, on a rotated split card, the second half's own name). This covers
+// spell//spell MDFCs and spell//spell split cards, including cards with fuse
+// when cast from outside the hand. The paired costs span 2–8 symbols.
+// The row holds n pips and the separator, so it has n gaps.
+// The separator is 2.4cqi wide (two slashes at a 3cqi font,
 // ~0.3em each, centred). Budget: n * pip + n * 0.5cqi + 2.4cqi. Up to four
 // symbols the single badge's own 6cqi pip fits (4 * 6.5 + 2.4 = 28.4); from
 // five on the pip shrinks by count: 5 * 5.3 + 2.5 + 2.4 = 31.4, 6 * 4.3 + 3 +

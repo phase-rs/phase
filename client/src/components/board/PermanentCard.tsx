@@ -28,7 +28,7 @@ import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useFlightVeil } from "../../hooks/useFlightVeil.ts";
 import { useClickPointerType } from "../../hooks/useClickPointerType.ts";
-import { useLongPress } from "../../hooks/useLongPress.ts";
+import { OWNS_TAP_ATTRIBUTE, useLongPress } from "../../hooks/useLongPress.ts";
 import { useSpectatorMode } from "../../hooks/useSpectatorMode.ts";
 import { isUnbounded, pillsOf, useCounterDisplay } from "../../hooks/useCounterDisplay.ts";
 import { flightVeilCovers, useAnimationStore } from "../../stores/animationStore.ts";
@@ -328,6 +328,7 @@ function selectedBoardChoiceGlowClass(intent: BoardChoiceIntent): string {
     case "untap":
       return "ring-2 ring-cyan-300 shadow-[0_0_14px_4px_rgba(103,232,249,0.55),inset_0_0_18px_5px_rgba(103,232,249,0.3)]";
     case "blight":
+    case "putCounters":
       return "ring-2 ring-purple-400 shadow-[0_0_14px_4px_rgba(192,132,252,0.55),inset_0_0_18px_5px_rgba(192,132,252,0.3)]";
     case "ringBearer":
       return "ring-2 ring-amber-300 shadow-[0_0_14px_4px_rgba(252,211,77,0.55),inset_0_0_18px_5px_rgba(252,211,77,0.3)]";
@@ -350,6 +351,7 @@ function availableBoardChoiceGlowClass(intent: BoardChoiceIntent): string {
     case "untap":
       return "ring-2 ring-cyan-300/80 shadow-[0_0_10px_3px_rgba(103,232,249,0.4)]";
     case "blight":
+    case "putCounters":
       return "ring-2 ring-purple-300/80 shadow-[0_0_10px_3px_rgba(216,180,254,0.35)]";
     case "ringBearer":
       return "ring-2 ring-amber-300/80 shadow-[0_0_10px_3px_rgba(252,211,77,0.35)]";
@@ -372,6 +374,7 @@ function boardChoiceBadgeClass(intent: BoardChoiceIntent): string {
     case "untap":
       return "bg-cyan-400 text-cyan-950";
     case "blight":
+    case "putCounters":
       return "bg-purple-500 text-white";
     case "ringBearer":
       return "bg-amber-400 text-amber-950";
@@ -1375,6 +1378,9 @@ export const PermanentCard = memo(function PermanentCard({
       ref={cardRef}
       data-object-id={objectId}
       data-permanent-card={objectId}
+      // Keep the host from recapturing a mouse press on the attachment's peek.
+      // Touch already delivers the tap to the attachment, so leave its press alone.
+      {...(isAttachment ? { [OWNS_TAP_ATTRIBUTE]: "mouse" } : {})}
       data-fan={obj.attachments.length > 1 && attachmentsExpanded ? "true" : undefined}
       data-fan-reserve={fanReserve || undefined}
       data-fan-down={fanDown ? "" : undefined}

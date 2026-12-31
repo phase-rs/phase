@@ -695,6 +695,15 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<Option<EffectResolutionResult>, EffectError> {
+    resolve_with_occurrence(state, ability, events, &mut None)
+}
+
+pub(super) fn resolve_with_occurrence(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    occurrence: &mut Option<super::SacrificeOccurrence>,
+) -> Result<Option<EffectResolutionResult>, EffectError> {
     let completed_result = |count| {
         Some(EffectResolutionResult {
             cause: ThisWayCause::Sacrificed,
@@ -1067,6 +1076,18 @@ pub fn resolve(
         });
     }
 
+    let mut finish = |outcome| match outcome {
+        super::PlayerScopeSacrificePerformOutcome::Completed {
+            sacrificed_count,
+            occurrence: completed,
+            ..
+        } => {
+            *occurrence = completed;
+            completed_result(sacrificed_count)
+        }
+        super::PlayerScopeSacrificePerformOutcome::PausedForReplacement => None,
+    };
+
     if let Some((count, up_to)) = counted.filter(|_| targeted_objects.is_empty()) {
         // CR 701.21a: Derive the player(s) whose permanents are in scope from
         // the target filter's ControllerRef. Defaults to `[ability.controller]`
@@ -1129,21 +1150,14 @@ pub fn resolve(
                 propagate_parent_context: state.active_ability_continuation().is_some(),
                 ..Default::default()
             };
-            let outcome = super::perform_collected_player_scope_sacrifices_with_completion(
+            let outcome = super::perform_player_scope_sacrifices(
                 state,
-                ability.source_id,
-                ability.controller,
+                ability,
                 vec![(chooser, eligible)],
-                completion,
+                Some(completion),
                 events,
             )?;
-            return Ok(match outcome {
-                super::PendingPlayerScopeSacrificeOutcome::Completed {
-                    sacrificed_count, ..
-                } => completed_result(sacrificed_count),
-                super::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice
-                | super::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => None,
-            });
+            return Ok(finish(outcome));
         }
 
         // CR 701.21a: "Sacrifice N permanents" — the affected player picks
@@ -1287,22 +1301,15 @@ pub fn resolve(
         effect_kind: Some(EffectKind::from(&ability.effect)),
         ..Default::default()
     };
-    let outcome = super::perform_collected_player_scope_sacrifices_with_completion(
+    let outcome = super::perform_player_scope_sacrifices(
         state,
-        ability.source_id,
-        ability.controller,
+        ability,
         selections,
-        completion,
+        Some(completion),
         events,
     )?;
 
-    Ok(match outcome {
-        super::PendingPlayerScopeSacrificeOutcome::Completed {
-            sacrificed_count, ..
-        } => completed_result(sacrificed_count),
-        super::PendingPlayerScopeSacrificeOutcome::WaitingForNextChoice
-        | super::PendingPlayerScopeSacrificeOutcome::PausedForReplacement => None,
-    })
+    Ok(finish(outcome))
 }
 
 #[cfg(test)]
@@ -2909,6 +2916,7 @@ mod tests {
         // emits for Dark Depths' Marit Lage rider.
         let mut rider = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Test Token".to_string(),
                 power: PtValue::Fixed(1),
@@ -2987,6 +2995,7 @@ mod tests {
             }
             let mut rider = ResolvedAbility::new(
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Test Token".to_string(),
                     power: PtValue::Fixed(1),

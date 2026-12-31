@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { paymentFrame } from "../../../adapter/__tests__/resolutionPaymentFixture";
 import type { ChoicePresentation, PlayerRef } from "../../../adapter/types";
 import i18n from "../../../i18n";
+import { useGameStore } from "../../../stores/gameStore";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
@@ -72,7 +73,10 @@ it.each([
       const subtitle = screen.getByRole("heading", { level: 2 }).nextElementSibling!;
       expect(words(subtitle)).toBe(frame.wait.data.description!.replaceAll("~", frame.view.source!.name));
       expect(screen.getAllByRole("listitem").map(words)).toEqual([
-        ...frame.view.trigger_events.map(e => "✓ " + e.label), pay + "?",
+        ...frame.view.trigger_events.map(e => {
+          if (e.event.type !== "SpellCast") throw Error("unexpected capture");
+          return `✓ ${e.player === 0 ? "You" : "\u2068Jordan\u2069"} cast ${e.event.data.spell}`;
+        }), pay + "?",
       ]);
       fireEvent.keyDown(document.body, { key: "Enter", repeat: true });
       expect(dispatch).not.toHaveBeenCalled();
@@ -276,9 +280,19 @@ it("retains the occurrence and only links the authorized preview on fallback", (
   }
 });
 
+it("keeps both answers available when the wait description is malformed", () => {
+  const frame = paymentFrame("Dawn");
+  Object.assign(frame.wait.data, { description: 42 });
+  render(prompt(frame));
+  action("Yes");
+  fireEvent.click(action("No"));
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "DecideOptionalEffect", data: { accept: false } });
+});
+
 it("drops all typed context on each independent wire mismatch", () => {
   const good = paymentFrame("Dawn");
   const { rerender } = render(prompt(good));
+  const cast = { type: "SpellCast", data: { spell: "Opt" } };
   const mutations: ((f: Frame) => void)[] = [
     ...["source", "default_answer", "question", "outcomes", "trigger_events", "later_steps", "done_steps"].map(k => (f: Frame) => { Reflect.deleteProperty(f.view, k); }),
     ...["cost", "description", "payer", "consequence"].map(k => (f: Frame) => { Reflect.deleteProperty(f.view.question, k); }),
@@ -301,7 +315,13 @@ it("drops all typed context on each independent wire mismatch", () => {
     f => Object.assign(f.view, { source: { name: "bad", object_id: 999 } }),
     f => Object.assign(f.view, { interaction_id: 7 }),
     f => Object.assign(f.view, { trigger_events: [{ label: 2 }] }),
-    f => Object.assign(f.view, { trigger_events: [{ label: "Draw", player: 256 }] }),
+    ...[
+      { label: "Draw" }, { event: cast, player: 256 }, { event: cast, player: 0, object_id: -1 },
+      { event: cast, player: 0, label: "legacy" }, { event: { ...cast, extra: true }, player: 0 },
+      { event: { type: "Future", data: {} } }, { event: { ...cast, data: {} }, player: 0 },
+      { event: { ...cast, data: { spell: " " } }, player: 0 },
+      { event: { ...cast, data: { spell: "Opt", controller: 1 } }, player: 0 },
+    ].map(row => (f: Frame) => Object.assign(f.view, { trigger_events: [{ event: cast, player: 0 }, row] })),
     f => { f.wait.data.player = 256; },
     f => { f.wait.data.may_trigger_key!.player = 256; },
     f => Object.assign(f.view, { later_steps: [{}] }),
@@ -401,12 +421,35 @@ it.each(["Dawn", "Delegated", "Initiate", "Brigid", "Vault", "TitheLocal"] as co
   },
 );
 
+it("uses the authorised submitter as you in delegated trigger rows", () => {
+  const frame = paymentFrame("Guest");
+  const { gameMode } = useGameStore.getState();
+  const { activePlayerId } = useMultiplayerStore.getState();
+  useGameStore.setState({ gameMode: "online" });
+  useMultiplayerStore.setState({ activePlayerId: frame.chooser, playerNames: new Map([[0, "Alex"], [1, "Jordan"]]) });
+  try {
+    frame.view.trigger_events = [
+      { player: frame.wait.data.player, event: { type: "SpellCast", data: { spell: "Opt" } } },
+      { player: frame.chooser, event: { type: "CardsRevealed", data: { cards: { type: "Count", data: 1 } } } },
+    ];
+    render(prompt(frame));
+    expect(screen.getAllByRole("listitem").map(words)).toEqual([
+      "✓ \u2068Alex\u2069 cast Opt", "✓ You revealed 1 card", "Have Alex pay {2} to draw a card?",
+    ]);
+  } finally {
+    cleanup();
+    useGameStore.setState({ gameMode });
+    useMultiplayerStore.setState({ activePlayerId });
+  }
+});
+
 it("accepts the largest player ID independently of larger object IDs", () => {
   const frame = paymentFrame("TitheLocal");
   Object.assign(consequence(frame).instruction, { player: { type: "Player", id: 255 } });
   frame.view.source!.object_id = frame.wait.data.source_id = 256;
-  frame.view.trigger_events = [{ label: "Draw", player: 255, object_id: 256 }];
+  frame.view.trigger_events = [{ event: { type: "SpellCast", data: { spell: "Opt" } }, player: 255, object_id: 256 }];
   render(prompt(frame));
+  expect(screen.getByText(/\u2068Seat 256\u2069 cast Opt/)).toBeInTheDocument();
   check("Pay {2}?", "Pay {2}", "Let Seat 256 create a Treasure token");
 });
 
@@ -567,3 +610,27 @@ function purposes(n: number) {
     },
   };
 }
+
+it("keeps the payment question of an older save whose wait has no source name", () => {
+  const frame = paymentFrame("Vault");
+  const id = frame.wait.data.source_id;
+  delete frame.wait.data.source_display_name;
+  render(<OptionalEffectModalContent waitingFor={frame.wait} presentation={frame.view} dispatch={dispatch}
+    objects={{ [id]: gameObjectFactory.named(frame.view.source!.name).withId(id).build() }} />);
+  check("Pay {4} to untap Mana Vault?", "Pay {4} to untap Mana Vault", "Don't pay");
+});
+
+it("isolates a payment source from mana symbols and drops it without wait authorization", () => {
+  const frame = paymentFrame("Vault");
+  const name = "Injected{W}";
+  frame.view.source!.name = frame.wait.data.source_display_name = name;
+  const { rerender } = render(prompt(frame));
+  const heading = () => screen.getByRole("heading", { level: 2 });
+  expect(heading().querySelector("bdi")?.textContent).toBe(name);
+  expect(heading().querySelector('img[alt="W"]')).toBeNull();
+  delete frame.wait.data.source_display_name;
+  rerender(prompt(frame));
+  expect(document.body.textContent).not.toContain("Injected");
+  action("Yes");
+  action("No");
+});

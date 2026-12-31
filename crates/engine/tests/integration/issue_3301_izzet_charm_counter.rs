@@ -135,8 +135,9 @@ fn izzet_charm_counter_mode_rejected_without_noncreature_spell_on_stack() {
                 unavailable_modes, ..
             } => {
                 assert!(
-                    unavailable_modes.contains(&0),
-                    "counter mode must be unavailable without a legal stack target, \
+                    unavailable_modes
+                        .contains(&engine::types::game_state::UnavailableMode::no_legal_target(0)),
+                    "counter mode must be unavailable (NoLegalTarget) without a legal stack target, \
                      got unavailable_modes={unavailable_modes:?}"
                 );
                 assert!(
