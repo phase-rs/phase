@@ -302,7 +302,7 @@ it("announces the holder restored by Undo", async () => {
   act(() => {
     useGameStore.setState({ adapter, gameMode: "local" });
     useGameStore.getState().commitEngineSnapshot({ ...snapshot(later), localPosition }, {
-      undoCheckpoint: { state: earlier, scope: localPosition.scope! },
+      undoCheckpoint: { state: earlier, scope: localPosition.scope!, undoWindow: localPosition.undoWindow },
     });
   });
   expect(status).toHaveTextContent(/^Ada \(Seat 2\) is now the monarch\.$/);
