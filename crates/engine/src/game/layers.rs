@@ -1115,10 +1115,12 @@ pub fn prune_until_next_turn_effects(state: &mut GameState, active_player: Playe
 ///
 /// CR 800.4m: both the `Controller` shape (keyed on the effect's own
 /// controller) and the `SpecificPlayer { id }` snapshot (keyed on the named
-/// player regardless of who controls the effect) are retired for both
-/// `UntilNextTurnOf` and `UntilEndOfNextTurnOf` when that player departs.
+/// player regardless of who controls the effect) are retired for
+/// `UntilNextTurnOf` and `UntilEndOfNextTurnOf` when that player departs, and
+/// for an `UntilNextStepOf` untap, upkeep or end step, which is a specific point
+/// in that turn.
 pub fn prune_departed_player_turn_durations(state: &mut GameState, departed: PlayerId) {
-    state.retire_and_journal_continuous_effects(|_, e| match e.duration {
+    state.retire_and_journal_continuous_effects(|state, e| match e.duration {
         Duration::UntilNextTurnOf {
             player: PlayerScope::Controller,
         }
@@ -1134,8 +1136,57 @@ pub fn prune_departed_player_turn_durations(state: &mut GameState, departed: Pla
         | Duration::UntilEndOfNextTurnOf {
             player: PlayerScope::SpecificPlayer { id },
         } => id == departed,
+        Duration::UntilNextStepOf {
+            step: Phase::Untap, ..
+        } => untap_deadline_player(state, e) == Some(departed),
+        // "Until your next upkeep" / "until your next end step". `Controller`
+        // names the affected object's controller for `Phase::EndCombat`, so
+        // that step stays with `prune_controller_end_combat_step_effects`.
+        Duration::UntilNextStepOf {
+            step: Phase::Upkeep | Phase::End,
+            player: PlayerScope::Controller,
+        } => e.controller == departed,
         _ => false,
     });
+}
+
+/// CR 502.3 + CR 611.2a: the player whose next untap step ends `effect`, or
+/// `None` when its duration names no one player's untap step.
+fn untap_deadline_player(
+    state: &GameState,
+    effect: &TransientContinuousEffect,
+) -> Option<PlayerId> {
+    let Duration::UntilNextStepOf {
+        step: Phase::Untap,
+        player,
+    } = &effect.duration
+    else {
+        return None;
+    };
+    match player {
+        // CR 611.2a: a declared player's untap step ("creatures and lands
+        // target opponent controls don't untap during their next untap
+        // step"), bound to that player as the effect was installed.
+        PlayerScope::SpecificPlayer { id } => Some(*id),
+        PlayerScope::Controller => match &effect.affected {
+            // The effect applies to a specific object: its controller's untap
+            // step ends it.
+            TargetFilter::SpecificObject { id } => state.objects.get(id).map(|obj| obj.controller),
+            // CR 109.5 + CR 611.2a: A filter-scoped restriction such as
+            // "Lands you control don't untap during your next untap step"
+            // expires after the resolving spell controller's next untap.
+            _ => Some(effect.controller),
+        },
+        PlayerScope::AnyTurn
+        | PlayerScope::ScopedPlayer
+        | PlayerScope::Target
+        | PlayerScope::Opponent { .. }
+        | PlayerScope::AllPlayers { .. }
+        | PlayerScope::RecipientController
+        | PlayerScope::DefendingPlayer { .. }
+        | PlayerScope::ParentObjectTarget { .. }
+        | PlayerScope::SourceChosenPlayer => None,
+    }
 }
 
 /// CR 502.3: Prune "until controller's next untap step" transient effects
@@ -1151,40 +1202,13 @@ pub fn prune_departed_player_turn_durations(state: &mut GameState, departed: Pla
 /// `prune_until_next_end_step_effects` / `prune_until_next_upkeep_effects`.
 pub fn prune_controller_untap_step_effects(state: &mut GameState, active_player: PlayerId) {
     state.retire_and_journal_continuous_effects(|state, e| {
-        let Duration::UntilNextStepOf {
-            step: Phase::Untap,
-            player,
-        } = &e.duration
-        else {
-            return false;
-        };
-        match player {
-            PlayerScope::AnyTurn => true,
-            // CR 611.2a: a declared player's untap step ("creatures and lands
-            // target opponent controls don't untap during their next untap
-            // step"), bound to that player as the effect was installed.
-            PlayerScope::SpecificPlayer { id } => *id == active_player,
-            // The effect applies to specific objects — it ends when the affected
-            // object is controlled by the active player (whose untap step is happening).
-            PlayerScope::Controller => match &e.affected {
-                TargetFilter::SpecificObject { id } => state
-                    .objects
-                    .get(id)
-                    .is_some_and(|obj| obj.controller == active_player),
-                // CR 109.5 + CR 611.2a: A filter-scoped restriction such as
-                // "Lands you control don't untap during your next untap step"
-                // expires after the resolving spell controller's next untap.
-                _ => e.controller == active_player,
-            },
-            PlayerScope::ScopedPlayer
-            | PlayerScope::Target
-            | PlayerScope::Opponent { .. }
-            | PlayerScope::AllPlayers { .. }
-            | PlayerScope::RecipientController
-            | PlayerScope::DefendingPlayer { .. }
-            | PlayerScope::ParentObjectTarget { .. }
-            | PlayerScope::SourceChosenPlayer => false,
-        }
+        matches!(
+            e.duration,
+            Duration::UntilNextStepOf {
+                step: Phase::Untap,
+                player: PlayerScope::AnyTurn,
+            }
+        ) || untap_deadline_player(state, e) == Some(active_player)
     });
 }
 
@@ -17590,6 +17614,46 @@ mod tests {
             "departed P1 retires both P1-named snapshots and P1's controller deadlines; \
              P2 snapshots and P0's controller deadline survive"
         );
+    }
+
+    /// CR 800.4m: a step of the departed player's next turn is a point in that
+    /// turn. A deadline on an object names that object's controller, so it
+    /// outlives the player who installed it.
+    #[test]
+    fn prune_departed_player_turn_durations_retires_step_deadlines() {
+        let step_of = |step, player| Duration::UntilNextStepOf { step, player };
+        let of_p1 = PlayerScope::SpecificPlayer { id: P1 };
+        let of_p2 = PlayerScope::SpecificPlayer { id: PlayerId(2) };
+        let surviving = [
+            (P1, step_of(Phase::Untap, of_p2)),
+            // "Its controller's next untap step" and "next combat phase", on
+            // P0's permanent.
+            (P1, step_of(Phase::Untap, PlayerScope::Controller)),
+            (P1, step_of(Phase::EndCombat, PlayerScope::Controller)),
+            (P0, step_of(Phase::Upkeep, PlayerScope::Controller)),
+            (P1, step_of(Phase::End, PlayerScope::AnyTurn)),
+        ];
+        let mut installed = vec![
+            (P0, step_of(Phase::Untap, of_p1)),
+            (P1, step_of(Phase::Upkeep, PlayerScope::Controller)),
+            (P1, step_of(Phase::End, PlayerScope::Controller)),
+        ];
+        installed.extend(surviving.clone());
+        let (mut state, source) = install_turn_deadlines(P0, &installed);
+        // "Lands you control don't untap during your next untap step."
+        state.add_transient_continuous_effect(
+            source,
+            P1,
+            step_of(Phase::Untap, PlayerScope::Controller),
+            TargetFilter::Typed(TypedFilter::land().controller(ControllerRef::You)),
+            vec![ContinuousModification::AddStaticMode {
+                mode: StaticMode::CantUntap,
+            }],
+            None,
+        );
+        assert_eq!(state.transient_continuous_effects.len(), 9);
+        prune_departed_player_turn_durations(&mut state, P1);
+        assert_eq!(remaining_turn_deadlines(&state), surviving);
     }
     use super::*;
     use crate::game::effects::attach::attach_to;

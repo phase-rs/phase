@@ -19,6 +19,7 @@ use engine::ai_support::legal_actions_full;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::static_abilities::player_has_shroud;
+use engine::types::ability::{Duration, PlayerScope};
 use engine::types::actions::GameAction;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
@@ -26,6 +27,7 @@ use engine::types::identifiers::ObjectId;
 use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolved_commands::{ResolvedContinuousEffectEdit, ResolvedRulesCommand};
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -471,6 +473,59 @@ fn blinding_beam_holds_creatures_only_in_the_targets_untap_step() {
     assert_eq!(tapped_board(&runner, &boards[0]), (false, false, false));
     to_next_upkeep_of(&mut runner, P2);
     assert_eq!(tapped_board(&runner, &boards[2]), (false, false, false));
+}
+
+/// CR 800.4m: a hold lasting until the departed target's untap step ends when that turn would have
+/// begun, not at once and not never.
+#[test]
+fn blinding_beams_hold_ends_where_its_departed_targets_turn_would_begin() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    board(&mut scenario, 3);
+    let beam = blinding_beam(&mut scenario);
+    let mut runner = scenario.build();
+    runner.cast(beam).modes(&[1]).target_player(P1).resolve();
+    let holds = |runner: &GameRunner| {
+        runner
+            .state()
+            .transient_continuous_effects
+            .iter()
+            .filter(|effect| effect.source_id == beam)
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    let hold = holds(&runner);
+    assert_eq!(hold.len(), 1);
+    assert_eq!(
+        hold[0].duration,
+        Duration::UntilNextStepOf {
+            step: Phase::Untap,
+            player: PlayerScope::SpecificPlayer { id: P1 },
+        }
+    );
+
+    runner.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert_eq!(runner.state().active_player, P0);
+    assert_eq!(holds(&runner), hold);
+
+    let journaled = runner.state().resolved_rules_journal.entries().len();
+    to_next_upkeep_of(&mut runner, P2);
+    assert_eq!(holds(&runner), []);
+    let retired = runner
+        .state()
+        .resolved_rules_journal
+        .entries_since(journaled)
+        .iter()
+        .filter_map(|entry| match &entry.command {
+            Some(ResolvedRulesCommand::ContinuousEffect(edit)) => match edit.as_ref() {
+                ResolvedContinuousEffectEdit::Retire(retire) => Some(retire.effects.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .flatten()
+        .filter(|effect| effect.source_id == beam)
+        .collect::<Vec<_>>();
+    assert_eq!(retired, hold);
 }
 
 /// CR 611.2c: the ruling's two cases, on creatures P0 controls in P1's untap step.
