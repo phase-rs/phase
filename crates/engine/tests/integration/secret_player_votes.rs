@@ -71,8 +71,10 @@ fn vote(r: &mut GameRunner, p: PlayerId, index: u32) -> Vec<GameEvent> {
     .events
 }
 
-fn concede(r: &mut GameRunner, p: PlayerId) {
-    apply(r.state_mut(), p, GameAction::Concede { player_id: p }).unwrap();
+fn concede(r: &mut GameRunner, p: PlayerId) -> Vec<GameEvent> {
+    apply(r.state_mut(), p, GameAction::Concede { player_id: p })
+        .unwrap()
+        .events
 }
 
 fn offer(r: &GameRunner, p: PlayerId) {
@@ -119,6 +121,10 @@ fn assert_reveal(events: &[GameEvent], expected: &[(&str, u32)]) -> usize {
             .map(|(name, count)| (name.as_str(), *count))
             .collect::<Vec<_>>(),
         expected
+    );
+    assert!(
+        draws(&events[..index]).is_empty(),
+        "revealed before any draw"
     );
     index
 }
@@ -440,6 +446,51 @@ fn departed_voter_and_recipient_do_not_end_the_round() {
     let events = vote(&mut r, P3, 1);
     assert!(ballots(&events).contains(&(P0, "Player 3")));
     assert_eq!(draws(&events), [P1, P2, P2, P3]);
+    assert_complete(r.state());
+}
+
+/// The last voter leaves without voting: the votes already cast are revealed and count.
+#[test]
+fn a_departure_that_ends_the_vote_reveals_it() {
+    let mut r = enter(board(3));
+    vote(&mut r, P0, 0);
+    vote(&mut r, P1, 0);
+    let events = concede(&mut r, P2);
+    assert_eq!(ballots(&events), [(P0, "Player 1"), (P1, "Player 1")]);
+    assert_reveal(
+        &events,
+        &[("Player 1", 2), ("Player 2", 0), ("Player 3", 0)],
+    );
+    assert_eq!(draws(&events), [P0, P0]);
+    decide(&mut r, P1, false);
+    assert_complete(r.state());
+}
+
+/// With a single permanent card in hand there is nothing to choose: it enters at once, under
+/// its owner's control, and the next player still gets the offer.
+#[test]
+fn a_lone_permanent_card_enters_without_a_choice() {
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    for _ in 0..4 {
+        s.add_land_to_library_top(P0, "Island");
+    }
+    let elves = s.add_creature_to_hand(P1, "Llanowar Elves", 1, 1).id();
+    let swords = s
+        .add_spell_to_hand_from_oracle(P1, "Swords to Plowshares", true, SWORDS)
+        .id();
+    s.add_land_to_hand(P2, "Forest");
+    let mut r = enter(s);
+    for p in [P0, P1, P2] {
+        vote(&mut r, p, 0);
+    }
+    offer(&r, P1);
+    r.act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    assert_eq!(r.state().objects[&elves].zone, Zone::Battlefield);
+    assert_eq!(r.state().objects[&elves].controller, P1);
+    assert_eq!(r.state().objects[&swords].zone, Zone::Hand);
+    decide(&mut r, P2, false);
     assert_complete(r.state());
 }
 
