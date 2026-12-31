@@ -16245,7 +16245,7 @@ struct SharedQualitySource<'a> {
 /// with no name." Every name comparison, value-set or pairwise, reads this one
 /// function, so the rule has exactly one home. `FilterProp::SameName` still
 /// compares raw names (see its arm).
-fn name_value(name: &str) -> Option<&str> {
+pub(super) fn name_value(name: &str) -> Option<&str> {
     (!name.is_empty()).then_some(name)
 }
 

@@ -10910,19 +10910,9 @@ pub(super) fn lower_utility_imperative_ast(ast: UtilityImperativeAst) -> Effect 
 
 /// CR 615.7: Strip the optional "the next "/"next " count quantifier and parse
 /// the counted shield quantity with the shared `parse_count_expr` grammar,
-/// returning the quantity and the remaining stream. Single authority for the
-/// quantifier axis shared by [`parse_prevention_amount`] and
-/// `lower::try_parse_prevent_distribute`; a determiner-less "prevent <qty>
-/// damage" is left untouched.
-///
-/// The two callers keep different static placeholders for a dynamic quantity —
-/// `Next(1)` here, `All` in the distribute path (whose shield is natively
-/// expressed as "all damage, split among the targets") — because
-/// `prevent_damage::resolve` never reads the placeholder once `amount_dynamic`
-/// is `Some` — it resolves the dynamic quantity and overwrites `amount` with it.
-/// (`apply_where_x_effect_expression` does read it at parse time: an `All`
-/// placeholder opts the distribute path out of a trailing where-X binder.)
-pub(super) fn parse_counted_prevention_quantity(rest: &str) -> Option<(QuantityExpr, &str)> {
+/// returning the quantity and the remaining stream. A determiner-less "prevent
+/// <qty> damage" is left untouched.
+fn parse_counted_prevention_quantity(rest: &str) -> Option<(QuantityExpr, &str)> {
     let after_quantifier = opt(alt((
         tag::<_, _, OracleError<'_>>("the next "),
         tag("next "),
@@ -10972,8 +10962,7 @@ pub(super) fn parse_prevention_amount(
         return Some((PreventionAmount::All, None));
     }
     // CR 615.7: counted shield. One quantifier axis for "the next" and the
-    // determiner-less "next" (the form `try_parse_prevent_distribute` accepts);
-    // a bare "prevent <qty> damage" is left untouched.
+    // determiner-less "next"; a bare "prevent <qty> damage" is left untouched.
     match parse_counted_prevention_quantity(rest) {
         Some((QuantityExpr::Fixed { value }, _)) => Some((
             PreventionAmount::Next(u32::try_from(value).unwrap_or(0)),
@@ -11102,16 +11091,31 @@ fn resolve_prevent_recipient_with_context(
 /// CR 601.2c + CR 115.6: the declared recipient's announced count in a prevent
 /// clause ("prevent all damage that would be dealt this turn to up to two
 /// target creatures" — Redeem). `Some` only when a leading quantifier
-/// ("up to N" / "any number of") is directly followed by the "target" keyword
-/// after the "dealt [this turn] to" recipient marker.
+/// ("up to N" / "any number of") is directly followed by a declared recipient
+/// noun ([`parse_declared_prevent_recipient`]) after the "dealt [this turn] to"
+/// recipient marker.
 pub(super) fn parse_prevent_recipient_count(text: &str) -> Option<MultiTargetSpec> {
     let lower = text.to_lowercase();
     let (_, recipient) = prevent_recipient_phrase(&lower)?;
     let (after_quantifier, spec) = strip_leading_quantifier(recipient);
-    peek(nom_target::parse_declared_target_prefix)
+    peek(parse_declared_prevent_recipient)
         .parse(after_quantifier)
         .ok()?;
     spec
+}
+
+/// CR 115.1a + CR 115.4: the noun that declares a prevention recipient: "target
+/// creature", "any target", or "targets" after a count (Remedy).
+fn parse_declared_prevent_recipient(input: &str) -> OracleResult<'_, ()> {
+    alt((
+        nom_target::parse_declared_target_prefix,
+        value((), tag("any target")),
+        value(
+            (),
+            terminated(tag("targets"), not(satisfy(char::is_alphanumeric))),
+        ),
+    ))
+    .parse(input)
 }
 
 /// CR 115.1a: the shared recipient marker for declaration classification and counts.
@@ -11144,7 +11148,7 @@ fn parse_prevent_effect(text: &str, parent_target_available: bool) -> Effect {
     parse_prevent_effect_with_context(text, parent_target_available, None, None)
 }
 
-fn parse_prevent_effect_with_context(
+pub(super) fn parse_prevent_effect_with_context(
     text: &str,
     parent_target_available: bool,
     object_pronoun_ref: Option<TargetFilter>,
@@ -11248,14 +11252,9 @@ fn parse_prevent_effect_with_context(
         let (_, original_recipient) =
             TextPair::new(text, &lower).split_at(lower.len() - recipient.len());
         let (after_quantifier, _) = strip_leading_quantifier(recipient);
-        // Share the declaration authority with other target readers, including
-        // "another target" / "other target"; retain the fixed "any target" shape.
-        peek(alt((
-            nom_target::parse_declared_target_prefix,
-            value((), tag("any target")),
-        )))
-        .parse(after_quantifier)
-        .ok()?;
+        peek(parse_declared_prevent_recipient)
+            .parse(after_quantifier)
+            .ok()?;
         let (filter, remainder) = parse_target(original_recipient.original);
         let (_, remainder) =
             original_recipient.split_at(original_recipient.original.len() - remainder.len());
@@ -21612,10 +21611,6 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             clause.multi_target = multi_target;
             clause
         }
-        // CR 601.2d + CR 615.7: "prevent N damage divided/distributed among [targets]"
-        // — intercepted here so `distribute` and `multi_target` propagate to
-        // `ParsedEffectClause`. The bare Effect returned by `lower_utility_imperative_ast`
-        // cannot carry these fields. Mirrors the ZoneCounter { unless_pay } intercept above.
         ImperativeFamilyAst::Structured(ImperativeAst::Utility(UtilityImperativeAst::Attach {
             attachment,
             target,
@@ -21648,6 +21643,10 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             clause.optional_targeting = host_target.is_some();
             clause
         }
+        // CR 601.2d + CR 615.7: a counted prevention "divided as you choose" (Remedy)
+        // — intercepted here so `distribute` and `multi_target` propagate to
+        // `ParsedEffectClause`. The bare Effect returned by `lower_utility_imperative_ast`
+        // cannot carry these fields. Mirrors the ZoneCounter { unless_pay } intercept above.
         ImperativeFamilyAst::Structured(ImperativeAst::Utility(
             UtilityImperativeAst::Prevent {
                 ref text,
@@ -21658,12 +21657,8 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
         )) => {
             // CR 615 + CR 608.2c (issue #1094): a bidirectional "dealt to and
             // dealt by <anaphor>" shield must split into two independent
-            // PreventDamage nodes — tried FIRST, before the distribute path
-            // (mutually exclusive markers: no card combines "distributed among"
-            // with "dealt to and dealt by").
-            //
-            // Neither path carries a source the context named, so both leave such a
-            // clause to the standard one.
+            // PreventDamage nodes; tried before the divided path. Neither carries a source
+            // the context named, so both leave such a clause to the standard one.
             if context_source.is_none() {
                 if let Some(clause) =
                     super::lower::try_parse_bidirectional_prevent(text, parent_target_available)

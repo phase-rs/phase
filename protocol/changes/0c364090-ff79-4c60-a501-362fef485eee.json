@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Picker views may include choice_source for the authorized player. Older clients keep the generic Choice heading."
+}
