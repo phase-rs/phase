@@ -1314,7 +1314,7 @@ fn build_token_spec(
             )
         };
     // CR 111.4: a token whose effect specifies no name (endure's Spirit) is named after its
-    // subtypes. As for every token here, the name leaves out the word "Token".
+    // subtypes. This fallback leaves out the word "Token".
     let display_name = if display_name.is_empty() {
         format_display_name(&subtypes)
     } else {

@@ -137,6 +137,7 @@ fn deliver_card_draw(
 
 /// The token a gift hands over, in the shape the Oracle parser gives the same
 /// token ("create a Treasure token", "create a 1/1 blue Fish creature token").
+/// The Octopus differs in its name, which follows CR 111.4.
 struct GiftTokenBody {
     name: &'static str,
     subtype: &'static str,
