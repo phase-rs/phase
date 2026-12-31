@@ -1950,8 +1950,8 @@ fn zone_choice_departure_refresh(
 }
 
 /// CR 800.4a + CR 400.7 + CR 608.2d + CR 609.3: after a player leaves, bring
-/// an open zone choice (`ChooseFromZoneChoice`) whose chooser is still in the
-/// game back in line with the objects still in the game. It covers exactly the
+/// an open zone choice (`ChooseFromZoneChoice`) back in line with the players
+/// and objects still in the game. It covers exactly the
 /// continuations in [`ZoneChoiceDepartureRefresh`]:
 ///
 /// - Expropriate's money ballot ("For each money vote, choose a permanent
