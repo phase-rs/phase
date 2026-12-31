@@ -21,6 +21,7 @@ use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_fo
 use engine::types::ability::{AbilityCost, Effect, ResolutionCastCost, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, CastChoice, GameAction};
 use engine::types::counter::CounterType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{
     AlternativeCastKeyword, CastOfferKind, CastPaymentMode, GameState, PersistedGameState,
     PersistedRestoreFinalization, WaitingFor,
@@ -811,6 +812,66 @@ fn the_other_offered_cards_remain_when_one_owner_leaves() {
     assert_at_rest(&runner);
     assert_eq!(runner.state().objects[&elves].zone, Zone::Battlefield);
     assert!(!runner.state().battlefield.contains(&thresher));
+}
+
+/// CR 800.4a: P1 takes P0's Villainous Wealth with Commandeer and leaves while
+/// choosing the form of P2's exiled card. The choice ends with nothing cast, and the
+/// spell finishes as its caster's again. This pins what happens today: by CR 109.5
+/// the casts P1 did not make would be offered to P0.
+#[test]
+fn a_stolen_spell_finishes_when_the_thief_leaves_at_the_form_choice() {
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let [thresher] = library(&mut scenario, P2, ["Combat Thresher"]);
+    let wealth = scenario.add_real_card(P0, "Villainous Wealth", Zone::Hand, db());
+    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db());
+    let mut mana = vec![ManaType::Colorless; 7];
+    mana.extend([ManaType::Black, ManaType::Green, ManaType::Blue]);
+    pool(&mut scenario, &mana);
+    let blue = ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]);
+    scenario.with_mana_pool(P1, vec![blue; 7]);
+    let mut runner = scenario.build();
+    runner.cast(wealth).x(7).target_player(P2).commit();
+    act(&mut runner, GameAction::PassPriority);
+    runner.cast(commandeer).target_object(wealth).commit();
+    walk(&mut runner, |state| {
+        matches!(state.waiting_for, WaitingFor::OptionalEffectChoice { .. })
+    });
+    act(
+        &mut runner,
+        GameAction::DecideOptionalEffect { accept: false },
+    );
+    run(&mut runner);
+    assert_eq!(runner.state().objects[&wealth].controller, P1);
+    assert_window(&runner, &[thresher], None);
+    pick(&mut runner, thresher);
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::AlternativeCastChoice { player: P1, object_id, .. }
+                if object_id == thresher
+        ),
+        "REACH: {:?}",
+        runner.state().waiting_for
+    );
+
+    let result = runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("P1 concedes");
+    let finished = result
+        .events
+        .iter()
+        .filter(
+            |event| matches!(event, GameEvent::StackResolved { object_id, .. } if *object_id == wealth),
+        )
+        .count();
+    assert_eq!(finished, 1);
+    assert_at_rest(&runner);
+    assert!(runner.state().resolving_stack_entry.is_none());
+    assert_uncast(&runner, thresher, Zone::Exile, thresher_as(Normal));
+    let spell = &runner.state().objects[&wealth];
+    assert_eq!((spell.zone, spell.controller), (Zone::Graveyard, P0));
+    walk(&mut runner, |state| state.active_player == P2);
 }
 
 /// Only P0 may answer or cancel, also for a card that P1 owns.
