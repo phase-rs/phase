@@ -57716,7 +57716,8 @@ impl GameState {
     /// resolve captured (`ResolvedAbility::for_each_loop_pin_mut`, whose doc
     /// lists them, the attachment pins inside the snapshots
     /// `ResolvedAbility::for_each_loop_lki_snapshot_mut` visits, and the
-    /// creation lookback event each keeps), the turn and combat block-history pairs
+    /// creation lookback event each keeps), departed resolution counts and
+    /// the pins of retained departed abilities, the turn and combat block-history pairs
     /// (CR 509.1g), the kept fight entries (CR 701.14a), the live incarnation
     /// of every object those or a tracked-set origin (CR 608.2c) name, and the
     /// attachment incarnation pins the
@@ -57747,6 +57748,24 @@ impl GameState {
     /// routing one pool's value through the other's `above` panics, so
     /// `record_incarnations` takes both.
     pub(crate) fn canonicalize_lki_incarnations_for_loop(&mut self) {
+        // CR 707.10b: a copy can still read the departed ability's count.
+        fn departed_ability_pins(state: &mut GameState, f: &mut impl FnMut(ObjectId, &mut u64)) {
+            for (_, entry) in state
+                .departed_activated_abilities
+                .iter_mut()
+                .chain(state.departed_triggered_abilities.iter_mut())
+            {
+                let source = entry.source_id;
+                if let Some(ability) = entry.ability_mut() {
+                    ability.for_each_loop_pin_mut(source, f);
+                    if let Some(context) = &mut ability.trigger_source {
+                        let pin = &mut context.identity.reference;
+                        f(pin.object_id, &mut pin.incarnation);
+                    }
+                }
+            }
+        }
+
         /// Every incarnation a trigger event names OUTSIDE the records
         /// `event_record_incarnations` walks. Those records' own pins belong to
         /// `record_incarnations`: visiting them here too would re-rank an
@@ -58885,6 +58904,12 @@ impl GameState {
                 });
             });
         });
+        for (key, epoch) in self.departed_ability_resolutions_this_turn.keys() {
+            present.entry(key.source()).or_default().push(*epoch);
+        }
+        departed_ability_pins(self, &mut |id, epoch| {
+            present.entry(id).or_default().push(*epoch);
+        });
         self.visit_loop_keyword_pins_mut(
             |source| {
                 carrier_read.insert(source);
@@ -59483,6 +59508,17 @@ impl GameState {
                 });
             });
         });
+        departed_ability_pins(self, &mut |id, epoch| {
+            *epoch = canonical(id, *epoch);
+        });
+        self.departed_ability_resolutions_this_turn =
+            std::mem::take(&mut self.departed_ability_resolutions_this_turn)
+                .into_iter()
+                .map(|((key, mut epoch), count)| {
+                    epoch = canonical(key.source(), epoch);
+                    ((key, epoch), count)
+                })
+                .collect();
         // CR 613.1f + CR 104.4b: a grant generation, relative to the recipient's current grants, is position too.
         may_trigger_origins(self, &mut |definition_ref| {
             definition_ref.for_each_incarnation_mut(&mut |object_id, incarnation| {
@@ -59568,6 +59604,7 @@ impl GameState {
             triggers_fired_this_game: _,
             trigger_indicated_actions_this_turn: _,
             triggered_abilities_added_mana_this_turn: _,
+            departed_ability_resolutions_this_turn: _,
             return_result_frames: _,
             tracked_set_member_origins: _,
             // RANKED THROUGH A CARRIER — these hold the events, abilities and records
@@ -59594,8 +59631,8 @@ impl GameState {
             resolution_stack: _,
             // Departed stack records (CR 400.7) are pruned to the ones a retained
             // carrier names. A stamped cast ranks its spell's departed record
-            // keys with the event pin. Legacy-only keys and the records' own
-            // abilities retain their existing raw comparison.
+            // keys with the event pin. Departed abilities rank their pins
+            // with resolution counts but keep their stack entry ids.
             departed_stack_spells: _,
             departed_activated_abilities: _,
             departed_triggered_abilities: _,
@@ -59843,7 +59880,6 @@ impl GameState {
             object_tap_count_this_turn: _,
             object_counter_placement_count_this_turn: _,
             ability_resolutions_this_turn: _,
-            departed_ability_resolutions_this_turn: _,
             graveyard_cast_permissions_used: _,
             graveyard_cast_permissions_used_per_type: _,
             pending_permanent_type_slot: _,
@@ -60357,16 +60393,17 @@ impl GameState {
     pub(crate) fn for_each_resolution_count_reader(
         &self,
         retained: &Self,
-        mut visit: impl FnMut(&ResolvedAbility),
+        mut visit: impl FnMut(ObjectId, &ResolvedAbility),
     ) {
-        self.for_each_loop_ability_carrier(&mut |_, ability| visit(ability));
-        for ability in retained
+        self.for_each_loop_ability_carrier(&mut visit);
+        for entry in retained
             .departed_activated_abilities
             .values()
             .chain(retained.departed_triggered_abilities.values())
-            .filter_map(StackEntry::ability)
         {
-            visit(ability);
+            if let Some(ability) = entry.ability() {
+                visit(entry.source_id, ability);
+            }
         }
     }
 

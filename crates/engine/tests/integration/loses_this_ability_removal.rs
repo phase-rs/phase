@@ -1568,15 +1568,15 @@ fn main_v31_saves_refuse_only_a_slot_keyed_count_an_activated_ability_reads() {
         ability_index: 0,
     };
     let restored = restore_save(resolved).expect("a v31 save with Prodigal Sorcerer's count loads");
-    assert_eq!(
-        restored.ability_resolutions_this_turn.get(&slot_key),
-        Some(&1),
-        "the map's \"1_0\" count decodes under the slot key"
+    let counts: Vec<_> = restored.ability_resolutions_this_turn.iter().collect();
+    assert!(
+        matches!(counts[..], [(AbilityResolutionKey::Activated(key), 1)] if key.source == sorcerer),
+        "the map's \"1_0\" count moves to the activated ability that resolved: {counts:?}"
     );
     assert_eq!(
         ability_resolved_tallies(&serde_json::to_value(&restored).expect("state serializes")),
         vec![serde_json::json!({ "key": serde_json::to_value(&slot_key).unwrap() })],
-        "the journaled tally decodes under the same slot key as the map's count"
+        "the journaled tally keeps the slot key"
     );
     let mut resolved = GameRunner::from_state(restored);
     assert_eq!(

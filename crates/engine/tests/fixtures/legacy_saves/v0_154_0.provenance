@@ -1,0 +1,538 @@
+Frozen unedited v0.154.0 saves for PR #13241. Never regenerate with a newer engine.
+Generating tag and commit: v0.154.0, d344f0583f893192d5f29af56b1df4687c35a3e1
+Toolchain: rustc 1.102.0-nightly (65ce8611f 2026-11-18), nightly-2026-11-19.
+
+The released writer (resolution-state wire version 36) kept one "this ability has
+resolved this turn" count per ability, shared by every incarnation of its source.
+Omnath, Locus of Creation is object 17, Evolving Wilds 18 to 20, Cloudshift 21,
+Stifle 22, Murder 23, Reanimate 24. In each Omnath save the first landfall gained
+4 life (24 life).
+- omnath_one_landfall: nothing else happened. Shared count 1.
+- omnath_blinked_after_landfall: then Cloudshift returned Omnath and its enter
+  trigger drew. Shared count 1, resolved by the first Omnath.
+- omnath_landfall_each_side_of_blink: then a second landfall resolved. Shared count
+  2, one for each Omnath; the released engine added mana for it.
+- omnath_stifled_then_blinked: Stifle countered a second landfall, Cloudshift
+  returned Omnath, a third landfall resolved. Shared count 2 for three triggers that
+  left the stack.
+- omnath_murdered_with_landfall_waiting: a second landfall waits on the stack and
+  Murder destroyed Omnath in response.
+- rings_copy_of_departed_igniter_waiting: Rings of Brighthearth (1), Inner-Flame
+  Igniter (2), Grizzly Bears (3). Igniter's ability resolved twice; Stifle countered
+  its third activation and Murder destroyed Igniter while the Rings trigger, which
+  can copy that activation, waits. Two mana float to pay for the copy.
+
+GameScenario with public actions and the tag's integration database. Inner-Flame
+Igniter is absent there, so the writer uses its printed Oracle text. No engine changes
+or edits to the serialized state. The writer captures the RNG position and serializes
+PersistedGameState::capture. Two generator runs wrote byte-identical JSON.
+
+Commands (Linux, from the repository root, with RUST_MIN_STACK unset)
+  mkdir ../v154 ../save154
+  git archive v0.154.0 | tar x -C ../v154
+  # Put the source below in ../v154/crates/engine/examples/export_154.rs
+  cd ../v154
+  cargo run --locked -p phase-engine --example export_154 -- ../save154
+  gzip -9nc ../save154/<name>.json > <name>.json.gz
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/omnath_blinked_after_landfall.json.gz
+  gzip size: 19951 bytes
+  gzip SHA-256: 2fb5f5f541f5bee62575a1aadaf1f2de2cf92205d3ef6a4a2b982fb0a686d4f4
+  uncompressed JSON: 406414 bytes, SHA-256
+    e3e6b01309b266d429a4ad33646208c423227e210277e35b91659316d5a5a87d
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/omnath_landfall_each_side_of_blink.json.gz
+  gzip size: 24573 bytes
+  gzip SHA-256: 2ba5d0bc395477d82245675917a858fb3671cdd666a2e07244f88f786037ebdc
+  uncompressed JSON: 527996 bytes, SHA-256
+    16ae2ac5f9dc989dc3dbcd0fbafe1feff56c24a111e6710d6d1c05b9dee4429a
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/omnath_murdered_with_landfall_waiting.json.gz
+  gzip size: 21626 bytes
+  gzip SHA-256: 7af6e28faff5eb1685878223d82f26b7a5dcb8711d810e7c3bed2257a7c52bb1
+  uncompressed JSON: 422752 bytes, SHA-256
+    3002fce474c603b5e0dcfce4e61507453396d467379b777503d1c239e1aefed5
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/omnath_one_landfall.json.gz
+  gzip size: 13100 bytes
+  gzip SHA-256: d79ec01d7e1ddbdca41971c7094739148c187cadbd79ae3ba35af5415d3b6147
+  uncompressed JSON: 210378 bytes, SHA-256
+    e85dfa3f804e0797532ce1580eba1c257a68dbe3956901ec4c45e84f8d246e33
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/omnath_stifled_then_blinked.json.gz
+  gzip size: 31906 bytes
+  gzip SHA-256: ac33521186de84ada9823f61cfe6f5b0f4a99edd2cdf01ec54405c17d8d2802b
+  uncompressed JSON: 694912 bytes, SHA-256
+    1e564bbbd16232c619220babd7fdecdf8e9682f7500e4a6aeea2abbb9fec65bc
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/rings_copy_of_departed_igniter_waiting.json.gz
+  gzip size: 21297 bytes
+  gzip SHA-256: 06d33a430520880e89a5b49ef4e0acd42e2b137998d6af4b861b60950ae84e65
+  uncompressed JSON: 340356 bytes, SHA-256
+    b0b7ffde206d2ba22c55198242506032dc01b867b7076c55e7dd4dbd8293db5a
+
+Generator source
+
+use engine::database::card_db::CardDatabase;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
+use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+fn save(r: &mut GameRunner, name: &str) {
+    let state = r.state_mut();
+    state.capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(state.clone())).unwrap();
+    let out = std::env::args().nth(1).unwrap();
+    std::fs::write(format!("{out}/{name}.json"), json).unwrap();
+}
+
+/// Cracks `wilds` for the first basic; Omnath's landfall trigger is left on the stack.
+fn landfall(r: &mut GameRunner, wilds: ObjectId, omnath: ObjectId) {
+    r.act(GameAction::ActivateAbility {
+        source_id: wilds,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.pass_both_players();
+    let WaitingFor::SearchChoice { cards, .. } = &r.state().waiting_for else {
+        panic!("{}", r.waiting_for_kind());
+    };
+    let card = cards[0];
+    r.act(GameAction::SelectCards { cards: vec![card] })
+        .unwrap();
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, omnath);
+}
+
+fn blink(r: &mut GameRunner, cloudshift: ObjectId, omnath: ObjectId) {
+    let before = r.state().objects[&omnath].incarnation;
+    r.cast(cloudshift).target_object(omnath).commit();
+    r.pass_both_players();
+    assert!(r.state().battlefield.contains(&omnath));
+    assert_ne!(r.state().objects[&omnath].incarnation, before);
+    let hand = r.state().players[0].hand.len();
+    r.pass_both_players();
+    assert_eq!(r.state().players[0].hand.len(), hand + 1);
+}
+
+fn omnath_saves(db: &CardDatabase) {
+    for name in [
+        "omnath_one_landfall",
+        "omnath_blinked_after_landfall",
+        "omnath_landfall_each_side_of_blink",
+        "omnath_stifled_then_blinked",
+        "omnath_murdered_with_landfall_waiting",
+    ] {
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        for p in [P0, P1] {
+            for _ in 0..8 {
+                s.add_real_card(p, "Island", Zone::Library, db);
+            }
+        }
+        let omnath = s.add_real_card(P0, "Omnath, Locus of Creation", Zone::Battlefield, db);
+        let wilds = [(); 3].map(|()| s.add_real_card(P0, "Evolving Wilds", Zone::Battlefield, db));
+        let cloudshift = s.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+        let stifle = s.add_real_card(P0, "Stifle", Zone::Hand, db);
+        let murder = s.add_real_card(P0, "Murder", Zone::Hand, db);
+        let reanimate = s.add_real_card(P0, "Reanimate", Zone::Hand, db);
+        let mana = |color| ManaUnit::new(color, omnath, false, vec![]);
+        s.with_mana_pool(
+            P0,
+            [
+                vec![mana(ManaType::White), mana(ManaType::Blue)],
+                vec![mana(ManaType::Black); 4],
+            ]
+            .concat(),
+        );
+        let mut r = s.build();
+        engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+
+        landfall(&mut r, wilds[0], omnath);
+        r.pass_both_players();
+        assert_eq!(r.life(P0), 24);
+        match name {
+            "omnath_one_landfall" => {}
+            "omnath_blinked_after_landfall" => blink(&mut r, cloudshift, omnath),
+            "omnath_landfall_each_side_of_blink" => {
+                blink(&mut r, cloudshift, omnath);
+                landfall(&mut r, wilds[1], omnath);
+                r.pass_both_players();
+            }
+            "omnath_stifled_then_blinked" => {
+                landfall(&mut r, wilds[1], omnath);
+                let trigger = r.state().stack[0].id;
+                r.cast(stifle).target_object(trigger).commit();
+                r.pass_both_players();
+                assert!(r.state().stack.is_empty());
+                blink(&mut r, cloudshift, omnath);
+                landfall(&mut r, wilds[2], omnath);
+                r.pass_both_players();
+            }
+            _ => {
+                landfall(&mut r, wilds[1], omnath);
+                r.cast(murder).target_object(omnath).commit();
+                r.pass_both_players();
+                assert!(r.state().players[0].graveyard.contains(&omnath));
+                assert_eq!(r.state().stack.len(), 1);
+                assert_eq!(r.state().stack[0].source_id, omnath);
+            }
+        }
+        assert_eq!(r.state().stack.is_empty(), !name.ends_with("waiting"));
+        println!(
+            "GEN {name}: omnath={omnath:?} wilds={wilds:?} cloudshift={cloudshift:?} stifle={stifle:?} murder={murder:?} reanimate={reanimate:?}"
+        );
+        finish(&mut r, name);
+    }
+}
+
+/// Inner-Flame Igniter resolved twice; its third activation is countered by Stifle and the
+/// creature dies while Rings of Brighthearth's trigger, which can copy that activation, waits.
+fn rings_save(db: &CardDatabase) {
+    let name = "rings_copy_of_departed_igniter_waiting";
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let rings = s.add_real_card(P0, "Rings of Brighthearth", Zone::Battlefield, db);
+    let igniter = s
+        .add_creature_from_oracle(
+            P0,
+            "Inner-Flame Igniter",
+            2,
+            2,
+            "{2}{R}: Creatures you control get +1/+0 until end of turn. If this is the third time this ability has resolved this turn, creatures you control gain first strike until end of turn.",
+        )
+        .id();
+    let bears = s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let stifle = s.add_real_card(P0, "Stifle", Zone::Hand, db);
+    let murder = s.add_real_card(P0, "Murder", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, igniter, false, vec![]);
+    s.with_mana_pool(
+        P0,
+        [
+            vec![mana(ManaType::Red); 11],
+            vec![mana(ManaType::Blue)],
+            vec![mana(ManaType::Black); 3],
+        ]
+        .concat(),
+    );
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+    let activate = |r: &mut GameRunner| {
+        r.act(GameAction::ActivateAbility {
+            source_id: igniter,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        assert_eq!(r.state().stack.len(), 2);
+        assert_eq!(r.state().stack[1].source_id, rings);
+    };
+    for _ in 0..2 {
+        activate(&mut r);
+        r.pass_both_players();
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == rings
+        ));
+        r.act(GameAction::DecideOptionalEffect { accept: false })
+            .unwrap();
+        r.pass_both_players();
+        assert!(r.state().stack.is_empty());
+    }
+    activate(&mut r);
+    let activation = r.state().stack[0].id;
+    r.cast(stifle).target_object(activation).commit();
+    r.pass_both_players();
+    r.cast(murder).target_object(igniter).commit();
+    r.pass_both_players();
+    assert!(r.state().players[0].graveyard.contains(&igniter));
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, rings);
+    println!("GEN {name}: rings={rings:?} igniter={igniter:?} bears={bears:?}");
+    finish(&mut r, name);
+}
+
+fn finish(r: &mut GameRunner, name: &str) {
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    println!(
+        "GEN {name}: life={} pool={} counts={:?}",
+        r.life(P0),
+        r.state().players[0].mana_pool.total(),
+        r.state().ability_resolutions_this_turn
+    );
+    save(r, name);
+}
+
+fn main() {
+    let db = &CardDatabase::from_integration_fixture_cached().unwrap();
+    omnath_saves(db);
+    rings_save(db);
+}
+
+Second generator (same tag, toolchain and steps; two runs wrote byte-identical JSON)
+
+- omnath_longbow_slot_resaved_from_v0_152_0: v0.154.0 loaded the v0_152_0 save
+  omnath_longbow_slot_shared_with_stifled_landfall and saved it again. The version is
+  now 36; the slot 1 count of 1 is still the one v0.152.0 kept for both abilities.
+- omnath_longbow_resolved_then_blinked_landfall: Omnath, Locus of Creation is object 17,
+  Presence of Gond 18, Viridian Longbow 19, Evolving Wilds 20 and 21, Cloudshift 22.
+  Both attachments start on Omnath. Longbow's granted ability resolved, Cloudshift
+  returned Omnath, and its landfall resolved (24 life). The granted ability has its own
+  count, so the slot 1 count belongs to the landfall alone.
+
+  # Put the source below in ../v154/crates/engine/examples/export_154b.rs
+  gzip -dc <v0_152_0 save>.json.gz > ../save152.json
+  cargo run --locked -p phase-engine --example export_154b -- ../save154 ../save152.json
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/omnath_longbow_resolved_then_blinked_landfall.json.gz
+  gzip size: 24191 bytes
+  gzip SHA-256: 20c0c420ca976dd3c32b738cf79c2a5f66ca56da5717b04fba9a04417e1126fe
+  uncompressed JSON: 445673 bytes, SHA-256
+    590b2dec331ed7545d69d87aae42483221050238296889ec88961ff7af0b416d
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/omnath_longbow_slot_resaved_from_v0_152_0.json.gz
+  gzip size: 27050 bytes
+  gzip SHA-256: 55a4a131b0200bdf9dd8846bc30e17ac6b0674778f15cdcea5bbb87914b40c94
+  uncompressed JSON: 491813 bytes, SHA-256
+    f65636843ff1f2c16526174c58c046e4f1190e4589c414f72b803d31e35fb6ec
+
+Second generator source
+
+use engine::database::card_db::CardDatabase;
+use engine::game::effects::attach::attach_to;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+fn save(r: &mut GameRunner, name: &str) {
+    let state = r.state_mut();
+    state.capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(state.clone())).unwrap();
+    let out = std::env::args().nth(1).unwrap();
+    std::fs::write(format!("{out}/{name}.json"), json).unwrap();
+}
+
+/// v0.154.0 loads the v0.152.0 save given as the second argument and saves it again.
+fn resave(db: &CardDatabase) {
+    let path = std::env::args().nth(2).unwrap();
+    let wire = std::fs::read_to_string(path).unwrap();
+    let mut state = serde_json::from_str::<PersistedGameState>(&wire)
+        .unwrap()
+        .into_game_state()
+        .unwrap();
+    engine::game::rehydrate_game_from_card_db(&mut state, db);
+    let mut r = GameRunner::from_state(state);
+    println!(
+        "GEN resaved: counts={:?}",
+        r.state().ability_resolutions_this_turn
+    );
+    save(&mut r, "omnath_longbow_slot_resaved_from_v0_152_0");
+}
+
+/// The first Omnath resolves Viridian Longbow's granted ability in slot 1; the landfall
+/// of the returned Omnath, also in slot 1, resolves.
+fn main() {
+    let db = &CardDatabase::from_integration_fixture_cached().unwrap();
+    resave(db);
+    let name = "omnath_longbow_resolved_then_blinked_landfall";
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    for p in [P0, P1] {
+        for _ in 0..8 {
+            s.add_real_card(p, "Island", Zone::Library, db);
+        }
+    }
+    let omnath = s.add_real_card(P0, "Omnath, Locus of Creation", Zone::Battlefield, db);
+    let gond = s.add_real_card(P0, "Presence of Gond", Zone::Battlefield, db);
+    let longbow = s.add_real_card(P0, "Viridian Longbow", Zone::Battlefield, db);
+    let wilds = [(); 2].map(|()| s.add_real_card(P0, "Evolving Wilds", Zone::Battlefield, db));
+    let cloudshift = s.add_real_card(P0, "Cloudshift", Zone::Hand, db);
+    let mana = |color| ManaUnit::new(color, omnath, false, vec![]);
+    s.with_mana_pool(P0, vec![mana(ManaType::White)]);
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+    attach_to(r.state_mut(), gond, omnath);
+    attach_to(r.state_mut(), longbow, omnath);
+    engine::game::layers::evaluate_layers(r.state_mut());
+    assert_eq!(r.state().objects[&omnath].abilities.len(), 2);
+
+    r.activate(omnath, 1).target_player(P1).resolve();
+    assert_eq!(r.life(P1), 19);
+    assert!(r.state().stack.is_empty());
+
+    let before = r.state().objects[&omnath].incarnation;
+    r.cast(cloudshift).target_object(omnath).commit();
+    r.pass_both_players();
+    assert!(r.state().battlefield.contains(&omnath));
+    assert_ne!(r.state().objects[&omnath].incarnation, before);
+    r.pass_both_players();
+    assert!(r.state().stack.is_empty());
+    assert!(r.state().objects[&omnath].abilities.is_empty());
+
+    r.act(GameAction::ActivateAbility {
+        source_id: wilds[0],
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.pass_both_players();
+    let WaitingFor::SearchChoice { cards, .. } = &r.state().waiting_for else {
+        panic!("{}", r.waiting_for_kind());
+    };
+    let card = cards[0];
+    r.act(GameAction::SelectCards { cards: vec![card] })
+        .unwrap();
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, omnath);
+    r.pass_both_players();
+    assert!(r.state().stack.is_empty());
+    assert_eq!(r.life(P0), 24);
+
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    println!(
+        "GEN {name}: omnath={omnath:?} gond={gond:?} longbow={longbow:?} wilds={wilds:?} cloudshift={cloudshift:?} counts={:?}",
+        r.state().ability_resolutions_this_turn
+    );
+    save(&mut r, name);
+}
+
+Third generator (same tag, toolchain and steps; two runs wrote byte-identical JSON)
+
+- zhur_taa_ancient_igniter_and_mana_trigger: Zhur-Taa Ancient is object 1, Agatha's Soul Cauldron 2,
+  Inner-Flame Igniter 3, Forest 4. The Cauldron exiled Igniter and put a +1/+1 counter on
+  the Ancient. The granted ability resolved once; then the Forest was tapped and the
+  Ancient's trigger added a mana without using the stack. Both abilities are in slot 0.
+  Eight mana float. The Ancient and Igniter are absent from the tag's integration
+  database, so the writer uses their printed Oracle text.
+
+  # Put the source below in ../v154/crates/engine/examples/export_154c.rs
+  cargo run --locked -p phase-engine --example export_154c -- ../save154
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_154_0/zhur_taa_ancient_igniter_and_mana_trigger.json.gz
+  gzip size: 10356 bytes
+  gzip SHA-256: 41143c647750fbf0a5cecb62d3484fcfa5b2afc93d0cc752f7eb4e671b82de59
+  uncompressed JSON: 102007 bytes, SHA-256
+    7808e795c35ea0136c8d78a1c12c0a3da75ecd9fd533692dd6b9846240a09440
+
+Third generator source
+
+use engine::database::card_db::CardDatabase;
+use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::TargetRef;
+use engine::types::actions::GameAction;
+use engine::types::game_state::{CastPaymentMode, PersistedGameState, WaitingFor};
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::zones::Zone;
+
+fn save(r: &mut GameRunner, name: &str) {
+    let state = r.state_mut();
+    state.capture_rng_word_pos();
+    let json = serde_json::to_string(&PersistedGameState::capture(state.clone())).unwrap();
+    let out = std::env::args().nth(1).unwrap();
+    std::fs::write(format!("{out}/{name}.json"), json).unwrap();
+}
+
+/// Zhur-Taa Ancient has Inner-Flame Igniter's ability from Agatha's Soul Cauldron. The
+/// ability resolves once, then a Forest is tapped and the Ancient's trigger adds a mana.
+fn main() {
+    let db = &CardDatabase::from_integration_fixture_cached().unwrap();
+    let name = "zhur_taa_ancient_igniter_and_mana_trigger";
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let ancient = s
+        .add_creature_from_oracle(
+            P0,
+            "Zhur-Taa Ancient",
+            7,
+            5,
+            "Whenever a player taps a land for mana, that player adds one mana of any type that land produced.",
+        )
+        .id();
+    let cauldron = s.add_real_card(P0, "Agatha's Soul Cauldron", Zone::Battlefield, db);
+    let igniter = s
+        .add_creature_to_graveyard(P0, "Inner-Flame Igniter", 2, 2)
+        .from_oracle_text(
+            "{2}{R}: Creatures you control get +1/+0 until end of turn. If this is the third time this ability has resolved this turn, creatures you control gain first strike until end of turn.",
+        )
+        .id();
+    let forest = s.add_real_card(P0, "Forest", Zone::Battlefield, db);
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ancient, false, vec![]); 9],
+    );
+    let mut r = s.build();
+    engine::game::rehydrate_game_from_card_db(r.state_mut(), db);
+
+    r.act(GameAction::ActivateAbility {
+        source_id: cauldron,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    for _ in 0..20 {
+        let target = match &r.state().waiting_for {
+            WaitingFor::Priority { .. } if r.state().stack.is_empty() => break,
+            WaitingFor::Priority { .. } => {
+                r.act(GameAction::PassPriority).unwrap();
+                continue;
+            }
+            WaitingFor::TargetSelection { .. } => igniter,
+            WaitingFor::TriggerTargetSelection { .. } => ancient,
+            other => panic!("{other:?}"),
+        };
+        r.act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(target)),
+        })
+        .unwrap();
+    }
+    assert_eq!(r.state().objects[&igniter].zone, Zone::Exile);
+    assert_eq!(r.state().objects[&ancient].abilities.len(), 1);
+
+    r.activate(ancient, 0).resolve();
+    assert!(r.state().stack.is_empty());
+    assert_eq!(r.state().players[0].mana_pool.total(), 6);
+
+    let (_, _, grouped) = engine::ai_support::legal_actions_full(r.state());
+    let selection = grouped[&forest]
+        .iter()
+        .find_map(|action| match action {
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
+            _ => None,
+        })
+        .unwrap();
+    r.act(GameAction::TapLandForMana {
+        selection,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    assert!(r.state().stack.is_empty());
+    assert_eq!(r.state().players[0].mana_pool.total(), 8);
+
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    println!(
+        "GEN {name}: ancient={ancient:?} cauldron={cauldron:?} igniter={igniter:?} forest={forest:?} counts={:?}",
+        r.state().ability_resolutions_this_turn
+    );
+    save(&mut r, name);
+}

@@ -13,6 +13,8 @@ use engine::types::player::PlayerId;
 use engine::types::resolved_commands::{
     ResolvedLedgerEdit, ResolvedRulesCommand, ResolvedTurnTally,
 };
+use engine::types::zones::Zone;
+use serde_json::Value;
 
 fn board() -> (GameScenario, ObjectId) {
     let mut s = GameScenario::new();
@@ -80,9 +82,10 @@ fn fetch(r: &mut GameRunner, id: ObjectId, source: ObjectId) {
 }
 
 fn first(r: &mut GameRunner, life: i32) {
+    let before = r.state().players[0].mana_pool.clone();
     r.pass_both_players();
     assert_eq!(r.life(P0), life);
-    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert_eq!(r.state().players[0].mana_pool, before);
 }
 
 fn draw(r: &mut GameRunner, id: ObjectId) {
@@ -129,11 +132,12 @@ fn omnath_pending() {
     mana(&mut r, P0);
 }
 
+const ASHLING: &str = "{1}{R}: Put a +1/+1 counter on Ashling. If this is the third time this ability has resolved this turn, remove all +1/+1 counters from Ashling, and it deals that much damage to each creature and each player.";
+
 fn ashling(s: &mut GameScenario) -> ObjectId {
-    let id = s.add_creature_from_oracle(
-        P0, "Ashling the Pilgrim", 1, 1,
-        "{1}{R}: Put a +1/+1 counter on Ashling. If this is the third time this ability has resolved this turn, remove all +1/+1 counters from Ashling, and it deals that much damage to each creature and each player.",
-    ).id();
+    let id = s
+        .add_creature_from_oracle(P0, "Ashling the Pilgrim", 1, 1, ASHLING)
+        .id();
     s.with_mana_pool(P0, vec![ManaUnit::new(ManaType::Red, id, false, vec![]); 6]);
     id
 }
@@ -172,16 +176,17 @@ fn settled(r: &GameRunner) {
 }
 
 fn mana(r: &mut GameRunner, player: PlayerId) {
+    let before = r.state().players[usize::from(player.0)].mana_pool.clone();
     r.pass_both_players();
     let pool = &r.state().players[usize::from(player.0)].mana_pool;
-    assert_eq!(pool.total(), 4);
+    assert_eq!(pool.total(), before.total() + 4);
     for color in [
         ManaType::Red,
         ManaType::Green,
         ManaType::White,
         ManaType::Blue,
     ] {
-        assert_eq!(pool.count_color(color), 1);
+        assert_eq!(pool.count_color(color), before.count_color(color) + 1);
     }
     settled(r);
 }
@@ -287,21 +292,24 @@ fn loop_samples_keep_a_readable_count() {
     assert!(loop_states_equal_modulo_resources(&sample(4), &sample(5)));
 }
 
-// CR 611.3b: the abilities return, with their counts, when Dress Down leaves.
-#[test]
-fn loop_samples_keep_a_hidden_abilitys_count() {
-    let (mut s, _) = board();
-    let (omnath, [a, ..]) = omnath(&mut s);
-    let ashling = ashling(&mut s);
-    let dress_down = s
-        .add_spell_to_hand_from_oracle(
+fn dress_down(s: &mut GameScenario) -> ObjectId {
+    s.add_spell_to_hand_from_oracle(
             P0,
             "Dress Down",
             false,
             "Flash\nWhen this enchantment enters, draw a card.\nCreatures lose all abilities.\nAt the beginning of the end step, sacrifice this enchantment.",
         )
         .as_enchantment()
-        .id();
+        .id()
+}
+
+// CR 611.3b: the abilities return, with their counts, when Dress Down leaves.
+#[test]
+fn loop_samples_keep_a_hidden_abilitys_count() {
+    let (mut s, _) = board();
+    let (omnath, [a, ..]) = omnath(&mut s);
+    let ashling = ashling(&mut s);
+    let dress_down = dress_down(&mut s);
     let mut r = s.build();
     fetch(&mut r, a, omnath);
     r.pass_both_players();
@@ -332,6 +340,81 @@ fn loop_samples_keep_a_hidden_abilitys_count() {
         };
         assert!(!loop_states_equal_modulo_resources(&sample(1), &sample(2)));
         assert!(loop_states_equal_modulo_resources(&sample(4), &sample(5)));
+    }
+}
+
+// CR 113.2c + CR 611.3b: each grant resumes its own count after Dress Down.
+#[test]
+fn loop_samples_keep_hidden_grants_counts_apart() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let ooze = s.add_creature_from_oracle(
+        P0, "Necrotic Ooze", 4, 3,
+        "As long as this creature is on the battlefield, it has all activated abilities of all creature cards in all graveyards.",
+    ).id();
+    let [a, b] = [P0, P1].map(|owner| {
+        s.add_creature_to_graveyard(owner, "Ashling the Pilgrim", 1, 1)
+            .as_legendary()
+            .from_oracle_text(ASHLING)
+            .id()
+    });
+    let dress_down = dress_down(&mut s);
+    let disenchant = s
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Disenchant",
+            true,
+            "Destroy target artifact or enchantment.",
+        )
+        .id();
+    s.add_land_to_library_top(P0, "Island").as_basic();
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ooze, false, vec![]); 6],
+    );
+    let mut initial = s.build();
+    initial.state_mut().layers_dirty.mark_full();
+    engine::game::layers::flush_layers(initial.state_mut());
+
+    let resolve = |r: &mut GameRunner, provider| {
+        let slot = r.state().objects[&ooze]
+            .abilities
+            .iter()
+            .position(|def| {
+                def.granting_object
+                    .is_some_and(|id| id.object_id == provider)
+            })
+            .expect("Ooze has this Ashling's ability");
+        let counters = r
+            .activate(ooze, slot)
+            .resolve()
+            .counters(ooze, CounterType::Plus1Plus1);
+        settled(r);
+        counters
+    };
+    let history = |first| {
+        let mut r = GameRunner::from_state(initial.state().clone());
+        assert_eq!(resolve(&mut r, first), 1);
+        assert_eq!(resolve(&mut r, a), 2);
+        r.cast(dress_down).resolve();
+        r.advance_until_stack_empty();
+        settled(&r);
+        assert!(r.state().objects[&ooze].abilities.is_empty());
+        r
+    };
+    let aa = history(a);
+    let ba = history(b);
+    assert!(!loop_states_equal_modulo_resources(aa.state(), ba.state()));
+    let mut sample = aa.state().clone();
+    sample.ability_resolutions_this_turn = ba.state().ability_resolutions_this_turn.clone();
+    assert!(!loop_states_equal_modulo_resources(aa.state(), &sample));
+
+    for (mut r, life) in [(aa, 17), (ba, 20)] {
+        r.cast(disenchant).target_object(dress_down).resolve();
+        settled(&r);
+        assert_eq!((r.life(P0), r.life(P1)), (20, 20));
+        resolve(&mut r, a);
+        assert_eq!((r.life(P0), r.life(P1)), (life, life));
     }
 }
 
@@ -387,14 +470,276 @@ fn with_departed_count(r: &GameRunner, id: ObjectId, count: u32) -> GameState {
     state
 }
 
-// CR 113.7a: the second landfall still resolves after Murder.
+const ONE_LANDFALL: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_154_0/omnath_one_landfall.json.gz");
+const BLINKED: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_154_0/omnath_blinked_after_landfall.json.gz");
+const STIFLED: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_154_0/omnath_stifled_then_blinked.json.gz");
+
+fn wire_36(gz: &[u8]) -> Value {
+    released_wire(gz, 36)
+}
+
+fn released_wire(gz: &[u8], version: u64) -> Value {
+    let wire: Value = serde_json::from_reader(flate2::read::GzDecoder::new(gz)).unwrap();
+    assert_eq!(wire["state"]["resolution_state_version"], version);
+    wire
+}
+
+fn load_legacy(wire: Value) -> Result<GameState, String> {
+    serde_json::from_value::<PersistedGameState>(wire)
+        .map_err(|error| error.to_string())?
+        .into_game_state()
+        .map_err(|error| format!("{error:?}"))
+}
+
+fn resume(wire: Value) -> GameRunner {
+    let mut state = load_legacy(wire).unwrap();
+    let db = engine::database::card_db::CardDatabase::from_integration_fixture_cached().unwrap();
+    engine::game::rehydrate_game_from_card_db(&mut state, &db);
+    assert!(matches!(
+        state.waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    GameRunner::from_state(state)
+}
+
+fn named(r: &GameRunner, name: &str, zone: Zone) -> ObjectId {
+    r.state()
+        .objects
+        .iter()
+        .find_map(|(id, obj)| (obj.name == name && obj.zone == zone).then_some(*id))
+        .unwrap_or_else(|| panic!("missing {name} in {zone:?}"))
+}
+
+fn next_landfall(r: &mut GameRunner, id: ObjectId) {
+    let land = named(r, "Evolving Wilds", Zone::Battlefield);
+    fetch(r, land, id);
+}
+
+// CR 400.7: only the draw belongs to the returned Omnath.
+#[test]
+fn released_blink_starts_a_fresh_landfall_count() {
+    let mut r = resume(wire_36(BLINKED));
+    let id = named(&r, "Omnath, Locus of Creation", Zone::Battlefield);
+    assert_eq!(departed_counts(&r, id), [1]);
+    assert_eq!(live_counts(&r, id), [1]);
+    next_landfall(&mut r, id);
+    let key = engine::game::restrictions::ability_resolution_key(
+        r.state().stack.back().unwrap().ability().unwrap(),
+    )
+    .unwrap();
+    assert!(!r.state().ability_resolutions_this_turn.contains_key(&key));
+    first(&mut r, 28);
+    settled(&r);
+}
+
+// CR 400.7: one landfall resolved on each side of the blink.
+#[test]
+fn released_blink_splits_two_landfalls() {
+    let mut r = resume(wire_36(include_bytes!(
+        "../fixtures/legacy_saves/v0_154_0/omnath_landfall_each_side_of_blink.json.gz"
+    )));
+    let id = named(&r, "Omnath, Locus of Creation", Zone::Battlefield);
+    assert_eq!(departed_counts(&r, id), [1]);
+    next_landfall(&mut r, id);
+    mana(&mut r, P0);
+    assert_eq!(r.life(P1), 20);
+}
+
+#[test]
+fn released_uninterrupted_landfalls() {
+    let mut r = resume(wire_36(ONE_LANDFALL));
+    let id = named(&r, "Omnath, Locus of Creation", Zone::Battlefield);
+    next_landfall(&mut r, id);
+    mana(&mut r, P0);
+}
+
+// CR 113.7a + CR 400.7: the waiting landfall resolves for the dead Omnath.
 #[test]
 fn pending_landfall_in_a_wire_36_save() {
-    let (r, id) = murdered_landfall();
-    let mut r = restore_wire_36(&r);
+    let mut r = resume(wire_36(include_bytes!(
+        "../fixtures/legacy_saves/v0_154_0/omnath_murdered_with_landfall_waiting.json.gz"
+    )));
+    let id = named(&r, "Omnath, Locus of Creation", Zone::Graveyard);
     assert_eq!(r.state().stack.back().unwrap().source_id, id);
+    assert!(live_counts(&r, id).is_empty());
+    assert_eq!(departed_counts(&r, id), [1]);
     mana(&mut r, P0);
     assert_eq!(r.life(P0), 24);
+    let reanimate = named(&r, "Reanimate", Zone::Hand);
+    r.cast(reanimate).target_object(id).commit();
+    r.pass_both_players();
+    assert!(r.state().battlefield.contains(&id));
+    draw(&mut r, id);
+    let life = r.life(P0);
+    next_landfall(&mut r, id);
+    first(&mut r, life + 4);
+    settled(&r);
+}
+
+fn assert_shared_count_refused(wire: Value) {
+    let error = load_legacy(wire).expect_err("incomplete resolution history");
+    assert!(
+        error.contains("RESTORE_INCOMPATIBLE_SHARED_RESOLUTION_COUNT:"),
+        "{error}"
+    );
+}
+
+// CR 701.6a: the countered landfall contributes to neither count.
+#[test]
+fn released_stifled_landfall_leaves_one_resolution_each_side_of_blink() {
+    let r = resume(wire_36(STIFLED));
+    let id = named(&r, "Omnath, Locus of Creation", Zone::Battlefield);
+    assert_eq!(departed_counts(&r, id), [1]);
+    assert_eq!(live_counts(&r, id), [1, 1]); // Draw and landfall.
+}
+
+fn assert_departed_activation(r: &GameRunner, id: ObjectId) {
+    assert_eq!(departed_counts(r, id), [1]);
+    assert!(r
+        .state()
+        .departed_ability_resolutions_this_turn
+        .keys()
+        .any(|(key, _)| matches!(key, AbilityResolutionKey::Activated(k) if k.source == id)));
+}
+
+// CR 701.6a: only Longbow resolved in the shared slot.
+#[test]
+fn released_shared_slot_credits_only_the_departed_activation() {
+    let original = include_bytes!("../fixtures/legacy_saves/v0_152_0/omnath_longbow_slot_shared_with_stifled_landfall.json.gz");
+    let resaved = include_bytes!(
+        "../fixtures/legacy_saves/v0_154_0/omnath_longbow_slot_resaved_from_v0_152_0.json.gz"
+    );
+    for wire in [released_wire(original, 31), wire_36(resaved)] {
+        let mut r = resume(wire);
+        let id = named(&r, "Omnath, Locus of Creation", Zone::Battlefield);
+        assert_departed_activation(&r, id);
+        next_landfall(&mut r, id);
+        first(&mut r, 24);
+        settled(&r);
+    }
+}
+
+// CR 400.7: the activation belongs to the departed Omnath.
+#[test]
+fn released_activation_and_landfall_keep_separate_counts() {
+    let mut r = resume(wire_36(include_bytes!(
+        "../fixtures/legacy_saves/v0_154_0/omnath_longbow_resolved_then_blinked_landfall.json.gz"
+    )));
+    let id = named(&r, "Omnath, Locus of Creation", Zone::Battlefield);
+    settled(&r);
+    assert_eq!(r.life(P0), 24);
+    assert_departed_activation(&r, id);
+    next_landfall(&mut r, id);
+    mana(&mut r, P0);
+}
+
+// CR 605.4a: the stackless mana trigger shares the granted activation's slot.
+#[test]
+fn released_mana_trigger_does_not_count_as_an_activation() {
+    let mut r = resume(wire_36(include_bytes!(
+        "../fixtures/legacy_saves/v0_154_0/zhur_taa_ancient_igniter_and_mana_trigger.json.gz"
+    )));
+    let ancient = named(&r, "Zhur-Taa Ancient", Zone::Battlefield);
+    let activations = r
+        .state()
+        .ability_resolutions_this_turn
+        .iter()
+        .filter(|(key, _)| matches!(key, AbilityResolutionKey::Activated(k) if k.source == ancient))
+        .map(|(_, count)| *count)
+        .collect::<Vec<_>>();
+    assert_eq!(activations, [1]);
+    for first_strike in [false, true] {
+        activate(&mut r, ancient);
+        r.pass_both_players();
+        settled(&r);
+        assert_eq!(
+            r.state().objects[&ancient].has_keyword(&Keyword::FirstStrike),
+            first_strike
+        );
+    }
+}
+
+fn with_gap(gz: &[u8]) -> Value {
+    let mut wire = wire_36(gz);
+    let next = &mut wire["state"]["resolved_rules_journal"]["next_command_ordinal"];
+    *next = (next.as_u64().unwrap() + 1).into();
+    wire
+}
+
+#[test]
+fn terminal_save_needs_no_split() {
+    let mut wire = with_gap(BLINKED);
+    wire["state"]["waiting_for"] =
+        serde_json::to_value(WaitingFor::GameOver { winner: Some(P0) }).unwrap();
+    assert!(matches!(
+        load_legacy(wire).unwrap().waiting_for,
+        WaitingFor::GameOver { .. }
+    ));
+}
+
+#[test]
+fn retired_commands_preclude_attribution_only_after_a_move() {
+    assert_shared_count_refused(with_gap(BLINKED));
+    let mut r = resume(with_gap(ONE_LANDFALL));
+    let id = named(&r, "Omnath, Locus of Creation", Zone::Battlefield);
+    next_landfall(&mut r, id);
+    mana(&mut r, P0);
+}
+
+const RESOLUTION_EDIT: &str = "/command/LedgerEdit/edit/TurnTally/tally/AbilityResolved";
+
+fn resolution_edits(wire: &mut Value) -> impl Iterator<Item = &mut Value> {
+    wire["state"]["resolved_rules_journal"]["entries"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .filter(|record| record.pointer(RESOLUTION_EDIT).is_some())
+}
+
+// Writers before v0.146.0 recorded no resolution edits.
+#[test]
+fn unrecorded_resolutions_preclude_attribution_only_after_a_move() {
+    let without_edits = |gz: &[u8]| {
+        let mut wire = wire_36(gz);
+        let mut removed = 0;
+        for record in resolution_edits(&mut wire) {
+            record.as_object_mut().unwrap().remove("command").unwrap();
+            removed += 1;
+        }
+        assert!(removed > 0);
+        wire
+    };
+    assert_shared_count_refused(without_edits(BLINKED));
+    let mut r = resume(without_edits(ONE_LANDFALL));
+    let id = named(&r, "Omnath, Locus of Creation", Zone::Battlefield);
+    next_landfall(&mut r, id);
+    mana(&mut r, P0);
+}
+
+#[test]
+fn inherited_landfall_count_cannot_be_explained_by_a_later_edit() {
+    let mut wire = wire_36(STIFLED);
+    // v0.37.0 recorded neither stack pushes nor removals.
+    for kind in ["StackPush", "StackRemoval"] {
+        let record = wire["state"]["resolved_rules_journal"]["entries"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|record| record["command"][kind]["entry"]["id"] == 26)
+            .expect("first Omnath landfall stack entry");
+        record.as_object_mut().unwrap().remove("command").unwrap();
+    }
+    let first = resolution_edits(&mut wire)
+        .find(|record| {
+            let slot = &record.pointer(RESOLUTION_EDIT).unwrap()["key"]["Indexed"];
+            slot["source"] == 17 && slot["ability_index"] == 1
+        })
+        .expect("first Omnath landfall edit");
+    first.as_object_mut().unwrap().remove("command").unwrap();
+    assert_shared_count_refused(wire);
 }
 
 // Omnath's largest ordinal is the third resolution.
@@ -406,26 +751,6 @@ fn loop_samples_keep_a_dead_omnaths_count() {
     assert!(!equal(2, 3));
     assert!(!equal(3, 4));
     assert!(equal(4, 5));
-}
-
-// This build's save, rewritten to version 36: one shared count per ability.
-fn restore_wire_36(r: &GameRunner) -> GameRunner {
-    let mut state = r.state().clone();
-    for ((key, _), count) in std::mem::take(&mut state.departed_ability_resolutions_this_turn) {
-        state.ability_resolutions_this_turn.insert(key, count);
-    }
-    let live = state.ability_resolutions_this_turn.clone();
-    let mut wire = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
-    wire["state"]["resolution_state_version"] = 36.into();
-    assert!(wire["state"]
-        .get("departed_ability_resolutions_this_turn")
-        .is_none());
-    let state = serde_json::from_value::<PersistedGameState>(wire)
-        .unwrap()
-        .into_game_state()
-        .unwrap();
-    assert_eq!(state.ability_resolutions_this_turn, live);
-    GameRunner::from_state(state)
 }
 
 fn answer_rings(r: &mut GameRunner, rings: ObjectId, accept: bool) {
@@ -500,16 +825,24 @@ fn rings_copy_is_the_third_resolution() {
 }
 
 #[test]
-fn rings_wire_36_copy_is_the_third_resolution() {
-    let (r, rings, igniter, bears) = pending_rings();
-    copy_is_the_third(restore_wire_36(&r), rings, igniter, bears);
+fn released_rings_copy_is_the_third_resolution() {
+    let r = resume(wire_36(include_bytes!(
+        "../fixtures/legacy_saves/v0_154_0/rings_copy_of_departed_igniter_waiting.json.gz"
+    )));
+    let rings = named(&r, "Rings of Brighthearth", Zone::Battlefield);
+    let igniter = named(&r, "Inner-Flame Igniter", Zone::Graveyard);
+    let bears = named(&r, "Grizzly Bears", Zone::Battlefield);
+    assert!(!r.state().objects[&bears].has_keyword(&Keyword::FirstStrike));
+    assert!(live_counts(&r, igniter).is_empty());
+    copy_is_the_third(r, rings, igniter, bears);
 }
 
 fn copy_is_the_third(mut r: GameRunner, rings: ObjectId, igniter: ObjectId, bears: ObjectId) {
     let live = live_counts(&r, igniter);
     assert_eq!(departed_counts(&r, igniter), [2]);
+    let before = r.state().players[0].mana_pool.total();
     answer_rings(&mut r, rings, true);
-    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert_eq!(r.state().players[0].mana_pool.total() + 2, before);
     assert_eq!(r.state().stack.len(), 1);
     assert_eq!(r.state().stack[0].source_id, igniter);
     r.pass_both_players();

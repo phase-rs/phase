@@ -7072,7 +7072,7 @@ impl ResolutionStack {
 /// (`ManaAbilityActivationStage::Produced`), which an older reader cannot decode; earlier
 /// writers never record it.
 /// Version 37 keeps a departed permanent's resolution counts apart from those of the permanent
-/// that returned; for earlier writers each pending ability takes over the shared count
+/// that returned; earlier counts are split by source or refused if ambiguous and readable
 /// (`migrate_shared_resolution_counts`).
 pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 37;
 
@@ -9175,7 +9175,7 @@ impl ResolutionStateWire {
                     refuse_legacy_slot_keyed_activated_resolution_counts(&wire.state)?;
                 }
                 if version <= LEGACY_SHARED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION {
-                    migrate_shared_resolution_counts(&mut wire.state);
+                    migrate_shared_resolution_counts(&mut wire.state, terminal)?;
                 }
                 if version <= LEGACY_UNRECORDED_DEPARTED_TRIGGER_RESOLUTION_STATE_WIRE_VERSION
                     && !terminal
@@ -9268,21 +9268,144 @@ fn refuse_legacy_tracked_set_return(state: &GameState) -> Result<(), String> {
     Ok(())
 }
 
-/// CR 113.7a: preserve the shared count each pending ability would have read.
-fn migrate_shared_resolution_counts(state: &mut GameState) {
-    let mut departed = std::mem::take(&mut state.departed_ability_resolutions_this_turn);
-    state.for_each_resolution_count_reader(state, |ability| {
+const LEGACY_SHARED_RESOLUTION_COUNT_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_SHARED_RESOLUTION_COUNT: This saved game was made by an earlier version, which kept one count for a permanent that left and came back. The save does not show how many times its ability resolved before and after it left this turn, so an ability that counts its resolutions would count wrongly. Load a save from before it left or start a new game.";
+
+/// CR 400.7 + CR 113.7a: each resolution belongs to the source that put the
+/// ability on the stack, even when it left before the ability resolved.
+fn migrate_shared_resolution_counts(state: &mut GameState, terminal: bool) -> Result<(), String> {
+    use crate::analysis::resource::{pending_resolution_count_limit, ResolutionCountLimits};
+    use crate::game::restrictions::{resolution_identity, resolution_tally_for_source};
+    use crate::types::game_state::AbilityResolutionKey;
+    use crate::types::resolved_commands::{
+        ResolvedLedgerEdit, ResolvedPromptTransition, ResolvedRulesCommand, ResolvedTallyChange,
+    };
+
+    if state.ability_resolutions_this_turn.is_empty() {
+        return Ok(());
+    }
+    let mut departed = state.departed_ability_resolutions_this_turn.clone();
+    let mut pending = HashSet::new();
+    state.for_each_resolution_count_reader(state, |source, ability| {
         if let Some(ResolvedTurnTally::AbilityResolved {
             key,
-            departed_incarnation: Some(epoch),
-        }) = crate::game::restrictions::resolution_tally(state, ability)
+            departed_incarnation,
+        }) = resolution_tally_for_source(state, source, ability)
         {
-            if let Some(&count) = state.ability_resolutions_this_turn.get(&key) {
-                departed.insert((key, epoch), count);
+            if terminal {
+                if let (Some(epoch), Some(&count)) = (
+                    departed_incarnation,
+                    state.ability_resolutions_this_turn.get(&key),
+                ) {
+                    departed.insert((key, epoch), count);
+                }
+            } else if pending_resolution_count_limit(ability).is_some() {
+                pending.insert(key);
             }
         }
     });
+    if terminal {
+        state.departed_ability_resolutions_this_turn = departed;
+        return Ok(());
+    }
+
+    let journal = &state.resolved_rules_journal;
+    let mut owners = HashMap::new();
+    // A shortcut can retire recorded commands, leaving gaps in the ordinals.
+    if journal.entries().len() as u64 == journal.next_command_ordinal().0 {
+        let mut last = None;
+        for record in journal.entries() {
+            let command = match &record.command {
+                None => continue,
+                Some(ResolvedRulesCommand::PromptTransition(prompt))
+                    if matches!(
+                        prompt.transition,
+                        ResolvedPromptTransition::TopLevelResolutionBegins
+                            | ResolvedPromptTransition::EffectAmounts {
+                                expected_old: (None, None),
+                                resulting: (Some(_), None),
+                            }
+                    ) =>
+                {
+                    continue
+                }
+                Some(ResolvedRulesCommand::StackRemoval(removal)) => {
+                    last = removal.entry.ability().and_then(|ability| {
+                        let source = ability.source_id;
+                        let (key, epoch) = resolution_identity(source, ability)?;
+                        let slot = AbilityResolutionKey::Indexed {
+                            source,
+                            ability_index: ability.ability_index?,
+                        };
+                        Some(((key, epoch?), slot))
+                    });
+                    continue;
+                }
+                Some(command) => command,
+            };
+            // CR 605.4a: a later mana trigger resolves without a stack removal.
+            let candidate = last.take();
+            let ResolvedRulesCommand::LedgerEdit(ledger) = command else {
+                continue;
+            };
+            let ResolvedLedgerEdit::TurnTally {
+                tally: ResolvedTurnTally::AbilityResolved { key, .. },
+                change: ResolvedTallyChange::Increase,
+                by,
+                ..
+            } = &ledger.edit
+            else {
+                continue;
+            };
+            // Older writers charged activations to their slot. An unknown
+            // owner or excess edit invalidates the whole saved key.
+            let split = owners.entry(key).or_insert_with(|| {
+                state
+                    .ability_resolutions_this_turn
+                    .get(key)
+                    .map(|&n| (n, HashMap::new()))
+            });
+            *split = split.take().and_then(|(remaining, mut counts)| {
+                let (owner, _) = candidate.filter(|((id, _), slot)| key == id || key == slot)?;
+                let remaining = remaining.checked_sub(*by)?;
+                *counts.entry(owner).or_insert(0u32) += by;
+                Some((remaining, counts))
+            });
+        }
+    }
+
+    // A slot and an identity can both contribute to the same count.
+    let mut live = im::HashMap::new();
+    let limits = ResolutionCountLimits::new(state);
+    for (key, &count) in &state.ability_resolutions_this_turn {
+        if let Some((0, split)) = owners.remove(key).flatten() {
+            for ((id, epoch), n) in split {
+                let total = if state
+                    .objects
+                    .get(&id.source())
+                    .is_some_and(|obj| obj.incarnation == epoch)
+                {
+                    live.entry(id).or_insert(0u32)
+                } else {
+                    departed.entry((id, epoch)).or_default()
+                };
+                *total = total.saturating_add(n);
+            }
+        } else if count != 0
+            && state.zone_changes_this_turn.iter().any(|row| {
+                row.object_id == key.source() && row.from_zone == Some(Zone::Battlefield)
+            })
+        {
+            if limits.get(key).is_some() || pending.contains(key) {
+                return Err(LEGACY_SHARED_RESOLUTION_COUNT_RESTORE_ERROR.to_string());
+            }
+        } else {
+            let total = live.entry(key.clone()).or_default();
+            *total = count.saturating_add(*total);
+        }
+    }
+    state.ability_resolutions_this_turn = live;
     state.departed_ability_resolutions_this_turn = departed;
+    Ok(())
 }
 
 const LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESTORE_ERROR: &str = "RESTORE_INCOMPATIBLE_SLOT_KEYED_RESOLUTION_COUNT: This saved game was made by an earlier version, which counted an activated ability's resolutions this turn in a form this version cannot attribute to that ability. An ability that counts how many times it has resolved this turn would count wrongly.";

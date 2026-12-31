@@ -10531,6 +10531,8 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
     // CR 104.4b + CR 733.2a: unranked transient form, so the row-unbounded
     // journal is reduced BEFORE any identity pass can walk it.
     let mut s = state.normalize_for_loop_sample();
+    // CR 113.7a: match the retained readers to their counts before ranking either.
+    project_resolution_counts(state, &mut s);
     // CR 733.2a: Pure turn-history ledger; erase before identity ranking so
     // `canonicalize_loop_identities` neither pollutes canonical incarnation
     // ranks with erased last-turn records nor increments
@@ -10658,9 +10660,6 @@ fn project_out_resources(state: &GameState) -> ResourceProjectedFrame {
         .collect();
     s.departed_activated_abilities_this_game
         .retain(|key, _| keep_departed_game.contains(key));
-    // CR 732.2a: plain equality has no stack read gate, and fire-time
-    // conditions miss trigger bodies that resolve between samples.
-    project_resolution_counts(state, &mut s);
     // CR 733.2a + CR 104.4b: the "added mana with this ability this turn" ledger is pumped
     // HISTORY, not a repetition-blocking gate, so it is CLEARED. Unlike the constraint-keyed
     // `triggers_fired_*` sets preserved below, EVERY triggered ability that deposits mana
@@ -11101,46 +11100,54 @@ fn ability_has_per_turn_activation_gate(state: &GameState, key: &AbilityUsageKey
     })
 }
 
-/// CR 608.2c + CR 732.2a: keep each count a branch reads, capped just past the
-/// largest threshold, since every comparison answers alike beyond it.
-fn project_resolution_counts(state: &GameState, projected: &mut GameState) {
-    fn threshold(def: &AbilityDefinition) -> Option<u32> {
-        def.max_ability_use_threshold(AbilityUseTally::Resolved)
-    }
-    fn pending(ability: &ResolvedAbility) -> Option<u32> {
-        ability
-            .condition
-            .as_ref()
-            .and_then(|c| c.max_ability_use_threshold(AbilityUseTally::Resolved))
-            .into_iter()
-            .chain(ability.mode_abilities.iter().filter_map(threshold))
-            .chain(
-                ability
-                    .child_links()
-                    .filter_map(|(_, child)| pending(child)),
-            )
-            .max()
+fn resolution_threshold(def: &AbilityDefinition) -> Option<u32> {
+    def.max_ability_use_threshold(AbilityUseTally::Resolved)
+}
+
+pub(crate) fn pending_resolution_count_limit(ability: &ResolvedAbility) -> Option<u32> {
+    ability
+        .condition
+        .as_ref()
+        .and_then(|c| c.max_ability_use_threshold(AbilityUseTally::Resolved))
+        .into_iter()
+        .chain(
+            ability
+                .mode_abilities
+                .iter()
+                .filter_map(resolution_threshold),
+        )
+        .chain(
+            ability
+                .child_links()
+                .filter_map(|(_, child)| pending_resolution_count_limit(child)),
+        )
+        .max()
+}
+
+/// The largest resolution count each key's ability can still tell apart; `None` when
+/// nothing reads the count.
+pub(crate) struct ResolutionCountLimits<'a> {
+    state: &'a GameState,
+    hidden_grant_limit: std::cell::OnceCell<Option<u32>>,
+}
+
+impl<'a> ResolutionCountLimits<'a> {
+    pub(crate) fn new(state: &'a GameState) -> Self {
+        Self {
+            state,
+            hidden_grant_limit: std::cell::OnceCell::new(),
+        }
     }
 
-    if state.ability_resolutions_this_turn.is_empty()
-        && state.departed_ability_resolutions_this_turn.is_empty()
-    {
-        return;
-    }
-    let mut live = im::HashMap::new();
-    let mut departed = im::HashMap::new();
-    for (key, count) in &state.ability_resolutions_this_turn {
-        let Some(obj) = state.objects.get(&key.source()) else {
-            continue;
-        };
-        // CR 611.3b: a printed ability that an effect hides returns with its count.
+    pub(crate) fn get(&self, key: &AbilityResolutionKey) -> Option<u32> {
+        let obj = self.state.objects.get(&key.source())?;
         let limit = match key {
             AbilityResolutionKey::Activated(key) => obj
                 .abilities
                 .iter()
                 .chain(obj.base_abilities.iter())
                 .filter(|def| names_usage_key(def, key))
-                .filter_map(threshold)
+                .map(resolution_threshold)
                 .max(),
             AbilityResolutionKey::Indexed { ability_index, .. } => obj
                 .trigger_definitions
@@ -11148,17 +11155,61 @@ fn project_resolution_counts(state: &GameState, projected: &mut GameState) {
                 .map(|entry| &entry.definition)
                 .into_iter()
                 .chain(obj.base_trigger_definitions.get(*ability_index))
-                .filter_map(|def| def.execute.as_deref().and_then(threshold))
+                .map(|def| def.execute.as_deref().and_then(resolution_threshold))
                 .max(),
         };
-        if let Some(n) = limit {
+        if let Some(limit) = limit {
+            return limit;
+        }
+        // CR 611.3b: a hidden grant can return. Its provider still holds the definition.
+        if !self.state.battlefield.contains(&key.source()) {
+            return None;
+        }
+        *self.hidden_grant_limit.get_or_init(|| {
+            self.state
+                .objects
+                .values()
+                .flat_map(|obj| {
+                    let triggers = obj
+                        .trigger_definitions
+                        .iter_all()
+                        .map(|entry| &entry.definition)
+                        .chain(obj.base_trigger_definitions.iter());
+                    obj.abilities
+                        .iter()
+                        .chain(obj.base_abilities.iter())
+                        .chain(triggers.filter_map(|def| def.execute.as_deref()))
+                })
+                .filter_map(resolution_threshold)
+                .max()
+        })
+    }
+}
+
+/// CR 608.2c + CR 732.2a: keep each count a branch reads, capped just past the
+/// largest threshold, since every comparison answers alike beyond it.
+fn project_resolution_counts(state: &GameState, projected: &mut GameState) {
+    if state.ability_resolutions_this_turn.is_empty()
+        && state.departed_ability_resolutions_this_turn.is_empty()
+    {
+        return;
+    }
+    let mut live = im::HashMap::new();
+    let mut departed = im::HashMap::new();
+    let limits = ResolutionCountLimits::new(state);
+    for (key, count) in &state.ability_resolutions_this_turn {
+        if let Some(n) = limits.get(key) {
             live.insert(key.clone(), (*count).min(n.saturating_add(1)));
         }
     }
     // CR 113.7a: a pending reader survives loss of the printed ability.
-    state.for_each_resolution_count_reader(projected, |ability| {
-        let Some(n) = pending(ability) else { return };
-        let Some(tally) = crate::game::restrictions::resolution_tally(state, ability) else {
+    state.for_each_resolution_count_reader(projected, |source, ability| {
+        let Some(n) = pending_resolution_count_limit(ability) else {
+            return;
+        };
+        let Some(tally) =
+            crate::game::restrictions::resolution_tally_for_source(state, source, ability)
+        else {
             return;
         };
         let count = crate::game::ledger::turn_tally_count(state, &tally).min(n.saturating_add(1));
@@ -19844,6 +19895,146 @@ mod tests {
             None,
             "an ability that neither gates nor reads the count keeps the existing \
              pumped-history projection"
+        );
+    }
+
+    // CR 400.7 + CR 113.7a: each pending activation reads its own departed Ashling.
+    #[test]
+    fn successive_blinks_rank_the_same_pending_resolution_count() {
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::types::actions::GameAction;
+        use crate::types::game_state::CastPaymentMode;
+        use crate::types::mana::ManaUnit;
+
+        let mut s = GameScenario::new();
+        s.at_phase(Phase::PreCombatMain);
+        let ashling = s.add_creature_from_oracle(
+            P0, "Ashling the Pilgrim", 1, 1,
+            "{1}{R}: Put a +1/+1 counter on Ashling. If this is the third time this ability has resolved this turn, remove all +1/+1 counters from Ashling, and it deals that much damage to each creature and each player.",
+        ).id();
+        let displacer = s.add_creature_from_oracle(
+            P0, "Eldrazi Displacer", 3, 3,
+            "Devoid (This card has no color.)\n{2}{C}: Exile another target creature, then return it to the battlefield tapped under its owner's control. ({C} represents colorless mana.)",
+        ).id();
+        let mana = |color| ManaUnit::new(color, displacer, false, vec![]);
+        s.with_mana_pool(
+            P0,
+            [
+                vec![mana(ManaType::Red); 14],
+                vec![mana(ManaType::Colorless); 14],
+            ]
+            .concat(),
+        );
+        let mut r = s.build();
+        let mut sample = || {
+            let epoch = r.state().objects[&ashling].incarnation;
+            r.activate(ashling, 0).resolve();
+            for source_id in [ashling, displacer] {
+                r.act(GameAction::ActivateAbility {
+                    source_id,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .unwrap();
+            }
+            assert_eq!(r.state().stack.len(), 2);
+            r.pass_both_players();
+            assert_eq!(r.state().stack.len(), 1);
+            assert_eq!(r.state().stack[0].source_id, ashling);
+            assert!(r.state().battlefield.contains(&ashling));
+            assert_ne!(r.state().objects[&ashling].incarnation, epoch);
+            let projected = project_out_resources(r.state());
+            let rows = &projected.departed_ability_resolutions_this_turn;
+            assert_eq!(rows.len(), 1);
+            let ((key, _), count) = rows.iter().next().unwrap();
+            assert_eq!((key.source(), *count), (ashling, 1));
+            r.pass_both_players();
+            assert!(r.state().stack.is_empty());
+            (epoch, projected)
+        };
+        let (old, a) = sample();
+        let (new, b) = sample();
+        assert_ne!(old, new);
+        assert_eq!(
+            a.departed_ability_resolutions_this_turn,
+            b.departed_ability_resolutions_this_turn
+        );
+    }
+
+    fn check_departed_resolution_reader(gz: &[u8], name: &str, count: u32) {
+        use crate::types::game_state::PersistedGameState;
+
+        let save: PersistedGameState =
+            serde_json::from_reader(flate2::read::GzDecoder::new(gz)).unwrap();
+        let state = save.into_game_state().unwrap();
+        let source = state
+            .objects
+            .iter()
+            .find_map(|(id, obj)| (obj.name == name).then_some(*id))
+            .unwrap();
+        let row = |state: &GameState| {
+            state
+                .departed_ability_resolutions_this_turn
+                .keys()
+                .find(|(key, _)| key.source() == source)
+                .unwrap()
+                .clone()
+        };
+        let raw = row(&state);
+        let once = state.normalize_for_loop();
+        let twice = once.normalize_for_loop();
+        assert_ne!(raw.1, row(&once).1);
+        assert_eq!(row(&once), row(&twice));
+        assert!(loop_states_equal(&once, &twice));
+        for view in [&state, &once, &twice] {
+            let projected = project_out_resources(view);
+            assert_eq!(projected.departed_ability_resolutions_this_turn.len(), 1);
+            assert_eq!(
+                projected.departed_ability_resolutions_this_turn[&row(&once)],
+                count
+            );
+            let mut reads = Vec::new();
+            view.for_each_resolution_count_reader(view, |id, ability| {
+                if id == source && pending_resolution_count_limit(ability).is_some() {
+                    let tally =
+                        crate::game::restrictions::resolution_tally_for_source(view, id, ability)
+                            .unwrap();
+                    reads.push(crate::game::ledger::turn_tally_count(view, &tally));
+                }
+            });
+            assert_eq!(reads, [count]);
+        }
+        let mut changed = state.clone();
+        *changed
+            .departed_ability_resolutions_this_turn
+            .get_mut(&raw)
+            .unwrap() += 1;
+        let normalized_changed = changed.normalize_for_loop();
+        assert!(loop_states_equal_modulo_resources(&state, &once));
+        assert!(!loop_states_equal_modulo_resources(&once, &changed));
+        assert!(!loop_states_equal_modulo_resources(
+            &state,
+            &normalized_changed
+        ));
+        assert!(!loop_states_equal_modulo_resources(
+            &once,
+            &normalized_changed
+        ));
+    }
+
+    #[test]
+    fn normalized_trigger_reads_its_departed_resolution_count() {
+        check_departed_resolution_reader(
+            include_bytes!("../../tests/fixtures/legacy_saves/v0_154_0/omnath_murdered_with_landfall_waiting.json.gz"),
+            "Omnath, Locus of Creation", 1,
+        );
+    }
+
+    #[test]
+    fn normalized_copy_source_reads_its_departed_resolution_count() {
+        check_departed_resolution_reader(
+            include_bytes!("../../tests/fixtures/legacy_saves/v0_154_0/rings_copy_of_departed_igniter_waiting.json.gz"),
+            "Inner-Flame Igniter", 2,
         );
     }
 

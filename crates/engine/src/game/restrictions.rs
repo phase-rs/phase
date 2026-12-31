@@ -1342,13 +1342,35 @@ pub fn ability_usage_key(
 /// its announced usage key when it carries one, else its source and stamped slot;
 /// an ability with no slot is not counted.
 pub fn ability_resolution_key(ability: &ResolvedAbility) -> Option<AbilityResolutionKey> {
+    resolution_identity(ability.source_id, ability).map(|(key, _)| key)
+}
+
+/// CR 400.7 + CR 113.7a: the original source and its captured incarnation.
+/// Loop normalization keeps the source id on the carrier alone.
+pub(crate) fn resolution_identity(
+    source: ObjectId,
+    ability: &ResolvedAbility,
+) -> Option<(AbilityResolutionKey, Option<u64>)> {
     let ability_index = ability.ability_index?;
     Some(match ability.announced_usage_key.clone() {
-        Some(key) => AbilityResolutionKey::Activated(key),
-        None => AbilityResolutionKey::Indexed {
-            source: ability.source_id,
-            ability_index,
-        },
+        Some(key) => (
+            AbilityResolutionKey::Activated(key),
+            ability.announced_source_incarnation,
+        ),
+        None => (
+            AbilityResolutionKey::Indexed {
+                source,
+                ability_index,
+            },
+            // A loop frame's carried source record names no object.
+            ability
+                .trigger_source
+                .as_ref()
+                .map(|context| context.identity.reference)
+                .filter(|reference| reference.object_id == source)
+                .map(|reference| reference.incarnation)
+                .or(ability.source_incarnation),
+        ),
     })
 }
 
@@ -1357,13 +1379,15 @@ pub(crate) fn resolution_tally(
     state: &crate::types::game_state::GameState,
     ability: &ResolvedAbility,
 ) -> Option<ResolvedTurnTally> {
-    let key = ability_resolution_key(ability)?;
-    let captured = match &key {
-        AbilityResolutionKey::Activated(_) => ability.announced_source_incarnation,
-        AbilityResolutionKey::Indexed { .. } => ability
-            .trigger_source_incarnation()
-            .or(ability.source_incarnation),
-    };
+    resolution_tally_for_source(state, ability.source_id, ability)
+}
+
+pub(crate) fn resolution_tally_for_source(
+    state: &crate::types::game_state::GameState,
+    source: ObjectId,
+    ability: &ResolvedAbility,
+) -> Option<ResolvedTurnTally> {
+    let (key, captured) = resolution_identity(source, ability)?;
     let departed_incarnation = captured.filter(|&epoch| {
         state
             .objects
