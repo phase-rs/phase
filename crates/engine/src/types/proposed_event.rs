@@ -504,6 +504,8 @@ impl ProposedEvent {
 /// the event is accepted, including display metadata that is not copiable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CopyTokenSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_attack: Option<crate::types::token_spec::RequiredTokenAttack>,
     pub values: Box<CopiableValues>,
     /// Display routing of the copy source (see [`DisplayIdentity`]). CR 111.1 +
     /// CR 707.2: carries the exact token-art pointer when the source is itself a
@@ -2808,6 +2810,7 @@ mod tests {
 
     fn batch_spec(name: &str) -> Box<TokenSpec> {
         Box::new(TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -3124,6 +3127,7 @@ mod tests {
 
     fn token_spec_with(attack_request: TokenAttackRequest) -> TokenSpec {
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -3162,6 +3166,7 @@ mod tests {
             Zone::Battlefield,
         );
         CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(

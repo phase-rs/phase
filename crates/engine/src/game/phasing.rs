@@ -1084,6 +1084,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: TargetFilter::Controller,
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![],
             source,

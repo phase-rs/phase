@@ -4419,6 +4419,7 @@ mod tests {
             AbilityKind::Spell,
             Effect::PhaseIn {
                 target: TargetFilter::ParentTarget,
+                scope: crate::types::ability::EffectScope::Single,
             },
         );
         let ability = ResolvedAbility::new(

@@ -50,7 +50,7 @@ use super::oracle_quantity::capitalize_first;
 use super::oracle_target::{
     parse_color_disjunction, parse_declared_damage_source_target, parse_target,
     parse_target_with_ctx, parse_type_phrase_folding, parse_type_phrase_folding_with_ctx,
-    parse_type_phrase_union, scope_target_spell_phrase, split_source_is_blocking_relative,
+    parse_type_phrase_union, scope_target_spell_phrase,
 };
 use super::oracle_trigger::self_recursion_trigger_zone;
 use super::oracle_util::{
@@ -9798,6 +9798,7 @@ fn parse_graveyard_redirect_replacement(
         // judgement as `stated_clause_expiry` and `expiry_from_duration`.
         Some(Duration::UntilNextTurnOf { .. })
         | Some(Duration::UntilEndOfNextTurnOf { .. })
+        | Some(Duration::UntilEndOfAddedCombat { .. })
         | Some(Duration::UntilEndOfGrantedTurn { .. })
         | Some(Duration::UntilNextStepOf { .. }) => return None,
         // CR 604.2 + CR 611.2b: these end on an event or a condition rather
@@ -12239,22 +12240,15 @@ fn parse_damage_source_subject_filter_with_ctx(
     damage_source_subject_deixis(subject)
         .or_else(|| parse_damage_source_subject(subject))
         .or_else(|| {
-            // CR 509.1g: "creatures it's blocking" carries its relation after the
-            // head noun; the shared type-phrase grammar has no such suffix, so the
-            // clause is split off and added as the pairing prop below.
-            let (head, blocking_relation) = match split_source_is_blocking_relative(subject, ctx) {
-                Some((head, relation)) => (head, Some(relation)),
-                None => (subject, None),
-            };
-            let (mut filter, rest) = parse_type_phrase_folding_with_ctx(head, ctx);
-            if !rest.trim().is_empty() || matches!(filter, TargetFilter::Any) {
+            // CR 509.1g: the type-phrase grammar carries "creatures it's
+            // blocking" as a combat-relation suffix, bound under `ctx`.
+            let (filter, rest) = parse_type_phrase_folding_with_ctx(subject, ctx);
+            if all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
+                .parse(rest.trim())
+                .is_err()
+                || matches!(filter, TargetFilter::Any)
+            {
                 return None;
-            }
-            if let Some(relation) = blocking_relation {
-                let TargetFilter::Typed(typed) = &mut filter else {
-                    return None;
-                };
-                typed.properties.push(relation);
             }
             // CR 109.2 + CR 115.9b: "spells that target it" names spells on the
             // stack; the head noun "spells" alone folds to a bare `Card`, so the
@@ -15028,6 +15022,7 @@ fn token_description_to_spec(
     }
 
     Some(TokenSpec {
+        required_attack: None,
         characteristics: crate::types::token_spec::TokenCharacteristics {
             display_name: token.name.clone(),
             power,
@@ -16424,6 +16419,7 @@ fn stated_clause_expiry(clause_lower: &str, window_anchor: &str) -> StatedClause
         // silently shorten the card's stated duration.
         Some(Duration::UntilNextTurnOf { .. })
         | Some(Duration::UntilEndOfNextTurnOf { .. })
+        | Some(Duration::UntilEndOfAddedCombat { .. })
         | Some(Duration::UntilEndOfGrantedTurn { .. })
         | Some(Duration::UntilNextStepOf { .. }) => StatedClauseExpiry::Unsupported,
         // Not turn windows: these end on an event or a condition, so `None` is the
