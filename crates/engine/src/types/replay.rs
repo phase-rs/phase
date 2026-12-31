@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use super::actions::GameAction;
+use super::actions::{GameAction, ResolveAllScope};
 use super::events::{GameEvent, LibraryPileDisclosure};
 use super::format::FormatConfig;
 use super::match_config::MatchConfig;
@@ -198,6 +198,12 @@ pub const COPIED_CARD_DATA_FORMAT_VERSION: u32 = 14;
 /// First format version recorded with face-only coin-flip semantics.
 pub const FACE_ONLY_COIN_FORMAT_VERSION: u32 = 13;
 
+/// Last format version whose recordings can hold a Resolve All that asked every player for consent.
+/// Its engines followed the last answer in three ways: v0.64.0 and v0.65.0 waited for the app to
+/// resolve the stack, and later ones resolved it at once; a refusal passed priority for the requester,
+/// or didn't. `ReplayPlayer` replays such a recording up to that answer and rejects it there.
+pub const SHARED_RESOLVE_ALL_LAST_FORMAT_VERSION: u32 = 3;
+
 /// First format version that records the named owner of a priority pass.
 pub const OWNED_PRIORITY_PASS_FORMAT_VERSION: u32 = 9;
 
@@ -252,6 +258,7 @@ pub struct RecordedAction {
     /// the ability to report "this was action #N" to a human.
     pub seq: u32,
     pub actor: PlayerId,
+    #[serde(deserialize_with = "deserialize_recorded_action")]
     pub action: GameAction,
     /// Distinguishes a bare submission from a named pass or a verified AI
     /// pass that carries stack continuation authority. Missing means the
@@ -260,6 +267,31 @@ pub struct RecordedAction {
     pub kind: RecordedActionKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pile_disclosures: Vec<LibraryPileDisclosure>,
+}
+
+/// Decodes a recorded action with the meaning it had when it was recorded. Before
+/// [`ResolveAllScope`] existed, `BeginResolveAll` asked every player for consent, so a recording that
+/// names no scope means [`ResolveAllScope::Shared`]. A live submission without one gets the weaker
+/// [`ResolveAllScope::Own`].
+fn deserialize_recorded_action<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<GameAction, D::Error> {
+    use serde::de::Error;
+
+    let mut recorded = serde_json::Value::deserialize(deserializer)?;
+    if recorded.get("type").and_then(serde_json::Value::as_str) == Some("BeginResolveAll") {
+        if let Some(data) = recorded
+            .get_mut("data")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            if !data.contains_key("scope") {
+                let scope =
+                    serde_json::to_value(ResolveAllScope::Shared).map_err(D::Error::custom)?;
+                data.insert("scope".to_string(), scope);
+            }
+        }
+    }
+    GameAction::deserialize(recorded).map_err(D::Error::custom)
 }
 
 impl RecordedAction {

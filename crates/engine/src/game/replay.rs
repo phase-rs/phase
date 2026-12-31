@@ -47,10 +47,11 @@ use crate::types::replay::{
     EQUIP_NUMBERING_FORMAT_VERSION, EXACT_TEAM_DEAL_VERSION, EXILE_CARD_COPY_FORMAT_VERSION,
     EXPLORE_COMPLETION_FORMAT_VERSION, FACE_ONLY_COIN_FORMAT_VERSION,
     OWNED_PRIORITY_PASS_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
-    RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SIMULTANEOUS_FLIP_FORMAT_VERSION,
-    SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
-    STICKER_SELECTION_FORMAT_VERSION, STORED_FACE_CLEANUP_FORMAT_VERSION,
-    SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
+    RESOLUTION_LOSS_TIMING_FORMAT_VERSION, SHARED_RESOLVE_ALL_LAST_FORMAT_VERSION,
+    SIMULTANEOUS_FLIP_FORMAT_VERSION, SOLVED_TRIGGER_FORMAT_VERSION,
+    STACK_EXIT_EXILE_FORMAT_VERSION, STICKER_SELECTION_FORMAT_VERSION,
+    STORED_FACE_CLEANUP_FORMAT_VERSION, SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION,
+    TARGET_LIFE_CHECK_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
 use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
@@ -477,6 +478,7 @@ impl ReplayPlayer {
                     index: recorded.seq,
                     message: e.to_string(),
                 })?;
+            reject_settled_shared_resolve_all(self.log.format_version, &state, recorded)?;
             // Earlier recordings dropped these decks at restart, which also
             // changed the starting object IDs and RNG position for that game.
             if recorded_without_supplementary_restart
@@ -678,6 +680,28 @@ fn apply_recorded(
             apply_verified_ai_priority_pass(state, recorded.actor, &contract, action)
         }
     }
+}
+
+/// CR 117.4: what followed the answer that settled a table-wide Resolve All depends on the release that
+/// recorded it (see `SHARED_RESOLVE_ALL_LAST_FORMAT_VERSION`), and the recording doesn't say which. That
+/// answer is refused. The question, and the consents before it, replay.
+fn reject_settled_shared_resolve_all(
+    format_version: Option<u32>,
+    after: &GameState,
+    recorded: &RecordedAction,
+) -> Result<(), ReplayError> {
+    if format_version.is_some_and(|version| version <= SHARED_RESOLVE_ALL_LAST_FORMAT_VERSION)
+        && matches!(recorded.action, GameAction::RespondResolveAllConsent { .. })
+        && !matches!(after.waiting_for, WaitingFor::ResolveAllConsent { .. })
+    {
+        return Err(ReplayError::Desync {
+            index: recorded.seq,
+            message: "recording predates the scope of Resolve All: the engine that recorded it \
+                      went on differently after the last consent"
+                .to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// CR 707.12: a recording made before `EXILE_CARD_COPY_FORMAT_VERSION` put the copy of an

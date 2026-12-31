@@ -19,7 +19,8 @@
 //!   and then P2 concede at that question.
 //! - v0.65.0 (format 3), Resolve All: a Lightning Bolt that kills P1 resolves inside a recorded
 //!   Resolve All boundary. v0.65.0 is the only release whose app wrote such boundaries. This
-//!   engine refuses the consents recorded before one, so it replays the recording up to there.
+//!   engine replays the recording up to the last consent and refuses that one, so it never reaches
+//!   the boundary.
 //!
 //! How the files were produced is recorded in `tests/fixtures/departed_exile_v0_153_v22.provenance`
 //! and `tests/fixtures/departed_exile_v0_65_v3.provenance`. Never regenerate them.
@@ -166,43 +167,49 @@ fn the_same_actions_part_from_v0_153_under_the_current_format() {
 }
 
 /// The Bolt killed P1 while v0.65.0 consumed the Ready latch of a recorded Resolve All. This engine
-/// reads `BeginResolveAll` without a scope as `ResolveAllScope::Own`, asks nobody, and resolves the
-/// Bolt at once: P1 leaves one step earlier, and the game is then as v0.65.0 left it, with P1's
-/// cards in exile. P1's recorded consent comes after that and is refused, so the replay stops with a
-/// message. No other release wrote such a boundary.
+/// has no such latch. It asks P1 and then P2, as v0.65.0 did, with the Bolt on the stack and P1 in the
+/// game, and refuses P2's consent, where the two part: nothing is shown that v0.65.0 didn't show.
 #[test]
-fn a_departure_in_a_released_resolve_all_keeps_the_exile_and_stops_at_the_consent() {
+fn a_released_resolve_all_replays_as_noted_and_stops_at_the_last_consent() {
     let observed: Value = serde_json::from_str(RESOLVE_ALL_OBSERVED).expect("decode the notes");
     let log = released(RESOLVE_ALL, 3);
-    assert_eq!(log.resolve_all_boundaries.len(), 1, "reach");
+    let [boundary] = log.resolve_all_boundaries.as_slice() else {
+        panic!("reach: one boundary");
+    };
+    assert_eq!(
+        boundary.after_action_count,
+        after_actions(&observed["ready"]),
+        "reach: v0.65.0 resolved the Bolt after the last consent"
+    );
     assert_eq!(observed["ready"]["prompt"], "ResolveAllReady", "reach");
-    assert_eq!(observed["ready"]["exile"], json!([]), "reach");
-    let consent = log
-        .actions
-        .iter()
-        .position(|recorded| matches!(recorded.action, GameAction::RespondResolveAllConsent { .. }))
-        .expect("reach: P1 consented");
-    let consent = u32::try_from(consent).expect("a short recording");
-    let end = u32::try_from(log.actions.len()).expect("a short recording");
+    assert_eq!(
+        observed["after_boundary"]["life"],
+        json!([3, 0, 3]),
+        "reach"
+    );
 
     let mut player = play(log);
-    let noted = &observed["after_boundary"];
-    let shown = shown(
-        player.seek(consent).expect("the steps before it replay"),
-        noted,
-    );
-    for member in [
-        "exile",
-        "objects_of_departed_players",
-        "life",
-        "prompt",
-        "prompt_player",
-    ] {
-        assert_eq!(shown[member], noted[member], "{member}");
+    for step in ["asked", "first_consent"] {
+        let noted = &observed[step];
+        let state = player
+            .seek(after_actions(noted))
+            .unwrap_or_else(|error| panic!("{step}: {error}"));
+        assert_eq!(state.stack.len(), 1, "{step}: the Bolt has not resolved");
+        let shown = shown(state, noted);
+        for member in [
+            "prompt",
+            "prompt_player",
+            "exile",
+            "objects_of_departed_players",
+            "life",
+        ] {
+            assert_eq!(shown[member], noted[member], "{step}: {member}");
+        }
     }
-    let refused = player.seek(end);
+    let last_consent = after_actions(&observed["first_consent"]);
+    let refused = player.seek(last_consent + 1);
     assert!(
-        matches!(refused, Err(ReplayError::Desync { index, .. }) if index == consent),
+        matches!(refused, Err(ReplayError::Desync { index, .. }) if index == last_consent),
         "got {:?}",
         refused.map(|state| state.waiting_for.clone())
     );
