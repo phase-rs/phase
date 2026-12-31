@@ -10,7 +10,7 @@ use crate::game::{
     game_object::GameObject,
     mana_sources::{
         activatable_mana_actions_for_player, mana_source_option_has_drawback,
-        resolved_mana_for_action,
+        resolved_mana_for_action, taps_for_mana_trigger_has_non_mana_effect,
     },
     replacement,
     static_abilities::land_allowance_reached,
@@ -62,7 +62,8 @@ pub struct LandPlayFacts {
 pub struct LandMana {
     /// Unknown if even one action's output cannot be read.
     pub all: Option<Vec<Vec<ManaType>>>,
-    /// Readable bundles with no activation drawback or spending restriction.
+    /// Readable bundles without an activation drawback or spending restriction.
+    /// None qualify if a triggered mana ability on the battlefield does more than add mana.
     pub free: Vec<Vec<ManaType>>,
 }
 
@@ -413,6 +414,9 @@ impl Forecast<'_> {
         }
         // CR 605.3a: use the actions available at this successor's priority.
         count(self.deadline, &mut self.work.mana_scans)?;
+        // CR 605.4a: triggered mana abilities resolve immediately after the
+        // activating ability. Use the payment planner's battlefield-wide check.
+        let every_tap_has_effects = taps_for_mana_trigger_has_non_mana_effect(state);
         let mut all = Some(Vec::new());
         let mut free = Vec::new();
         for action in activatable_mana_actions_for_player(state, self.actor)
@@ -429,7 +433,8 @@ impl Forecast<'_> {
             if let Some(rows) = &mut all {
                 rows.push(bundle.clone());
             }
-            if !mana_source_option_has_drawback(state, &option)
+            if !every_tap_has_effects
+                && !mana_source_option_has_drawback(state, &option)
                 && units.iter().all(|unit| unit.restrictions.is_empty())
             {
                 free.push(bundle);

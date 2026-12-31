@@ -430,6 +430,7 @@ fn entrant_facts() {
         Haste,
         Coffers,
         Urborg,
+        ManaTrigger(&'static str, i32),
         Commander,
         Outside(usize),
     }
@@ -470,6 +471,7 @@ fn entrant_facts() {
     let mut failures = Vec::new();
     // Each inner vector is one action. A missing ALL still has readable siblings.
     let blue = vec![vec![U]];
+    let double_blue = vec![vec![U, U]];
     let dual = vec![vec![U], vec![B]];
     let colorless = vec![vec![C]];
     let filter = vec![vec![C], vec![U, U], vec![U, R], vec![R, R]];
@@ -480,6 +482,20 @@ fn entrant_facts() {
     let empty = vec![];
     for (name, setup, all, free, reads) in [
         ("Island", Basic, Some(&blue), &blue, 2),
+        (
+            "Island",
+            ManaTrigger("Overabundance", 39),
+            Some(&double_blue),
+            &empty,
+            2,
+        ),
+        (
+            "Island",
+            ManaTrigger("Mana Flare", 40),
+            Some(&double_blue),
+            &double_blue,
+            2,
+        ),
         (DUAL, Plain, Some(&dual), &dual, 3),
         ("Shivan Reef", Plain, Some(&pain), &colorless, 4),
         ("Cascade Bluffs", Plain, Some(&colorless), &colorless, 2),
@@ -498,11 +514,13 @@ fn entrant_facts() {
     ] {
         for reverse in [false, true] {
             let label = format!("{name} {setup:?} reverse={reverse}");
-            let (front, back, back_output) = match setup {
-                Commander | Outside(_) => (T, "Burnwillow Clearing", &empty),
-                Coffers => (F, "Fell Mire", &black),
-                Urborg => (H, "Hydroelectric Laboratory", &dual),
-                _ => (H, "Hydroelectric Laboratory", &blue),
+            let (front, back, back_all, back_free) = match setup {
+                Commander | Outside(_) => (T, "Burnwillow Clearing", Some(&empty), &empty),
+                Coffers => (F, "Fell Mire", Some(&black), &black),
+                Urborg | ManaTrigger(..) => (H, "Hydroelectric Laboratory", all, free),
+                Basic | Plain | Funded | Haste => {
+                    (H, "Hydroelectric Laboratory", Some(&blue), &blue)
+                }
             };
             let seats = if name == DUAL || setup == Commander {
                 4
@@ -541,6 +559,9 @@ fn entrant_facts() {
                 }
                 Urborg => {
                     s.add_real_card(P1, "Urborg, Tomb of Yawgmoth", Zone::Battlefield, db);
+                }
+                ManaTrigger(card, _) => {
+                    s.add_real_card(P1, card, Zone::Battlefield, db);
                 }
                 Commander => {
                     // CR 106.7 + CR 903.8: Pool can copy tapped Clearing's green for Animar.
@@ -648,7 +669,7 @@ fn entrant_facts() {
                 assert_eq!(casts(next), offers, "{label} {face}");
 
                 let (expected_all, expected_free) = if id == spell {
-                    (Some(back_output), back_output)
+                    (back_all, back_free)
                 } else {
                     (all, free)
                 };
@@ -695,6 +716,19 @@ fn entrant_facts() {
                         mana: Some(expected),
                     });
                 } else {
+                    if let ManaTrigger(_, life) = setup {
+                        // CR 605.4a + CR 120.3a: the bonus mana and any damage
+                        // to the tapper resolve before priority returns.
+                        let tap = activatable_mana_actions_for_player(next, P0)
+                            .into_iter()
+                            .find(|action| action.source_object() == Some(real))
+                            .unwrap();
+                        replay.act(tap).unwrap();
+                        check_entry(replay.state(), real, name, true, life);
+                        let pool = &replay.state().players[0].mana_pool;
+                        assert_eq!(pool.total(), 2, "{label}");
+                        assert_eq!(pool.count_color(U), 2, "{label}");
+                    }
                     let ordinary = a.lands[slot].as_ref().unwrap();
                     assert_eq!((ordinary.land, ordinary.entry), (id, entry));
                     if ordinary.enabled_now.as_ref() != Some(&enabled) {
@@ -747,7 +781,9 @@ fn entrant_facts() {
                 Basic => [2, 1, 2, 6, 1, 1, 1, 2, 2],
                 Commander => [2, 0, 2, 6, 2, 1, 0, 2, 1],
                 Outside(_) => [2, 0, 2, 4, 2, 1, 0, 2, 0],
-                _ => [2, 1, 2, 4, 1, 1, 1, 2, reads],
+                Plain | Funded | Haste | Coffers | Urborg | ManaTrigger(..) => {
+                    [2, 1, 2, 4, 1, 1, 1, 2, reads]
+                }
             };
             if work != expected {
                 failures.push(format!("{label} work {work:?}, expected {expected:?}"));
