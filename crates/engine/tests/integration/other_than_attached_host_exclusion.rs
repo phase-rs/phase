@@ -501,7 +501,14 @@ fn due_diligence_target_that_became_the_departed_auras_host_is_illegal() {
         let mut runner = scenario.build();
 
         runner.cast(aura).target_object(host).commit();
-        runner.resolve_top();
+        // `resolve_top` waits for a shorter stack, but the enters trigger takes the
+        // Aura spell's place at once when its only legal target is chosen for it.
+        for _ in 0..4 {
+            if runner.state().objects[&aura].zone == Zone::Battlefield {
+                break;
+            }
+            runner.act(GameAction::PassPriority).expect("pass");
+        }
         if matches!(
             runner.state().waiting_for,
             WaitingFor::TriggerTargetSelection { .. }

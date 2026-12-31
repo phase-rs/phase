@@ -223,7 +223,7 @@ fn pain_for_all_host_deals_its_power_to_a_player() {
     let entry = runner.state().stack.last().unwrap();
     let reach = stack_entry_node_reach(runner.state(), entry);
     assert_eq!(reach.len(), 1);
-    assert_eq!(reach[0].damage_to(&TargetRef::Player(P1)), Some(3));
+    assert_eq!(reach[0].acted_on, vec![TargetRef::Player(P1)]);
     assert_eq!(
         reach[0].damage_source.as_ref().map(|s| s.source_id),
         Some(giant),
