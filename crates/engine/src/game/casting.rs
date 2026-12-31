@@ -36999,9 +36999,10 @@ const MANA_ABILITY_WINDOW_WITNESS_BUDGET: usize = 256;
 /// `legal_actions_full`, the flat priority list, and the per-seat candidate
 /// lists all reach), `engine::preflight_priority_window` (the preflight
 /// enumeration), `ai_support::validated_candidate_actions_with_probe`
-/// (generation and re-validation are one snapshot) and
+/// (generation and re-validation are one snapshot),
 /// `ai_support::filter::FilterPipeline::apply_with_probe` (one candidate
-/// batch) — so no surface multiplies the work per candidate.
+/// batch) and `ai_support::activation_block_reasons` (the CR 118.3 display
+/// read-out) — so no surface multiplies the work per candidate.
 pub const MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET: usize = 8_192;
 
 /// CR 601.2g: one unit of the work a manual activation's mana-window judgement
@@ -37170,8 +37171,9 @@ impl Drop for WindowWitnessSnapshotScope<'_> {
 /// `legal_actions_full`, `flat_priority_actions` and the per-seat candidate
 /// lists all reach; the preflight enumeration
 /// (`engine::preflight_priority_window`); the generation + re-validation
-/// snapshot (`ai_support::validated_candidate_actions_with_probe`); and one
-/// candidate batch (`ai_support::filter::FilterPipeline::apply_with_probe`).
+/// snapshot (`ai_support::validated_candidate_actions_with_probe`); one
+/// candidate batch (`ai_support::filter::FilterPipeline::apply_with_probe`);
+/// and the CR 118.3 display read-out (`ai_support::activation_block_reasons`).
 /// Every manual verdict in that enumeration draws on the returned scope's one
 /// budget, and proofs are kept for the outermost scope's root.
 pub(crate) fn window_witness_snapshot_scope(root: &GameState) -> WindowWitnessSnapshotScope<'_> {

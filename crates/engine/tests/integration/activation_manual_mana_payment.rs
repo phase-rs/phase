@@ -7586,6 +7586,44 @@ fn a_spent_snapshot_turns_later_offers_away_before_any_window_work() {
     );
 }
 
+/// CR 118.3 + CR 601.2g (#10190 security review): the server computes the "can't
+/// pay this now" read-out on every state update, and each reason judges its
+/// ability for a manual payment, so the read-out draws on one window-search
+/// budget too. Forty Azure Mages would each spend a search of their own
+/// without it. The Automaton, whose Altar route is proven, is not reported;
+/// every Mage, whose {U} no window can make, is.
+#[test]
+fn the_block_reason_read_out_bounds_the_window_witness_work() {
+    let (runner, automaton, index, mages) = spent_snapshot_board(40);
+
+    perf_counters::reset();
+    let reasons = engine::ai_support::activation_block_reasons(runner.state());
+    let counters = perf_counters::window_witness_search_snapshot();
+
+    assert!(
+        counters.boards > 0 && counters.probes > 0 && counters.refusals > 0,
+        "reach-guard: the read-out searched until the budget refused more ({counters:?})"
+    );
+    assert_eq!(
+        counters.charged(),
+        MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64,
+        "one read-out's window work is bounded by one budget"
+    );
+    let reported = |id: ObjectId, index: usize| {
+        reasons
+            .get(&id)
+            .is_some_and(|entries| entries.iter().any(|entry| entry.ability_index == index))
+    };
+    assert!(
+        !reported(automaton, index),
+        "the Altar funds the Automaton's {{1}}"
+    );
+    assert!(
+        mages.iter().all(|&mage| reported(mage, 0)),
+        "no window can make a Mage's {{U}}"
+    );
+}
+
 /// CR 601.2g (#10190 review F3): the capacity screen ahead of the search is
 /// work of the snapshot too. Sixty Jayemdae Tomes ("{4}, {T}: Draw a card.")
 /// beside one Springleaf Drum ("{T}, Tap an untapped creature you control: Add

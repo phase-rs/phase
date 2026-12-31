@@ -3492,7 +3492,8 @@ fn collect_activation_block_reasons_for_object(
 /// Bounded by [`MAX_ACTIVATION_BLOCK_TOTAL`]. Returns a map, never a `Result`.
 /// Runs in one shared untap-witness search budget/memo scope so a display
 /// refresh cannot repeat the bounded BFS per ability outside the legal-action
-/// snapshot's scope.
+/// snapshot's scope, and in one shared mana-window search budget for the same
+/// reason.
 pub fn activation_block_reasons(state: &GameState) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
     crate::game::casting::with_untap_witness_search_scope(|| activation_block_reasons_inner(state))
 }
@@ -3522,6 +3523,13 @@ fn activation_block_reasons_inner(state: &GameState) -> HashMap<ObjectId, Vec<Ab
     } else {
         state
     };
+
+    // CR 601.2g: each reason judges its ability for a manual payment, so it can
+    // run the mana-ability-window search. The whole read-out, which the server
+    // computes on every state update, draws on one bounded budget, as the
+    // offers do. A spent budget proves no payment, so what it leaves unproven
+    // stays reported unpayable, as it stays unoffered.
+    let _window_witness_scope = casting::window_witness_snapshot_scope(state);
 
     // Share one restriction snapshot across the read-out.
     let gates = restrictions::ActivationRestrictionStaticGates::compute(state);
