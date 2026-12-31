@@ -22671,18 +22671,12 @@ fn quantity_ref_binding_diverges(qty: &QuantityRef, reader: BindingReader) -> bo
             // from an unrelated discover — a resolution-published ledger.
             BindingReader::HypotheticalResolution(_) => true,
         },
-        // CR 115.1 + CR 109.4: the controller of the node's first object target
-        // (`ability_utils::parent_target_controller`), and the mana value of
-        // its first object target matching `filter`.
-        QuantityRef::TargetControllerCounter { .. } => match reader {
-            // The fire-time resolver is handed `targets = &[]`.
-            BindingReader::DelayedTriggerFireTime => true,
-            // CR 106.7 + CR 608.2c: decidable once an earlier instruction handed
-            // the node its objects.
-            BindingReader::HypotheticalResolution(bindings) => {
-                bindings.targets == HypotheticalTargets::Unchosen
-            }
-        },
+        // CR 115.1 + CR 109.4: the player its scope names; a parent-target
+        // scope reads the controller of the node's first object target
+        // (`ability_utils::parent_target_controller`).
+        QuantityRef::SinglePlayerCounter { player, .. } => player_scope_unbound(player, reader),
+        // CR 115.1: the mana value of the node's first object target matching
+        // `filter`.
         QuantityRef::TargetObjectManaValue { filter } => match reader {
             BindingReader::DelayedTriggerFireTime => true,
             BindingReader::HypotheticalResolution(bindings) => {
@@ -41186,10 +41180,13 @@ pub mod tests {
                 )),
             ),
             (
-                "TargetControllerCounter",
+                "SinglePlayerCounter",
                 Axis::Targets,
-                quantity_leaf(QuantityRef::TargetControllerCounter {
+                quantity_leaf(QuantityRef::SinglePlayerCounter {
                     kind: PlayerCounterKind::Poison,
+                    player: PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
                 }),
             ),
             (
