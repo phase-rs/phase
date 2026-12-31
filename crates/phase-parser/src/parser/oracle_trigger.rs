@@ -31780,3 +31780,39 @@ mod attached_set_trigger_tests {
         ));
     }
 }
+
+#[cfg(test)]
+mod gain_control_player_binding_tests {
+    use crate::parser::oracle::parse_oracle_text;
+    use crate::types::ability::{ControllerRef, Effect, TargetFilter, TypeFilter};
+
+    fn gain_control_filter(oracle: &str, name: &str) -> TargetFilter {
+        let parsed = parse_oracle_text(oracle, name, &[], &["Creature".to_string()], &[]);
+        let execute = parsed.triggers[0].execute.as_ref().expect("trigger effect");
+        match &*execute.effect {
+            Effect::GainControlAll { target } => target.clone(),
+            other => panic!("expected GainControlAll, got {other:?}"),
+        }
+    }
+
+    /// CR 115.1d: "that player" is the damaged player; "target player" is a declared target.
+    #[test]
+    fn that_player_and_target_player_bind_differently() {
+        let TargetFilter::Typed(hellkite) = gain_control_filter(
+            "Whenever this creature deals combat damage to a player, gain control of all artifacts that player controls.",
+            "Hellkite Tyrant",
+        ) else {
+            panic!("expected a typed filter");
+        };
+        assert_eq!(hellkite.type_filters, vec![TypeFilter::Artifact]);
+        assert_eq!(hellkite.controller, Some(ControllerRef::TriggeringPlayer));
+
+        let TargetFilter::Typed(emrakul) = gain_control_filter(
+            "When you cast this spell, gain control of all creatures target player controls.",
+            "Emrakul, the World Anew",
+        ) else {
+            panic!("expected a typed filter");
+        };
+        assert_eq!(emrakul.controller, Some(ControllerRef::TargetPlayer));
+    }
+}

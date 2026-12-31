@@ -8535,12 +8535,8 @@ fn effect_references_target_opponent(effect: &Effect) -> bool {
 }
 
 pub(crate) fn ability_needs_companion_target_player_slot(ability: &ResolvedAbility) -> bool {
-    // Triggered abilities carry an exact trigger source. Hellkite-style
-    // GainControlAll uses "that player" from the triggering event, not a
-    // declared target player, so surfacing a stack target here makes it fizzle.
-    if matches!(ability.effect, Effect::GainControlAll { .. }) && ability.trigger_source.is_some() {
-        return false;
-    }
+    // CR 115.1d + CR 603.3d: a triggered "target player" is a declared target; an event-player
+    // "that player" binds TriggeringPlayer at parse time and references no target.
     effect_references_target_player(&ability.effect)
         // CR 115.1 + CR 118.12a: a targeted unless-payer declared inside the unless
         // clause surfaces its own player target slot even when the primary effect
@@ -18288,7 +18284,7 @@ mod tests {
         );
         assert_declaration_witnesses(&companion, true, &[TargetFilter::Player]);
         companion.set_test_trigger_source_recursive(1, CardId(1));
-        assert_declaration_witnesses(&companion, false, &[]);
+        assert_declaration_witnesses(&companion, true, &[TargetFilter::Player]);
         let mut payer = ResolvedAbility::new(
             Effect::GainLife {
                 amount: QuantityExpr::Fixed { value: 1 },

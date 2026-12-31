@@ -167,6 +167,7 @@ mod empower_jace;
 mod emptiness_mana_spent_evoke_5943;
 mod empty_shrine_kannushi_pledge;
 mod emrakul_control_turn_crash;
+mod emrakul_the_world_anew;
 mod end_blaze_epiphany_choose_exiled_this_way;
 mod end_combat_phase;
 mod endure_spirit_token;

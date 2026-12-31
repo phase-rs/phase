@@ -16,8 +16,8 @@
 //!   - without `GainControlAll`, the mass filter is never enumerated (0 taken);
 //!   - if `GainControlAll`'s `target_filter()` is treated as a chosen-target
 //!     slot, the trigger fizzles before resolving (0 taken);
-//!   - if `controller: TargetPlayer` does not fall back to the triggering
-//!     event's player, the filter matches no artifacts (0 taken).
+//!   - if "that player" is not bound to the damaged player
+//!     (`TriggeringPlayer`), the filter takes the wrong artifacts or none.
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;

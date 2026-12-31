@@ -1711,6 +1711,33 @@ fn parse_replicate_keyword_line(text: &str) -> Option<(Keyword, &str)> {
     Some((Keyword::Replicate(cost), remainder))
 }
 
+/// CR 107.4c + CR 702.35a: a mana cost printed as a count, "<keyword>—pay six {c}" (Emrakul,
+/// the World Anew: "Madness—Pay six {C}.").
+fn parse_counted_mana_keyword_line(text: &str) -> Option<(Keyword, &str)> {
+    let (rest, (name, _, count, _)) = (
+        take_until::<_, _, OracleError<'_>>("\u{2014}"),
+        tag("\u{2014}pay "),
+        nom_primitives::parse_number,
+        tag(" "),
+    )
+        .parse(text)
+        .ok()?;
+    if !KEYWORD_COST_PREFIXES.contains(&name) {
+        return None;
+    }
+    let (ManaCost::Cost { shards, generic: 0 }, remainder) = parse_leading_mana_cost(rest)? else {
+        return None;
+    };
+    let [_] = shards.as_slice() else {
+        return None;
+    };
+    let symbol = &rest[..rest.len() - remainder.len()];
+    let keyword: Keyword = format!("{name}:{}", symbol.repeat(count as usize))
+        .parse()
+        .unwrap();
+    (!matches!(keyword, Keyword::Unknown(_))).then_some((keyword, remainder))
+}
+
 pub(crate) fn affinity_payload(text: &str) -> Option<&str> {
     terminated(
         tag_no_case::<_, _, OracleError<'_>>("affinity for"),
@@ -1896,6 +1923,10 @@ pub(crate) fn parse_keyword_line_core(text: &str) -> Option<(Keyword, &str)> {
     let direct: Keyword = text.parse().unwrap();
     if !matches!(direct, Keyword::Unknown(_)) {
         return Some((direct, ""));
+    }
+
+    if let Some(parsed) = parse_counted_mana_keyword_line(text) {
+        return Some(parsed);
     }
 
     // CR 702.29e: "[type]cycling {cost}" whose [type] is a combination of card
@@ -4170,6 +4201,28 @@ mod tests {
             "expected Suspend 17 with cost {{0}}, got {:?}",
             routed.keyword
         );
+    }
+
+    /// CR 107.4c + CR 702.35a: "Madness—Pay six {C}." (Emrakul, the World Anew) is a mana cost
+    /// printed as a count. Energy (Salvation Colossus) and a mana cost with a life rider
+    /// (Shadowgrange Archfiend) are different costs.
+    #[test]
+    fn counted_mana_madness_cost_routes() {
+        let routed = parse_router_keyword_line("Madness—Pay six {C}.")
+            .expect("the counted madness cost must be claimed");
+        assert_eq!(
+            routed.keyword,
+            Some(Keyword::Madness(ManaCost::Cost {
+                shards: vec![ManaCostShard::Colorless; 6],
+                generic: 0,
+            }))
+        );
+        for line in ["Unearth—Pay eight {E}.", "Madness—{2}{B}, Pay 8 life."] {
+            assert!(
+                parse_router_keyword_line(line).is_none(),
+                "not a counted mana cost: {line:?}"
+            );
+        }
     }
 
     #[test]
