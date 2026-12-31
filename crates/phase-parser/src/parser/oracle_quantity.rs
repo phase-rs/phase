@@ -2043,17 +2043,7 @@ pub(crate) fn parse_player_attribute_attr_clause(
     input: &str,
 ) -> OracleResult<'_, (QuantityRef, Comparator, i32)> {
     alt((
-        // CR 701.38b: no votes is an equality test.
-        value(
-            (
-                QuantityRef::VotesReceived {
-                    player: PlayerScope::ScopedPlayer,
-                },
-                Comparator::EQ,
-                0,
-            ),
-            (tag("who received "), tag("no "), tag("votes")),
-        ),
+        nom_quantity::parse_received_no_votes_clause,
         nom::combinator::map(
             alt((
                 parse_player_counter_attr_clause,

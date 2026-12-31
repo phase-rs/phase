@@ -7252,6 +7252,23 @@ fn parse_population_player_anaphor(input: &str) -> OracleResult<'_, ()> {
     .parse(input)
 }
 
+/// CR 701.38b: "who received no votes" tests the scoped player's votes for zero.
+pub(crate) fn parse_received_no_votes_clause(
+    input: &str,
+) -> OracleResult<'_, (QuantityRef, Comparator, i32)> {
+    value(
+        (
+            QuantityRef::VotesReceived {
+                player: PlayerScope::ScopedPlayer,
+            },
+            Comparator::EQ,
+            0,
+        ),
+        (tag("who received "), tag("no "), tag("votes")),
+    )
+    .parse(input)
+}
+
 fn parse_for_each_clause_ref_with_they_controller<'a>(
     input: &'a str,
     antecedents: &PlayerAntecedents,
