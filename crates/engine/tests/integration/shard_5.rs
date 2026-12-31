@@ -211,6 +211,7 @@ mod skitterfang_reflexive_without_counter;
 mod skullcrack_unpreventable_damage_halo_suppression;
 mod skullspore_nexus_dynamic_pt;
 mod skullwinder_chosen_opponent;
+mod skyline_savior_creature_gate;
 mod slaughter_the_strong_total_power_4380;
 mod slime_molding_x_token_pt;
 mod slitherwisp_flash_spell_cast_trigger;

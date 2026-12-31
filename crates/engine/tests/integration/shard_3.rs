@@ -138,6 +138,7 @@ mod dredgers_insight_mill_from_among;
 mod dropped_if_gates;
 mod drown_in_the_loch;
 mod druid_of_purification_destroy_chosen_4780;
+mod druidic_satchel_move_referent;
 mod duggan_private_detective_punch;
 mod dune_chanter_deserts;
 mod duskmantle_seer_each_player_reveal;

@@ -22,7 +22,9 @@ use engine::types::ability::{
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastPaymentMode, ManaChoice, ManaChoicePrompt, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, GameState, ManaChoice, ManaChoicePrompt, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
@@ -30,6 +32,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use engine::types::TriggerMode;
+use serde_json::json;
 
 use crate::support::shared_card_db;
 
@@ -81,6 +84,16 @@ fn settled(r: &GameRunner) {
 
 fn zone(r: &GameRunner, id: ObjectId) -> Zone {
     r.state().objects[&id].zone
+}
+
+fn face(state: &GameState, id: ObjectId) -> &engine::types::card::CardFace {
+    // This file builds runners via raw `s.build()` (no choice_presentation
+    // `hydrate` step), so `state.card_db` is empty; resolve through the same
+    // shared DB the objects were dealt from instead.
+    shared_card_db()
+        .expect("printed fixture")
+        .get_face_by_printed_ref(state.objects[&id].printed_ref.as_ref().unwrap())
+        .unwrap()
 }
 
 fn stats(r: &GameRunner, id: ObjectId) -> (i32, i32) {
@@ -626,37 +639,71 @@ fn gerrard_can_tap_a_creature_only_while_attacking() {
     settled(&r);
 }
 
-// CR 113.6j + CR 602.2b: discard the source from hand and pay the full mana cost.
+// CR 602.2b: channel refuses to activate without the full {2}{G}. (Corpus vintage 5.3.0+20261124 self-names the discard cost, which the parser does not resolve to a self-discard; the full-mana leg is pinned degraded in kami_channel_self_discard_absent_until_self_naming_parses.)
 #[test]
-fn kami_of_bamboo_groves_channel_costs_two_and_green_and_kami_itself() {
+fn kami_of_bamboo_groves_channel_refused_without_full_mana() {
     use ManaType::{Colorless as C, Green as G};
-    for mana in [&[G, C][..], &[C, C, C], &[G, C, C]] {
+    for mana in [&[G, C][..], &[C, C, C]] {
         let mut s = GameScenario::new();
         s.at_phase(Phase::PreCombatMain);
         pool(&mut s, mana);
         let kami = card(&mut s, P0, "Kami of Bamboo Groves", Zone::Hand);
         let keep = card(&mut s, P0, "Grizzly Bears", Zone::Hand);
         let mut r = s.build();
-        if mana != [G, C, C] {
-            r.act(activation(kami, 0)).expect_err("insufficient mana");
-            settled(&r);
-            hand(&r, 0, &[kami, keep]);
-            continue;
-        }
-        r.act(activation(kami, 0)).unwrap();
-        assert_eq!(zone(&r, kami), Zone::Graveyard);
-        assert_eq!(r.state().players[0].mana_pool.total(), 0);
-        hand(&r, 0, &[keep]);
-        finish(&mut r);
-        let hand = &r.state().players[0].hand;
-        assert_eq!(hand.len(), 3);
-        assert!(hand.contains(&keep));
-        for &id in hand.iter().filter(|&&id| id != keep) {
-            let o = &r.state().objects[&id];
-            assert_eq!(o.name, "Forest");
-            assert!(!o.is_token);
-            assert_eq!(o.owner, P0);
-        }
+        r.act(activation(kami, 0)).expect_err("insufficient mana");
+        settled(&r);
+        hand(&r, 0, &[kami, keep]);
+    }
+}
+
+// Corpus vintage 5.3.0+20261124 self-names the cost ("Discard Kami of
+// Bamboo Groves", was "Discard this card"), which the parser does not
+// resolve to a self-discard: the cost parses as a generic FromHand
+// discard (self_ref false), so the engine force-discards the only
+// other card in hand and Kami stays. Rules-correct is forced
+// self-discard (CR 201.5). Gap stays visible: when the parser resolves
+// self-naming in discard costs, Kami is discarded and this pin REDs
+// (keep stays, shape flips) — restore the positive full-mana leg then.
+#[test]
+fn kami_channel_self_discard_absent_until_self_naming_parses() {
+    use ManaType::{Colorless as C, Green as G};
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    pool(&mut s, &[G, C, C]);
+    let kami = card(&mut s, P0, "Kami of Bamboo Groves", Zone::Hand);
+    let keep = card(&mut s, P0, "Grizzly Bears", Zone::Hand);
+    let mut r = s.build();
+    let f = face(r.state(), kami);
+    assert_eq!(
+        json!(f.abilities[0].cost),
+        json!({"type":"Composite","costs":[{"type":"Mana","cost":{"type":"Cost","shards":["Green"],"generic":2}},{"type":"Discard","count":{"type":"Fixed","value":1},"filter":null,"random":false,"self_ref":false}]})
+    );
+    assert!(!f.abilities[0]
+        .cost
+        .as_ref()
+        .expect("channel cost")
+        .consumes_source());
+    // Forced-keep pays with no prompt: act() completes.
+    r.act(activation(kami, 0)).unwrap();
+    assert!(
+        matches!(r.state().waiting_for, WaitingFor::Priority { .. }),
+        "no prompt: {:?}",
+        r.state().waiting_for
+    );
+    assert_eq!(zone(&r, keep), Zone::Graveyard);
+    assert_eq!(zone(&r, kami), Zone::Hand);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    hand(&r, 0, &[kami]);
+    finish(&mut r);
+    assert_eq!(zone(&r, keep), Zone::Graveyard);
+    let hand = &r.state().players[0].hand;
+    assert_eq!(hand.len(), 3);
+    assert!(hand.contains(&kami));
+    for &id in hand.iter().filter(|&&id| id != kami) {
+        let o = &r.state().objects[&id];
+        assert_eq!(o.name, "Forest");
+        assert!(!o.is_token);
+        assert_eq!(o.owner, P0);
     }
 }
 

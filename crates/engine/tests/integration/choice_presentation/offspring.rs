@@ -165,7 +165,7 @@ fn printed_prices() {
             "CCCG",
             "{2}",
             2,
-            "Offspring {2}\nWhen this creature enters, creature cards in your hand perpetually gain \"This spell costs {1} less to cast.\"",
+            "Offspring {2}\nWhen Fountainport Charmer enters, creature cards in your hand perpetually gain \"This spell costs {1} less to cast.\"",
         ),
         (
             "Intrepid Rabbit",

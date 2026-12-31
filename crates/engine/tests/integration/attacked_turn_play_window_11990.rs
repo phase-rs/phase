@@ -697,10 +697,11 @@ fn neriv_commander_window_covers_every_exiled_card() {
 // --- Test J: Rahilda — V12 -----------------------------------------------------
 
 /// CR 118.14 + CR 609.4b + CR 601.3: Rahilda's grant is cast-only and lets
-/// mana of any type be spent to cast the card. The window opens only on a turn
+/// mana of any color be spent to cast the card. The window opens only on a turn
 /// a Wolf or Werewolf attacked.
+// Corpus vintage 5.3.0+20261124: "mana of any type" → "spend mana as though it were mana of any color" (AnyColor).
 #[test]
-fn rahilda_window_is_cast_only_with_any_type_mana() {
+fn rahilda_window_is_cast_only_with_any_color_mana() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_library_top(P0, &FILLER);
@@ -727,7 +728,7 @@ fn rahilda_window_is_cast_only_with_any_type_mana() {
         permission,
         CastingPermission::PlayFromExile {
             mode: CardPlayMode::Cast,
-            mana_spend_permission: Some(ManaSpendPermission::AnyTypeOrColor),
+            mana_spend_permission: Some(ManaSpendPermission::AnyColor),
             ..
         }
     ));
@@ -743,7 +744,7 @@ fn rahilda_window_is_cast_only_with_any_type_mana() {
     assert!(!can_cast(runner.state(), divination));
 
     // Turn 5: Rahilda (a Werewolf on either face) attacks. Only red mana is
-    // available, so the cast relies on the any-type concession.
+    // available, so the cast relies on the any-color concession.
     drive_until(&mut runner, declaring_attackers(turn + 4));
     attack(&mut runner, &[rahilda]);
     drive_until(

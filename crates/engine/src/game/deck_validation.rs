@@ -12690,13 +12690,13 @@ mod tests {
     /// Deck coverage and coverage-report share one per-face gap computation, so a
     /// printed card whose only gaps are a parse warning or a silent drop is
     /// unsupported in both (issue #9972). The witnesses are exported faces, not
-    /// stubs: Back for Seconds' bargain rider raises
+    /// stubs: Pulmonic Sliver's graveyard-instead rider raises
     /// `Swallow:Replacement_Instead`, and Druid of the Emerald Grove's printed
     /// pipe-form die table is flagged by silent-drop line accounting (the
     /// exported RollDie still carries every result range).
     #[test]
     fn deck_coverage_matches_report_for_printed_warning_and_silent_drop_witnesses() {
-        const WARNING: &str = "Back for Seconds";
+        const WARNING: &str = "Pulmonic Sliver";
         const SILENT_DROP: &str = "Druid of the Emerald Grove";
         let shared = crate::test_support::shared_card_db();
         let printed = |name: &str| {
