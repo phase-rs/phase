@@ -11164,7 +11164,7 @@ pub fn quantity_ref_grammar_any(
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power {
             target_slot: PowerTargetSlot::Derived | PowerTargetSlot::ReadsAnnounced,
@@ -12055,7 +12055,7 @@ fn rewrite_quantity_ref_filter_props<C>(
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power {
             target_slot: PowerTargetSlot::Derived | PowerTargetSlot::ReadsAnnounced,
@@ -13887,6 +13887,32 @@ impl PlayerScope {
             PlayerScope::AnyTurn | PlayerScope::SpecificPlayer { .. }
         )
     }
+
+    /// CR 122.1 + CR 109.4: whether [`QuantityRef::SinglePlayerCounter`]
+    /// supports this scope. Decoding refuses the others, and coverage reports
+    /// them as unhandled.
+    pub fn supports_single_player_counter(&self) -> bool {
+        match self {
+            // One player reached through a target, the receiving object, or an
+            // attack relation.
+            PlayerScope::ParentObjectTarget { .. }
+            | PlayerScope::RecipientController
+            | PlayerScope::DefendingPlayer { .. } => true,
+            // Canonical elsewhere: "target player" is
+            // ParentObjectTarget { Controller }; Controller / ScopedPlayer /
+            // SourceChosenPlayer are PlayerCounter { CountScope };
+            // Opponent / AllPlayers are aggregates; AnyTurn / SpecificPlayer
+            // are duration-only.
+            PlayerScope::Target
+            | PlayerScope::Controller
+            | PlayerScope::ScopedPlayer
+            | PlayerScope::SourceChosenPlayer
+            | PlayerScope::Opponent { .. }
+            | PlayerScope::AllPlayers { .. }
+            | PlayerScope::AnyTurn
+            | PlayerScope::SpecificPlayer { .. } => false,
+        }
+    }
 }
 
 /// Scope selector for object-axis quantities (Round Π-5). Picks WHICH object
@@ -14718,8 +14744,10 @@ fn quantity_ref_has_unsupported_selected_ref(qty: &QuantityRef) -> bool {
             basis: LifeGainBasis::TriggeringEvent,
         }
         | QuantityRef::PreventionDamageAmount { basis: _ }
-        | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::CostXPaid => true,
+        QuantityRef::SinglePlayerCounter { player, .. } => {
+            player_scope_is_selected_dependent(player)
+        }
         QuantityRef::PropertyAggregate(aggregate) => {
             source_has_unsupported_selected_ref_nested(&aggregate.source)
         }
@@ -15832,25 +15860,41 @@ pub enum QuantityRef {
     /// - Rad:    CR 122.1i + CR 729.
     /// - Experience and Ticket are covered only by the generic CR 122.1.
     ///
-    /// Scope is currently limited to `Controller`, `Opponents`, and `All`.
-    /// Targeted-player variants ("target opponent has N experience counters")
-    /// are not yet represented; extending `CountScope` with a `TargetPlayer`
-    /// arm is a future change when a card forces it.
+    /// Scope is any `CountScope` player population (controller, owner, scoped
+    /// or chosen player, opponents, all). A read of one player reached through a target, the receiving object, or an
+    /// attack relation is `SinglePlayerCounter { kind, player }`.
     PlayerCounter {
         kind: PlayerCounterKind,
         scope: CountScope,
     },
-    /// CR 122.1f + CR 109.4 + CR 115.1 + CR 608.2c: The `kind` player-counter
-    /// total on the controller of the resolving ability's first object target —
-    /// "its controller" anaphoring the controller of the targeted object
-    /// (Corrupted Resolve: "counter target spell if its controller is
-    /// poisoned"; `>= 1` poison == "poisoned" per CR 122.1f). Resolved via
-    /// `ability_utils::parent_target_controller`, mirroring the target-relative
-    /// `TargetObjectManaValue` sibling of `ObjectManaValue`. Kept distinct from
-    /// `PlayerCounter { scope }` — that reads an aggregate over a `CountScope`
-    /// player set (controller/opponents/all), whereas this reads one specific
-    /// target-derived player, an axis the aggregate `CountScope` cannot express.
-    TargetControllerCounter { kind: PlayerCounterKind },
+    /// CR 122.1 + CR 109.4: The `kind` player-counter total on one player
+    /// reached through a single-player `PlayerScope`. The supported scopes are:
+    /// - `ParentObjectTarget { .. }`: the controller (or owner) of the
+    ///   resolving ability's first target (CR 115.1); under `Controller`, a
+    ///   player target names itself. "Its controller" names the controller of the targeted object
+    ///   (Corrupted Resolve: "counter target spell if its controller is
+    ///   poisoned"; CR 122.1f: `>= 1` poison is "poisoned"). "Target player"
+    ///   is the player target itself (Vraska, Betrayal's Sting).
+    /// - `RecipientController`: the controller of the object the quantity is
+    ///   being applied to.
+    /// - `DefendingPlayer { .. }`: the defending player of an attack.
+    ///
+    /// CR 810.10a: poison reads the team's total. Reads relative to the
+    /// controller or an iterated player set belong to
+    /// `PlayerCounter { scope: CountScope }`, not here. Decoding refuses every
+    /// other scope ([`PlayerScope::supports_single_player_counter`]).
+    ///
+    /// The legacy `TargetControllerCounter { kind }` tag decodes as
+    /// `player: ParentObjectTarget { possession: Controller }`.
+    #[serde(alias = "TargetControllerCounter")]
+    SinglePlayerCounter {
+        kind: PlayerCounterKind,
+        #[serde(
+            default = "default_single_player_counter_player",
+            deserialize_with = "deserialize_single_player_counter_player"
+        )]
+        player: PlayerScope,
+    },
     /// A variable reference (e.g. "X") resolved from spell payment or "that much" from prior effect.
     Variable { name: String },
     /// CR 208.1 + CR 113.6: Current power of an object, scoped via ObjectScope
@@ -16851,7 +16895,8 @@ impl QuantityRef {
             | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
             | QuantityRef::CardsDiscardedThisTurn { player }
             | QuantityRef::TokensCreatedThisTurn { player, .. }
-            | QuantityRef::PlayerActionsThisTurn { player, .. } => Some(player),
+            | QuantityRef::PlayerActionsThisTurn { player, .. }
+            | QuantityRef::SinglePlayerCounter { player, .. } => Some(player),
             QuantityRef::LifeAboveStarting
             | QuantityRef::TriggeringDiscoverValue
             | QuantityRef::TriggeringScryLookCount
@@ -16863,7 +16908,6 @@ impl QuantityRef {
             | QuantityRef::CountersOn { .. }
             | QuantityRef::CountersOnObjects { .. }
             | QuantityRef::PlayerCounter { .. }
-            | QuantityRef::TargetControllerCounter { .. }
             | QuantityRef::Variable { .. }
             | QuantityRef::Power { .. }
             | QuantityRef::BasePower { .. }
@@ -17049,7 +17093,7 @@ impl QuantityRef {
             | QuantityRef::PlayerCount { .. }
             | QuantityRef::EventContextPlayerCount { .. }
             | QuantityRef::PlayerCounter { .. }
-            | QuantityRef::TargetControllerCounter { .. }
+            | QuantityRef::SinglePlayerCounter { .. }
             | QuantityRef::Variable { .. }
             | QuantityRef::SelfManaValue
             | QuantityRef::TargetZoneCardCount { .. }
@@ -17144,7 +17188,8 @@ impl QuantityRef {
             | QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, .. }
             | QuantityRef::CardsDiscardedThisTurn { player }
             | QuantityRef::TokensCreatedThisTurn { player, .. }
-            | QuantityRef::PlayerActionsThisTurn { player, .. } => Some(player),
+            | QuantityRef::PlayerActionsThisTurn { player, .. }
+            | QuantityRef::SinglePlayerCounter { player, .. } => Some(player),
             QuantityRef::LifeAboveStarting
             | QuantityRef::TriggeringDiscoverValue
             | QuantityRef::TriggeringScryLookCount
@@ -17156,7 +17201,6 @@ impl QuantityRef {
             | QuantityRef::CountersOn { .. }
             | QuantityRef::CountersOnObjects { .. }
             | QuantityRef::PlayerCounter { .. }
-            | QuantityRef::TargetControllerCounter { .. }
             | QuantityRef::Variable { .. }
             | QuantityRef::Power { .. }
             | QuantityRef::BasePower { .. }
@@ -18228,7 +18272,7 @@ pub fn quantity_ref_object_scope_read(qty: &QuantityRef) -> ObjectScopeRead {
         // Numbers, counters on players, and resolution/turn records.
         | QuantityRef::LifeAboveStarting | QuantityRef::TriggeringDiscoverValue
         | QuantityRef::TriggeringScryLookCount | QuantityRef::TriggeringScryBottomCount
-        | QuantityRef::PlayerCounter { .. } | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::PlayerCounter { .. } | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. } | QuantityRef::TrackedSetSize
         | QuantityRef::ExiledFromHandThisResolution | QuantityRef::PreviousEffectAmount { .. }
         | QuantityRef::InstructionResultAmount { .. }
@@ -32775,7 +32819,8 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::TokensCreatedThisTurn { player, .. }
         | QuantityRef::PlayerActionsThisTurn { player, .. }
         | QuantityRef::SacrificedThisTurn { player, .. }
-        | QuantityRef::BattlefieldEntriesThisTurn { player, .. } => player_scope_recipient_read(player),
+        | QuantityRef::BattlefieldEntriesThisTurn { player, .. }
+        | QuantityRef::SinglePlayerCounter { player, .. } => player_scope_recipient_read(player),
         QuantityRef::Power { scope, .. }
         | QuantityRef::BasePower { scope }
         | QuantityRef::Intensity { scope }
@@ -32868,7 +32913,6 @@ fn quantity_ref_recipient_read_with(
         | QuantityRef::TriggeringScryLookCount
         | QuantityRef::TriggeringScryBottomCount
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
@@ -33675,6 +33719,34 @@ fn default_sum_aggregate() -> AggregateFunction {
 /// Old saves carried no `possession` field; the tag itself meant the controller.
 fn default_parent_object_target_possession() -> PossessionAxis {
     PossessionAxis::Controller
+}
+
+/// Backward-compat default for the legacy `QuantityRef::TargetControllerCounter`
+/// tag. Old saves carried no `player` field; the tag itself meant the parent
+/// target's controller.
+fn default_single_player_counter_player() -> PlayerScope {
+    PlayerScope::ParentObjectTarget {
+        possession: PossessionAxis::Controller,
+    }
+}
+
+/// Refuses an unsupported `QuantityRef::SinglePlayerCounter` scope, so a
+/// malformed save or card row fails to load. The resolver panics on the
+/// duration-only scopes.
+fn deserialize_single_player_counter_player<'de, D>(
+    deserializer: D,
+) -> Result<PlayerScope, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let player = PlayerScope::deserialize(deserializer)?;
+    if player.supports_single_player_counter() {
+        Ok(player)
+    } else {
+        Err(de::Error::custom(format!(
+            "SinglePlayerCounter does not support the player scope {player:?}"
+        )))
+    }
 }
 
 /// Backward-compat default for the legacy
@@ -46094,7 +46166,7 @@ pub enum TriggerCondition {
     ///
     /// Checked at fire time and again as the ability resolves (CR 603.4),
     /// mirroring `IsMonarch`. The poison read is the TEAM total (CR 810.10a),
-    /// exactly as `QuantityRef::TargetControllerCounter`'s poison arm reads it
+    /// exactly as `QuantityRef::SinglePlayerCounter`'s poison arm reads it
     /// for "its controller is poisoned" (Corrupted Resolve).
     ///
     /// An unresolvable scope makes the condition UNANSWERABLE, not false:
@@ -57486,6 +57558,116 @@ mod tests {
         );
     }
 
+    /// CR 122.1 + CR 109.4: the legacy `TargetControllerCounter { kind }` tag
+    /// carried no player; it always read the parent target's controller.
+    #[test]
+    fn single_player_counter_legacy_target_controller_counter_tag_defaults_to_parent_target_controller(
+    ) {
+        let parent_target_controller = QuantityRef::SinglePlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            player: PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Controller,
+            },
+        };
+        let legacy = r#"{"type":"TargetControllerCounter","kind":"Poison"}"#;
+        assert_eq!(
+            serde_json::from_str::<QuantityRef>(legacy).unwrap(),
+            parent_target_controller,
+        );
+
+        let recipient = QuantityRef::SinglePlayerCounter {
+            kind: PlayerCounterKind::Rad,
+            player: PlayerScope::RecipientController,
+        };
+        let json = serde_json::to_string(&recipient).unwrap();
+        assert!(json.contains(r#""type":"SinglePlayerCounter""#), "{json}");
+        assert_eq!(
+            serde_json::from_str::<QuantityRef>(&json).unwrap(),
+            recipient
+        );
+
+        // The integration-card fixture shards carry exactly these bytes.
+        assert_eq!(
+            serde_json::to_string(&parent_target_controller).unwrap(),
+            r#"{"type":"SinglePlayerCounter","kind":"Poison","player":{"type":"ParentObjectTarget","possession":"Controller"}}"#,
+        );
+    }
+
+    /// CR 122.1 + CR 109.4: a single-player counter read decodes only with a
+    /// scope that names one player through a target, the receiving object, or
+    /// an attack relation.
+    #[test]
+    fn single_player_counter_refuses_unsupported_player_scopes() {
+        let read = |player| QuantityRef::SinglePlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            player,
+        };
+        for player in [
+            PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Controller,
+            },
+            PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Owner,
+            },
+            PlayerScope::RecipientController,
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::AsDeclared,
+            },
+        ] {
+            let supported = read(player);
+            let json = serde_json::to_string(&supported).unwrap();
+            assert_eq!(
+                serde_json::from_str::<QuantityRef>(&json).unwrap(),
+                supported
+            );
+        }
+        for player in [
+            PlayerScope::Target,
+            PlayerScope::Controller,
+            PlayerScope::ScopedPlayer,
+            PlayerScope::SourceChosenPlayer,
+            PlayerScope::Opponent {
+                aggregate: AggregateFunction::Max,
+            },
+            PlayerScope::AllPlayers {
+                aggregate: AggregateFunction::Sum,
+                exclude: None,
+            },
+            PlayerScope::AnyTurn,
+            PlayerScope::SpecificPlayer { id: PlayerId(1) },
+        ] {
+            let expected =
+                format!("SinglePlayerCounter does not support the player scope {player:?}");
+            let json = serde_json::to_string(&read(player)).unwrap();
+            let error = serde_json::from_str::<QuantityRef>(&json)
+                .expect_err("an unsupported scope is refused")
+                .to_string();
+            assert!(error.contains(&expected), "{error}");
+        }
+    }
+
+    /// CR 115.1: only scopes that read the announced targets (directly or as a
+    /// recipient-or-target fallback) depend on the selected targets.
+    #[test]
+    fn single_player_counter_selected_dependence_follows_player_scope() {
+        let read = |player| {
+            quantity_ref_has_unsupported_selected_ref(&QuantityRef::SinglePlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                player,
+            })
+        };
+        assert!(read(PlayerScope::ParentObjectTarget {
+            possession: PossessionAxis::Controller,
+        }));
+        assert!(read(PlayerScope::RecipientController));
+        assert!(!read(PlayerScope::DefendingPlayer {
+            reading: AttackRelationReading::Current,
+        }));
+    }
+
     #[test]
     fn restriction_parent_object_target_decodes_legacy_controller_and_round_trips_owner() {
         let legacy = r#"{"type":"ParentObjectTargetController"}"#;
@@ -61347,6 +61529,10 @@ mod monarch_subject_axis_tests {
                 player: player.clone(),
                 action: crate::types::event_kinds::PlayerActionKind::ShuffledLibrary,
             },
+            QuantityRef::SinglePlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                player: player.clone(),
+            },
         ] {
             assert_eq!(reference.player_scope(), Some(&player));
             let borrowed = reference.player_scope().unwrap() as *const PlayerScope;
@@ -61359,6 +61545,35 @@ mod monarch_subject_axis_tests {
         }
         assert!(QuantityRef::SelfManaValue.player_scope().is_none());
         assert!(QuantityRef::TrackedSetSize.player_scope().is_none());
+    }
+
+    /// CR 122.1 + CR 109.4: a single-player counter read varies with the
+    /// affected object only when its player is that object's controller.
+    #[test]
+    fn single_player_counter_recipient_read_follows_its_player_scope() {
+        let read = |player| {
+            quantity_ref_recipient_read(&QuantityRef::SinglePlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                player,
+            })
+        };
+        assert_eq!(
+            read(PlayerScope::RecipientController),
+            RecipientRead::Characteristics
+        );
+        for player in [
+            PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Controller,
+            },
+            PlayerScope::ParentObjectTarget {
+                possession: PossessionAxis::Owner,
+            },
+            PlayerScope::DefendingPlayer {
+                reading: AttackRelationReading::Current,
+            },
+        ] {
+            assert_eq!(read(player.clone()), RecipientRead::Unread, "{player:?}");
+        }
     }
 
     /// CR 109.4: the mutable player-axis accessor must reach every reference
