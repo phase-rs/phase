@@ -632,7 +632,8 @@ fn metamorph_copy_of_innocence_returns_as_only_an_enchantment() {
     metamorph_copy_returns_as_only_an_enchantment(Card::Innocence);
 }
 
-// CR 205.1a + CR 611.2e: Honor the Past's returned card becomes an artifact and nothing else.
+// CR 205.1a: Honor the Past's returned card ends as an artifact and nothing else.
+// Known gap (CR 611.2e): the type applies after the move, not as it enters.
 #[test]
 fn honor_the_past_returns_the_creature_card_as_only_an_artifact() {
     let mut scenario = board();
