@@ -15,6 +15,7 @@
 //! - A spell that can't be countered is not affected.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::effects::stack_reach::stack_entry_node_reach;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -22,7 +23,9 @@ use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
-use engine::types::game_state::{CastOfferKind, CastPaymentMode, StackEntryKind, WaitingFor};
+use engine::types::game_state::{
+    CastOfferKind, CastPaymentMode, CastingVariant, StackEntryKind, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
@@ -49,16 +52,33 @@ struct Cards {
 
 /// P0 holds `p0_hand`, P1 holds `p1_hand` and controls `p1_battlefield`. Both have ten mana of
 /// each color floating and a ten-card library.
-fn table(p0_hand: &[&str], p1_hand: &[&str], p1_battlefield: &[&str]) -> (Table, Cards) {
+fn table(
+    p0_hand: &[&'static str],
+    p1_hand: &[&'static str],
+    p1_battlefield: &[&'static str],
+) -> (Table, Cards) {
     table_with(p0_hand, &[], p1_hand, p1_battlefield)
 }
 
 fn table_with(
-    p0_hand: &[&str],
-    p0_battlefield: &[&str],
-    p1_hand: &[&str],
-    p1_battlefield: &[&str],
+    p0_hand: &[&'static str],
+    p0_battlefield: &[&'static str],
+    p1_hand: &[&'static str],
+    p1_battlefield: &[&'static str],
 ) -> (Table, Cards) {
+    let cards = |hand: &[&'static str], battlefield: &[&'static str]| -> Vec<_> {
+        let hand = hand.iter().map(|name| (*name, Zone::Hand));
+        let battlefield = battlefield.iter().map(|name| (*name, Zone::Battlefield));
+        hand.chain(battlefield).collect()
+    };
+    table_from(
+        &cards(p0_hand, p0_battlefield),
+        &cards(p1_hand, p1_battlefield),
+    )
+}
+
+/// The cards each player starts with, and where.
+fn table_from(p0: &[(&str, Zone)], p1: &[(&str, Zone)]) -> (Table, Cards) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     for player in [P0, P1] {
@@ -77,19 +97,14 @@ fn table_with(
             scenario.add_real_card(player, "Grizzly Bears", Zone::Library, db());
         }
     }
-    for (player, names) in [(P0, p0_battlefield), (P1, p1_battlefield)] {
-        for name in names {
-            scenario.add_real_card(player, name, Zone::Battlefield, db());
-        }
-    }
-    let p0 = p0_hand
-        .iter()
-        .map(|name| scenario.add_real_card(P0, name, Zone::Hand, db()))
-        .collect();
-    let p1 = p1_hand
-        .iter()
-        .map(|name| scenario.add_real_card(P1, name, Zone::Hand, db()))
-        .collect();
+    let mut add = |player, names: &[(&str, Zone)]| -> Vec<ObjectId> {
+        names
+            .iter()
+            .map(|(name, zone)| scenario.add_real_card(player, name, *zone, db()))
+            .collect()
+    };
+    let p0 = add(P0, p0);
+    let p1 = add(P1, p1);
     (
         Table {
             runner: scenario.build(),
@@ -1007,4 +1022,277 @@ fn a_modal_card_can_be_played_as_a_land_on_your_own_turn() {
         table.runner.state().players[P0.0 as usize].lands_played_this_turn,
         1
     );
+}
+
+/// Dauthi Voidwalker: "If a card would be put into an opponent's graveyard from anywhere, instead
+/// exile it with a void counter on it." Its effect and flashback's own exile (CR 702.34a) are
+/// ordered by the spell's controller (CR 616.1), which pauses a counter.
+const DAUTHI: &str = "Dauthi Voidwalker";
+
+impl Table {
+    fn cast_with_flashback(&mut self, spell: ObjectId, targets: &[ObjectId]) {
+        self.runner
+            .cast(spell)
+            .casting_variant(CastingVariant::Flashback)
+            .target_objects(targets)
+            .commit();
+        assert_eq!(self.zone(spell), Zone::Stack, "the spell is cast");
+    }
+
+    /// `player` orders flashback's exile of `spell` against `dauthi`'s, and picks `source`'s.
+    fn choose_exile(
+        &mut self,
+        player: PlayerId,
+        spell: ObjectId,
+        dauthi: ObjectId,
+        source: ObjectId,
+    ) {
+        let WaitingFor::ReplacementChoice {
+            player: chooser,
+            candidates,
+            ..
+        } = &self.runner.state().waiting_for
+        else {
+            panic!(
+                "expected the exile choice, got {:?}",
+                self.runner.state().waiting_for
+            );
+        };
+        assert_eq!(*chooser, player);
+        let mut sources: Vec<_> = candidates.iter().map(|c| c.source_id).collect();
+        let index = sources.iter().position(|id| *id == source).unwrap();
+        sources.sort_unstable();
+        let mut expected = vec![spell, dauthi];
+        expected.sort_unstable();
+        assert_eq!(sources, expected);
+        self.act(GameAction::ChooseReplacement { index });
+    }
+
+    fn void_counters(&self, card: ObjectId) -> u32 {
+        assert_eq!(self.zone(card), Zone::Exile);
+        self.runner.state().objects[&card]
+            .counters(Reader::Outside)
+            .get(&CounterType::Generic("void".into()))
+            .copied()
+            .unwrap_or(0)
+    }
+}
+
+/// CR 608.2c + CR 616.1: without Guile, Undermine's "Its controller loses 3 life." waits for the
+/// choice of how the countered flashback spell is exiled, and still names its controller.
+#[test]
+fn a_countered_flashback_spells_controller_loses_life_after_the_exile_choice() {
+    for void in [0, 1] {
+        let (mut table, cards) = table_from(
+            &[("Think Twice", Zone::Graveyard)],
+            &[("Undermine", Zone::Hand), (DAUTHI, Zone::Battlefield)],
+        );
+        let (think_twice, dauthi) = (cards.p0[0], cards.p1[1]);
+        table.cast_with_flashback(think_twice, &[]);
+        table.give_priority_to(P1);
+        table.cast(cards.p1[0], &[think_twice]);
+        let life = |table: &Table| table.runner.state().players[P0.0 as usize].life;
+        let before = life(&table);
+        table.resolve_top();
+        assert_eq!(life(&table), before, "the life loss waits for the choice");
+        let source = if void == 1 { dauthi } else { think_twice };
+        table.choose_exile(P0, think_twice, dauthi, source);
+        table.assert_priority();
+        assert_eq!(life(&table), before - 3);
+        assert_eq!(table.void_counters(think_twice), void);
+        assert_eq!(table.countered(), vec![think_twice]);
+    }
+}
+
+/// CR 701.6a + CR 608.2c: a flashback spell whose exile is still being chosen has been countered
+/// already, so Fold into Aether's "If that spell is countered this way" holds once it is.
+#[test]
+fn a_countered_flashback_spell_was_countered_this_way_after_the_exile_choice() {
+    for void in [0, 1] {
+        let (mut table, cards) = table_from(
+            &[
+                ("Think Twice", Zone::Graveyard),
+                ("Grizzly Bears", Zone::Hand),
+            ],
+            &[
+                ("Fold into Aether", Zone::Hand),
+                (DAUTHI, Zone::Battlefield),
+            ],
+        );
+        let (think_twice, bears, dauthi) = (cards.p0[0], cards.p0[1], cards.p1[1]);
+        table.cast_with_flashback(think_twice, &[]);
+        table.give_priority_to(P1);
+        table.cast(cards.p1[0], &[think_twice]);
+        table.resolve_top();
+        let source = if void == 1 { dauthi } else { think_twice };
+        table.choose_exile(P0, think_twice, dauthi, source);
+        assert_eq!(table.void_counters(think_twice), void);
+        assert!(
+            matches!(table.runner.state().waiting_for,
+                WaitingFor::OptionalEffectChoice { player, .. } if player == P0),
+            "P0 may put a creature onto the battlefield, got {:?}",
+            table.runner.state().waiting_for
+        );
+        table.answer(true);
+        if matches!(
+            table.runner.state().waiting_for,
+            WaitingFor::EffectZoneChoice { .. }
+        ) {
+            table.act(GameAction::SelectCards { cards: vec![bears] });
+        }
+        table.assert_priority();
+        assert_eq!(table.zone(bears), Zone::Battlefield);
+    }
+}
+
+/// CR 616.1g: Guile replaces the counter before any move is proposed, and its own move already goes
+/// to exile, so neither flashback nor Dauthi Voidwalker has anything to replace. Played from exile,
+/// the card has no flashback: only Dauthi's effect applies when it resolves.
+#[test]
+fn a_flashback_spell_is_offered_with_no_exile_choice() {
+    for accept in [false, true] {
+        let (mut table, cards) = table_from(
+            &[("Think Twice", Zone::Graveyard)],
+            &[
+                ("Counterspell", Zone::Hand),
+                ("Guile", Zone::Battlefield),
+                (DAUTHI, Zone::Battlefield),
+            ],
+        );
+        let think_twice = cards.p0[0];
+        table.cast_with_flashback(think_twice, &[]);
+        table.give_priority_to(P1);
+        table.cast(cards.p1[0], &[think_twice]);
+        table.resolve_top();
+        table.assert_offer(think_twice);
+        assert_eq!(table.void_counters(think_twice), 0);
+        table.answer(accept);
+        table.assert_priority();
+        assert_eq!(table.countered(), vec![]);
+        if accept {
+            table.assert_recast(think_twice, P1);
+            let hand = table.hand(P1);
+            table.resolve_top();
+            table.assert_priority();
+            assert_eq!(table.hand(P1), hand + 1);
+            assert_eq!(table.void_counters(think_twice), 1);
+        } else {
+            assert_eq!(table.void_counters(think_twice), 0);
+        }
+    }
+}
+
+/// Two flashback spells countered at once raise no order of decisions either: both are in P1's one
+/// window (CR 608.2f + CR 608.2g).
+#[test]
+fn flashback_spells_of_a_mass_counter_are_offered_together() {
+    let (mut table, cards) = table_from(
+        &[("Think Twice", Zone::Graveyard); 2],
+        &[
+            ("Swift Silence", Zone::Hand),
+            ("Guile", Zone::Battlefield),
+            (DAUTHI, Zone::Battlefield),
+        ],
+    );
+    for spell in &cards.p0 {
+        table.cast_with_flashback(*spell, &[]);
+    }
+    table.give_priority_to(P1);
+    table.cast(cards.p1[0], &[]);
+    table.resolve_top();
+    let mut offered = table.window();
+    offered.sort_unstable();
+    assert_eq!(offered, cards.p0);
+    for spell in &cards.p0 {
+        assert_eq!(table.void_counters(*spell), 0);
+        table.act(GameAction::FreeCastWindowChoice {
+            selection: Some(*spell),
+        });
+    }
+    table.assert_priority();
+    for spell in &cards.p0 {
+        table.assert_recast(*spell, P1);
+    }
+}
+
+/// CR 608.2c + CR 608.2n: Remand, cast with the flashback Snapcaster Mage gave it, makes the offer,
+/// then draws, and only then leaves the stack, where P1 orders its two exiles.
+#[test]
+fn a_counter_with_flashback_offers_draws_and_then_chooses_its_own_exile() {
+    for (accept, void) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let (mut table, cards) = table_from(
+            &[("Divination", Zone::Hand), (DAUTHI, Zone::Battlefield)],
+            &[
+                ("Remand", Zone::Graveyard),
+                ("Snapcaster Mage", Zone::Hand),
+                ("Guile", Zone::Battlefield),
+            ],
+        );
+        let (divination, dauthi, remand) = (cards.p0[0], cards.p0[1], cards.p1[0]);
+        table.give_priority_to(P1);
+        table.cast(cards.p1[1], &[]);
+        table.resolve_top();
+        if matches!(
+            table.runner.state().waiting_for,
+            WaitingFor::TriggerTargetSelection { .. }
+        ) {
+            table.act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(remand)),
+            });
+        }
+        table.resolve_top();
+        assert!(table.runner.state().stack.is_empty());
+
+        table.give_priority_to(P0);
+        table.cast(divination, &[]);
+        table.give_priority_to(P1);
+        table.cast_with_flashback(remand, &[divination]);
+        let hand = table.hand(P1);
+        table.resolve_top();
+        table.assert_offer(divination);
+        assert_eq!(table.hand(P1), hand, "the draw waits for the offer");
+        table.answer(accept);
+        assert_eq!(table.hand(P1), hand + 1, "drawn before Remand leaves");
+        let source = if void == 1 { dauthi } else { remand };
+        table.choose_exile(P1, remand, dauthi, source);
+
+        table.assert_priority();
+        assert_eq!(table.void_counters(remand), void);
+        assert_eq!(table.hand(P1), hand + 1);
+        assert_eq!(table.countered(), vec![]);
+        if accept {
+            table.assert_recast(divination, P1);
+        } else {
+            assert_eq!(table.zone(divination), Zone::Exile);
+        }
+    }
+}
+
+/// Guile adds an instruction to a counter its controller resolves, so the forecast of what that
+/// counter acts on has no answer. An opponent's counter is still answered.
+#[test]
+fn the_forecast_of_a_counter_guile_replaces_is_unanswered() {
+    for (guile_owner, answered) in [(P0, true), (P1, false)] {
+        let guile = &[("Guile", Zone::Battlefield)][..];
+        let (p0_extra, p1_extra) = if guile_owner == P0 {
+            (guile, &[][..])
+        } else {
+            (&[][..], guile)
+        };
+        let (mut table, cards) = table_from(
+            &[&[("Divination", Zone::Hand)], p0_extra].concat(),
+            &[&[("Counterspell", Zone::Hand)], p1_extra].concat(),
+        );
+        let divination = cards.p0[0];
+        table.cast(divination, &[]);
+        table.give_priority_to(P1);
+        table.cast(cards.p1[0], &[divination]);
+        let entry = table.runner.state().stack.back().expect("the Counterspell");
+        let reach = stack_entry_node_reach(table.runner.state(), entry);
+        assert_eq!(
+            reach[0].acted_on.contains(&TargetRef::Object(divination)),
+            answered,
+            "{guile_owner:?}"
+        );
+    }
 }

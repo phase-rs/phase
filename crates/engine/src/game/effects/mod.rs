@@ -6293,6 +6293,36 @@ fn moved_object_context_from_events(
     moved.next().is_none().then_some(first)
 }
 
+/// CR 608.2h + CR 616.1: the one spell a counter has countered whose move still waits for
+/// its controller to order the effects that replace it (a flashback spell beside Dauthi
+/// Voidwalker). It has left the stack, so a later "its controller" reads the spell as it
+/// was there, as `moved_object_context_from_events` does once the move is made.
+fn unmoved_countered_spell_context_from_events(
+    state: &GameState,
+    events: &[GameEvent],
+) -> Option<CostPaidObjectSnapshot> {
+    let mut countered = events.iter().filter_map(|event| match event {
+        GameEvent::SpellCountered { object_id, .. } => state
+            .objects
+            .get(object_id)
+            .filter(|object| object.zone == Zone::Stack),
+        _ => None,
+    });
+    let object = countered.next()?;
+    if countered.next().is_some() {
+        return None;
+    }
+    let spell = state
+        .departed_stack_spells
+        .get(&object.id)
+        .and_then(|records| records.get(&object.incarnation))
+        .map_or(object, |record| &record.object);
+    Some(CostPaidObjectSnapshot::capture(
+        spell,
+        spell.snapshot_public_characteristics(),
+    ))
+}
+
 /// CR 608.2h: retain only controller/owner metadata for one object moved from
 /// a public zone to the hidden Library. This is deliberately separate from
 /// `moved_object_context_from_events`: it must not make the hidden object a
@@ -12199,11 +12229,12 @@ fn starts_independent_instruction(node: &ResolvedAbility) -> bool {
     }
 }
 
-/// CR 608.2c + CR 614.6: the instructions after a counter whose replacement is still
-/// being carried out (Guile's "you may play that card"), with a gate about the counter
-/// itself decided now. Playing the card is no part of what these gates ask, but it
-/// writes the same records: it is an optional effect that was performed, and it moves a
-/// card.
+/// CR 608.2c + CR 614.6 + CR 616.1: the instructions after a counter that is still waiting
+/// for an answer (Guile's "you may play that card", or the order in which effects replace
+/// a countered flashback spell's move), with a gate about the counter itself decided now:
+/// whether the spell was countered is settled either way. Playing the card is no part of
+/// what these gates ask, but it writes the same records: it is an optional effect that was
+/// performed, and it moves a card.
 ///
 /// - "Counter target spell unless its controller pays {2}. If they do, …" (Divert
 ///   Disaster) and "If that player doesn't, …" (Power Sink) ask about the payment.
@@ -37933,24 +37964,29 @@ fn resolve_chain_body(
 
     // CR 608.2c: Populate last_zone_changed_ids for ZoneChangedThisWay condition evaluation.
     // Scans ZoneChanged events emitted by this effect, mirroring the forward_result pattern.
-    let zone_changed_ids: Vec<ObjectId> = events[events_before..]
-        .iter()
-        .filter_map(|e| match e {
-            GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
-            _ => None,
-        })
-        // CR 614.6 + CR 701.6a: "if that spell is countered this way" names a
-        // spell this instruction countered, not one another effect moved instead
-        // (Guile: "a spell exiled this way was never actually countered").
-        .filter(|id| {
-            !matches!(
-                ability.effect,
-                Effect::Counter { .. } | Effect::CounterAll { .. }
-            ) || events[events_before..].iter().any(|event| {
-                matches!(event, GameEvent::SpellCountered { object_id, .. } if object_id == id)
+    let zone_changed_ids: Vec<ObjectId> = match ability.effect {
+        // CR 701.6a + CR 614.6: "if that spell is countered this way" names a spell
+        // this instruction countered, not one another effect moved instead (Guile: "a
+        // spell exiled this way was never actually countered"). It has been countered
+        // even while its controller still orders what its move becomes (CR 616.1; a
+        // flashback spell beside Dauthi Voidwalker).
+        Effect::Counter { .. } | Effect::CounterAll { .. } => events[events_before..]
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::SpellCountered { object_id, .. } => Some(*object_id),
+                _ => None,
             })
-        })
-        .collect();
+            // A countered ability is reported by its stack entry, which is no object.
+            .filter(|id| state.objects.contains_key(id))
+            .collect(),
+        _ => events[events_before..]
+            .iter()
+            .filter_map(|e| match e {
+                GameEvent::ZoneChanged { object_id, .. } => Some(*object_id),
+                _ => None,
+            })
+            .collect(),
+    };
     // CR 608.2c: "… this way" names the earlier instruction that moved the
     // cards. A node that is not that instruction (a play permission, a draw, a
     // member of the head's gated run) directly followed by a "this way" head
@@ -38381,6 +38417,15 @@ fn resolve_chain_body(
             parent_referent_context(state, effect_events, allow_taps, damage_records.as_deref())
         })
         .flatten()
+        .or_else(|| {
+            (progress.is_pending()
+                && matches!(
+                    ability.effect,
+                    Effect::Counter { .. } | Effect::CounterAll { .. }
+                ))
+            .then(|| unmoved_countered_spell_context_from_events(state, effect_events))
+            .flatten()
+        })
         .or_else(|| {
             settled_discard_here
                 .then(|| settled_discard_referent_snapshot(state))
@@ -39159,10 +39204,11 @@ fn resolve_chain_body(
         // A choice can be pending here, and the tail then waits behind it:
         // Guile's "you may play that card" (CR 614.6) is offered while the counter
         // it replaced is still resolving, and "it then continues to resolve"
-        // (ruling 2007-10-01). The counter's own move raises none on this branch:
-        // its exile rider applies first (CR 614.15 + CR 616.1a), so the proposed
-        // move already goes to exile and neither a graveyard redirect nor a
-        // stack-exit exile (CR 702.34a) can affect it.
+        // (ruling 2007-10-01). Where the rider applies, the counter's own move raises
+        // none: the rider applies first (CR 614.15 + CR 616.1a), so the proposed move
+        // already goes to exile and neither a graveyard redirect nor a stack-exit
+        // exile (CR 702.34a) can affect it. Where it doesn't (Thranduil's Decree on a
+        // flashback instant), those two can ask for an order.
         //
         // The tail receives targets through `should_propagate_parent_targets`
         // and chain context through `apply_parent_chain_context`.
