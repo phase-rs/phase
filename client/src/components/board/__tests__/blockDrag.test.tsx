@@ -337,7 +337,7 @@ describe("the same-as-shown rule", () => {
     act(() => { move(window, 200); });
     expect(mainLine()?.getAttribute("stroke")).toBe("#38bdf8");
 
-    // Red if sameAsShown's `value === shown` comparison is removed: the release
+    // Red if releaseOn's `value === shown` comparison is removed: the release
     // would drop on ATTACKER_B, which the line never showed.
     stubUnder(() => cardEl(ATTACKER_B));
     act(() => { release(window, 200); });
@@ -478,18 +478,23 @@ describe("declaring blockers while a drag is held", () => {
     stubUnder((x) => (x >= 150 ? cardEl(ATTACKER_B) : null));
     const pairs = staged ? [[BLOCKER, ATTACKER_A]] : [];
     const draft = staged ? [ATTACKER_A] : [];
-    if (!staged) fireEvent.click(screen.getByRole("button", { name: "Block with None" }), { detail: 0 });
+    const tabTo = async (name: string) => {
+      const target = screen.getByRole("button", { name });
+      for (let step = 0; step < 20 && document.activeElement !== target; step++) await user.tab();
+      expect(document.activeElement).toBe(target);
+    };
+    const armBlockWithNone = async () => {
+      if (staged) return;
+      await tabTo("Block with None");
+      await user.keyboard("{Enter}");
+    };
+    await armBlockWithNone();
 
     press(blocker);
     move(blocker, 40);
     act(() => { move(window, 200); });
     expect(mainLine()?.getAttribute("stroke")).toBe("#38bdf8");
-    const tabTo = async () => {
-      const target = screen.getByRole("button", { name: button });
-      for (let step = 0; step < 20 && document.activeElement !== target; step++) await user.tab();
-      expect(document.activeElement).toBe(target);
-    };
-    await tabTo();
+    await tabTo(button);
     await user.keyboard("{Enter}");
     expect(submitAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: pairs } }, 0);
     // Red if dispatchBlockers does not mark the offer before it dispatches.
@@ -507,11 +512,8 @@ describe("declaring blockers while a drag is held", () => {
     // Red if dispatchBlockers' finally does not clear the mark.
     await act(async () => { reject(new Error("Worker refused the declaration")); });
     expect(held(BLOCKER)).toEqual(draft);
-    if (!staged) {
-      screen.getByRole("button", { name: "Block with None" }).focus();
-      await user.keyboard("{Enter}");
-    }
-    await tabTo();
+    await armBlockWithNone();
+    await tabTo(button);
     await user.keyboard("{Enter}");
     expect(submitAction).toHaveBeenCalledTimes(2);
     expect(submitAction).toHaveBeenLastCalledWith({ type: "DeclareBlockers", data: { assignments: pairs } }, 0);
@@ -745,6 +747,45 @@ describe("presses and pointers that never drag", () => {
     expect(clickHandler).toHaveBeenCalledTimes(1);
   });
 
+  it("a press waiting when an undo goes out never drags, also after the undo has settled", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+
+    press(blocker);
+    act(() => { useGameStore.setState({ pendingUndoId: 1 }); });
+    act(() => { useGameStore.setState({ pendingUndoId: null }); });
+    // Red if BlockDrag stops ending its waiting press when it unmounts.
+    act(() => { move(blocker, 40); });
+    expect(mainLine()).toBeNull();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
+  it.each(["cancelled", "held until it inspects"])("a finger's press %s leaves the mouse drag's click used up", (finger) => {
+    vi.useFakeTimers();
+    setupBoard();
+    const clickHandler = vi.fn();
+    useUiStore.setState({ combatClickHandler: clickHandler });
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+    const touch = { ...mouse, pointerId: 2, pointerType: "touch" };
+
+    press(blocker);
+    move(blocker, 40);
+    act(() => { press(blocker, touch); });
+    if (finger === "cancelled") act(() => { fireEvent.pointerCancel(blocker, touch); });
+    else {
+      act(() => { vi.advanceTimersByTime(600); });
+      act(() => { fireEvent.pointerUp(blocker, { ...touch, clientX: 10, clientY: 10 }); });
+    }
+    act(() => { fireEvent.pointerUp(blocker, { ...mouse, clientX: 40, clientY: 10 }); });
+    // Red if the drag's click goes back to sharing the hold's bit.
+    act(() => { fireEvent(blocker, new PointerEvent("click", { pointerId: 1, detail: 1, bubbles: true })); });
+    expect(clickHandler).not.toHaveBeenCalled();
+  });
+
   it("plain clicks still pick a blocker, stage a block, and remove it", () => {
     setupBoard({ rooms: { [BLOCKER]: [2, 1] } });
     renderBoard();
@@ -900,6 +941,22 @@ describe("piles, exile ghosts and replayed presses", () => {
 
     press(blocker);
     move(blocker, 40);
+    act(() => { release(window, 200); });
+    expect(held(BLOCKER)).toEqual([ATTACKER_A]);
+  });
+
+  it("a drop on an attacker's exile ghost is a drop on the attacker, as its click is", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    const ghost = document.createElement("div");
+    ghost.setAttribute("data-exile-ghost", "");
+    cardEl(ATTACKER_A).append(ghost);
+    stubUnder(() => ghost);
+
+    press(blocker);
+    move(blocker, 40);
+    // Red if blockTargetAt refuses exile ghosts again.
     act(() => { release(window, 200); });
     expect(held(BLOCKER)).toEqual([ATTACKER_A]);
   });

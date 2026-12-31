@@ -577,7 +577,7 @@ export const PermanentCard = memo(function PermanentCard({
   const { handlers: clickHandlers, takePointerType, releasedPointer } = useClickPointerType();
   const blockDragRef = useRef<BlockDragHandle | null>(null);
   const pressBlockDrag = (event: React.PointerEvent) => blockDragRef.current?.press(event) ?? null;
-  const { handlers: longPressHandlers, firedRef: longPressFired, consumeClick } = useLongPress(
+  const { handlers: longPressHandlers, firedRef: longPressFired, consumeDragClick } = useLongPress(
     useCallback((pointerType: string) => {
       inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
     }, [inspectObjectSticky, objectId]),
@@ -1162,11 +1162,8 @@ export const PermanentCard = memo(function PermanentCard({
 
   const handleClick = (e: React.MouseEvent) => {
     const pointerType = takePointerType(e);
-    // A card that can drag to block takes only its own press's click; another pointer's passes.
-    if (blockDragRef.current ? consumeClick(e, releasedPointer()) : longPressFired.current) {
-      longPressFired.current = false;
-      return;
-    }
+    if (consumeDragClick(e, releasedPointer())) return;
+    if (longPressFired.current) { longPressFired.current = false; return; }
     if (useUiStore.getState().debugInteractionMode) {
       e.stopPropagation();
       useUiStore.getState().openDebugContextMenu({

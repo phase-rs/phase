@@ -19,9 +19,9 @@ interface AimOptions {
   /** Called exactly once as any started gesture ends, however it ends. */
   readonly onEnd?: () => void;
   /** A window `lostpointercapture` for the gesture's pointer cancels it. */
-  readonly endsOnLostCapture?: boolean;
+  readonly onLostCapture?: "cancel";
   /** A release drops only when `accepts` at release equals the last shown value. */
-  readonly sameAsShown?: boolean;
+  readonly releaseOn?: "shown";
 }
 
 /** Whether `accepts` took the point: only `false` and `null` refuse. */
@@ -49,8 +49,8 @@ export function useAimDrag(options: AimOptions) {
     let scrollFrame: number | null = null;
     let shown: AimAcceptValue = null;
     let ended = false;
-    const sameAsShown = latest.current.sameAsShown === true;
-    const endsOnLostCapture = latest.current.endsOnLostCapture === true;
+    const sameAsShown = latest.current.releaseOn === "shown";
+    const endsOnLostCapture = latest.current.onLostCapture === "cancel";
     const onEnd = latest.current.onEnd;
 
     const fresh = () => {

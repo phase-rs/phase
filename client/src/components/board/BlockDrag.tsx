@@ -1,4 +1,4 @@
-import { forwardRef, useCallback, useImperativeHandle, useRef, type PointerEvent as ReactPointerEvent } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, type PointerEvent as ReactPointerEvent } from "react";
 
 import type { ObjectId } from "../../adapter/types.ts";
 import { canToggleBlock, isLiveBlockOffer, toggleBlock, type BlockOffer } from "../../game/choiceDraft.ts";
@@ -24,12 +24,12 @@ const CARD_CONTROLS = `button, [${ATTACHMENT_CONTROL_ATTRIBUTE}]`;
 /**
  * The offered attacker under `point` that `blocker` may be newly assigned to,
  * or null. A held edge is not a drop target: a drag never removes a block.
- * A drop does what a click would: exile ghosts, pile pickers, controls and non-attackers refuse. Reads the live draft from the
- * stores at call time.
+ * A drop does what a click would: an exile ghost is its host, while pile pickers, controls and non-attackers
+ * refuse. Reads the live draft from the stores at call time.
  */
 function blockTargetAt(point: AimPoint, blocker: ObjectId): ObjectId | null {
   const hit = document.elementFromPoint(point.x, point.y);
-  if (!hit || hit.closest(EXILE_GHOST) || hit.closest(CARD_CONTROLS)) return null;
+  if (!hit || hit.closest(CARD_CONTROLS)) return null;
   const card = hit.closest<HTMLElement>(PERMANENT_CARD);
   if (!card || card.hasAttribute(OWN_CLICK_ATTRIBUTE)) return null;
   const attacker = Number(card.getAttribute("data-permanent-card"));
@@ -57,6 +57,9 @@ interface BlockDragProps {
 export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function BlockDrag({ objectId }, ref) {
   // The offer the running drag belongs to.
   const dragged = useRef<BlockOffer | null>(null);
+  // A press still waiting to become a drag ends with this component: the card may stay.
+  const waiting = useRef<(() => void) | null>(null);
+  useEffect(() => () => waiting.current?.(), []);
   const identity = useUiStore((s) => s.blockOffer?.key ?? null);
   const { begin: beginTracking, line } = useAimDrag({
     enabled: true,
@@ -67,8 +70,8 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
       const offer = useUiStore.getState().blockOffer;
       if (offer) toggleBlock(offer, objectId, target);
     },
-    sameAsShown: true,
-    endsOnLostCapture: true,
+    releaseOn: "shown",
+    onLostCapture: "cancel",
     // The offer is the decision: an equal re-issue of its prompt keeps the drag.
     live: () => {
       const ui = useUiStore.getState();
@@ -99,6 +102,7 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
     };
     const escape = (key: KeyboardEvent) => { if (key.key === "Escape") end(); };
     const unsubscribe = useUiStore.subscribe((ui) => { if (!boardOpen(ui, offer)) end(); });
+    waiting.current = end;
     window.addEventListener("keydown", escape, true);
     window.addEventListener("blur", end);
     document.addEventListener("visibilitychange", end);

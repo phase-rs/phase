@@ -131,24 +131,23 @@ async function loadPrompt(page: Page, seats: number, extras = false) {
     const seen: { blocks: number[][][] } = { blocks: [] };
     Object.assign(window, { __engineSpy: seen });
     const isPair = (pair: unknown): pair is number[] => Array.isArray(pair) && pair.length === 2 && pair.every((id) => typeof id === "number");
-    // An event is read only from a message's `events` list; one of the wrong shape is recorded as a pair no test expects.
+    // An event is read only from a worker result's `events` list; one of the wrong shape is recorded as a pair no
+    // test expects.
     const record = (event: unknown) => {
       if (!event || typeof event !== "object" || !("type" in event) || event.type !== "BlockersDeclared") return;
       const data: unknown = "data" in event ? event.data : null;
       const pairs: unknown = data && typeof data === "object" && "assignments" in data ? data.assignments : null;
       seen.blocks.push(Array.isArray(pairs) && pairs.every(isPair) ? pairs : [[-1, -1]]);
     };
-    const walk = (value: unknown, depth: number) => {
-      if (depth > 12 || value === null || typeof value !== "object") return;
-      for (const [key, inner] of Object.entries(value)) {
-        if (key === "events" && Array.isArray(inner)) inner.forEach(record);
-        else if (key !== "objects") walk(inner, depth + 1);
-      }
+    const read = (message: unknown) => {
+      if (!message || typeof message !== "object" || !("type" in message) || message.type !== "result") return;
+      const data: unknown = "data" in message ? message.data : null;
+      if (data && typeof data === "object" && "events" in data && Array.isArray(data.events)) data.events.forEach(record);
     };
     window.Worker = class extends window.Worker {
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
-        this.addEventListener("message", (event: MessageEvent) => walk(event.data, 0));
+        this.addEventListener("message", (event: MessageEvent) => read(event.data));
       }
     };
   });

@@ -59,8 +59,9 @@ export function useLongPress(
   // started the press whose timer fired.
   const pointerTypeRef = useRef("mouse");
   const dragRef = useRef<DragPress | null>(null);
-  // A drag's click is still to come: another pointer's press must not give it up.
-  const dragClick = useRef(false);
+  // The pointer whose drag's click is still to come. Apart from the hold's own bit, so another pointer's press,
+  // cancel or hold cannot give it up.
+  const dragClick = useRef<number | null>(null);
 
   const endDrag = useCallback(() => {
     dragRef.current?.end();
@@ -85,10 +86,8 @@ export function useLongPress(
       // taking over (a mouse beside the finger) would swallow that lift.
       const held = holdRef.current && pointerIdRef.current !== null && pointerTypeRef.current !== "mouse";
       if (held && pointerIdRef.current !== e.pointerId) return;
-      if (!(dragClick.current && firedRef.current && firedPointer.current !== e.pointerId)) {
-        firedRef.current = false;
-        dragClick.current = false;
-      }
+      if (dragClick.current === e.pointerId) dragClick.current = null;
+      firedRef.current = false;
       holdRef.current = false;
       endDrag();
       // A second contact before the first ended takes over: the first press's timer must not fire.
@@ -121,7 +120,6 @@ export function useLongPress(
         firedRef.current = true;
         firedPointer.current = e.pointerId;
         holdRef.current = true;
-        dragClick.current = false;
         callback(pointerTypeRef.current);
       };
       // A seat's still picture can deliver the press late: the hold counts from when the picture handled the press.
@@ -149,10 +147,7 @@ export function useLongPress(
         const press = dragRef.current;
         dragRef.current = null;
         clear();
-        if (press?.start(e)) {
-          firedRef.current = dragClick.current = true;
-          firedPointer.current = e.pointerId;
-        }
+        if (press?.start(e)) dragClick.current = e.pointerId;
       }
     },
     [clear, endDrag],
@@ -195,7 +190,7 @@ export function useLongPress(
 
   // Prevent the native context menu after a long press, but allow desktop right-click.
   const onContextMenu = useCallback((e: React.MouseEvent) => {
-    if (timerRef.current || firedRef.current) {
+    if (timerRef.current || firedRef.current || dragClick.current !== null) {
       e.preventDefault();
     }
   }, []);
@@ -222,6 +217,17 @@ export function useLongPress(
       if ("pointerId" in native && typeof native.pointerId === "number"
         && native.pointerId > 0 && native.pointerId !== firedPointer.current) return false;
       firedRef.current = false;
+      return true;
+    },
+    /** Takes the click of a drag's own lift, once. `released` stands in for a click that carries no pointer id. */
+    consumeDragClick(event: React.MouseEvent, released: number | null = null) {
+      const owner = dragClick.current;
+      if (owner === null || event.detail === 0) return false;
+      const native = event.nativeEvent;
+      const id = "pointerId" in native && typeof native.pointerId === "number" && native.pointerId > 0
+        ? native.pointerId : released;
+      if (id !== null && id !== owner) return false;
+      dragClick.current = null;
       return true;
     },
     /** Drops a press still waiting on its delay, for a surface that stops
