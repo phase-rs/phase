@@ -27330,7 +27330,7 @@ fn collect_sorted_auto_tap_source_options(
             // sources. A permanent whose payable mana ability is an unambiguous
             // self-sacrifice (Gold's "Sacrifice this token: Add one mana of any
             // color.") can still pay while tapped, so it must reach
-            // `auto_tap_mana_options`, which re-applies the per-ability `{T}`
+            // `auto_tap_mana_options_gated`, which re-applies the per-ability `{T}`
             // gate. Every other tapped source is dropped here as before.
             if obj.tapped && !mana_sources::object_has_tapless_self_sacrifice_mana_ability(obj) {
                 return None;
@@ -27934,6 +27934,18 @@ fn auto_tap_mana_sources_inner(
                 );
                 let resolved = mana_abilities::apply_condition_instead_mana_swap(state, &resolved);
                 let override_value = production_override_for_option(&resolved.effect, &option);
+                // CR 605.3b + CR 608.2d: an earlier source of this payment can have
+                // changed the board since the plan was made. A source that would now
+                // ask after its mana stays untapped for the player.
+                if mana_abilities::automatic_activation_would_ask(
+                    state,
+                    player,
+                    option.object_id,
+                    &ability_def,
+                    &mana_abilities::ManaActivationGates::compute(state),
+                ) {
+                    continue;
+                }
                 // CR 602.2a + CR 602.2b: bind the activation and its still-unpaid
                 // cursor before any independent funding can suspend this frame.
                 let Ok(prepared) = mana_abilities::prepare_mana_ability_excluding(
@@ -39323,6 +39335,7 @@ mod tests {
         }
 
         let token_effect = Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Insect".to_string(),
             power: PtValue::Fixed(1),
@@ -50509,6 +50522,74 @@ its replicate cost was paid.)\nDraw a card.";
             assert!(pending.ability.cost_paid_object.is_none());
             assert!(state.objects[&spell].cast_cost_paid_object.is_none());
         }
+    }
+
+    /// CR 616.1: whether an effect could compete over what follows a source's mana is the
+    /// same for every source, so one sweep looks through the effects once.
+    #[test]
+    fn a_sweep_of_the_mana_sources_reads_the_replacements_once() {
+        use crate::game::perf_counters;
+        use crate::game::scenario::GameScenario;
+        use crate::types::phase::Phase;
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mut sources: Vec<ObjectId> = [
+            ("Battlefield Forge", "{R} or {W}"),
+            ("Adarkar Wastes", "{W} or {U}"),
+            ("Caves of Koilos", "{W} or {B}"),
+            ("Shivan Reef", "{U} or {R}"),
+        ]
+        .map(|(name, mana)| {
+            let text =
+                format!("{{T}}: Add {{C}}.\n{{T}}: Add {mana}. This land deals 1 damage to you.");
+            scenario.add_land_from_oracle(P0, name, &text).id()
+        })
+        .to_vec();
+        sources.extend(
+            [
+                ("Talisman of Dominance", "{U} or {B}"),
+                ("Talisman of Conviction", "{R} or {W}"),
+                ("Talisman of Indulgence", "{B} or {R}"),
+            ]
+            .map(|(name, mana)| {
+                let text = format!(
+                    "{{T}}: Add {{C}}.\n{{T}}: Add {mana}. This artifact deals 1 damage to you."
+                );
+                scenario.add_artifact_from_oracle(P0, name, &text).id()
+            }),
+        );
+        let runner = scenario.build();
+        let state = runner.state();
+        let walks = |sweep: &dyn Fn()| {
+            perf_counters::reset_mana_tail_replacement_walks();
+            sweep();
+            perf_counters::mana_tail_replacement_walks()
+        };
+        let automatic = walks(&|| {
+            let rows =
+                collect_sorted_auto_tap_source_options(state, P0, None, &HashSet::new(), None);
+            for source in &sources {
+                assert!(rows.sources.iter().any(|row| row.object_id == *source));
+            }
+        });
+        let by_hand = walks(&|| {
+            assert!(
+                !mana_sources::has_activatable_player_choice_mana_ability_for_payment(
+                    state, P0, None, None,
+                )
+            );
+        });
+        let selections = walks(&|| {
+            let rows = mana_sources::mana_source_selections(
+                state,
+                P0,
+                mana_abilities::ManaActivationPurpose::Explicit,
+            );
+            for source in &sources {
+                assert!(rows.iter().any(|row| row.source.object_id == *source));
+            }
+        });
+        assert_eq!([automatic, by_hand, selections], [1, 1, 1]);
     }
 }
 

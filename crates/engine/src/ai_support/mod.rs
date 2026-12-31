@@ -1418,6 +1418,7 @@ fn activate_mana_action_would_queue_non_mana_trigger(
         if !matching_options.is_empty() {
             return matching_options.iter().any(|option| {
                 let mut probe = state.clone();
+                mana_abilities::follow_mana_tails_on_copy(&mut probe);
                 resolve_mana_option_for_trigger_probe(&mut probe, player, option)
             });
         }
@@ -1427,6 +1428,7 @@ fn activate_mana_action_would_queue_non_mana_trigger(
         return false;
     };
     let mut probe = state.clone();
+    mana_abilities::follow_mana_tails_on_copy(&mut probe);
     let deferred_before = probe.deferred_triggers.len();
     let mut events = Vec::new();
     if mana_abilities::resolve_mana_ability(
@@ -1462,6 +1464,7 @@ fn tap_land_action_would_queue_non_mana_trigger(
     .any(|option| {
         option.penalty.is_meaningful_priority_activation() || {
             let mut probe = state.clone();
+            mana_abilities::follow_mana_tails_on_copy(&mut probe);
             resolve_mana_option_for_trigger_probe(&mut probe, player, option)
         }
     })
@@ -7606,6 +7609,7 @@ mod tests {
             .execute(AbilityDefinition::new(
                 AbilityKind::Database,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Spirit".to_string(),
                     power: PtValue::Fixed(1),

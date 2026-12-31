@@ -402,8 +402,20 @@ pub(super) fn patch_population_head_tap_anaphor(def: &mut AbilityDefinition) {
         }
     }
 
-    fn walk(def: &mut AbilityDefinition, carried_population: bool) {
-        let active_population = if is_population_publisher(&def.effect) {
+    fn walk(def: &mut AbilityDefinition, carried_population: bool, prior_publisher: bool) {
+        // CR 608.2c: "untap them" names the removed attackers. An earlier
+        // publisher would leave unrelated members in the chain's union.
+        let removal = matches!(
+            def.effect.as_ref(),
+            Effect::RemoveFromCombat {
+                scope: EffectScope::All,
+                ..
+            }
+        );
+        let publisher = is_population_publisher(&def.effect);
+        let active_population = if removal {
+            !prior_publisher
+        } else if publisher {
             true
         } else {
             match def.effect.target_filter() {
@@ -443,10 +455,17 @@ pub(super) fn patch_population_head_tap_anaphor(def: &mut AbilityDefinition) {
                     }
                 }
             }
-            walk(sub, active_population);
+            walk(
+                sub,
+                active_population,
+                prior_publisher
+                    || publisher
+                    || removal
+                    || super::publishes_tracked_set_from_resolution(&def.effect),
+            );
         }
     }
-    walk(def, false);
+    walk(def, false, false);
 }
 
 /// CR 608.2c: After a "choose a card …" interactive selection, the chained
@@ -5101,12 +5120,14 @@ pub(crate) fn rewrite_those_tokens_from_antecedent(cur: &mut Effect, antecedent:
             attach_to,
             enters_attacking,
             attack_destination,
+            attack_requirement,
             enters_blocking,
             supertypes,
             static_abilities,
             enter_with_counters,
             ..
         } => Some(Effect::Token {
+            attack_requirement: attack_requirement.clone(),
             name: name.clone(),
             power: power.clone(),
             toughness: toughness.clone(),
@@ -6071,9 +6092,10 @@ pub(super) fn filter_tree_has_chosen_card(filter: &TargetFilter) -> bool {
 /// family — `PumpAll` (the Zenos witness), `PutCounterAll`, `ChangeZoneAll`,
 /// `DestroyAll`, `BounceAll`, `CounterAll`, `GainControlAll`, `GoadAll`,
 /// `DamageAll`, `DoublePTAll`, `ExploreAll`, `FreeCastFromZones`,
-/// `SeparateIntoPiles` — so those carry explicit arms here, mirroring
-/// `patch_population_head_tap_anaphor::is_population_publisher`. A missed
-/// reader is fail-closed: Gate B keeps today's parse rather than splicing.
+/// `SeparateIntoPiles`, scope-`All` `PhaseOut`/`PhaseIn` — so the macro-covered
+/// population filters go through the shared `mass_population_filter` and the
+/// explicit arms below cover the non-macro shapes. A missed reader is
+/// fail-closed: Gate B keeps today's parse rather than splicing.
 fn effect_mentions_chosen_card(effect: &Effect) -> bool {
     if effect
         .target_filter()
@@ -6081,17 +6103,13 @@ fn effect_mentions_chosen_card(effect: &Effect) -> bool {
     {
         return true;
     }
+    if super::mass_population_filter(effect).is_some_and(filter_tree_has_chosen_card) {
+        return true;
+    }
     match effect {
-        Effect::PumpAll { target, .. }
-        | Effect::PutCounterAll { target, .. }
-        | Effect::ChangeZoneAll { target, .. }
-        | Effect::DestroyAll { target, .. }
-        | Effect::BounceAll { target, .. }
-        | Effect::CounterAll { target, .. }
-        | Effect::GainControlAll { target, .. }
-        | Effect::GoadAll { target, .. }
-        | Effect::DamageAll { target, .. }
-        | Effect::DoublePTAll { target, .. } => filter_tree_has_chosen_card(target),
+        Effect::ChangeZoneAll { target, .. } | Effect::GoadAll { target } => {
+            filter_tree_has_chosen_card(target)
+        }
         Effect::ExploreAll { filter } => filter_tree_has_chosen_card(filter),
         Effect::FreeCastFromZones { filter, .. } => filter_tree_has_chosen_card(filter),
         Effect::SeparateIntoPiles { object_filter, .. } => {
@@ -7002,7 +7020,7 @@ fn absorb_last_created_riders(
 /// the effect-level `target` and each static grant's `affected` recipient, since
 /// a "those tokens gain haste" grant carries `LastCreated` on the static, not
 /// the effect target.
-fn effect_targets_last_created(effect: &Effect) -> bool {
+pub(super) fn effect_targets_last_created(effect: &Effect) -> bool {
     match effect {
         Effect::GenericEffect {
             static_abilities,
@@ -8046,44 +8064,59 @@ fn scan_fanout_target_spec(
     })
 }
 
-/// CR 107.1: Strip trailing "for each [quantity]" repeat suffixes whose base
-/// action should be repeated rather than have an embedded amount replaced. The
-/// repeat count is an integer per-each quantity (count templating), not the
-/// CR 609.3 "do as much as possible" rule.
-/// CR 707.10 + CR 608.2c: Strip Zada's trailing "each copy targets a different
-/// one of those creatures" rider before lifting the `for each` repeat suffix.
-/// Returns whether the rider was present so chain lowering can stamp
-/// `RetargetEachCopyToIterationMember` even after sentence splitting.
-fn parse_zada_distinct_copy_target_rider_clause(i: &str) -> OracleResult<'_, ()> {
-    all_consuming((
-        tag("each copy targets a different one of those creatures"),
-        opt(tag(".")),
-        multispace0::<_, OracleError<'_>>,
+/// CR 707.10d: The rider must restate the copy population.
+fn copy_rider_noun(input: &str) -> OracleResult<'_, TypeFilter> {
+    all_consuming(terminated(
+        preceded(
+            tag("each copy targets a different one "),
+            map_opt(nom_quantity::parse_population_anaphor, |noun| match noun {
+                nom_quantity::PopulationAnaphor::Restated(ty) => Some(ty),
+                _ => None,
+            }),
+        ),
+        (opt(tag(".")), multispace0),
     ))
-    .parse(i)
-    .map(|(rest, _)| (rest, ()))
+    .parse(input)
 }
 
-pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> (bool, String) {
+/// CR 707.10d: True when the copies are made for each object of the rider's noun.
+fn copy_population_matches(qty: &QuantityExpr, noun: &TypeFilter) -> bool {
+    matches!(qty, QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(tf) },
+    } if tf.type_filters.as_slice() == std::slice::from_ref(noun)
+        && zada_repeat_for_implies_distinct_copy_targets(qty))
+}
+
+/// CR 707.10d: Drop a trailing "Each copy targets a different one of those
+/// [nouns]" rider when the copy instruction before it is made for each of those
+/// objects. Any other rider stays in the text; [`copy_rider_matches_previous`]
+/// then decides whether the split sentence is dropped or stays visible as a gap.
+pub(super) fn strip_each_copy_targets_distinct_member_suffix(text: &str) -> &str {
     let lower = text.to_ascii_lowercase();
-    if let Some(((consumed, ()), _remainder)) = nom_on_lower(text, &lower, |input| {
-        let before = input.len();
-        let (rest, _) = terminated(
-            take_until("each copy targets a different one of those creatures"),
-            parse_zada_distinct_copy_target_rider_clause,
-        )
-        .parse(input)?;
-        Ok((rest, (before - rest.len(), ())))
-    }) {
-        (
-            true,
-            text[..consumed]
-                .trim_end()
-                .trim_end_matches(|c: char| c == '.' || c.is_whitespace())
-                .to_string(),
-        )
+    let Some((start, noun, _)) =
+        nom_primitives::scan_last_at_word_boundaries_with_offset(&lower, copy_rider_noun)
+    else {
+        return text;
+    };
+    let prefix = text[..start].trim_end().trim_end_matches('.').trim_end();
+    let (qty, head) = parse_repeat_suffix(prefix);
+    let head = head.to_ascii_lowercase();
+    let mut copy_head = all_consuming((
+        alt((
+            tag::<_, _, OracleError<'_>>("copy "),
+            tag("that player copies "),
+        )),
+        alt((tag("that "), tag("the "))),
+        tag("spell"),
+    ));
+    if qty
+        .as_ref()
+        .is_some_and(|q| copy_population_matches(q, &noun))
+        && copy_head.parse(head.as_str()).is_ok()
+    {
+        prefix
     } else {
-        (false, text.to_string())
+        text
     }
 }
 
@@ -8103,13 +8136,25 @@ fn filter_has_could_be_targeted_by_triggering_spell(filter: &TargetFilter) -> bo
     }
 }
 
-/// CR 707.10 + CR 608.2c: True when a clause chunk is only Zada's distinct-copy
-/// target rider (already stripped at chain level when possible; this absorbs a
-/// residual standalone sentence after period splitting).
-pub(super) fn recognize_zada_copy_distinct_target_rider(lower: &str) -> bool {
-    all_consuming(parse_zada_distinct_copy_target_rider_clause)
-        .parse(lower.trim())
-        .is_ok()
+/// CR 707.10d: True when a clause is only the rider (left over after sentence
+/// splitting) and the copy instruction before it is made for each of its objects.
+/// A creature rider after a copy instruction with no parsed population
+/// (Mirrorwing Dragon) also matches, so it is dropped without a visible gap.
+pub(super) fn copy_rider_matches_previous(lower: &str, previous: Option<&ClauseIr>) -> bool {
+    let Ok((_, noun)) = copy_rider_noun(lower.trim()) else {
+        return false;
+    };
+    let Some(previous) = previous else {
+        return false;
+    };
+    if !matches!(previous.parsed.effect, Effect::CopySpell { .. }) {
+        return false;
+    }
+    match previous.repeat_for.as_ref() {
+        Some(qty) => copy_population_matches(qty, &noun),
+        // Preserve the legacy creature rider on incomplete copy instructions.
+        None => noun == TypeFilter::Creature,
+    }
 }
 
 /// CR 707.10 + CR 115.1: Zada's `for each other creature ... the spell could
@@ -8139,9 +8184,16 @@ fn split_for_each_suffix(text: &str) -> Option<(usize, String)> {
     Some((base.len(), tail.to_string()))
 }
 
+/// CR 107.1: Strip trailing "for each [quantity]" repeat suffixes whose base
+/// action should be repeated rather than have an embedded amount replaced. The
+/// repeat count is an integer per-each quantity (count templating), not the
+/// CR 609.3 "do as much as possible" rule.
 pub(super) fn strip_for_each_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
-    let (_, text) = strip_each_copy_targets_distinct_member_suffix(text);
-    if let Some((base_len, tail)) = split_for_each_suffix(&text) {
+    parse_repeat_suffix(strip_each_copy_targets_distinct_member_suffix(text))
+}
+
+fn parse_repeat_suffix(text: &str) -> (Option<QuantityExpr>, String) {
+    if let Some((base_len, tail)) = split_for_each_suffix(text) {
         if let Ok((_, qty)) = all_consuming(terminated(
             nom_quantity::parse_for_each_clause_ref,
             opt(tag::<_, _, OracleError<'_>>(".")),
@@ -8167,7 +8219,7 @@ pub(super) fn strip_for_each_repeat_suffix(text: &str) -> (Option<QuantityExpr>,
             }
         }
     }
-    (None, text)
+    (None, text.to_string())
 }
 
 /// CR 701.16a + CR 608.2c: Lift a trailing "[once] for each ⟨set⟩" multiplier off a
@@ -9680,8 +9732,10 @@ fn strip_performed_action_this_way_clause(
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::AllExcept { .. }
         | PlayerFilter::AnyOf { .. }
+        | PlayerFilter::AllOf { .. }
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
         | PlayerFilter::PerformedActionThisWay { .. }
@@ -18289,6 +18343,7 @@ mod tests {
         let mut creator = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 name: "Soldier".to_string(),
                 power: PtValue::Fixed(1),
                 toughness: PtValue::Fixed(1),
@@ -19831,6 +19886,7 @@ mod tests {
         let token_creator = AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 name: "Warrior".to_string(),
                 power: PtValue::Fixed(1),
                 toughness: PtValue::Fixed(1),
@@ -22020,6 +22076,7 @@ mod where_x_tests {
     #[test]
     fn apply_where_x_effect_expression_rewrites_token_count_and_pt() {
         let mut effect = Effect::Token {
+            attack_requirement: None,
             name: "Ooze".to_string(),
             power: PtValue::Variable("X".to_string()),
             toughness: PtValue::Variable("X".to_string()),
@@ -22631,6 +22688,7 @@ mod token_anaphor_rewrite_tests {
             scope: NamedDefenderScope::Player,
         };
         let antecedent = Effect::Token {
+            attack_requirement: None,
             name: "Goblin".to_string(),
             power: PtValue::Fixed(1),
             toughness: PtValue::Fixed(1),

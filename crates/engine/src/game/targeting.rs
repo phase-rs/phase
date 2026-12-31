@@ -936,33 +936,78 @@ pub fn check_fizzle(original_targets: &[TargetRef], legal_targets: &[TargetRef])
     legal_targets.is_empty()
 }
 
-/// CR 115.1 + CR 707.10: True when `candidate_id` could be chosen as a target of
-/// the spell that triggered the current `SpellCast` event (Zada copy-count filter).
+/// CR 608.2h + CR 400.7: Give the departed spell its own id in the view.
+/// The card at its old id may now be a legal target or a different spell.
+fn departed_spell_view(state: &GameState, record: &DepartedStackSpell) -> Box<GameState> {
+    let mut view = Box::new(state.clone());
+    let id = ObjectId(view.next_object_id);
+    view.next_object_id += 1;
+    let mut object = (*record.object).clone();
+    object.id = id;
+    let mut entry = record.entry.clone();
+    if entry.source_id == entry.id {
+        entry.source_id = id;
+    }
+    entry.id = id;
+    if let Some(ability) = entry.ability_mut() {
+        super::effects::copy_spell::set_resolved_source_recursive(ability, id);
+    }
+    // Let the whole scan find this entry on the stack. Otherwise each
+    // candidate finds the departed record and clones the state again.
+    if let Some(GameEvent::SpellCast {
+        object_id,
+        cast_incarnation,
+        ..
+    }) = &mut view.current_trigger_event
+    {
+        *object_id = id;
+        *cast_incarnation = Some(object.incarnation);
+    }
+    view.objects.insert(id, object);
+    view.stack.push_back(entry);
+    view
+}
+
+/// CR 608.2h + CR 707.10d: One view of a departed original for a whole population scan.
+pub(crate) fn original_spell_view(
+    state: &GameState,
+    filter: &TargetFilter,
+) -> Option<Box<GameState>> {
+    let TriggeringSpell::Departed(record) = triggering_spell(state)? else {
+        return None;
+    };
+    crate::types::ability::filter_contains_filter_prop(filter, &|prop| {
+        matches!(prop, FilterProp::CouldBeTargetedByTriggeringSpell)
+    })
+    .then(|| departed_spell_view(state, record))
+}
+
+/// CR 608.2h + CR 707.10d: Read the original spell's entry, a departed one
+/// from a private view. `None` when no spell-cast trigger's spell remains.
+pub(crate) fn with_triggering_spell_entry<T>(
+    state: &GameState,
+    read: impl FnOnce(&GameState, &StackEntry) -> T,
+) -> Option<T> {
+    match triggering_spell(state)? {
+        TriggeringSpell::OnStack(entry) => Some(read(state, entry)),
+        TriggeringSpell::Departed(record) => {
+            let view = departed_spell_view(state, record);
+            Some(read(&view, view.stack.back()?))
+        }
+        TriggeringSpell::Gone => None,
+    }
+}
+
+/// CR 707.10d: True when the triggering spell could take `candidate_id` at
+/// every declared target.
 pub(crate) fn object_could_be_targeted_by_triggering_spell(
     state: &GameState,
     candidate_id: ObjectId,
 ) -> bool {
-    let Some(event) = state.current_trigger_event.as_ref() else {
-        return false;
-    };
-    let Some(spell_id) = extract_source_from_event(event) else {
-        return false;
-    };
-    let spell_controller = match event {
-        GameEvent::SpellCast { controller, .. } => *controller,
-        _ => return false,
-    };
-    let Some(spell_ability) = triggering_spell_resolved_ability(state, spell_id, spell_controller)
-    else {
-        return false;
-    };
-    let Ok(slots) = crate::game::ability_utils::build_target_slots(state, &spell_ability) else {
-        return false;
-    };
-    slots.iter().any(|slot| {
-        slot.legal_targets
-            .contains(&TargetRef::Object(candidate_id))
+    with_triggering_spell_entry(state, |state, entry| {
+        super::engine::mandatory_object_assignment(state, entry, candidate_id).is_ok()
     })
+    .unwrap_or(false)
 }
 
 /// CR 608.2h + CR 400.7: What a spell-cast trigger's "that spell" / self-cast
@@ -1012,10 +1057,9 @@ pub(crate) fn triggering_spell_identity_for_event(
 /// CR 608.2h + CR 400.7 + CR 601.2i: What a spell-cast trigger's "that spell"
 /// / self-cast "this spell" now names. `None` unless
 /// `state.current_trigger_event` is `GameEvent::SpellCast`; every consumer
-/// falls back to its own non-spell-cast path in that case. Layered like
-/// `triggering_spell_resolved_ability` beside it: live stack entry (at the
-/// pinned incarnation, when a pin exists) → the pinned or newest departed
-/// record → `Gone`.
+/// falls back to its own non-spell-cast path in that case. Prefer the live entry at
+/// the pinned incarnation, then its departed record. Without a pin, use
+/// the live entry or the newest departed record.
 pub(crate) fn triggering_spell(state: &GameState) -> Option<TriggeringSpell<'_>> {
     triggering_spell_for_event(state, state.current_trigger_event.as_ref()?)
 }
@@ -1135,41 +1179,6 @@ pub(crate) fn triggering_observed_ability(
         TriggeringObservedAbility::Gone,
         TriggeringObservedAbility::Departed,
     ))
-}
-
-/// CR 707.10a: Resolve the triggering spell's `ResolvedAbility` for legality
-/// checks. Prefer the live stack entry; fall back to `resolving_stack_entry`
-/// (spell mid-resolution) or reconstruct from the spell object when the stack
-/// entry is gone (e.g. countered before a `SpellCast` trigger resolves).
-fn triggering_spell_resolved_ability(
-    state: &GameState,
-    spell_id: ObjectId,
-    controller: PlayerId,
-) -> Option<ResolvedAbility> {
-    if let Some(ability) = state
-        .stack
-        .iter()
-        .rev()
-        .find(|entry| entry.id == spell_id)
-        .and_then(|entry| entry.ability())
-    {
-        return Some(ability.clone());
-    }
-    if let Some(entry) = state.resolving_stack_entry.as_ref() {
-        if entry.id == spell_id {
-            if let Some(ability) = entry.ability() {
-                return Some(ability.clone());
-            }
-        }
-    }
-    let obj = state.objects.get(&spell_id)?;
-    let def = crate::game::casting::combined_spell_ability_def(obj)?;
-    let mut resolved =
-        crate::game::ability_utils::build_resolved_from_def(&def, spell_id, controller);
-    if let Some(targets) = super::restrictions::triggering_spell_targets(state, spell_id) {
-        resolved.set_unpinned_targets(targets);
-    }
-    Some(resolved)
 }
 
 /// Resolve event-context TargetFilter variants using the current trigger event.
@@ -2409,7 +2418,7 @@ fn entry_carries_ability(entry: &StackEntry, ability: &ResolvedAbility) -> bool 
 }
 
 /// The resolution carrier (`resolving_stack_entry`) when `ability` belongs to it.
-fn resolution_carrier_entry<'a>(
+pub(crate) fn resolution_carrier_entry<'a>(
     state: &'a GameState,
     ability: &ResolvedAbility,
 ) -> Option<&'a StackEntry> {
@@ -3398,6 +3407,9 @@ pub(crate) fn event_referent_controller(state: &GameState, event: &GameEvent) ->
             }
         });
     }
+    if let Some(player) = shared_event_source_controller(state, event) {
+        return Some(player);
+    }
     let id = extract_source_from_event(event)?;
     // CR 400.7 + CR 509.3a: a narrowed block firing carries the blocker
     // incarnation alongside its object id. Resolve only that exact object, so
@@ -3427,6 +3439,76 @@ pub(crate) fn event_referent_controller(state: &GameState, event: &GameEvent) ->
             .or_else(|| crate::game::ability_utils::last_known_permanent_controller(state, id));
     }
     crate::game::ability_utils::last_known_permanent_controller(state, id)
+}
+
+/// CR 120.1 + CR 510.2: the referent controller of one simultaneous combat
+/// damage event is the one player controlling every creature that dealt it
+/// ("that opponent"). Mixed or empty batches have none. Every other event
+/// returns `None` here and keeps the single-source path in
+/// `event_referent_controller`, which has no arm for this event.
+fn shared_event_source_controller(state: &GameState, event: &GameEvent) -> Option<PlayerId> {
+    let GameEvent::CombatDamageDealtToPlayer {
+        player_id,
+        source_amounts,
+        source_incarnations,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let controllers: Vec<Option<PlayerId>> = source_amounts
+        .iter()
+        .map(|&(source_id, amount)| {
+            combat_damage_source_controller(
+                state,
+                *player_id,
+                source_incarnations,
+                source_id,
+                amount,
+            )
+        })
+        .collect();
+    let first = (*controllers.first()?)?;
+    controllers
+        .iter()
+        .all(|controller| *controller == Some(first))
+        .then_some(first)
+}
+
+/// CR 510.2 + CR 603.10: the controller of a combat damage source as of the
+/// damage event, read from the damage record snapshotted when the damage was
+/// dealt; a later control change (Ray of Command) does not move "that
+/// opponent". One source's legs to one player in one step (a redirected
+/// blocker share plus trample excess) converge into one damage event once
+/// their replacements settle (CR 510.2 + CR 120.4b), so the batch entry and
+/// the record carry the same summed `amount`. The record is found through
+/// `filter::damage_record_for_event`, the join the trigger matcher uses.
+/// Without a record (a legacy event), the incarnation read, else last-known
+/// information (CR 608.2h).
+pub(crate) fn combat_damage_source_controller(
+    state: &GameState,
+    player_id: PlayerId,
+    source_incarnations: &[crate::types::identifiers::ObjectIncarnationRef],
+    source_id: ObjectId,
+    amount: u32,
+) -> Option<PlayerId> {
+    let incarnation =
+        crate::game::trigger_matchers::combat_source_incarnation(source_incarnations, source_id);
+    crate::game::filter::damage_record_for_event(
+        state,
+        source_id,
+        incarnation,
+        &TargetRef::Player(player_id),
+        amount,
+        true,
+    )
+    .map(|record| record.source_controller)
+    .or_else(|| {
+        incarnation.and_then(|incarnation| {
+            crate::game::ability_utils::incarnation_controller(state, source_id, incarnation)
+        })
+    })
+    .or_else(|| crate::game::ability_utils::last_known_permanent_controller(state, source_id))
 }
 
 /// CR 509.1 + CR 603.2c: return the exact blocker referent when a narrowed
@@ -6463,6 +6545,79 @@ mod tests {
             ),
             Some(PlayerId(1)),
             "a spell no longer live or recorded: the recorded controller"
+        );
+    }
+
+    /// Adds a second creature controlled by P1 to `setup_with_creatures`'s
+    /// fixture, giving two same-controller sources for batched events.
+    fn add_second_p1_creature(state: &mut GameState) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(3),
+            PlayerId(1),
+            "Ogre".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+        id
+    }
+
+    fn combat_damage_from(state: &GameState, sources: &[ObjectId]) -> GameEvent {
+        GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(0),
+            source_amounts: sources.iter().map(|&id| (id, 2)).collect(),
+            total_damage: 2 * u32::try_from(sources.len()).unwrap(),
+            source_incarnations: sources
+                .iter()
+                .map(|&id| {
+                    crate::types::identifiers::ObjectIncarnationRef::of(
+                        id,
+                        state.objects[&id].incarnation,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// CR 120.1 + CR 510.2 + CR 608.2h: a batched combat damage event names
+    /// the controller of every creature that dealt it, using last-known
+    /// information for a source that has since left the battlefield.
+    #[test]
+    fn event_referent_controller_names_the_shared_combat_damage_controller() {
+        let (mut state, _bear, goblin) = setup_with_creatures();
+        let ogre = add_second_p1_creature(&mut state);
+        let event = combat_damage_from(&state, &[goblin, ogre]);
+        assert_eq!(event_referent_controller(&state, &event), Some(PlayerId(1)));
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(&mut state, ogre, Zone::Graveyard, &mut events);
+        assert_ne!(state.objects[&ogre].zone, Zone::Battlefield);
+        assert_eq!(
+            event_referent_controller(&state, &event),
+            Some(PlayerId(1)),
+            "a departed source answers with its last-known controller"
+        );
+    }
+
+    /// CR 603.2c: a batch whose sources have different controllers, or no
+    /// sources at all, names no single controller — never the first source's.
+    #[test]
+    fn event_referent_controller_mixed_or_empty_batch_names_no_player() {
+        let (state, bear, goblin) = setup_with_creatures();
+        assert_eq!(
+            event_referent_controller(&state, &combat_damage_from(&state, &[goblin, bear])),
+            None,
+            "mixed P1/P0 damage sources"
+        );
+        assert_eq!(
+            event_referent_controller(&state, &combat_damage_from(&state, &[])),
+            None,
+            "empty damage batch"
         );
     }
 

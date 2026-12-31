@@ -32,14 +32,14 @@ use crate::types::game_state::{
     LogicalZoneChangeTerminalOutcome, ParentTargetOccurrences, PayCostKind, PendingBatchDeliveries,
     PendingChangeZoneIteration, PendingChooseOneOf, PendingComponentDeliveryParent,
     PendingConniveReentry, PendingContinuation, PendingCopyTokenResolution,
-    PendingCounterAdditionQueue, PendingCounterMoveQueue, PendingCounterRemoval,
-    PendingCounterRemovalQueue, PendingDebugCardEntries, PendingEachPlayerCopyChosen,
-    PendingLifeTotalAssignment, PendingMultiDraw, PendingPerCategoryZoneChoice,
-    PendingPerPlayerZoneChoice, PendingRepeatIteration, PendingRepeatUntil, PendingSpellResolution,
-    PendingVoteBallotIteration, PendingZoneChangeDelivery, PostReplacementDrain,
-    PostReplacementDrainDispatch, PostReplacementDrainStack, PostReplacementFrameId,
-    RepeatIterationChoice, ResidentDrainPolicy, ResolvingTriggerContext, StagedBatchMemberState,
-    WaitingFor, ABILITY_ONSET_RECORD_FIELD,
+    PendingCounterAdditionQueue, PendingCounterMoveQueue, PendingCounterPostAction,
+    PendingCounterRemoval, PendingCounterRemovalQueue, PendingDebugCardEntries,
+    PendingEachPlayerCopyChosen, PendingLifeTotalAssignment, PendingMultiDraw,
+    PendingPerCategoryZoneChoice, PendingPerPlayerZoneChoice, PendingRepeatIteration,
+    PendingRepeatUntil, PendingSpellResolution, PendingVoteBallotIteration,
+    PendingZoneChangeDelivery, PostReplacementDrain, PostReplacementDrainDispatch,
+    PostReplacementDrainStack, PostReplacementFrameId, RepeatIterationChoice, ResidentDrainPolicy,
+    ResolvingTriggerContext, StagedBatchMemberState, WaitingFor, ABILITY_ONSET_RECORD_FIELD,
 };
 use crate::types::identifiers::{
     DiscardFrameId, LogicalZoneChangeGroupId, ObjectId, ObjectIncarnationRef, TrackedSetId,
@@ -1755,6 +1755,31 @@ impl ResolutionStack {
         {
             Some(ResolutionFrame::CoinFlip(frame)) if frame.kind.follows_a_branch() => Some(frame),
             Some(_) | None => None,
+        }
+    }
+
+    /// CR 608.2c: does a producer's child stack rest on the undelivered batches of its
+    /// own compound CreateToken event? The next instruction must then wait below them.
+    pub fn token_event_delivery_at_child_boundary(
+        &self,
+        child_stack_start: ChildStackDepth,
+    ) -> bool {
+        match self
+            .frames
+            .slot_at_captured_depth(child_stack_start)
+            .and_then(|slot| self.frames.get(slot))
+        {
+            Some(ResolutionFrame::CounterAdditions(queue)) => {
+                queue.completion.as_ref().is_some_and(|completion| {
+                    completion.post_actions.iter().any(|action| {
+                        matches!(
+                            action,
+                            PendingCounterPostAction::ContinueTokenEventDelivery { .. }
+                        )
+                    })
+                })
+            }
+            Some(_) | None => false,
         }
     }
 
@@ -6061,6 +6086,12 @@ impl ResolutionStack {
         while self.frames.pop().is_some() {}
     }
 
+    /// CR 800.4a: retire every frame above `depth`, the work of an ability whose player
+    /// left the game while it was being followed. Everything below stays as it is.
+    pub(crate) fn abandon_frames_above(&mut self, depth: usize) {
+        while self.len() > depth && self.frames.pop().is_some() {}
+    }
+
     /// Install an outer continuation below the active operation.
     ///
     /// CR 731.3 + CR 608.2c: a merged permanent's component child and the
@@ -7032,7 +7063,18 @@ impl ResolutionStack {
 /// Version 34 records the ballot ledger and remaining result slots on a paused
 /// vote. Earlier readers would lose later results or refuse an aggregate slot's
 /// explicit null voter. Earlier individual ballots default both lists to empty.
-pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 34;
+/// Version 35 distinguishes scope-less `PhaseOut`/`PhaseIn` written by current
+/// readers (a `Single` event, omitted by serde) from version-34-and-earlier
+/// records, where the writer omitted `scope` for both `Single` and mass
+/// populations; older versions migrate mass filters to `All` before decoding.
+/// Version 36 parks a mana ability whose mana was added while a later instruction waits
+/// (`ManaAbilityActivationStage::Produced`), which an older reader cannot decode; earlier
+/// writers never record it.
+pub const RESOLUTION_STATE_WIRE_VERSION: u64 = 36;
+
+/// The last writer whose `PhaseOut`/`PhaseIn` records omitted `scope` for both
+/// single and mass populations.
+const LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION: u64 = 34;
 
 /// The last writer whose vote frame carried only an individual ballot iteration.
 const LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION: u64 = 33;
@@ -8628,6 +8670,8 @@ impl ResolutionStateWire {
             | 31
             | LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION
             | LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION
+            | LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION
+            | 35
             | RESOLUTION_STATE_WIRE_VERSION
                 if version <= latest_supported_version =>
             {
@@ -8682,6 +8726,9 @@ impl ResolutionStateWire {
         }
 
         let decode_mode = Self::decode_mode_for_version(version, RESOLUTION_STATE_WIRE_VERSION)?;
+        if version <= LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION {
+            crate::types::game_state::migrate_legacy_phase_out_phase_in_scopes(&mut value);
+        }
         if version <= LEGACY_PRE_TERMINAL_REPORT_RESOLUTION_STATE_WIRE_VERSION {
             migrate_legacy_merge_reports(&mut value)?;
         }
@@ -16338,7 +16385,7 @@ mod tests {
             GameState::new_two_player(42),
         ))
         .expect("wire serializes");
-        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 34);
+        assert_eq!(RESOLUTION_STATE_WIRE_VERSION, 36);
         assert_eq!(
             wire["resolution_state_version"],
             Value::from(RESOLUTION_STATE_WIRE_VERSION)
@@ -16362,6 +16409,8 @@ mod tests {
             31,
             LEGACY_SLOT_KEYED_RESOLUTION_COUNT_RESOLUTION_STATE_WIRE_VERSION,
             LEGACY_INDIVIDUAL_BALLOT_RESOLUTION_STATE_WIRE_VERSION,
+            LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION,
+            35,
         ] {
             let mut predecessor = wire.clone();
             predecessor["resolution_state_version"] = Value::from(version);
@@ -16849,7 +16898,7 @@ mod tests {
 
     #[test]
     fn decode_mode_for_version_admits_recent_predecessors_as_v4_and_refuses_the_next_version() {
-        for version in 17..=33 {
+        for version in 17..=35 {
             assert!(matches!(
                 ResolutionStateWire::decode_mode_for_version(
                     version,
@@ -16874,6 +16923,8 @@ mod tests {
         assert!(ResolutionStateWire::decode_mode_for_version(32, 31).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(33, 32).is_err());
         assert!(ResolutionStateWire::decode_mode_for_version(34, 33).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(35, 34).is_err());
+        assert!(ResolutionStateWire::decode_mode_for_version(36, 35).is_err());
         let error = ResolutionStateWire::decode_mode_for_version(
             RESOLUTION_STATE_WIRE_VERSION + 1,
             RESOLUTION_STATE_WIRE_VERSION,

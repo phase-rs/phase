@@ -15,7 +15,9 @@
 
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::object_reads::Reader;
-use crate::types::ability::{cost_has_component, ManaSpendRestriction};
+use crate::types::ability::{
+    cost_has_component, is_variable_remove_counter_cost_count, ManaSpendRestriction,
+};
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ActivationRestriction, ControllerRef,
     CostPaidObjectSnapshot, Effect, ManaProduction, PlayerFilter, QuantityExpr, ResolvedAbility,
@@ -25,6 +27,7 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::card_type::CoreType;
 use crate::types::card_type::Supertype;
+use crate::types::counter::CounterMatch;
 use crate::types::events::{BoundActivationCost, GameEvent, ManaTapState};
 use crate::types::game_state::{
     CastPaymentMode, GameState, ManaAbilityResume, ProductionOverride, TapsForManaOccurrence,
@@ -658,6 +661,7 @@ pub(crate) fn mana_source_selections_where(
 ) -> Vec<ManaSourceSelection> {
     let aura_sources = taps_for_mana_trigger_sources(state);
     let gates = mana_abilities::ManaActivationGates::compute_for(state, purpose);
+    let planning_gates = mana_abilities::ManaActivationGates::compute(state);
     let mut selections = Vec::new();
 
     for &object_id in &state.battlefield {
@@ -668,7 +672,14 @@ pub(crate) fn mana_source_selections_where(
             continue;
         }
 
-        let options = current_mana_source_options(state, player, object_id, &aura_sources, &gates);
+        let options = current_mana_source_options(
+            state,
+            player,
+            object_id,
+            &aura_sources,
+            &gates,
+            &planning_gates,
+        );
         for option in options {
             let Some(selection) = manual_selection_for_option(state, &option) else {
                 continue;
@@ -687,13 +698,15 @@ pub(crate) fn mana_source_selections_where(
 /// tap-trigger metadata; then append every other currently legal activated
 /// mana ability. Unlike the automatic planner, this includes interactive costs
 /// such as "Sacrifice an artifact", because the selection is explicit and the
-/// normal `PayCost` flow still resolves that cost after activation.
+/// normal `PayCost` flow still resolves that cost after activation. The auto-tap rows of
+/// nonlands are judged with `planning_gates`, whatever the purpose of `gates`.
 fn current_mana_source_options(
     state: &GameState,
     player: PlayerId,
     object_id: ObjectId,
     aura_sources: &[ObjectId],
     gates: &mana_abilities::ManaActivationGates,
+    planning_gates: &mana_abilities::ManaActivationGates,
 ) -> Vec<ManaSourceOption> {
     let Some(object) = state.objects.get(&object_id) else {
         return Vec::new();
@@ -705,7 +718,7 @@ fn current_mana_source_options(
     let mut options = if object.card_types.core_types.contains(&CoreType::Land) {
         activatable_land_mana_options_indexed_gated(state, object_id, player, aura_sources, gates)
     } else {
-        auto_tap_mana_options(state, object_id, player)
+        auto_tap_mana_options_gated(state, object_id, player, Some(planning_gates))
     };
 
     for (ability_index, ability) in object.abilities.iter().enumerate() {
@@ -861,7 +874,14 @@ pub(crate) fn live_mana_source_option_for_selection(
     let gates =
         mana_abilities::ManaActivationGates::compute_for(state, ManaActivationPurpose::Explicit);
     let object_id = selection.source.object_id;
-    let options = current_mana_source_options(state, player, object_id, &aura_sources, &gates);
+    let options = current_mana_source_options(
+        state,
+        player,
+        object_id,
+        &aura_sources,
+        &gates,
+        &mana_abilities::ManaActivationGates::compute(state),
+    );
     let mut matches = options
         .into_iter()
         .filter(|option| manual_selection_for_option(state, option).as_ref() == Some(selection));
@@ -1950,6 +1970,28 @@ pub(crate) fn has_unambiguous_self_sacrifice_component(cost: &Option<AbilityCost
     })
 }
 
+/// CR 118.3: True when `cost` is exactly {T} and removing a stated number of one kind of
+/// counter from the source itself (Gemstone Mine, Vivid Crag). X, "any number" and "all" are
+/// settled while the cost is paid, so they don't count.
+pub(crate) fn is_tap_and_own_counter_cost(cost: &Option<AbilityCost>) -> bool {
+    let Some(AbilityCost::Composite { costs }) = cost else {
+        return false;
+    };
+    costs.len() == 2
+        && costs.contains(&AbilityCost::Tap)
+        && costs.iter().any(|component| {
+            matches!(
+                component,
+                AbilityCost::RemoveCounter {
+                    count,
+                    counter_type: CounterMatch::OfType(_),
+                    target: None,
+                    ..
+                } if !is_variable_remove_counter_cost_count(*count)
+            )
+        })
+}
+
 /// Number of FLATTENED LEAF components of `cost` satisfying `pred`.
 ///
 /// Unlike [`cost_has_component`] — presence, one `Composite` level — this walker
@@ -2969,14 +3011,6 @@ pub fn activatable_mana_options(
         ManaPayabilityMode::Current,
         None,
     )
-}
-
-pub(crate) fn auto_tap_mana_options(
-    state: &GameState,
-    object_id: ObjectId,
-    controller: PlayerId,
-) -> Vec<ManaSourceOption> {
-    auto_tap_mana_options_gated(state, object_id, controller, None)
 }
 
 pub(crate) fn auto_tap_mana_options_gated(
@@ -4185,6 +4219,7 @@ pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
     exclude: Option<ObjectId>,
     payment_context: Option<&PaymentContext<'_>>,
 ) -> bool {
+    let gates = mana_abilities::ManaActivationGates::compute(state);
     state.battlefield.iter().any(|&object_id| {
         if Some(object_id) == exclude {
             return false;
@@ -4203,6 +4238,7 @@ pub(crate) fn has_activatable_player_choice_mana_ability_for_payment(
                 idx,
                 ability,
                 payment_context,
+                &gates,
             )
         })
     })
@@ -4217,6 +4253,7 @@ pub(super) fn player_choice_mana_ability_usable_for_payment(
     idx: usize,
     ability: &AbilityDefinition,
     payment_context: Option<&PaymentContext<'_>>,
+    gates: &mana_abilities::ManaActivationGates,
 ) -> bool {
     if !is_payment_mana_ability(ability) {
         return false;
@@ -4232,7 +4269,11 @@ pub(super) fn player_choice_mana_ability_usable_for_payment(
     // is a plain {T}. An inline-preamble ability (Empowered
     // Autogenerator) likewise resolves its counter and colour choice
     // live, which auto-tap does not drive.
-    auto_tap_never_activates(state, controller, object_id, ability)
+    //
+    // A source that is here only because it would ask after its mana is tried on
+    // a copy last, once everything that needs no copy has let it through.
+    let excluded = auto_tap_excludes_shape(state, controller, object_id, ability);
+    (excluded || mana_abilities::later_instructions_could_ask(object_id, ability, gates))
         && mana_ability_usable_for_payment(
             state,
             controller,
@@ -4241,12 +4282,29 @@ pub(super) fn player_choice_mana_ability_usable_for_payment(
             ability,
             payment_context,
         )
+        && (excluded || mana_abilities::asks_on_a_copy(state, controller, object_id, ability))
 }
 
-/// CR 605.3a: whether auto-tap leaves this mana ability to the player, judged by
-/// its shape alone: a choice at resolution, a cost that chooses an object, or a
-/// cost with neither {T} nor an unambiguous self-sacrifice.
+/// CR 605.3a: whether auto-tap leaves this mana ability to the player: by its shape
+/// ([`auto_tap_excludes_shape`]), or, CR 608.2d + CR 616.1, because an instruction after its
+/// mana would stop for a question on the current board
+/// (`mana_abilities::automatic_activation_would_ask`).
 fn auto_tap_never_activates(
+    state: &GameState,
+    controller: PlayerId,
+    object_id: ObjectId,
+    ability: &AbilityDefinition,
+    gates: &mana_abilities::ManaActivationGates,
+) -> bool {
+    auto_tap_excludes_shape(state, controller, object_id, ability)
+        || mana_abilities::automatic_activation_would_ask(
+            state, controller, object_id, ability, gates,
+        )
+}
+
+/// CR 605.3a: a choice at resolution, a cost that chooses an object, or a cost with neither {T}
+/// nor an unambiguous self-sacrifice.
+fn auto_tap_excludes_shape(
     state: &GameState,
     controller: PlayerId,
     object_id: ObjectId,
@@ -4408,16 +4466,18 @@ pub(super) enum WindowUse {
     MayBeUnderused,
 }
 
-/// Classifies by shape, so it copies no state: it never asks whether the ability
-/// can be activated now.
+/// Classifies by shape and never asks whether the ability can be activated now. It copies
+/// no state unless a later instruction of the ability could ask a question, by its kind or
+/// through a replacement on the board.
 pub(super) fn mana_window_use(
     state: &GameState,
     controller: PlayerId,
     object_id: ObjectId,
     ability: &AbilityDefinition,
     source_can_pay: bool,
+    gates: &mana_abilities::ManaActivationGates,
 ) -> WindowUse {
-    if auto_tap_never_activates(state, controller, object_id, ability) {
+    if auto_tap_never_activates(state, controller, object_id, ability, gates) {
         return WindowUse::PlayerChoice;
     }
     let order_matters = mana_abilities::mana_sub_cost_of(&ability.cost).is_some()
@@ -4451,6 +4511,7 @@ pub(super) fn mana_window_may_be_underused(
     excluded: &std::collections::HashSet<ObjectId>,
     window_payers: &[ObjectId],
 ) -> bool {
+    let gates = mana_abilities::ManaActivationGates::compute(state);
     state
         .battlefield
         .iter()
@@ -4467,6 +4528,7 @@ pub(super) fn mana_window_may_be_underused(
                         object.id,
                         ability,
                         window_payers.contains(&object.id),
+                        &gates,
                     ) == WindowUse::MayBeUnderused
             })
         })
@@ -5892,6 +5954,12 @@ fn is_active_tap_mana_ability(
         }
     }
     activation_condition_satisfied(state, controller, object_id, ability_index, ability)
+        // CR 605.3b + CR 608.2d: automatic payment asks nothing after the mana. `Current`
+        // also answers whether the player can use the source, so it keeps it.
+        && (payability_mode == ManaPayabilityMode::Current
+            || !mana_abilities::automatic_activation_would_ask(
+                state, controller, object_id, ability, gates,
+            ))
 }
 
 /// Scan an object's abilities for activated mana abilities with a tap cost
@@ -9858,7 +9926,7 @@ mod paid_object_label_tests {
         let state = runner.state();
         let gates = mana_abilities::ManaActivationGates::compute(state);
         let auras = taps_for_mana_trigger_sources(state);
-        current_mana_source_options(state, P0, id, &auras, &gates)
+        current_mana_source_options(state, P0, id, &auras, &gates, &gates)
             .iter()
             .map(|option| {
                 live_mana_output_for_option(state, P0, option)

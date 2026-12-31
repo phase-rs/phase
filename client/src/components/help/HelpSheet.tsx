@@ -15,6 +15,7 @@ import { canExportAuthoritativeState, useGameStore } from "../../stores/gameStor
 import { useUiStore } from "../../stores/uiStore.ts";
 
 import { TroubleshootingDialog } from "./TroubleshootingDialog";
+import { isFocusTargetAvailable } from "../ui/focusTarget.ts";
 import { pressesOverHelp } from "./helpPresses.ts";
 
 type HelpSection = "Flow" | "Shortcuts" | "Recovery";
@@ -168,14 +169,25 @@ export function HelpSheet() {
 
   useEffect(() => {
     if (!open) return;
-    restoreFocusRef.current = document.activeElement instanceof HTMLElement
-      ? document.activeElement
-      : null;
-    requestAnimationFrame(() => searchRef.current?.focus());
+    restoreFocusRef.current =
+      document.activeElement instanceof HTMLElement && document.activeElement !== document.body
+        ? document.activeElement
+        : null;
+    const panel = panelRef.current;
+    const focusFrame = requestAnimationFrame(() => searchRef.current?.focus());
 
     return () => {
-      restoreFocusRef.current?.focus();
+      cancelAnimationFrame(focusFrame);
+      const opener = restoreFocusRef.current;
       restoreFocusRef.current = null;
+      // A control that took focus while Help was open keeps it.
+      const active = document.activeElement;
+      if (active !== null && active !== document.body && !panel?.contains(active)) return;
+      const target = isFocusTargetAvailable(opener)
+        ? opener
+        : document.querySelector<HTMLElement>("[data-focus-fallback]");
+      if (isFocusTargetAvailable(target)) target.focus();
+      else if (active instanceof HTMLElement) active.blur();
     };
   }, [open]);
 

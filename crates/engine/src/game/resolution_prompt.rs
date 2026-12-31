@@ -254,12 +254,12 @@ pub(crate) fn effect_offers_choice(e: &Effect) -> bool {
             count,
         }
         => quantity_offers_up_to_choice(count),
-        Effect::Token { count, additional_members, .. } => {
-            quantity_offers_up_to_choice(count)
+        Effect::Token { count, attack_requirement, additional_members, .. } => {
+            attack_requirement.is_some() || quantity_offers_up_to_choice(count)
                 || additional_members.iter().any(|member| {
                     matches!(
                         member.effect(),
-                        Effect::Token { count, .. } if quantity_offers_up_to_choice(count)
+                        Effect::Token { count, attack_requirement, .. } if attack_requirement.is_some() || quantity_offers_up_to_choice(count)
                     )
                 })
         }
@@ -1311,6 +1311,7 @@ mod tests {
 
     fn token_effect(count: QuantityExpr) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Servo".to_string(),
             power: PtValue::Fixed(1),

@@ -7367,7 +7367,8 @@ fn tracked_sets_grow_unread(prior: &GameState, current: &GameState) -> bool {
 
 /// CR 500.8 + CR 500.9 + CR 500.10: when `copy`'s inserted-unit records extend `prior`'s by
 /// records equal in anchor and segment to `prior`'s last, each resuming at its own final step,
-/// the run unwinds to the same step at any length, so `copy` takes `prior`'s records.
+/// the run unwinds to the same step at any length, so `copy` takes `prior`'s records. Each frame's
+/// innermost combat is then the same one, unless a grant names an added combat (CR 611.2a).
 fn collapse_inserted_unit_run(copy: &mut GameState, prior: &GameState) -> bool {
     let (records, prior_records) = (&copy.extra_phase_resume, &prior.extra_phase_resume);
     let Some(last) = prior_records.last() else {
@@ -7385,6 +7386,18 @@ fn collapse_inserted_unit_run(copy: &mut GameState, prior: &GameState) -> bool {
             .iter()
             .all(self_resuming_repeat);
     if collapses {
+        let in_innermost_combat = |state: &GameState| {
+            state.current_added_combat == state.extra_phase_resume.last().map(|last| last.entry)
+                && !state.transient_continuous_effects.iter().any(|effect| {
+                    matches!(
+                        effect.duration,
+                        crate::types::ability::Duration::UntilEndOfAddedCombat { .. }
+                    )
+                })
+        };
+        if in_innermost_combat(copy) && in_innermost_combat(prior) {
+            copy.current_added_combat = prior.current_added_combat;
+        }
         copy.extra_phase_resume
             .clone_from(&prior.extra_phase_resume);
     }
@@ -28394,6 +28407,52 @@ mod tests {
         let mut copy = at_end_of_combat(vec![elsewhere; 2]);
         assert!(!collapse_inserted_unit_run(&mut copy, &prior));
         assert_eq!(copy.extra_phase_resume.len(), 2);
+    }
+
+    /// CR 500.8 + CR 611.2a: a collapsed run compares its innermost combats alike, but a frame in
+    /// an outer combat, or one whose grant names an added combat, keeps its own.
+    #[test]
+    fn a_collapsed_run_keeps_apart_combats_that_a_grant_or_position_tells_apart() {
+        use crate::types::ability::{ContinuousModification, Duration, TargetFilter};
+        use crate::types::game_state::InsertedPhaseResume;
+        use crate::types::statics::StaticMode;
+        let frame = |entries: &[u64], current: u64| {
+            let mut state = GameState::new_two_player(42);
+            state.extra_phase_resume = entries
+                .iter()
+                .map(|&entry| InsertedPhaseResume {
+                    anchor: Phase::EndCombat,
+                    segment: TurnSegment::Phase(PhaseGroup::Combat),
+                    entry: ExtraPhaseId(entry),
+                })
+                .collect();
+            state.current_added_combat = Some(ExtraPhaseId(current));
+            state
+        };
+        let collapsed = |mut copy: GameState, prior: &GameState| {
+            assert!(collapse_inserted_unit_run(&mut copy, prior));
+            copy.current_added_combat == prior.current_added_combat
+        };
+        let granted = |mut state: GameState| {
+            state.add_transient_continuous_effect(
+                ObjectId(90),
+                PlayerId(0),
+                Duration::UntilEndOfAddedCombat {
+                    entry: Some(ExtraPhaseId(1)),
+                },
+                TargetFilter::Any,
+                vec![ContinuousModification::AddStaticMode {
+                    mode: StaticMode::MustAttack,
+                }],
+                None,
+            );
+            state
+        };
+        let prior = frame(&[1], 1);
+        assert!(collapsed(frame(&[1, 2], 2), &prior));
+        assert!(collapsed(frame(&[1, 2, 3], 3), &prior));
+        assert!(!collapsed(frame(&[1, 2, 3], 2), &prior));
+        assert!(!collapsed(granted(frame(&[1, 2], 2)), &granted(prior)));
     }
 
     #[derive(Clone, Copy)]

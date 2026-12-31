@@ -481,7 +481,11 @@ fn modal_spell_mode_selection_targeting_a_creature_earns_the_reduction() {
         else {
             panic!("expected mode choice, got {:?}", runner.state().waiting_for);
         };
-        assert!(unavailable_modes.contains(&0), "no spell to counter");
+        assert!(
+            unavailable_modes
+                .contains(&engine::types::game_state::UnavailableMode::no_legal_target(0)),
+            "no spell to counter"
+        );
         // "Return target permanent to its owner's hand" + "Draw a card".
         runner
             .act(GameAction::SelectModes {

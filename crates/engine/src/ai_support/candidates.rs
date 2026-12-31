@@ -2273,7 +2273,9 @@ pub fn candidate_actions_broad_with_probe(
             unavailable_modes,
         } => {
             let available: Vec<usize> = (0..modal.mode_count)
-                .filter(|i| !unavailable_modes.contains(i))
+                .filter(|&i| {
+                    !crate::types::game_state::UnavailableMode::contains_index(unavailable_modes, i)
+                })
                 .collect();
             let actions = if modal.allow_repeat_modes {
                 // Build a filtered ModalChoice for sequence generation with repeats.
@@ -2361,7 +2363,9 @@ pub fn candidate_actions_broad_with_probe(
             ..
         } => {
             let available: Vec<usize> = (0..modal.mode_count)
-                .filter(|i| !unavailable_modes.contains(i))
+                .filter(|&i| {
+                    !crate::types::game_state::UnavailableMode::contains_index(unavailable_modes, i)
+                })
                 .collect();
             let actions = if modal.allow_repeat_modes {
                 // Build a filtered ModalChoice for sequence generation with repeats.
