@@ -24,7 +24,7 @@ use engine::types::ability::{is_mana_ability, AbilityKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::parse_counter_type;
 use engine::types::display_only::DisplayOnly;
-use engine::types::game_state::{CastPaymentMode, ShardChoice, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, ManaChoice, ShardChoice, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
     ManaCost, ManaPipId, ManaRestriction, ManaSupertype, ManaType, ManaUnit,
@@ -357,6 +357,28 @@ impl Table {
     fn pin(&mut self, color: ManaType, typed_only: bool) {
         let pip_id = self.pip(color, typed_only);
         self.act(GameAction::SpendPoolMana { pip_id });
+    }
+
+    /// Sacrifice `creature` to `altar`; `color` answers Phyrexian Altar's choice.
+    fn sacrifice_to(&mut self, altar: &str, creature: &str, color: Option<ManaType>) {
+        self.act(GameAction::ActivateAbility {
+            source_id: self.id(altar),
+            ability_index: self.ability(altar, "Sacrifice"),
+            payment_mode: CastPaymentMode::Auto,
+        });
+        self.act(GameAction::SelectCards {
+            cards: vec![self.id(creature)],
+        });
+        if let Some(color) = color {
+            self.choose_color(color);
+        }
+    }
+
+    fn choose_color(&mut self, color: ManaType) {
+        self.act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(color),
+            count: 1,
+        });
     }
 
     fn remaining(&self) -> Option<ManaCost> {
@@ -1175,21 +1197,43 @@ fn pinned_selection_previews_and_finalizes() {
     assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]));
 }
 
-/// CR 605.4a: Kinnan's triggered mana ability adds its own mana, which "this
-/// mana" doesn't describe.
+/// CR 605.4a: Kinnan's and Badgermole Cub's triggered mana abilities add their
+/// own mana, which "this mana" doesn't describe.
 #[test]
 fn mana_another_ability_adds_is_unrestricted() {
     let mut t = table(&[(JEGANTHA, B), ("Rampant Growth", H)]);
     t.assert_cast_refused("Rampant Growth");
 
+    for other in ["Kinnan, Bonder Prodigy", "Badgermole Cub"] {
+        let mut t = table(&[(JEGANTHA, B), (other, B), ("Rampant Growth", H)]);
+        t.cast("Rampant Growth", &[]);
+        assert!(t.tapped(JEGANTHA));
+        assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]), "{other}");
+    }
+}
+
+/// CR 605.4a: automatic payment plans with the {G} Badgermole Cub adds to a
+/// creature's mana, whatever that creature's own mana can pay.
+#[test]
+fn automatic_payment_plans_with_named_mana_other_abilities_add() {
     let mut t = table(&[
         (JEGANTHA, B),
-        ("Kinnan, Bonder Prodigy", B),
+        ("Badgermole Cub", B),
+        ("Forest", B),
+        ("Alpine Grizzly", H),
+    ]);
+    t.cast("Alpine Grizzly", &[]);
+    assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]));
+
+    let elves = ["Llanowar Elves", "Llanowar Elves"];
+    let mut t = table(&[
+        (elves[0], B),
+        (elves[1], B),
+        ("Badgermole Cub", B),
         ("Rampant Growth", H),
     ]);
     t.cast("Rampant Growth", &[]);
-    assert!(t.tapped(JEGANTHA));
-    assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]));
+    assert_eq!(t.tapped_of(&elves), 1);
 }
 
 /// CR 601.2g: floating mana is held back for the generic part when an untapped
@@ -1253,4 +1297,208 @@ fn manual_sources_and_floating_mana_share_the_cost() {
     t.act(GameAction::PassPriority);
     t.assert_cast("Kozilek's Predator");
     assert_eq!(t.pool(), (vec![White, Blue, Black, Red], vec![]));
+}
+
+/// CR 106.6 + CR 605.4a: Kinnan's mana isn't Jegantha's, so the offer counts it
+/// toward the generic part when another source has to be activated by hand.
+#[test]
+fn added_mana_pays_generic_costs_beside_a_manual_source() {
+    for (altar, color, spell) in [
+        ("Phyrexian Altar", Some(Green), "Alpine Grizzly"),
+        ("Phyrexian Altar", Some(Green), "Trained Armodon"),
+        // Kinnan's {G} pays the second symbol here.
+        ("Ashnod's Altar", None, "Trained Armodon"),
+    ] {
+        let mut t = table(&[
+            (JEGANTHA, B),
+            ("Kinnan, Bonder Prodigy", B),
+            (altar, B),
+            ("Grizzly Bears", B),
+            (spell, H),
+        ]);
+        assert!(t.can_cast(spell), "{spell} with {altar}");
+        t.cast_manual(spell, &[]);
+        t.tap(JEGANTHA);
+        t.choose_color(Green);
+        t.sacrifice_to(altar, "Grizzly Bears", color);
+        t.act(GameAction::PassPriority);
+        t.assert_cast(spell);
+        assert_eq!(t.pool().0, vec![White, Blue, Black, Red]);
+    }
+
+    // One {G} from each of them, and {C} from the altar: {G}{G}{G} isn't payable.
+    let mut t = table(&[
+        (JEGANTHA, B),
+        ("Kinnan, Bonder Prodigy", B),
+        ("Ashnod's Altar", B),
+        ("Grizzly Bears", B),
+        ("Leatherback Baloth", H),
+    ]);
+    t.assert_cast_refused("Leatherback Baloth");
+
+    // Kinnan's one mana can't pay {2}.
+    let mut t = table(&[
+        (JEGANTHA, B),
+        ("Kinnan, Bonder Prodigy", B),
+        ("Alpine Grizzly", H),
+    ]);
+    t.assert_cast_refused("Alpine Grizzly");
+}
+
+/// CR 107.3 + CR 605.4a: mana another ability adds pays for {X}, whether or not
+/// the source it rides on is needed for the symbols.
+#[test]
+fn added_mana_pays_for_x() {
+    for (others, max) in [
+        (&["Kinnan, Bonder Prodigy"][..], 1),
+        (&["Badgermole Cub"], 1),
+        (&["Kinnan, Bonder Prodigy", "Badgermole Cub"], 2),
+        (&["Kinnan, Bonder Prodigy", INTELLIGENCE], 2),
+        // CR 106.6a: more of Jegantha's own mana keeps the restriction.
+        (&["Mana Reflection"], 0),
+        (&["Nyxbloom Ancient"], 0),
+    ] {
+        let board = || {
+            let mut cards = vec![(JEGANTHA, B), ("Blaze", H)];
+            cards.extend(others.iter().map(|&card| (card, B)));
+            table(&cards)
+        };
+        let mut t = board();
+        assert_eq!(t.max_x("Blaze"), max, "{others:?}");
+        assert!(t.try_act(GameAction::ChooseX { value: max + 1 }).is_err());
+        t.act(GameAction::ChooseX { value: max });
+        t.announce(None, &[TargetRef::Player(P1)]).unwrap();
+        t.assert_cast("Blaze");
+        t.resolve_stack();
+        assert_eq!(t.r.state().players[1].life, 20 - max as i32, "{others:?}");
+    }
+}
+
+/// CR 106.6a: a replacement effect that makes a source produce more of its mana
+/// produces mana with the same restriction.
+#[test]
+fn multiplied_mana_keeps_the_restriction() {
+    let mut t = table(&[(JEGANTHA, B), ("Mana Reflection", B)]);
+    t.act(GameAction::ActivateAbility {
+        source_id: t.id(JEGANTHA),
+        ability_index: t.ability(JEGANTHA, "{T}"),
+        payment_mode: CastPaymentMode::Auto,
+    });
+    let (typed, free) = t.pool();
+    assert_eq!((typed.len(), free.len()), (10, 0));
+}
+
+/// CR 118.3a + CR 601.2h: a pinned unit that a complete payment can use is used,
+/// whatever its half of a hybrid symbol and whatever else is pinned.
+#[test]
+fn pinned_units_are_spent_when_a_complete_payment_uses_them() {
+    const THRESHER: &str = "Arsenal Thresher";
+    /// The spell, the lands whose mana floats beside Jegantha's, the pinned units
+    /// (color, and whether barred from generic costs), and what is left of Jegantha's.
+    type Row = (
+        &'static str,
+        &'static [&'static str],
+        &'static [(ManaType, bool)],
+        &'static [ManaType],
+    );
+    let rows: [Row; 6] = [
+        (
+            "Manamorphose",
+            &["Mountain"],
+            &[(Green, true)],
+            &[White, Blue, Black, Red],
+        ),
+        (
+            THRESHER,
+            &["Island", "Mountain"],
+            &[(Black, true)],
+            &[White, Red, Green],
+        ),
+        (
+            THRESHER,
+            &["Island", "Mountain"],
+            &[(Blue, false), (Black, true)],
+            &[White, Red, Green],
+        ),
+        (
+            "Indoraptor, the Perfect Hybrid",
+            &["Mountain"],
+            &[(Red, false), (Green, true)],
+            &[White, Blue, Black],
+        ),
+        (
+            "Thopter Foundry",
+            &[],
+            &[(Black, true)],
+            &[White, Red, Green],
+        ),
+        // Both pins are {G}, and only one of them can pay {1}.
+        (
+            "Manamorphose",
+            &["Forest"],
+            &[(Green, false), (Green, true)],
+            &[White, Blue, Black, Red],
+        ),
+    ];
+    for (spell, lands, pins, left) in rows {
+        let mut t = table(&[(JEGANTHA, B), (spell, H)]);
+        t.tap(JEGANTHA);
+        for &land in lands {
+            t.float(land, 1);
+        }
+        t.cast_manual(spell, &[]);
+        for &(color, typed_only) in pins {
+            t.pin(color, typed_only);
+        }
+        t.act(GameAction::PassPriority);
+        t.assert_cast(spell);
+        assert_eq!(t.pool(), (left.to_vec(), vec![]), "{spell} with {pins:?}");
+    }
+
+    // {W} and {U} compete for {1}, so one of them is given up, but not {G}.
+    let mut t = table(&[(JEGANTHA, B), ("Manamorphose", H)]);
+    t.tap(JEGANTHA);
+    t.float("Plains", 1);
+    t.float("Island", 1);
+    t.cast_manual("Manamorphose", &[]);
+    t.pin(White, false);
+    t.pin(Blue, false);
+    t.pin(Green, true);
+    t.act(GameAction::PassPriority);
+    t.assert_cast("Manamorphose");
+    let (typed, free) = t.pool();
+    assert_eq!((typed, free.len()), (vec![White, Blue, Black, Red], 1));
+}
+
+/// CR 118.3a + CR 609.4b: the same under "as though it were mana of any color".
+#[test]
+fn pinned_units_are_spent_under_an_any_color_permission() {
+    let mut t = table(&[(JEGANTHA, B), ("Chromatic Orrery", B), ("Manamorphose", H)]);
+    let orrery = t.id("Chromatic Orrery");
+    t.r.state_mut().objects.get_mut(&orrery).unwrap().tapped = true;
+    t.tap(JEGANTHA);
+    t.float("Forest", 1);
+    t.cast_manual("Manamorphose", &[]);
+    t.pin(Green, false);
+    t.pin(Blue, true);
+    t.act(GameAction::PassPriority);
+    t.assert_cast("Manamorphose");
+    assert_eq!(t.pool(), (vec![White, Black, Red, Green], vec![]));
+}
+
+/// CR 118.3a: unrestricted mana follows the same rule, and pins that can't all be
+/// spent never cost the ones that can.
+#[test]
+fn unrestricted_pins_follow_the_same_rule() {
+    let mut t = table(&[("Timeless Lotus", B), ("Thopter Foundry", H)]);
+    t.act(GameAction::ActivateAbility {
+        source_id: t.id("Timeless Lotus"),
+        ability_index: t.ability("Timeless Lotus", "{T}"),
+        payment_mode: CastPaymentMode::Auto,
+    });
+    t.cast_manual("Thopter Foundry", &[]);
+    t.pin(Black, false);
+    t.act(GameAction::PassPriority);
+    t.assert_cast("Thopter Foundry");
+    assert_eq!(t.pool(), (vec![], vec![White, Red, Green]));
 }

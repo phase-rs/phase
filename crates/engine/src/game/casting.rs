@@ -31407,8 +31407,7 @@ fn manual_mana_payment_route(
     // portion while a source whose mana can't pay generic costs pays the symbols.
     let has_typed_only_source = state.battlefield.iter().any(|&id| {
         Some(id) != source_id
-            && !super::mana_sources::typed_only_mana(state, id, player, spell_ctx.as_ref())
-                .is_empty()
+            && super::mana_sources::typed_only_mana(state, id, player, spell_ctx.as_ref()).is_some()
     });
     let deferred = has_typed_only_source
         .then(|| state.players.iter().find(|p| p.id == player))

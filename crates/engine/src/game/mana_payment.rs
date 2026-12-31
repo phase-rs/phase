@@ -1961,20 +1961,36 @@ impl PaymentContinuation<'_> {
             hybrid_payment_colors(colors, mana_spend_permission)
                 .filter(|&color| Some(color) != preferred_pin),
         );
-        for color in colors_to_try {
-            let mut remaining = pool.clone();
+        // CR 118.3a: units of one color differ when some pins have to be spent, as
+        // one of them may be needed for a later cost.
+        let units_per_color = if failed_states.required_pins.is_empty() {
+            1
+        } else {
+            usize::MAX
+        };
+        let source: &ManaPool = pool;
+        let mut payments = colors_to_try.flat_map(|color| {
+            let mut remaining = source.clone();
             #[cfg(test)]
             record_hybrid_work(HybridWorkEvent::PaymentAlternativeClone);
-            let Some(unit) = spend_hybrid_color(
+            let ordinary = spend_hybrid_color(
                 &mut remaining,
                 color,
                 colors,
                 spell,
                 pins,
                 self.quality_demand,
-            ) else {
-                continue;
-            };
+            )
+            .map(|unit| (remaining, unit));
+            payment_unit_branches(source, pins, ordinary, move |shape| {
+                shape.color == color
+                    && !shape.is_convoke_payment()
+                    && spell_permits_unit(spell, shape)
+            })
+            .take(units_per_color)
+            .map(move |payment| (color, payment))
+        });
+        let paid = payments.find_map(|(color, (mut remaining, unit))| {
             let mut preferences = preferred_hybrid_colors.to_vec();
             if color == colors.0 || color == colors.1 {
                 remember_hybrid_payment_color(&mut preferences, colors.0, colors.1, color);
@@ -1997,12 +2013,16 @@ impl PaymentContinuation<'_> {
                     if max_life_payments.is_none_or(|limit| life.len() <= limit) =>
                 {
                     spent.insert(0, unit);
-                    *pool = remaining;
-                    return Ok((spent, life));
+                    return Some((remaining, spent, life));
                 }
                 Err(error) => failure = error,
                 Ok(_) => {}
             }
+            None
+        });
+        if let Some((remaining, spent, life)) = paid {
+            *pool = remaining;
+            return Ok((spent, life));
         }
         if failure == PaymentError::InsufficientMana {
             let key = key.unwrap_or_else(|| {
@@ -3105,43 +3125,48 @@ pub(crate) fn select_mana_payment_with_life_budget(
     // continuation before a color choice is committed.
     // CR 601.2h: Partial payments are not allowed. Spend from scratch pools so a
     // failed attempt never leaks a partial payment into the caller's real pool.
-    let pay = |demand, pins, required_pins| {
+    let pay = |demand, choices, pins: &[ManaPipId], required_pins: &[ManaPipId], life_limit| {
         pay_cost_with_demand_and_choices_once(
             &mut pool.clone(),
             cost,
             demand,
             spell,
             mana_spend_permission,
-            phyrexian_choices,
+            choices,
             life_colors,
             pins,
-            max_life_payments,
+            life_limit,
             required_pins,
         )
     };
-    let pay_with_pins = |pins, required_pins| match pay(hand_demand, pins, required_pins) {
-        Err(PaymentError::InsufficientMana) if hand_demand.is_some() => {
-            pay(None, pins, required_pins)
-        }
-        result => result,
-    };
-    let preferred = pay_with_pins(pins, &[]);
-    if pins.is_empty() {
-        return preferred;
-    }
-    if !mana_spend_permission.is_some_and(ManaSpendPolicy::has_filtered_inputs) {
-        // CR 118.3a + CR 106.6: honoring a pin on a symbol can strand mana that
-        // can't pay generic costs, leaving a payable cost unpaid.
-        return match preferred {
-            Err(PaymentError::InsufficientMana) if holds_typed_only(pool) => {
-                pay_with_pins(&[], &[])
+    let pay_with_pins =
+        |choices, pins: &[ManaPipId], required_pins: &[ManaPipId], life_limit| match pay(
+            hand_demand,
+            choices,
+            pins,
+            required_pins,
+            life_limit,
+        ) {
+            Err(PaymentError::InsufficientMana) if hand_demand.is_some() => {
+                pay(None, choices, pins, required_pins, life_limit)
             }
             result => result,
         };
+    let preferred = pay_with_pins(phyrexian_choices, pins, &[], max_life_payments);
+    if pins.is_empty() {
+        return preferred;
     }
+    // CR 601.2h: a preference for pinned mana can leave a payable cost unpaid.
+    let ordinary = match preferred {
+        Err(PaymentError::InsufficientMana) => {
+            pay_with_pins(phyrexian_choices, &[], &[], max_life_payments)
+        }
+        result => result,
+    };
 
-    // CR 118.3a + CR 609.4b: the player pins physical units. Search for a
-    // complete assignment of those units before falling back to other mana.
+    // CR 118.3a: the player pins physical units, so a pin is given up only when
+    // no complete payment uses it together with the pins already honored. Start
+    // from those the ordinary payment spends, so searching never drops one.
     let eligible_pins: Vec<_> = pins
         .iter()
         .copied()
@@ -3150,21 +3175,49 @@ pub(crate) fn select_mana_payment_with_life_budget(
                 .is_some_and(|unit| spell_permits_unit(spell, unit))
         })
         .collect();
-    if !eligible_pins.is_empty()
-        && !preferred.as_ref().is_ok_and(|(spent, _)| {
+    let mut honored: Vec<ManaPipId> = ordinary.as_ref().map_or_else(
+        |_| Vec::new(),
+        |(spent, _)| {
             eligible_pins
                 .iter()
-                .all(|pip| spent.iter().any(|unit| unit.pip_id == *pip))
-        })
-    {
-        if let Ok(payment) = pay_with_pins(pins, &eligible_pins) {
-            return Ok(payment);
+                .copied()
+                .filter(|pip| spent.iter().any(|unit| unit.pip_id == *pip))
+                .collect()
+        },
+    );
+    if honored.len() == eligible_pins.len() {
+        return ordinary;
+    }
+    // CR 107.4f: a pin never makes the player pay more life.
+    let life_limit = ordinary
+        .as_ref()
+        .map_or(max_life_payments, |(_, life)| Some(life.len()));
+    // CR 107.4f: with no life to pay, every Phyrexian symbol is paid with mana, and
+    // saying so lets the search choose that mana.
+    let all_mana = match cost {
+        ManaCost::Cost { shards, .. } if life_limit == Some(0) => {
+            Some(vec![ShardChoice::PayMana; shards.len()])
+        }
+        _ => None,
+    };
+    let choices = phyrexian_choices.or(all_mana.as_deref());
+    if let Ok(payment) = pay_with_pins(choices, &eligible_pins, &eligible_pins, life_limit) {
+        return Ok(payment);
+    }
+    let mut best = ordinary;
+    for &pip in &eligible_pins {
+        if honored.contains(&pip) {
+            continue;
+        }
+        honored.push(pip);
+        match pay_with_pins(choices, &honored, &honored, life_limit) {
+            Ok(payment) => best = Ok(payment),
+            Err(_) => {
+                honored.pop();
+            }
         }
     }
-    match preferred {
-        Err(PaymentError::InsufficientMana) => pay_with_pins(&[], &[]),
-        result => result,
-    }
+    best
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -3270,16 +3323,17 @@ fn searched_symbol(
     }
     let pays_mana = choice == Some(ShardChoice::PayMana);
     match *requirement {
-        ShardRequirement::Single(color) => permission
-            .is_some_and(|policy| !policy.substitution_types(color).is_empty())
-            .then_some(SearchedSymbol::Typed(color)),
+        // Without a substitute, only a required pin makes one unit of the color
+        // different from another.
+        ShardRequirement::Single(color) => (!failed_states.required_pins.is_empty()
+            || permission.is_some_and(|policy| !policy.substitution_types(color).is_empty()))
+        .then_some(SearchedSymbol::Typed(color)),
         ShardRequirement::Phyrexian(color) => pays_mana.then_some(SearchedSymbol::Typed(color)),
         ShardRequirement::TwoGenericHybrid(color) => Some(SearchedSymbol::TypedOrTwoGeneric(color)),
-        // K'rrik's {2/B}. Mana without the restriction keeps the plain order,
-        // so required pins alone don't open the search.
-        ShardRequirement::TwoGenericHybridPhyrexian(color) => (pays_mana
-            && substitution_strands_typed_only(pool, permission))
-        .then_some(SearchedSymbol::TypedOrTwoGeneric(color)),
+        // K'rrik's {2/B}.
+        ShardRequirement::TwoGenericHybridPhyrexian(color) => {
+            pays_mana.then_some(SearchedSymbol::TypedOrTwoGeneric(color))
+        }
         // Both halves of these are searched by `pay_hybrid_and_suffix`.
         ShardRequirement::Hybrid(_, _)
         | ShardRequirement::ColorlessHybrid(_)
@@ -3371,8 +3425,11 @@ fn pay_cost_with_demand_and_choices_from(
         mut quality_demand,
     } = continuation;
     let any_color = mana_spend_permission.is_some();
-    let uniform_concession =
-        any_color && !mana_spend_permission.is_some_and(ManaSpendPolicy::has_filtered_inputs);
+    // CR 609.4b: any unit pays any color, so symbols need no search, unless
+    // required pins decide which unit pays which.
+    let uniform_concession = any_color
+        && !mana_spend_permission.is_some_and(ManaSpendPolicy::has_filtered_inputs)
+        && failed_states.required_pins.is_empty();
     let mut spent = Vec::new();
     let mut life_payments = Vec::new();
     for (position, &idx) in order.iter().enumerate().skip(next_position) {
@@ -6287,6 +6344,105 @@ mod tests {
             }],
             expiry: Some(ManaExpiry::EndOfTurn),
         }
+    }
+
+    /// CR 118.3a + CR 107.4f: a pinned unit takes part in the search when the cost
+    /// has Phyrexian symbols, whether or not the player was asked how to pay them.
+    #[test]
+    fn pins_are_searched_with_phyrexian_symbols() {
+        let pay = |shards: Vec<ManaCostShard>,
+                   generic,
+                   units: &[ManaUnit],
+                   choices,
+                   life_colors,
+                   pins: &[u64]| {
+            let pins: Vec<_> = pins.iter().copied().map(ManaPipId).collect();
+            let (spent, life) = pay_cost_with_demand_and_choices(
+                &mut ManaPool::from_units(units.to_vec()),
+                &ManaCost::Cost { shards, generic },
+                None,
+                None,
+                None,
+                choices,
+                life_colors,
+                &pins,
+            )
+            .expect("payable");
+            let mut spent: Vec<_> = spent.iter().map(|unit| unit.pip_id.0).collect();
+            spent.sort();
+            (spent, life.len())
+        };
+        let free = |color, pip| ManaUnit {
+            restrictions: vec![],
+            ..rich_unit(color, 1, pip)
+        };
+        let typed_only = |color, pip| ManaUnit {
+            restrictions: vec![ManaRestriction::CannotPayGeneric],
+            ..rich_unit(color, 1, pip)
+        };
+
+        // Vault Skirge {1}{B/P}: the restricted {B} pays {B/P} and the other pays {1}.
+        assert_eq!(
+            pay(
+                vec![ManaCostShard::PhyrexianBlack],
+                1,
+                &[
+                    free(ManaType::Black, 1),
+                    typed_only(ManaType::Black, 2),
+                    free(ManaType::Red, 3),
+                ],
+                None,
+                crate::types::mana::LifePaymentColors::EMPTY,
+                &[1, 2],
+            ),
+            (vec![1, 2], 0)
+        );
+
+        // Ajani, Sleeper Agent {1}{G}{G/W/P}{W}: the three {W} fit only when the
+        // unrestricted one pays {1}, leaving a restricted one for {G/W/P}.
+        assert_eq!(
+            pay(
+                vec![
+                    ManaCostShard::Green,
+                    ManaCostShard::PhyrexianGreenWhite,
+                    ManaCostShard::White,
+                ],
+                1,
+                &[
+                    typed_only(ManaType::White, 1),
+                    typed_only(ManaType::White, 2),
+                    free(ManaType::Black, 3),
+                    typed_only(ManaType::Green, 4),
+                    free(ManaType::White, 5),
+                ],
+                None,
+                crate::types::mana::LifePaymentColors::EMPTY,
+                &[1, 2, 5],
+            ),
+            (vec![1, 2, 4, 5], 0)
+        );
+
+        // Beseech the Queen {2/B}{2/B}{2/B} under K'rrik, Son of Yawgmoth: the two
+        // pinned {R} pay the symbol the player chose to pay with mana.
+        assert_eq!(
+            pay(
+                vec![ManaCostShard::TwoBlack; 3],
+                0,
+                &[
+                    free(ManaType::Black, 1),
+                    free(ManaType::Red, 2),
+                    free(ManaType::Red, 3),
+                ],
+                Some(&[
+                    ShardChoice::PayMana,
+                    ShardChoice::PayLife,
+                    ShardChoice::PayLife,
+                ]),
+                [ManaColor::Black].into_iter().collect(),
+                &[2, 3],
+            ),
+            (vec![2, 3], 2)
+        );
     }
 
     #[test]

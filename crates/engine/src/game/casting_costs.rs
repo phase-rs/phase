@@ -30022,6 +30022,20 @@ fn max_x_value_beside(
     })
 }
 
+/// CR 106.6 + CR 107.4b: a source with a mana ability whose own mana pays only symbols.
+struct TypedOnlySource {
+    id: ObjectId,
+    /// That ability's index.
+    ability: usize,
+    /// The generic mana other abilities add when it is activated.
+    added: u32,
+    /// The generic mana given up by activating it rather than using the source
+    /// some other way.
+    forgone: u32,
+    /// The mana that pays only symbols.
+    units: Vec<ManaUnit>,
+}
+
 /// The arithmetic bound of [`max_x_value_excluding`]: the mana the player's sources are
 /// each good for, less the part of `cost` other than {X} that has to be paid with mana.
 /// Mana and life are counted from the same use of the sources ([`XFunding`]).
@@ -30163,21 +30177,33 @@ fn counted_max_x_value(
         });
     let sources: Vec<ManaSourceYield> = permanents.into_iter().chain(hand).collect();
     // CR 106.6 + CR 107.4b: the permanents that could add mana which pays only
-    // symbols, with what each is worth used another way. `sources` counts that
-    // other use alone.
-    let mut typed_only_sources: Vec<(u32, ObjectId, Vec<ManaUnit>)> = sources
+    // symbols. `sources` counts their most generic mana instead.
+    let mut typed_only_sources: Vec<TypedOnlySource> = sources
         .iter()
         .filter_map(|source| {
-            let units =
-                mana_sources::typed_only_mana(state, source.id, player, payment_ctx.as_ref());
+            let (ability, units) =
+                mana_sources::typed_only_mana(state, source.id, player, payment_ctx.as_ref())?;
             let otherwise = source
                 .abilities
                 .iter()
                 .fold(source.tap_payment, |most, &(_, mana)| most.max(mana));
-            (!units.is_empty()).then_some((otherwise, source.id, units))
+            // CR 605.4a: mana other abilities add to that activation pays generic
+            // costs either way.
+            let added = source
+                .abilities
+                .iter()
+                .find_map(|&(index, mana)| (index == ability).then_some(mana))
+                .unwrap_or(0);
+            Some(TypedOnlySource {
+                id: source.id,
+                ability,
+                added,
+                forgone: otherwise.saturating_sub(added),
+                units,
+            })
         })
         .collect();
-    typed_only_sources.sort_by_key(|(otherwise, ..)| *otherwise);
+    typed_only_sources.sort_by_key(|source| source.forgone);
     let floating_typed_only: ManaPool = state
         .players
         .iter()
@@ -30232,14 +30258,14 @@ fn counted_max_x_value(
     // CR 110.5 + CR 118.3: a source whose mana pays only symbols is used either for
     // that mana or for something else, never both. The highest X over every split
     // between the two is the cap. Such sources add the same mana, so crediting
-    // the ones worth least otherwise is best for each number credited.
-    let cap_crediting = |credited: &[(u32, ObjectId, Vec<ManaUnit>)]| {
+    // the ones that forgo the least is best for each number credited.
+    let cap_crediting = |credited: &[TypedOnlySource]| {
         let typed_pool: ManaPool = floating_typed_only
             .units()
             .chain(
                 credited
                     .iter()
-                    .flat_map(|(_, _, units)| units.iter().cloned()),
+                    .flat_map(|source| source.units.iter().cloned()),
             )
             .collect();
         // CR 601.2h: the part of a total the credited mana leaves owed.
@@ -30267,12 +30293,20 @@ fn counted_max_x_value(
             player,
             sources
                 .iter()
-                .filter(|source| credited.iter().all(|(_, id, _)| *id != source.id))
-                .map(|source| ManaSourceYield {
-                    id: source.id,
-                    abilities: source.abilities.clone(),
-                    tap_payment: source.tap_payment,
-                })
+                .map(
+                    |source| match credited.iter().find(|used| used.id == source.id) {
+                        Some(used) => ManaSourceYield {
+                            id: used.id,
+                            abilities: vec![(used.ability, used.added)],
+                            tap_payment: 0,
+                        },
+                        None => ManaSourceYield {
+                            id: source.id,
+                            abilities: source.abilities.clone(),
+                            tap_payment: source.tap_payment,
+                        },
+                    },
+                )
                 .collect(),
             pool + delve_capacity + exile_reduction_capacity,
             // The X estimate budgets life for mana symbols after tapping and caps it at
