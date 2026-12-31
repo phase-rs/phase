@@ -2821,7 +2821,10 @@ export interface VisibleCard { object_id: ObjectId; name: string }
 export type MoveOrigin = { type: "Graveyard"; player: PlayerRef };
 export type MoveDestination = { type: "Hand"; player: PlayerRef } | { type: "Battlefield"; controller: PlayerRef };
 
+export type SearchedCard = { type: "BasicLand" };
+
 export type ChoiceQuestion =
+  | { type: "SearchLibrary"; library: PlayerRef; find: SearchedCard | null }
   | { type: "MoveCard"; card: VisibleCard; from: MoveOrigin; to: MoveDestination }
   | { type: "ChooseCastingCost"; caster: PlayerRef; alternative: CastingCostOperand | null; otherwise: OtherwiseCost }
   | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
@@ -2838,6 +2841,8 @@ export type ChoiceQuestion =
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | { type: "SearchLibrary"; library: PlayerRef }
+  | { type: "DontSearch" }
   | { type: "MoveCard"; answer: AutoMayChoice }
   | { type: "ResolutionPayment"; answer: AutoMayChoice }
   | { type: "Kick" | "DeclineKicker"; family: KickerFamily; damage_instruction?: { amount: number } }
@@ -3992,6 +3997,7 @@ export type DistributionScope =
 export type DistributionUnit =
   | { type: "Damage" }
   | { type: "EvenSplitDamage" }
+  | { type: "Prevention" }
   | { type: "Counters"; data: string }
   | { type: "Life" };
 
@@ -5385,6 +5391,7 @@ export interface DerivedViews {
    *  games already completed leaves it in place. */
   shown_result?: number;
   choice_presentation?: ChoicePresentation;
+  choice_source?: ChoiceSourceView;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
   pass_destination?: PassDestination | null;
