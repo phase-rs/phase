@@ -4809,7 +4809,18 @@ fn activate_in_window(
     cards: &[ObjectId],
     color: Option<engine::types::game_state::ManaChoice>,
 ) {
-    let mut waiting_for = activate_mana_ability(runner, source);
+    let waiting_for = activate_mana_ability(runner, source);
+    answer_until_window(runner, waiting_for, cards, color);
+}
+
+/// Answers the prompts a mana ability activated inside the manual window
+/// raises, starting from `waiting_for`, until the window is back.
+fn answer_until_window(
+    runner: &mut GameRunner,
+    mut waiting_for: WaitingFor,
+    cards: &[ObjectId],
+    color: Option<engine::types::game_state::ManaChoice>,
+) {
     for _ in 0..4 {
         waiting_for = match waiting_for {
             WaitingFor::ManaPayment { .. } => return,
@@ -7404,12 +7415,15 @@ fn one_candidate_batch_bounds_the_window_witness_work() {
     });
 
     perf_counters::reset();
-    let accepted = FilterPipeline::default_pipeline().apply(runner.state(), candidates);
+    // Only the work is asserted. Candidate generation refuses these offers
+    // (`one_legal_action_snapshot_bounds_the_window_witness_work`); a verdict
+    // refused here falls back to the reducer, which opens a manual window for
+    // any announced activation and lets the player withdraw it (CR 734.1).
+    let _judged = FilterPipeline::default_pipeline().apply(runner.state(), candidates);
     let counters = perf_counters::window_witness_search_snapshot();
 
     assert!(
-        counters.boards >= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64 / 4
-            && counters.refusals > 0,
+        counters.boards >= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64 / 4 && counters.refusals > 0,
         "reach-guard: the batch's manual verdicts ran the witness search across \
          the board until the budget refused more ({counters:?})"
     );
@@ -7418,7 +7432,6 @@ fn one_candidate_batch_bounds_the_window_witness_work() {
         MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64,
         "one candidate batch's window work is bounded by the shared budget"
     );
-    assert!(accepted.is_empty(), "no window can make Azure Mage's blue");
 }
 
 /// The board of the spent-snapshot controls: Mindless Automaton with its two
@@ -8684,64 +8697,63 @@ fn sacrificing_the_ouphe_unlocks_the_sol_rings_for_sphinx_tutelage() {
     let sphinx = add(&mut scenario, P0, "Sphinx's Tutelage", Zone::Battlefield);
     let ouphe = add(&mut scenario, P0, "Collector Ouphe", Zone::Battlefield);
     let tower = add(&mut scenario, P0, "Phyrexian Tower", Zone::Battlefield);
-    let ring_one = add(&mut scenario, P0, "Sol Ring", Zone::Battlefield);
-    let ring_two = add(&mut scenario, P0, "Sol Ring", Zone::Battlefield);
+    let rings = [
+        add(&mut scenario, P0, "Sol Ring", Zone::Battlefield),
+        add(&mut scenario, P0, "Sol Ring", Zone::Battlefield),
+    ];
     let island = add(&mut scenario, P0, "Island", Zone::Battlefield);
-    let wastes = add(&mut scenario, P0, "Wastes", Zone::Battlefield);
+    let drawn = scenario.add_card_to_library_top(P0, "Drawn card");
     let mut runner = build(scenario);
     let index = non_mana_ability_index(&runner, sphinx);
-    let hand_before = hand_size(&runner, P0);
 
+    // The start-of-window capacity (Island and Tower, with the Sol Rings
+    // blocked by the Ouphe) is below {5}{U}; only the Ouphe sacrifice route
+    // reaches it, so the pre-check must not refuse it.
     assert_eq!(
         offered_payment_modes(&runner, sphinx, index),
         vec![CastPaymentMode::Manual]
     );
-    // The start-of-window capacity (Island + Wastes + Tower, with the Sol Rings
-    // blocked by the Ouphe) is below {5}{U}; only the Ouphe sacrifice route
-    // reaches it, so the pre-check must not refuse it: the activation is offered
-    // for a manual payment and the mana window opens.
     let waiting_for = activate_index(&mut runner, sphinx, index, CastPaymentMode::Manual);
     assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+    let ring_tap = GameAction::ActivateAbility {
+        source_id: rings[0],
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    };
+    assert!(
+        runner.act(ring_tap).is_err(),
+        "reach: the Ouphe still blocks the Sol Rings"
+    );
 
-    // Sacrifice the Ouphe to Phyrexian Tower for {B}{B}
-    activate_in_window(&mut runner, tower, &[ouphe], None);
+    // The Tower's other mana ability, "{T}: Add {C}.", needs no creature.
+    let sacrifice = ability_index_of(&runner, tower, "Sacrifice a creature");
+    let waiting_for = activate_index(&mut runner, tower, sacrifice, CastPaymentMode::Auto);
+    answer_until_window(&mut runner, waiting_for, &[ouphe], None);
     assert!(in_zone(&runner, ouphe, Zone::Graveyard), "Ouphe sacrificed");
-    assert_eq!(pool_total(&runner), 2, "Phyrexian Tower produced {{B}}{{B}}");
+    assert_eq!(pool_total(&runner), 2, "the Tower made {{B}}{{B}}");
 
-    // Tap both Sol Rings (now unlocked) for {C}{C} and Island for {U}
-    let waiting_for = activate_mana_ability(&mut runner, ring_one);
-    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
-    let waiting_for = pass(&mut runner);
-    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
-    assert_eq!(pool_total(&runner), 3, "first Sol Ring produced {{C}}");
+    for (ring, pool) in rings.into_iter().zip([4, 6]) {
+        activate_in_window(&mut runner, ring, &[], None);
+        assert_eq!(
+            pool_total(&runner),
+            pool,
+            "an unlocked Ring made {{C}}{{C}}"
+        );
+    }
+    activate_in_window(&mut runner, island, &[], None);
+    assert_eq!(pool_total(&runner), 7, "the Island made {{U}}");
 
-    let waiting_for = activate_mana_ability(&mut runner, ring_two);
-    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
-    let waiting_for = pass(&mut runner);
-    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
-    assert_eq!(pool_total(&runner), 4, "second Sol Ring produced {{C}}");
-
-    let waiting_for = activate_mana_ability(&mut runner, island);
-    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
-    let waiting_for = pass(&mut runner);
-    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
-    assert_eq!(pool_total(&runner), 5, "Island produced {{U}}");
-
-    let waiting_for = activate_mana_ability(&mut runner, wastes);
-    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
-    let waiting_for = pass(&mut runner);
-    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
-    assert_eq!(pool_total(&runner), 6, "Wastes produced {{C}}");
-
-    // Pool now has {B}{B}{C}{C}{C}{U} = 6 mana. Pay {5}{U}: {U} pays blue,
-    // {B}{B}{C}{C}{C} pay 5 generic.
     let waiting_for = pass(&mut runner);
     assert!(is_priority(&waiting_for), "{waiting_for:?}");
-    assert_eq!(pool_total(&runner), 0, "all mana spent");
+    assert_eq!(pool_total(&runner), 1, "the {{5}}{{U}} was paid");
+    assert_eq!(runner.state().stack.len(), 1, "the ability is on the stack");
 
-    // Ability resolves: draw a card, then discard a card
+    // The drawn card is the whole hand, so it is the card discarded.
     resolve_stack(&mut runner);
-    assert_eq!(hand_size(&runner, P0), hand_before, "draw then discard = net zero");
+    assert!(
+        in_zone(&runner, drawn, Zone::Graveyard),
+        "the card was drawn, then discarded"
+    );
 }
 
 /// CR 602.2b + CR 734.1: Prodigal Pyromancer ("{T}: This creature deals 1
