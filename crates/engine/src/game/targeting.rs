@@ -2753,7 +2753,6 @@ pub(crate) fn resolve_live_declared_player_ignoring_legality(
     let (_slot, player) = local?;
     super::players::is_alive(state, player).then_some(player)
 }
-}
 
 /// CR 608.2c + CR 608.2b + CR 800.4a: read the local group's announced players
 /// from the resolving root, omitting illegal targets and players who left the game.

@@ -91004,9 +91004,9 @@ fn prop_has_chosen_sector(p: &FilterProp) -> bool {
 /// `PlayerFilter` — the third node of the object-filter closure. The sector
 /// twin of [`player_filter_has_chosen_color`]: `OpponentDealtDamage` boxes a
 /// source `TargetFilter` (CR 120.9), `ControlsCount` and `TrackedSetPossessor`
-/// each carry one outright, and `AllExcept`, `OpponentExcept` and `AnyOf`
-/// recurse into `PlayerFilter` itself. Every other variant carries no nested
-/// filter. The `..` on `ControlsCount` is the quantity-field boundary
+/// each carry one outright, and `AllExcept`, `OpponentExcept`, `AnyOf` and
+/// `AllOf` recurse into `PlayerFilter` itself. Every other variant carries no
+/// nested filter. The `..` on `ControlsCount` is the quantity-field boundary
 /// [`filter_has_chosen_sector`] states.
 fn player_filter_has_chosen_sector(pf: &PlayerFilter) -> bool {
     match pf {
@@ -91014,7 +91014,9 @@ fn player_filter_has_chosen_sector(pf: &PlayerFilter) -> bool {
             source.as_deref().is_some_and(filter_has_chosen_sector)
         }
         PlayerFilter::AllExcept { exclude, .. } => player_filter_has_chosen_sector(exclude),
-        PlayerFilter::AnyOf { filters } => filters.iter().any(player_filter_has_chosen_sector),
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
+            filters.iter().any(player_filter_has_chosen_sector)
+        }
         PlayerFilter::ControlsCount { filter, .. } => filter_has_chosen_sector(filter),
         PlayerFilter::TrackedSetPossessor { filter, .. } => filter_has_chosen_sector(filter),
         PlayerFilter::Controller
@@ -91025,6 +91027,7 @@ fn player_filter_has_chosen_sector(pf: &PlayerFilter) -> bool {
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
