@@ -3442,7 +3442,8 @@ pub(crate) fn place_liminal_token_on_battlefield(
     place_liminal_token_in_zone(state, entry_ref, object, Zone::Battlefield);
 }
 
-/// CR 607.2c + CR 701.7a: the one seam a live token birth passes. Latches the
+/// CR 607.2c + CR 701.7a: the seam every journaled live token birth passes
+/// (Incubate places its token directly and records no link). Latches the
 /// linked source of the creating ability onto the token, which already exists,
 /// and journals the creation, so live play and replay install the same link.
 pub(crate) fn record_token_birth(state: &mut GameState, command: ResolvedTokenCreationCommand) {

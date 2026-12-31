@@ -105,7 +105,7 @@ per-player target announcement.
 
 ## Full card lists per root cause
 
-### 1. Relative-clause / filter restriction on target dropped  (628 cards)
+### 1. Relative-clause / filter restriction on target dropped  (627 cards)
 
 **Signature.** TargetFilter/affected emitted with empty or missing properties; a trailing restrictive clause (type, subtype, color, mana value, zone, combat/temporal/control predicate, exclusion) is silently dropped, over-broadening the filter.
 
