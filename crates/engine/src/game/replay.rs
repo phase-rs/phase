@@ -71,6 +71,7 @@ use super::engine::{
     start_game_with_starting_player, EngineError, ResolveAllReadyAccess,
 };
 use super::game_object::GameObject;
+use super::keywords::effective_gift_kind;
 use super::match_flow::game_on_board;
 use super::trigger_index::keys_from_trigger_def;
 use super::{players, priority, turn_control};
@@ -464,6 +465,7 @@ impl ReplayPlayer {
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
+            let gifts_before = PromisedGiftStep::capture(self.log.format_version, &state);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
                     index: recorded.seq,
@@ -569,6 +571,7 @@ impl ReplayPlayer {
                 recorded.seq,
             )?;
             reject_pre_octopus_gift_offer(self.log.format_version, &state, recorded.seq)?;
+            reject_pre_copied_gift_entry(gifts_before, &state, recorded.seq)?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -597,6 +600,7 @@ impl ReplayPlayer {
                 let targetless_rerun = TargetlessRerun::capture(self.log.format_version, &state);
                 let stack_exit_before =
                     StackExitReplayStep::capture(self.log.format_version, &state);
+                let gifts_before = PromisedGiftStep::capture(self.log.format_version, &state);
                 let fast_forward = resolve_all_ready_prefix(&mut state, boundary.requester)
                     .map_err(|error| ReplayError::Desync {
                         index: recorded.seq,
@@ -649,6 +653,7 @@ impl ReplayPlayer {
                     recorded.seq,
                 )?;
                 reject_pre_octopus_gift_offer(self.log.format_version, &state, recorded.seq)?;
+                reject_pre_copied_gift_entry(gifts_before, &state, recorded.seq)?;
             }
         }
         Ok(state)
@@ -1179,10 +1184,10 @@ fn reject_pre_resolution_loss_timing_choice(
     Ok(())
 }
 
-/// CR 702.174a + CR 702.174i: a recording made before `OCTOPUS_GIFT_FORMAT_VERSION` cast a
-/// spell with "Gift an Octopus" (Octomancer) without offering the gift. The current engine stops
-/// the cast at that offer, which the recording holds no answer to. It is refused there, so also
-/// when it ends at the cast.
+/// CR 702.174a + CR 702.174i: a recording made before `OCTOPUS_GIFT_FORMAT_VERSION` holds no
+/// answer to the offer of an Octopus (Octomancer): the engine cast the spell without an offer, or,
+/// before v0.146.0, offered a card. It is refused at the step that now stops at that offer, so
+/// also when it ends at the cast.
 fn reject_pre_octopus_gift_offer(
     format_version: Option<u32>,
     state: &GameState,
@@ -1201,7 +1206,61 @@ fn reject_pre_octopus_gift_offer(
             index,
             message: format!(
                 "recording predates replay format version {OCTOPUS_GIFT_FORMAT_VERSION}: \
-                 \"Gift an Octopus\" was not offered while its spell was cast (CR 702.174a)"
+                 the engine didn't offer an Octopus for \"Gift an Octopus\" (CR 702.174i)"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// The spells on the stack whose gift was promised, before a step of a recording made before
+/// `OCTOPUS_GIFT_FORMAT_VERSION`.
+struct PromisedGiftStep(Vec<ObjectId>);
+
+impl PromisedGiftStep {
+    fn capture(format_version: Option<u32>, state: &GameState) -> Option<Self> {
+        (format_version? < OCTOPUS_GIFT_FORMAT_VERSION).then(|| {
+            Self(
+                state
+                    .stack
+                    .iter()
+                    .map(|entry| entry.id)
+                    .filter(|id| {
+                        state
+                            .objects
+                            .get(id)
+                            .is_some_and(|spell| spell.gift_recipient.is_some())
+                    })
+                    .collect(),
+            )
+        })
+    }
+}
+
+/// CR 607.2i: before `OCTOPUS_GIFT_FORMAT_VERSION`, a spell with a promised gift that entered as
+/// a copy of another permanent with gift (Scrapshooter under Mystic Reflection) gave that
+/// permanent's gift. It gives none now. A copy of Octomancer is refused too, because releases
+/// before v0.146.0 gave a card for it.
+fn reject_pre_copied_gift_entry(
+    before: Option<PromisedGiftStep>,
+    state: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    let Some(PromisedGiftStep(promised)) = before else {
+        return Ok(());
+    };
+    let changed = promised.into_iter().any(|id| {
+        state.objects.get(&id).is_some_and(|permanent| {
+            permanent.zone == Zone::Battlefield && permanent.gift_recipient.is_none()
+        }) && effective_gift_kind(state, id).is_some()
+    });
+    if changed {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!(
+                "recording predates replay format version {OCTOPUS_GIFT_FORMAT_VERSION}: a \
+                 permanent that entered as a copy gave the gift promised for its own spell \
+                 (CR 607.2i)"
             ),
         });
     }

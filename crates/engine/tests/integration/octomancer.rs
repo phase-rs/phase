@@ -619,3 +619,58 @@ fn destroying_the_target_in_response_makes_no_copy() {
     assert_settled(&runner);
     assert_eq!(token_count(&runner), 0, "no copy");
 }
+
+/// CR 607.2i + CR 607.5: a gift ability a permanent copies is linked to the copied offer, not to
+/// the one Scrapshooter's own spell made. Octomancer ruling, 2024-07-26: "If a card or token
+/// enters as a copy of a permanent that's already on the battlefield, the gift isn't promised for
+/// that new permanent".
+///
+/// Mystic Reflection: "Choose target nonlegendary creature. The next time one or more creatures
+/// or planeswalkers enter this turn, they enter as copies of the chosen creature."
+#[test]
+fn a_promised_spell_that_enters_as_a_copy_gives_no_gift() {
+    for donor in [None, Some("Octomancer"), Some("Scrapshooter")] {
+        let mut scenario = main_phase(2);
+        let shooter = scenario.add_real_card(P0, "Scrapshooter", Zone::Hand, card_db());
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, card_db());
+        let reflection = donor.map(|name| {
+            (
+                scenario.add_real_card(P0, "Mystic Reflection", Zone::Hand, card_db()),
+                scenario.add_real_card(P0, name, Zone::Battlefield, card_db()),
+            )
+        });
+        scenario.with_mana_pool(
+            P0,
+            pool(&[[ManaType::Blue; 6], [ManaType::Green; 6]].concat()),
+        );
+        let mut runner = scenario.build();
+        if let Some((reflection, target)) = reflection {
+            cast(&mut runner, reflection, None, &[target]);
+            all_pass(&mut runner);
+        }
+        let hand = runner.state().players[1].hand.len();
+
+        let log = cast(&mut runner, shooter, Some(P1), &[]);
+        assert_eq!(log.gift_offers, vec![serde_json::json!({ "type": "Card" })]);
+        all_pass(&mut runner);
+        let entered = &runner.state().objects[&shooter];
+        assert_eq!(entered.zone, Zone::Battlefield);
+        assert_eq!(entered.name, donor.unwrap_or("Scrapshooter"));
+        if donor.is_none() {
+            let WaitingFor::OrderTriggers { triggers, .. } = &runner.state().waiting_for else {
+                panic!("the promised Scrapshooter's own two triggers");
+            };
+            let order = (0..triggers.len()).collect();
+            runner
+                .act(GameAction::OrderTriggers { order })
+                .expect("order the triggers");
+        }
+        while !runner.state().stack.is_empty() {
+            all_pass(&mut runner);
+        }
+        assert_settled(&runner);
+        assert_eq!(token_count(&runner), 0, "{donor:?}: no Octopus");
+        let drawn = runner.state().players[1].hand.len() - hand;
+        assert_eq!(drawn, usize::from(donor.is_none()), "{donor:?}: the gift");
+    }
+}
