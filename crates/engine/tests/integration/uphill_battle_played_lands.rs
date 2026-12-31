@@ -34,7 +34,7 @@ fn game(
     scenario.at_phase(Phase::PreCombatMain);
     scenario.with_mana_pool(
         P0,
-        [ManaType::Black, ManaType::Colorless]
+        [ManaType::Black, ManaType::Red, ManaType::Colorless]
             .into_iter()
             .flat_map(|kind| (0..6).map(move |_| ManaUnit::new(kind, ObjectId(0), false, vec![])))
             .collect(),
@@ -46,6 +46,18 @@ fn game(
     let card = scenario.add_real_card(P0, name, zone, db);
     let spell = spell.map(|spell| scenario.add_real_card(P0, spell, Zone::Hand, db));
     (scenario.build(), card, spell)
+}
+
+/// CR 601.2a + CR 616.1b: P0 casts Xantcha, so P0 played it, although it enters under P1.
+#[test]
+fn xantcha_is_played_by_its_caster_not_by_its_controller() {
+    for (hero, tapped) in [(P0, false), (P1, true)] {
+        let (mut runner, xantcha, _) = game(hero, &[], "Xantcha, Sleeper Agent", Zone::Hand, None);
+        runner.cast(xantcha).resolve();
+        let xantcha = &runner.state().objects[&xantcha];
+        assert_eq!((xantcha.zone, xantcha.controller), (Zone::Battlefield, P1));
+        assert_eq!(xantcha.tapped, tapped, "Uphill Battle of {hero:?}");
+    }
 }
 
 fn play_land(runner: &mut GameRunner, land: ObjectId) {

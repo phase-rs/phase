@@ -2268,6 +2268,19 @@ pub fn classify_quoted_inner(ability_text: &str) -> Vec<ContinuousModification> 
         return vec![ContinuousModification::AddKeyword { keyword }];
     }
 
+    // CR 614.1d + CR 616.1: "Other creatures you control enter with an additional +1/+1 counter
+    // on them." (Master Chef) is a replacement effect of the permanent that has the ability, the
+    // same one as when it is printed there (Kalain, Reclusive Painter).
+    if crate::parser::oracle_replacement::is_distributive_enters_with_sentence(&lower) {
+        if let Some(replacement) =
+            crate::parser::oracle_replacement::parse_replacement_line(&ability_text, "~")
+        {
+            return vec![ContinuousModification::GrantReplacement {
+                replacement: Box::new(replacement),
+            }];
+        }
+    }
+
     // CR 113.3d + CR 604.1: Static-line text → GrantStaticAbility.
     if let Some(static_modifications) = parse_quoted_rule_static_modifications(&ability_text) {
         return static_modifications;

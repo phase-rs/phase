@@ -2123,11 +2123,15 @@ impl ProposedEvent {
             // effects (Mirrormade's "enter as a copy", CR 707.9) must be offered
             // to the controller the permanent WOULD have on the battlefield, so
             // honor the override before falling back to the object's controller.
+            // CR 110.2b: for a permanent spell the override defaults to the player who cast it,
+            // and an effect that gave another player control of the spell (Aethersnatch) decides
+            // who controls the permanent.
             ProposedEvent::ZoneChange {
                 object_id,
                 controller_override,
                 ..
-            } => controller_override
+            } => crate::game::filter::entering_spell_controller(state, self)
+                .or(*controller_override)
                 .or_else(|| state.objects.get(object_id).map(|o| o.controller))
                 .unwrap_or(PlayerId(0)),
             ProposedEvent::Tap { object_id, .. }

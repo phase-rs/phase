@@ -2873,9 +2873,9 @@ pub enum StaticMode {
     /// filter matches the entering object and folds `count` `counter_type`
     /// counters into the entry's counter list.
     ///
-    /// Only a granted ability uses this mode (Master Chef's quoted "Other creatures you
-    /// control enter with …"), and it doesn't reach tokens. A printed line (Deanna Troi,
-    /// Psychic Counsel; Thunderous Velocipede; Gev, Scaled Scorch) is a
+    /// The parser no longer makes this mode, which joins no CR 616.1 choice and doesn't reach
+    /// tokens; it stays for permanents in older saves. "Other creatures you control enter
+    /// with …", printed (Deanna Troi, Psychic Counsel) or granted (Master Chef), is a
     /// `ReplacementEvent::ChangeZone` + `Effect::PutCounter { count: QuantityExpr }`
     /// replacement from the enters-with-counter replacement parser.
     EntersWithAdditionalCounters {

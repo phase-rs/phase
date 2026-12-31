@@ -541,9 +541,7 @@ pub(crate) fn spell_cast_record_for(
         has_x_in_cost: crate::game::casting_costs::cost_has_x(&obj.mana_cost),
         // CR 716.2a: Capture whether the cast-time object has Adventure
         // characteristics; this is distinct from casting the Adventure face.
-        has_adventure: obj.back_face.as_ref().is_some_and(|face| {
-            face.layout_kind == Some(crate::types::card::LayoutKind::Adventure)
-        }),
+        has_adventure: crate::game::printed_cards::effective_adventure_face(obj).is_some(),
         from_zone,
         // CR 400.1 + CR 400.3 + CR 707.12: A copy starts in the original
         // card's zone, which can belong to a different player than the copy.

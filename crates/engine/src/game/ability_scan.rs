@@ -7049,7 +7049,6 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         FilterProp::Token
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
-        | FilterProp::WasPlayed
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -7195,6 +7194,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         FilterProp::CastThisTurn { caster } => scan_controller_ref(caster),
         FilterProp::Owned { controller } => scan_controller_ref(controller),
         FilterProp::WasCast { owner, .. } => owner.as_ref().map_or(Axes::NONE, scan_controller_ref),
+        FilterProp::WasPlayed { by } => by.as_ref().map_or(Axes::NONE, scan_controller_ref),
         FilterProp::AttachedTo { to: AttachmentReferent::Player { player } } => scan_controller_ref(player),
         FilterProp::HasAttachment { controller, .. } => {
             controller.as_ref().map_or(Axes::NONE, scan_controller_ref)
@@ -10639,7 +10639,7 @@ fn scan_copiable_values(values: &CopiableValues, mode: ScanMode) -> Axes<'_> {
         trigger_definitions,
         replacement_definitions,
         static_definitions,
-        prepare_face,
+        alternative_face,
         solve_condition,
     } = values;
     let mut acc = Axes::NONE;
@@ -10667,7 +10667,7 @@ fn scan_copiable_values(values: &CopiableValues, mode: ScanMode) -> Axes<'_> {
     for static_def in static_definitions.iter() {
         acc = acc.or(scan_resolved_continuous_static(static_def, mode));
     }
-    if let Some(face) = prepare_face {
+    if let Some(face) = alternative_face {
         acc = acc.or(scan_back_face_data(face, mode));
     }
     if let Some(condition) = solve_condition {
@@ -19227,7 +19227,7 @@ mod comparator_query_tests {
             replacement_definitions: std::sync::Arc::new(vec![]),
             static_definitions: std::sync::Arc::new(vec![]),
             room_halves: None,
-            prepare_face: None,
+            alternative_face: None,
             solve_condition: None,
             name_origin: CopiedNameOrigin::Source,
         }

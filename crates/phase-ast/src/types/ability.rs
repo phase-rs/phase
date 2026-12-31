@@ -8230,7 +8230,12 @@ pub enum FilterProp {
     /// (land play) or cast (spell), excluding tokens put directly onto the
     /// battlefield without a prior zone. "Wasn't cast" is `Not(WasCast)`: playing
     /// a land isn't casting it (CR 305.9).
-    WasPlayed,
+    WasPlayed {
+        /// CR 305.1 + CR 601.2a: who played it ("Creatures played by your opponents", Uphill
+        /// Battle), whoever controls it now. `None` leaves the player unrestricted.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<ControllerRef>,
+    },
     /// CR 601.2a: Matches a spell that was cast, or the permanent it became:
     /// from any origin with `zone: None`, or with its cast begun in `zone`.
     /// Unlike `InZone`, this reads the object's cast-origin stamp while the
@@ -9037,7 +9042,7 @@ impl FilterProp {
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::TopmostInGraveyard { .. }
-            | FilterProp::WasPlayed
+            | FilterProp::WasPlayed { .. }
             | FilterProp::WasCast { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
@@ -10333,7 +10338,7 @@ fn filter_prop_binds_prior_target(prop: &FilterProp) -> bool {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
-        | FilterProp::WasPlayed
+        | FilterProp::WasPlayed { .. }
             | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
@@ -10594,7 +10599,7 @@ pub fn filter_prop_contains(prop: &FilterProp, leaf: &dyn Fn(&TargetFilter) -> b
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::WasPlayed
+        | FilterProp::WasPlayed { .. }
         | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
@@ -10907,7 +10912,7 @@ pub fn filter_prop_grammar_any(
             | FilterProp::RepresentedByCard
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::TopmostInGraveyard { .. }
-            | FilterProp::WasPlayed
+            | FilterProp::WasPlayed { .. }
             | FilterProp::WasCast { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
@@ -11594,7 +11599,7 @@ pub fn rewrite_filter_prop<C>(
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::WasPlayed
+        | FilterProp::WasPlayed { .. }
         | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
@@ -14410,7 +14415,7 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::MostPrevalentCreatureTypeIn {
             scope: controller, ..
         } => controller_ref_is_selected_dependent(controller, false),
-        FilterProp::WasCast { owner, .. } => owner
+        FilterProp::WasPlayed { by: player } | FilterProp::WasCast { owner: player, .. } => player
             .as_ref()
             .is_some_and(|axis| controller_ref_is_selected_dependent(axis, false)),
         FilterProp::Attacking { defender, .. }
@@ -14440,7 +14445,6 @@ fn filter_prop_has_unsupported_selected_ref(prop: &FilterProp, nested: bool) -> 
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::WasPlayed
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -15511,7 +15515,7 @@ where
     Ok(Box::new(match prop {
         // CR 305.9: up to v0.153.0 "wasn't cast" (Containment Priest, Hallowed Moonlight,
         // Mistcaller) was `Not(WasPlayed)`, and no other filter negated `WasPlayed`.
-        FilterProp::WasPlayed => FilterProp::WasCast {
+        FilterProp::WasPlayed { by: None } => FilterProp::WasCast {
             zone: None,
             owner: None,
         },
@@ -33109,7 +33113,7 @@ fn filter_prop_recipient_read(prop: &FilterProp) -> RecipientRead {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::WasPlayed
+        | FilterProp::WasPlayed { .. }
             | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
@@ -33368,7 +33372,7 @@ fn filter_prop_protection_read(prop: &FilterProp) -> ProtectionSourceRead {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
-        | FilterProp::WasPlayed
+        | FilterProp::WasPlayed { .. }
             | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
@@ -50900,15 +50904,20 @@ pub struct CopiableValues {
     /// serialized snapshots, via the serde default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_halves: Option<RoomCopiableHalves>,
-    /// CR 723.2a + CR 723.2b: the copied object's prepare spell — "the
+    /// CR 723.2b + CR 716.2b: the copied object's prepare spell or Adventure — "the
     /// existence and values of these alternative characteristics are part of
-    /// the object's copiable values". Present iff the copied object has a
-    /// prepare spell (its stored face has `LayoutKind::Prepare`); never a
+    /// the object's copiable values". Present iff its stored face has
+    /// `LayoutKind::Prepare` or `LayoutKind::Adventure`; never a
     /// Transform/Modal back face, because a copy of a double-faced permanent
     /// takes only the face currently up (CR 707.8). `None` for every other
     /// source (and in pre-existing serialized snapshots, via the serde default).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub prepare_face: Option<Arc<BackFaceData>>,
+    /// Serialized under its first name, from when only prepare spells were carried.
+    #[serde(
+        rename = "prepare_face",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub alternative_face: Option<Arc<BackFaceData>>,
     /// CR 707.2a + CR 720.3a: the copied "To solve" condition, not the designation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub solve_condition: Option<Arc<SolveCondition>>,

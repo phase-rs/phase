@@ -13,20 +13,17 @@
 //! activated reveal-until `BatchDelivery` producer), Archelos, Lagoon Mystic and
 //! Imposing Sovereign (the CR 616.1 entry tap-state ordering prompt), Hardened
 //! Scales and Branching Evolution (the CR 616.1 counter ordering prompt), and
-//! Master Chef, whose granted ability gives the entrant its counter. A printed
-//! "enter with an additional +1/+1 counter" line (Deanna Troi, Psychic Counsel)
-//! would join the first prompt as a third choice. The victim, the revealed entrant
-//! and P0's commander are textless filler creatures, which carry no Oracle text to
-//! paraphrase.
+//! Master Chef, whose granted ability gives the entrant its counter. That ability is
+//! a replacement effect of P0's commander (CR 614.1d), so it is offered in the first
+//! prompt. The victim, the revealed entrant and P0's commander are textless filler
+//! creatures, which carry no Oracle text to paraphrase.
 //!
 //! The ordering prompt that parks the batch (pause 1) needs no controller choice:
 //! Imposing Sovereign's "enter tapped" and Archelos's "enter untapped" are both
 //! applicable writers of the same entry tap state and do not commute, so the
-//! entrant's controller P0 gets a free CR 616.1e choice. This was probed through
-//! the public activation before being adopted (it replaced an earlier synthetic
-//! `enters_under` pair): the activation reaches pause 1 (Imposing Sovereign vs
-//! Archelos), then pause 2 (Hardened Scales vs Branching Evolution), then retires
-//! the batch.
+//! entrant's controller P0 gets a free CR 616.1e choice among them and the
+//! commander's counter. The activation reaches pause 1, then pause 2 (Hardened
+//! Scales vs Branching Evolution), then retires the batch.
 //!
 //! Imposing Sovereign is used rather than Authority of the Consuls (the same
 //! "Creatures your opponents control enter tapped." clause plus a "Whenever a
@@ -52,6 +49,7 @@
 //! the seam; the counter tail park above covers the class.
 
 use engine::game::effects::reveal_until;
+use engine::game::layers::evaluate_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, QuantityExpr, ResolvedAbility, TargetFilter, TypedFilter};
@@ -167,22 +165,35 @@ fn describe_waiting(state: &GameState) -> String {
     }
 }
 
-/// Assert the current prompt is a two-way CR 616.1 ordering offered to P0 whose
-/// candidates come from `sources`, and return the index of the `answer` source.
-fn two_way_ordering_index(state: &GameState, sources: [&str; 2], answer: &str) -> usize {
+/// The replacements offered at pause 1, in the order the tests apply them.
+const ENTRY_ORDER: [&str; 3] = [
+    "Imposing Sovereign",
+    "Textless Filler Commander",
+    "Archelos, Lagoon Mystic",
+];
+
+/// Assert the current prompt is a CR 616.1 ordering offered to P0 of exactly `sources`, and
+/// return the index of the `answer` source.
+fn ordering_index(state: &GameState, sources: &[&str], answer: &str) -> usize {
     match &state.waiting_for {
         WaitingFor::ReplacementChoice {
             player,
-            candidate_count: 2,
+            candidate_count,
             candidates,
             ..
         } => {
             assert_eq!(*player, P0, "the entrant's controller orders (CR 616.1)");
+            assert_eq!(
+                *candidate_count,
+                sources.len(),
+                "expected {sources:?}, got {}",
+                describe_waiting(state)
+            );
             for source in sources {
                 assert!(
                     candidates
                         .iter()
-                        .any(|candidate| candidate.source_name == source),
+                        .any(|candidate| candidate.source_name == *source),
                     "{source} must be an offered candidate, got {}",
                     describe_waiting(state)
                 );
@@ -192,31 +203,37 @@ fn two_way_ordering_index(state: &GameState, sources: [&str; 2], answer: &str) -
                 .position(|candidate| candidate.source_name == answer)
                 .unwrap_or_else(|| panic!("{answer} must be offered"))
         }
-        other => panic!(
-            "expected a two-way ordering of {sources:?}, got {other:?} ({})",
-            describe_waiting(state)
-        ),
+        other => panic!("expected an ordering of {sources:?}, got {other:?}"),
     }
 }
 
-/// CR 616.1e + CR 616.1f: answer the entry tap-state ordering with Imposing Sovereign first
-/// so Archelos's "untapped" write is applied last and wins.
-fn answer_tap_state_ordering(runner: &mut GameRunner) {
-    let index = two_way_ordering_index(
-        runner.state(),
-        ["Imposing Sovereign", "Archelos, Lagoon Mystic"],
-        "Imposing Sovereign",
-    );
-    runner
-        .act(GameAction::ChooseReplacement { index })
-        .expect("answer the tap-state ordering");
+/// CR 616.1e + CR 616.1f: apply `ENTRY_ORDER`, so Archelos's "untapped" write is applied last
+/// and wins. After each answer the choice repeats among the replacements that are left, until
+/// their order no longer matters.
+fn answer_entry_ordering(runner: &mut GameRunner) {
+    let mut left = &ENTRY_ORDER[..];
+    loop {
+        let index = ordering_index(runner.state(), left, left[0]);
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("answer the entry ordering");
+        left = &left[1..];
+        let asked_again = matches!(
+            &runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { candidates, .. }
+                if candidates.iter().any(|candidate| left.contains(&candidate.source_name.as_str()))
+        );
+        if !asked_again {
+            break;
+        }
+    }
 }
 
 /// CR 616.1e + CR 122.6: answer the counter ordering with Hardened Scales first.
 fn answer_counter_ordering(runner: &mut GameRunner) {
-    let index = two_way_ordering_index(
+    let index = ordering_index(
         runner.state(),
-        ["Hardened Scales", "Branching Evolution"],
+        &["Hardened Scales", "Branching Evolution"],
         "Hardened Scales",
     );
     runner
@@ -236,7 +253,7 @@ fn plus_one_counters(state: &GameState, object: ObjectId) -> u32 {
 }
 
 /// Production proof. A real activation creates the `BatchDelivery`, the entrant
-/// pauses twice (tap-state ordering, then counter ordering), and the resumed
+/// pauses twice (entry ordering, then counter ordering), and the resumed
 /// member is classified before the batch owner drains.
 #[test]
 fn proteus_staff_activation_batch_settles_through_tap_then_counter_ordering() {
@@ -264,13 +281,9 @@ fn proteus_staff_activation_batch_settles_through_tap_then_counter_ordering() {
     // activate, target the victim, pay, and resolve until the first prompt.
     let outcome = runner.activate(staff, 0).target_object(victim).resolve();
 
-    // Reach guard (CR 616.1): pause 1 is the two-way tap-state ordering, owned by
-    // a batch parked by the activation's own resolution.
-    two_way_ordering_index(
-        outcome.state(),
-        ["Imposing Sovereign", "Archelos, Lagoon Mystic"],
-        "Imposing Sovereign",
-    );
+    // Reach guard (CR 616.1): pause 1 is the entry ordering, owned by a batch parked by the
+    // activation's own resolution.
+    ordering_index(outcome.state(), &ENTRY_ORDER, ENTRY_ORDER[0]);
     let state = runner.state();
     assert!(
         state.active_batch_delivery().is_some(),
@@ -293,8 +306,7 @@ fn proteus_staff_activation_batch_settles_through_tap_then_counter_ordering() {
         "nothing is classified before the resumed delivery runs"
     );
 
-    // CR 616.1e + CR 616.1f: Imposing Sovereign first, so Archelos's untap write wins.
-    answer_tap_state_ordering(&mut runner);
+    answer_entry_ordering(&mut runner);
     // Pause 2: the counter ordering. The resumed segment is already classified
     // (this is the fix) even though its delivery parked again.
     answer_counter_ordering(&mut runner);
@@ -326,7 +338,7 @@ fn proteus_staff_activation_batch_settles_through_tap_then_counter_ordering() {
         !entrant.tapped,
         "Archelos's untapped write was applied last (CR 616.1f)"
     );
-    // CR 614.1d + CR 122.6: Test Kitchen's one counter, then Hardened Scales first
+    // CR 614.1d + CR 122.6: the commander's one counter, then Hardened Scales first
     // ((1 + 1) x 2 = 4); Branching Evolution first would give 1 x 2 + 1 = 3.
     assert_eq!(
         plus_one_counters(state, kept),
@@ -346,16 +358,15 @@ fn resumed_batch_member_settles_after_tap_state_then_counter_ordering() {
     let mut runner = scenario.build();
     configure_kept_creature(runner.state_mut(), kept);
 
+    // The commander has Master Chef's ability before the direct call.
+    evaluate_layers(runner.state_mut());
+
     let ability = reveal_until_ability(kept);
     let mut events = Vec::new();
     reveal_until::resolve(runner.state_mut(), &ability, &mut events).unwrap();
 
-    // Pause 1: Imposing Sovereign vs Archelos (CR 616.1e).
-    two_way_ordering_index(
-        runner.state(),
-        ["Imposing Sovereign", "Archelos, Lagoon Mystic"],
-        "Imposing Sovereign",
-    );
+    // Pause 1 (CR 616.1e).
+    ordering_index(runner.state(), &ENTRY_ORDER, ENTRY_ORDER[0]);
     assert!(
         runner.state().active_batch_delivery().is_some(),
         "the kept-card batch must be parked across pause 1"
@@ -365,7 +376,7 @@ fn resumed_batch_member_settles_after_tap_state_then_counter_ordering() {
         Some(None),
         "nothing is classified before the resumed delivery runs"
     );
-    answer_tap_state_ordering(&mut runner);
+    answer_entry_ordering(&mut runner);
     answer_counter_ordering(&mut runner);
 
     let state = runner.state();
@@ -382,7 +393,7 @@ fn resumed_batch_member_settles_after_tap_state_then_counter_ordering() {
     let entrant = &state.objects[&kept];
     assert_eq!(entrant.zone, Zone::Battlefield, "the kept creature entered");
     assert_eq!(entrant.controller, P0, "the entrant is controlled by P0");
-    // CR 614.1d + CR 122.6: (1 from Test Kitchen + 1) x 2 with Hardened Scales first.
+    // CR 614.1d + CR 122.6: (1 from the commander + 1) x 2 with Hardened Scales first.
     assert_eq!(plus_one_counters(state, kept), 4);
 }
 
@@ -398,10 +409,13 @@ fn resumed_batch_member_without_tail_park_settles_synchronously() {
     let mut runner = scenario.build();
     configure_kept_creature(runner.state_mut(), kept);
 
+    // The commander has Master Chef's ability before the direct call.
+    evaluate_layers(runner.state_mut());
+
     let ability = reveal_until_ability(kept);
     let mut events = Vec::new();
     reveal_until::resolve(runner.state_mut(), &ability, &mut events).unwrap();
-    answer_tap_state_ordering(&mut runner);
+    answer_entry_ordering(&mut runner);
 
     let state = runner.state();
     assert!(
@@ -412,11 +426,9 @@ fn resumed_batch_member_without_tail_park_settles_synchronously() {
     let entrant = &state.objects[&kept];
     assert_eq!(entrant.zone, Zone::Battlefield);
     assert_eq!(entrant.controller, P0);
-    // Positive reach guard: Test Kitchen applied at runtime (1) plus
-    // Hardened Scales (1).
     assert_eq!(
         plus_one_counters(state, kept),
         2,
-        "1 from Test Kitchen plus 1 from Hardened Scales"
+        "1 from the commander plus 1 from Hardened Scales"
     );
 }

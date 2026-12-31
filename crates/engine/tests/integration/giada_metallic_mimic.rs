@@ -532,7 +532,7 @@ fn static_enters_with_counters_reads_the_mimics_chosen_type() {
     for (chosen, expected) in [("Angel", 1), ("Elf", 0)] {
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
-        // The shape Master Chef grants, narrowed to Angels.
+        // Synthetic: no card parses to this static.
         let forge = StaticDefinition::new(StaticMode::EntersWithAdditionalCounters {
             counter_type: CounterType::Plus1Plus1,
             count: 1,

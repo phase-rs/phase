@@ -22272,6 +22272,54 @@ pub fn proposed_draw_survives_replacement(state: &GameState, event: &ProposedEve
     })
 }
 
+/// CR 616.1f + CR 614.12: the animations that `event`'s replacements already gave its entrant
+/// ("As a historic permanent you control enters, it becomes a 7/7 Dinosaur creature", Displaced
+/// Dinosaurs). They are installed after delivery, so the next replacement reads them from here.
+pub(crate) fn applied_entry_animations(
+    state: &GameState,
+    event: &ProposedEvent,
+) -> Vec<crate::types::proposed_event::WithEntryEffect> {
+    let mut applied: Vec<ReplacementId> = event
+        .applied_set()
+        .iter()
+        .filter(|key| matches!(key, AppliedReplacementKey::Object { .. }))
+        .map(|key| key.as_replacement_id())
+        .collect();
+    applied.sort_by_key(|rid| (rid.source, rid.index));
+    applied
+        .into_iter()
+        .filter_map(|rid| {
+            let definition = replacement_definition_for_id(state, rid)?;
+            let execute = definition.execute.as_deref()?;
+            let (
+                ReplacementMode::Mandatory,
+                Effect::GenericEffect {
+                    static_abilities,
+                    duration: Some(Duration::Permanent),
+                    target: None,
+                    ..
+                },
+            ) = (&definition.mode, &*execute.effect)
+            else {
+                return None;
+            };
+            Some(crate::types::proposed_event::WithEntryEffect {
+                source_id: rid.source,
+                controller: state.objects.get(&rid.source)?.controller,
+                modifications: static_abilities
+                    .iter()
+                    .filter(|ability| {
+                        ability.affected == Some(TargetFilter::SelfRef)
+                            && ability.condition.is_none()
+                    })
+                    .flat_map(|ability| ability.modifications.iter().cloned())
+                    .collect(),
+            })
+        })
+        .filter(|effect| !effect.modifications.is_empty())
+        .collect()
+}
+
 fn replacement_definition_for_id(
     state: &GameState,
     rid: ReplacementId,
@@ -35905,11 +35953,11 @@ mod tests {
                     state: TapStateChange::Tap,
                 },
             ))
-            .valid_card(TargetFilter::Typed(
-                TypedFilter::creature()
-                    .controller(ControllerRef::Opponent)
-                    .properties(vec![FilterProp::WasPlayed]),
-            ))
+            .valid_card(TargetFilter::Typed(TypedFilter::creature().properties(
+                vec![FilterProp::WasPlayed {
+                    by: Some(ControllerRef::Opponent),
+                }],
+            )))
             .destination_zone(Zone::Battlefield)
     }
 

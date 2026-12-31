@@ -3910,7 +3910,7 @@ fn seed_live_characteristics_from_base(obj: &mut crate::game::game_object::GameO
     // `derive_room_battlefield_name`, from the post-copy effective form.)
     obj.copied_room_halves = None;
     // CR 723.2b + CR 613.1a: likewise the copied prepare spell.
-    obj.copied_prepare_face = None;
+    obj.copied_alternative_face = None;
     obj.copied_solve_condition = None;
     // CR 707.9b: restore the persistent base origin (materialized exception
     // names); a Layer-1 copy application overwrites it within the pass.
@@ -6113,7 +6113,7 @@ fn filter_prop_reads_player_state(
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::WasPlayed
+        | FilterProp::WasPlayed { .. }
         | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
@@ -11904,7 +11904,7 @@ impl<'a> FilterTypeLineReads<'a> {
             | FilterProp::ControllerChoseLabel { .. }
             | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
-            | FilterProp::WasPlayed
+            | FilterProp::WasPlayed { .. }
             | FilterProp::WasCast { .. }
             | FilterProp::CastThisTurn { .. }
             | FilterProp::Attacking { .. }
@@ -37226,7 +37226,7 @@ mod tests {
             replacement_definitions: Default::default(),
             static_definitions: Default::default(),
             room_halves: None,
-            prepare_face: None,
+            alternative_face: None,
             solve_condition: None,
             name_origin: Default::default(),
         };
@@ -40490,7 +40490,7 @@ mod tests {
                     replacement_definitions: Arc::new(Vec::new()),
                     static_definitions: Arc::new(Vec::new()),
                     room_halves: None,
-                    prepare_face: None,
+                    alternative_face: None,
                     solve_condition: None,
                     name_origin: Default::default(),
                 }),

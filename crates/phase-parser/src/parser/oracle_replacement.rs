@@ -8474,15 +8474,17 @@ fn build_external_entry_replacement(
     let valid_card = match kind {
         ExternalEntryKind::PlayedByOpponents { .. } => match filter {
             TargetFilter::Typed(mut tf) => {
-                tf.controller = Some(ControllerRef::Opponent);
-                tf.properties.push(FilterProp::WasPlayed);
+                tf.properties.push(FilterProp::WasPlayed {
+                    by: Some(ControllerRef::Opponent),
+                });
                 TargetFilter::Typed(tf)
             }
             TargetFilter::Or { filters } if filters.len() == 1 => {
                 match filters.into_iter().next()? {
                     TargetFilter::Typed(mut tf) => {
-                        tf.controller = Some(ControllerRef::Opponent);
-                        tf.properties.push(FilterProp::WasPlayed);
+                        tf.properties.push(FilterProp::WasPlayed {
+                            by: Some(ControllerRef::Opponent),
+                        });
                         TargetFilter::Typed(tf)
                     }
                     _ => return None,
@@ -28653,8 +28655,11 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
         match &def.valid_card {
             Some(TargetFilter::Typed(tf)) => {
                 assert!(tf.type_filters.contains(&TypeFilter::Creature));
-                assert_eq!(tf.controller, Some(ControllerRef::Opponent));
-                assert!(tf.properties.contains(&FilterProp::WasPlayed));
+                // CR 616.1b: the player who played it, not the player it enters under.
+                assert_eq!(tf.controller, None);
+                assert!(tf.properties.contains(&FilterProp::WasPlayed {
+                    by: Some(ControllerRef::Opponent)
+                }));
             }
             other => panic!("Expected Typed filter with WasPlayed, got {other:?}"),
         }
@@ -28680,7 +28685,9 @@ Escape—{4}{B}{G}, Exile six other cards from your graveyard.";
             match &def.valid_card {
                 Some(TargetFilter::Typed(tf)) => {
                     assert!(tf.type_filters.contains(&type_filter));
-                    assert!(tf.properties.contains(&FilterProp::WasPlayed));
+                    assert!(tf.properties.contains(&FilterProp::WasPlayed {
+                        by: Some(ControllerRef::Opponent)
+                    }));
                 }
                 other => panic!("expected Typed filter, got {other:?}"),
             }

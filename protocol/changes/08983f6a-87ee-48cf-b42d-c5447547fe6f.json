@@ -3,5 +3,5 @@
     "full",
     "wire"
   ],
-  "reason": "Filter properties can ask whether an object was cast from any zone, and a proposed zone change records the zone a land is played from."
+  "reason": "Filter properties can ask whether an object was cast from any zone and who played it, and a proposed zone change records the zone a land is played from."
 }

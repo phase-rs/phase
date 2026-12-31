@@ -4395,7 +4395,7 @@ pub(crate) fn try_parse_counter_linked_exile_play_permission(
         | FilterProp::IsCommander
         | FilterProp::SharesCreatureTypeWithCommander
         // Zone / history.
-        | FilterProp::WasPlayed
+        | FilterProp::WasPlayed { .. }
         | FilterProp::WasCast { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::InZone { .. }

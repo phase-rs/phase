@@ -257,11 +257,11 @@ fn turn_boundary_after_a_paused_etb_counter_entry_does_not_strand_the_resolution
 fn devour_entrant_parks_its_resolution_frame_beneath_its_whole_child_stack() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    // The ability Master Chef grants, whose counter asks no ordering question beside Devour.
+    // Synthetic: its entry counter asks no ordering question beside Devour.
     scenario
         .add_creature(P0, "Test Kitchen", 0, 4)
         .as_enchantment()
-        .with_static_definition(crate::support::granted_entry_counter_static());
+        .with_static_definition(crate::support::delivery_entry_counter_static());
     scenario.add_creature_from_oracle(P0, "Corpsejack Menace", 4, 4, CORPSEJACK);
     scenario.add_enchantment_from_oracle(P0, "Hardened Scales", HARDENED);
     // The intended Devour victim — not the only legal one, and nothing here

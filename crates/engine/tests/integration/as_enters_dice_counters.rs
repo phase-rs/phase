@@ -3125,12 +3125,12 @@ fn add_counter_replacements(scenario: &mut GameScenario) {
 }
 
 /// A synthetic permanent whose entry counter asks no ordering question
-/// (`granted_entry_counter_static`).
+/// (`delivery_entry_counter_static`).
 fn add_test_kitchen(scenario: &mut GameScenario) {
     scenario
         .add_creature(P0, "Test Kitchen", 0, 4)
         .as_enchantment()
-        .with_static_definition(crate::support::granted_entry_counter_static());
+        .with_static_definition(crate::support::delivery_entry_counter_static());
 }
 
 fn add_grumgully(scenario: &mut GameScenario) {

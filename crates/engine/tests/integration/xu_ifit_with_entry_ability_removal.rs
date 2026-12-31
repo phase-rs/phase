@@ -2437,8 +2437,8 @@ fn enduring_innocence_returns_untapped_past_imposing_sovereign() {
 
 /// R28 — CR 614.12 + CR 611.2e + CR 614.1c: Enduring Innocence returns as a noncreature
 /// enchantment, so "Other creatures you control enter with an additional +1/+1 counter on them."
-/// does not apply: no counter. Deanna Troi's is a replacement effect; the ability Master Chef
-/// grants is the delivered read.
+/// does not apply: no counter. Deanna Troi's is a replacement effect; the synthetic static
+/// is the delivered read.
 #[test]
 fn enduring_innocence_returns_without_deanna_trois_counter() {
     for granted in [false, true] {
@@ -2447,7 +2447,7 @@ fn enduring_innocence_returns_without_deanna_trois_counter() {
         if granted {
             scenario
                 .add_creature(P0, "Test Kitchen", 2, 2)
-                .with_static_definition(crate::support::granted_entry_counter_static());
+                .with_static_definition(crate::support::delivery_entry_counter_static());
         } else {
             scenario.add_creature_from_oracle(
                 P0,
@@ -3746,7 +3746,7 @@ fn eerie_ultimatum_returned_priest_does_not_exile_a_giant_returned_with_it() {
 /// R-CE6a — CR 614.1d + CR 614.4: Ever After returns Deanna Troi, Psychic Counsel ("Other
 /// creatures you control enter with an additional +1/+1 counter on them.") and Hill Giant in one
 /// event. Deanna's ability did not exist before the event, so the Giant gets no counter in either
-/// delivery order. The same holds for a creature with the ability Master Chef grants.
+/// delivery order. The same holds for a creature with the synthetic static.
 #[test]
 fn ever_after_returned_deanna_troi_gives_no_counter_to_a_co_entering_giant() {
     for (deanna_first, granted) in [(true, false), (false, false), (true, true), (false, true)] {
@@ -3754,7 +3754,7 @@ fn ever_after_returned_deanna_troi_gives_no_counter_to_a_co_entering_giant() {
         let deanna = if granted {
             scenario
                 .add_creature_to_graveyard(P0, "Test Kitchen", 2, 2)
-                .with_static_definition(crate::support::granted_entry_counter_static())
+                .with_static_definition(crate::support::delivery_entry_counter_static())
                 .id()
         } else {
             deanna_troi_in_graveyard(&mut scenario)

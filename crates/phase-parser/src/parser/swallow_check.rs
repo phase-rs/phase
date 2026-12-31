@@ -427,9 +427,8 @@ fn detect_replacement(
     // CR 614.1c carriers: an "enters with ..." replacement can be modelled as a
     // STATIC or a continuous modification rather than a `ReplacementDefinition` — the
     // effect is continuous and applies to a CLASS of objects, so it lives in the layer
-    // system. A granted "Other creatures you control enter with an additional +1/+1 counter on
-    // them." (Master Chef) lowers to `StaticMode::EntersWithAdditionalCounters` and carries no
-    // ReplacementDefinition at all. Completeness grep over the type definitions:
+    // system (`ContinuousModification::AddCounterOnEnter`). Completeness grep over the type
+    // definitions:
     //
     //   $ rg '^    \w*Enter\w*\s*[,{(]' crates/engine/src/types/ crates/phase-ast/src/types/
     //     StaticMode::EntersWithAdditionalCounters   StaticMode::CantEnterBattlefieldFrom

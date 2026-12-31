@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, OnceLock, Weak};
 use crate::database::CardDatabase;
 use crate::game::effects::{create_token_copy_from_pool, open_booster_pack};
 use crate::game::game_object::BackFaceData;
-use crate::game::printed_cards::printed_prepare_face;
+use crate::game::printed_cards::printed_alternative_face;
 use crate::types::ability::{
     filter_grammar_any, lifetime_damage_source_name, player_filter_grammar_any,
     quantity_expr_grammar_any, AbilityCondition, AbilityDefinition, CardSelectionMode,
@@ -74,9 +74,9 @@ fn pool_readers(db: &CardDatabase) -> &[(String, Findings)] {
             .filter_map(|(key, face)| {
                 let scan = ReaderScan::default();
                 scan.face(face);
-                // CR 707.2 + CR 723.2b: the copy carries a prepare spell,
+                // CR 723.2b + CR 716.2b: the copy carries a prepare spell or an Adventure,
                 // but it does not acquire an arbitrary second face.
-                if let Some(prepare) = printed_prepare_face(db, face) {
+                if let Some(prepare) = printed_alternative_face(db, face) {
                     scan.back(&prepare);
                 }
                 scan.finish().map(|facts| (key.to_owned(), facts))
@@ -379,7 +379,7 @@ impl ReaderScan {
                 .back_face
                 .iter()
                 .chain(obj.double_faced_token_alternative.iter())
-                .chain(obj.copied_prepare_face.as_deref())
+                .chain(obj.copied_alternative_face.as_deref())
                 .chain(obj.specialize_faces.iter().flat_map(|faces| faces.values()))
             {
                 self.back(back);
@@ -526,7 +526,7 @@ mod tests {
             ) {
                 let face = db.face_for_key(key).unwrap();
                 exhaustive.face(face);
-                if let Some(prepare) = printed_prepare_face(&db, face) {
+                if let Some(prepare) = printed_alternative_face(&db, face) {
                     exhaustive.back(&prepare);
                 }
             }

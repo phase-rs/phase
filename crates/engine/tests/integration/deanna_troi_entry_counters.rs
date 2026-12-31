@@ -16,6 +16,8 @@ use engine::types::zones::Zone;
 
 const DEANNA: &str = "Deanna Troi, Psychic Counsel";
 const VELOCIPEDE: &str = "Thunderous Velocipede";
+const PATHLIGHTER: &str = "Flying\nEach creature you control that has an Adventure enters with an additional +1/+1 counter on it. (It doesn't need to have gone on the adventure first.)";
+const MASTER_CHEF: &str = "Commander creatures you own have \"This creature enters with an additional +1/+1 counter on it\" and \"Other creatures you control enter with an additional +1/+1 counter on them.\"";
 
 fn card(s: &mut GameScenario, name: &str, zone: Zone) -> ObjectId {
     s.add_real_card(P0, name, zone, shared_card_db().expect("card fixture"))
@@ -38,6 +40,15 @@ fn table() -> GameScenario {
     .collect();
     s.with_mana_pool(P0, mana);
     s
+}
+
+/// The only token on the battlefield.
+fn token(r: &GameRunner) -> ObjectId {
+    let state = r.state();
+    let is_token = |id: &&ObjectId| state.objects[*id].is_token;
+    let tokens: Vec<_> = state.battlefield.iter().filter(is_token).collect();
+    assert_eq!(tokens.len(), 1);
+    *tokens[0]
 }
 
 /// The +1/+1 counters on the permanent `id`, once everything has resolved.
@@ -137,19 +148,74 @@ fn velocipede_reads_the_mana_value_of_the_permanent() {
     assert_eq!(got, [4, 1, 3]);
 }
 
-/// "Each creature you control that has an Adventure": Bonecrusher Giant has one. Known gap, not
-/// covered here: a token copy of it should have one too (CR 716.2b), but the copy doesn't carry
-/// the Adventure.
+/// CR 616.1f: once Displaced Dinosaurs has made the entering Sol Ring a creature, Deanna Troi's
+/// effect applies to it.
+#[test]
+fn an_artifact_that_displaced_dinosaurs_animates_gets_the_counter() {
+    let got = [false, true].map(|dinosaurs| {
+        let mut s = table();
+        card(&mut s, DEANNA, Zone::Battlefield);
+        if dinosaurs {
+            s.add_creature_from_oracle(
+                P0,
+                "Displaced Dinosaurs",
+                7,
+                7,
+                "As a historic permanent you control enters, it becomes a 7/7 Dinosaur creature in addition to its other types. (Artifacts, legendaries, and Sagas are historic.)",
+            );
+        }
+        let ring = card(&mut s, "Sol Ring", Zone::Hand);
+        let mut r = s.build();
+        r.cast(ring).resolve();
+        (
+            counters(&r, ring),
+            r.state().objects[&ring].power(Reader::Outside),
+        )
+    });
+    assert_eq!(got, [(0, None), (1, Some(8))]);
+}
+
+/// CR 716.2b: the Adventure is a copiable value, so a token copy of Bonecrusher Giant has one.
+#[test]
+fn pathlighter_counts_a_token_copy_with_an_adventure() {
+    let got = ["Bonecrusher Giant", "Grizzly Bears"].map(|name| {
+        let mut s = table();
+        s.add_creature_from_oracle(P0, "Mysterious Pathlighter", 2, 2, PATHLIGHTER);
+        let original = card(&mut s, name, Zone::Battlefield);
+        let counterpart = card(&mut s, "Cackling Counterpart", Zone::Hand);
+        let mut r = s.build();
+        r.cast(counterpart).target_object(original).resolve();
+        counters(&r, token(&r))
+    });
+    assert_eq!(got, [1, 0]);
+}
+
+/// CR 614.1d: "Other creatures you control enter with an additional +1/+1 counter on them" that
+/// Master Chef gives a commander reaches tokens, as the printed line does.
+#[test]
+fn master_chefs_commander_gives_tokens_the_counter() {
+    let mut s = table();
+    s.add_creature(P0, "Textless Filler Commander", 2, 2)
+        .commander();
+    s.add_enchantment_from_oracle(P0, "Master Chef", MASTER_CHEF);
+    let secure = card(&mut s, "Secure the Wastes", Zone::Hand);
+    let mut r = s.build();
+    r.cast(secure).x(2).resolve();
+    let tokens: Vec<u32> = r
+        .state()
+        .battlefield
+        .iter()
+        .filter(|id| r.state().objects[id].is_token)
+        .map(|&id| counters(&r, id))
+        .collect();
+    assert_eq!(tokens, [1, 1]);
+}
+
+/// "Each creature you control that has an Adventure": Bonecrusher Giant has one.
 #[test]
 fn pathlighter_counts_only_a_creature_with_an_adventure() {
     let mut s = table();
-    s.add_creature_from_oracle(
-        P0,
-        "Mysterious Pathlighter",
-        2,
-        2,
-        "Flying\nEach creature you control that has an Adventure enters with an additional +1/+1 counter on it. (It doesn't need to have gone on the adventure first.)",
-    );
+    s.add_creature_from_oracle(P0, "Mysterious Pathlighter", 2, 2, PATHLIGHTER);
     let [giant, bears] =
         ["Bonecrusher Giant", "Grizzly Bears"].map(|name| card(&mut s, name, Zone::Hand));
     let mut r = s.build();

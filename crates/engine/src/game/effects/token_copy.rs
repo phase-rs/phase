@@ -8506,7 +8506,7 @@ mod tests {
     #[test]
     fn copied_double_faces_keeps_both_faces_beside_preparation_values() {
         let faces = capture_after(Some(LayoutKind::Transform), |_, source| {
-            source.values.prepare_face = Some(Arc::new(BackFaceData::default()));
+            source.values.alternative_face = Some(Arc::new(BackFaceData::default()));
         })
         .expect("CR 707.8a: a double-faced donor copying a preparation creature keeps both faces");
         assert_eq!(faces.hidden.name, "Sinuous Predator");

@@ -247,6 +247,49 @@ fn xantcha_counts_for_the_player_it_enters_under() {
     }
 }
 
+/// CR 110.2b: P1 takes the Rusted Relic that P0 casts, so it enters under P1, and P1 makes the
+/// choice of P1's Rhythm of the Wild. With P1's three Ornithopters it enters as a creature.
+#[test]
+fn riot_is_chosen_by_the_player_who_took_the_spell() {
+    for (index, expected) in [(0, 1), (1, 0)] {
+        let mut s = table();
+        s.with_mana_pool(
+            P1,
+            (0..6)
+                .map(|_| ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]))
+                .collect(),
+        );
+        for name in [
+            "Ornithopter",
+            "Ornithopter",
+            "Ornithopter",
+            "Rhythm of the Wild",
+        ] {
+            card(&mut s, P1, name, Zone::Battlefield);
+        }
+        let snatch = card(&mut s, P1, "Aethersnatch", Zone::Hand);
+        let relic = card(&mut s, P0, "Rusted Relic", Zone::Hand);
+        let mut r = build(s);
+        r.cast(relic).commit();
+        r.act(GameAction::PassPriority).expect("P0 passes");
+        r.cast(snatch).target_object(relic).resolve();
+        r.advance_until_stack_empty();
+        assert!(
+            matches!(
+                r.state().waiting_for,
+                WaitingFor::ReplacementChoice { player: P1, .. }
+            ),
+            "P1 chooses for riot: {:?}",
+            r.state().waiting_for
+        );
+        r.act(GameAction::ChooseReplacement { index })
+            .expect("P1 answers");
+        r.advance_until_stack_empty();
+        assert_eq!(counters(&mut r, relic), expected, "answer {index}");
+        assert_eq!(r.state().objects[&relic].controller, P1);
+    }
+}
+
 /// Displaced Dinosaurs: P0 returns P1's Ornithopter, so it is "a historic permanent you control"
 /// for P0 as it enters (CR 110.2a).
 #[test]

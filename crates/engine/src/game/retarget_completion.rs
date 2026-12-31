@@ -307,7 +307,10 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
                 RetargetDeps::Independent
             }
         },
-        FilterProp::Attacking { defender, .. } => defender
+        FilterProp::Attacking {
+            defender: player, ..
+        }
+        | FilterProp::WasPlayed { by: player } => player
             .as_ref()
             .map_or(RetargetDeps::Independent, controller_deps),
         FilterProp::CastThisTurn { caster: controller }
@@ -408,7 +411,6 @@ fn filter_prop_deps(prop: &FilterProp) -> RetargetDeps {
         | FilterProp::RepresentedByCard
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
-        | FilterProp::WasPlayed
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }

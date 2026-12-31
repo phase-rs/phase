@@ -13382,8 +13382,7 @@ fn deliver_replaced_batch_member(
         // CR 614.1d + CR 614.4: a static that modifies how objects enter is a replacement
         // effect, and it must already exist before the event. Snapshot the definitions before
         // `move_to_zone`, so a newly-entered permanent cannot retroactively supply its own,
-        // and skip a member delivered earlier in this same event (a commander with Master Chef's
-        // ability, returned with the entrant by one Ever After).
+        // and skip a member delivered earlier in this same event.
         let enters_with_additional_counter_statics: Vec<_> = if to == Zone::Battlefield {
             entry_counter_statics(state)
                 .filter(|(source_obj, _)| {
@@ -13894,8 +13893,8 @@ fn deliver_replaced_batch_member(
             let mut counters_to_apply = enter_with_counters;
             // CR 614.1c + CR 122.1: Apply additional counters from continuous
             // "[scope] creatures you control enter with an additional [counter]
-            // counter on them" statics (Kalain, Bard Class, Gorma the Gullet,
-            // Master Chef). These are replacement effects whose affected filter
+            // counter on them" statics, which only older saves still have (see
+            // `EntersWithAdditionalCounters`). These are replacement effects whose affected filter
             // matches the entering object; folded through the shared resolver so
             // counter-doubling replacements (Doubling Season, Hardened Scales)
             // see them too. Collected BEFORE any copied linked as-enters choice

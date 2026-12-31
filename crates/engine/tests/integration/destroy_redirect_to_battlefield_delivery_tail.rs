@@ -6,8 +6,8 @@
 //! `zones::move_to_zone(state, oid, to, events)`. When a `Moved` replacement
 //! redirected the destruction *to the battlefield* (CR 614.6), that bare move
 //! dropped the entire delivery tail: CR 614.1c "[scope] creatures you control
-//! enter with an additional [counter] counter" statics (Kalain / Bard Class /
-//! Master Chef class) never applied to the redirected entry, exile-link
+//! enter with an additional [counter] counter" statics (then the Kalain / Bard
+//! Class / Master Chef class) never applied to the redirected entry, exile-link
 //! tracking was skipped, and the post-replacement-continuation never drained.
 //!
 //! Phase B routes that inner delivery through `zone_pipeline::deliver` (the

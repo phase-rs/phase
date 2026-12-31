@@ -71851,7 +71851,7 @@ mod tests {
             replacement_definitions: Default::default(),
             static_definitions: Default::default(),
             room_halves: None,
-            prepare_face: None,
+            alternative_face: None,
             solve_condition: None,
             name_origin: Default::default(),
         };
