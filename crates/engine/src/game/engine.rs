@@ -3130,7 +3130,7 @@ fn restore_engine_derived_retarget_prompts(
 /// component, which a "noncommander" filter no longer accepts. No answer to that
 /// prompt is legal, so the save is refused.
 fn refuse_unanswerable_merged_commander_prompt(
-    state: &GameState,
+    state: &mut GameState,
 ) -> Result<(), PersistedRestoreError> {
     let WaitingFor::TriggerTargetSelection {
         target_slots,
@@ -3140,10 +3140,8 @@ fn refuse_unanswerable_merged_commander_prompt(
     else {
         return Ok(());
     };
-    let (Some(trigger), Some(slot)) = (
-        state.pending_trigger.as_ref(),
-        target_slots.get(selection.current_slot),
-    ) else {
+    let index = selection.current_slot;
+    let Some(slot) = target_slots.get(index) else {
         return Ok(());
     };
     let merged_commander = |target: &TargetRef| match target {
@@ -3158,16 +3156,22 @@ fn refuse_unanswerable_merged_commander_prompt(
     {
         return Ok(());
     }
-    // Another filter can still accept them, so ask the live one.
-    let still_offered = ability_utils::build_target_slots(state, &trigger.ability)
-        .ok()
-        .and_then(|slots| slots.into_iter().nth(selection.current_slot))
-        .is_some_and(|live| {
+    // Another filter can still accept them, so ask the live one, which may read
+    // the event that fired the trigger.
+    let offered = slot.legal_targets.clone();
+    let Some(still_offered) = with_departure_trigger_target_context(state, |state| {
+        let trigger = state.pending_trigger.as_ref()?;
+        let live = ability_utils::build_target_slots(state, &trigger.ability).ok()?;
+        let live = live.into_iter().nth(index)?;
+        Some(
             live.legal_targets
                 .iter()
-                .any(|target| slot.legal_targets.contains(target))
-        });
-    if still_offered {
+                .any(|target| offered.contains(target)),
+        )
+    }) else {
+        return Ok(());
+    };
+    if still_offered == Some(true) {
         Ok(())
     } else {
         Err(PersistedRestoreError::RehydrationFailed(

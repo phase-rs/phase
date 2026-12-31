@@ -1876,3 +1876,57 @@ fn an_older_target_prompt_offering_only_merged_commanders_is_refused() {
     runner.advance_until_stack_empty();
     assert_held(&runner, grizzly, 1, P0);
 }
+
+/// A restored prompt that offers only merged commanders is kept when its filter
+/// accepts them. Skyfire Kirin's reads the mana value of the spell that fired it,
+/// so the restore check has to read the slot with that event.
+#[test]
+fn a_restored_event_dependent_prompt_keeps_its_merged_commander_targets() {
+    let mut s = main_phase();
+    let kirin = permanent(&mut s, P0, "Skyfire Kirin");
+    let cubs = [
+        permanent(&mut s, P0, "Bear Cub"),
+        permanent(&mut s, P0, "Bear Cub"),
+    ];
+    let gemrazers = [
+        in_hand(&mut s, P0, "Gemrazer"),
+        in_hand(&mut s, P0, "Gemrazer"),
+    ];
+    let kami = in_hand(&mut s, P0, "Kami of Ancient Law");
+    let mut runner = s.build();
+    for (gemrazer, cub) in gemrazers.into_iter().zip(cubs) {
+        designate_commander(&mut runner, gemrazer);
+        mutate(&mut runner, gemrazer, cub, MergeSide::Bottom);
+    }
+    let action = cast_action(&runner, kami);
+    runner.act(action).expect("Kami of Ancient Law can be cast");
+    let WaitingFor::TriggerTargetSelection { target_slots, .. } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Skyfire Kirin's target prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(
+        sorted(sole_slot_targets(target_slots)),
+        sorted(objects(&cubs)),
+        "reach: only the merged commanders have mana value 2, not Kirin ({kirin:?})"
+    );
+    let saved = serde_json::to_string(&PersistedGameState::capture(runner.state().clone()))
+        .expect("the game saves");
+
+    let mut restored = restore(&saved);
+    restored
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(cubs[0])),
+        })
+        .expect("a merged commander is still a legal target");
+    assert!(
+        restored
+            .state()
+            .stack
+            .iter()
+            .any(|entry| entry.source_id == kirin),
+        "the trigger is on the stack"
+    );
+}
