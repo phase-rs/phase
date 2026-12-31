@@ -5,10 +5,11 @@
 //! (CR 702.196b).
 
 use crate::support::shared_card_db;
-use engine::ai_support::{legal_actions, legal_actions_full};
+use engine::ai_support::{legal_actions, legal_actions_full, validated_candidate_actions};
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
+use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::parse_oracle_text;
@@ -1806,4 +1807,215 @@ fn flashback_sacrifice_is_judged_beside_the_mana() {
     assert!(!board(&["Blood Pet"]), "Blood Pet would pay twice");
     assert!(board(&["Blood Pet", "Grizzly Bears"]));
     assert!(board(&["Swamp", "Blood Pet"]));
+}
+
+/// Trinisphere makes the mana part {3}: Krark-Clan Ironworks sacrifices the
+/// Relic and then itself, which leaves Blood Pet for the flashback (CR 601.2g).
+#[test]
+fn ironworks_used_twice_leaves_the_creature_for_flashback() {
+    let board = |artifacts: &[&str]| {
+        let mut scenario = main_phase();
+        let pet = add(&mut scenario, P0, "Blood Pet", Zone::Battlefield);
+        let artifacts: Vec<_> = (artifacts.iter())
+            .map(|name| add(&mut scenario, P0, name, Zone::Battlefield))
+            .collect();
+        add(&mut scenario, P1, "Trinisphere", Zone::Battlefield);
+        let therapy = add(&mut scenario, P0, "Cabal Therapy", Zone::Graveyard);
+        (scenario.build(), therapy, pet, artifacts)
+    };
+    let (runner, therapy, ..) = board(&["Krark-Clan Ironworks"]);
+    assert!(!offered(&runner, therapy), "two mana can't pay {{3}}");
+
+    let (mut runner, therapy, pet, artifacts) = board(&["Krark-Clan Ironworks", "Darksteel Relic"]);
+    let (ironworks, relic) = (artifacts[0], artifacts[1]);
+    cast_as_offered(&mut runner, therapy);
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Player(P1)),
+        })
+        .expect("the opponent is targeted");
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::PayCost { kind: PayCostKind::Sacrifice, choices, .. } if *choices == [pet]
+    ));
+    runner
+        .act(GameAction::SelectCards { cards: vec![pet] })
+        .expect("Blood Pet is chosen for the flashback cost");
+    sacrifice_to(&mut runner, ironworks, relic);
+    sacrifice_to(&mut runner, ironworks, ironworks);
+    assert_eq!(zone(&runner, pet), Zone::Battlefield);
+    confirm_payment(&mut runner);
+    assert_eq!(zone(&runner, pet), Zone::Graveyard);
+    assert_eq!(zone(&runner, therapy), Zone::Stack);
+}
+
+/// Open Communications in the graveyard. P0's only creature is Grizzly Bears,
+/// with `auras` of P0's Marooned on it, each made an artifact by its own
+/// Liquimetal Torque if `torque` is.
+struct MaroonedBoard {
+    runner: GameRunner,
+    spell: ObjectId,
+    bears: ObjectId,
+    marooned: Vec<ObjectId>,
+    islands: Vec<ObjectId>,
+    ironworks: Option<ObjectId>,
+}
+
+impl MaroonedBoard {
+    fn new(auras: usize, torque: bool, islands: usize, ironworks: bool) -> Self {
+        let mut scenario = main_phase();
+        let bears = add(&mut scenario, P0, "Grizzly Bears", Zone::Battlefield);
+        let marooned = add_n(&mut scenario, P0, "Marooned", auras);
+        let islands = add_n(&mut scenario, P0, "Island", islands);
+        let torques = add_n(&mut scenario, P0, "Liquimetal Torque", auras);
+        let ironworks = add_n(
+            &mut scenario,
+            P0,
+            "Krark-Clan Ironworks",
+            usize::from(ironworks),
+        );
+        add(&mut scenario, P0, "Island", Zone::Library);
+        let spell = add(&mut scenario, P0, "Open Communications", Zone::Graveyard);
+        let mut runner = scenario.build();
+        for (&aura, &source) in marooned.iter().zip(&torques) {
+            assert_attached(&runner, (bears, aura));
+            // Either way the Torque is tapped and gives no mana later.
+            let index = usize::from(torque);
+            let activation = runner.activate(source, index);
+            if torque {
+                activation.target_object(aura).resolve();
+            } else {
+                activation.resolve();
+            }
+            let object = &runner.state().objects[&aura];
+            assert_eq!(
+                object.card_types.core_types.contains(&CoreType::Artifact),
+                torque
+            );
+            assert!(runner.state().objects[&source].tapped);
+        }
+        for player in &mut runner.state_mut().players {
+            player.mana_pool.clear();
+        }
+        Self {
+            runner,
+            spell,
+            bears,
+            marooned,
+            islands,
+            ironworks: ironworks.first().copied(),
+        }
+    }
+
+    fn offered(&self) -> bool {
+        offered(&self.runner, self.spell)
+    }
+
+    /// Makes the offered cast, which leaves mana abilities to the player because
+    /// the only creature can't be returned yet.
+    fn open_window(&mut self) {
+        cast_as_offered(&mut self.runner, self.spell);
+        assert!(matches!(
+            self.runner.state().waiting_for,
+            WaitingFor::ManaPayment { .. } | WaitingFor::ManaSourceSelection { .. }
+        ));
+    }
+
+    /// Sacrifices `aura` to Ironworks, which the AI's candidates include.
+    fn sacrifice(&mut self, aura: ObjectId) {
+        let ironworks = self.ironworks.expect("an Ironworks");
+        let candidates = validated_candidate_actions(self.runner.state());
+        assert!(candidates.iter().any(|candidate| match &candidate.action {
+            GameAction::ActivateAbility { source_id, .. } => *source_id == ironworks,
+            GameAction::ActivateManaSource { selection } => {
+                selection.source.object_id == ironworks
+            }
+            _ => false,
+        }));
+        sacrifice_to(&mut self.runner, ironworks, aura);
+    }
+
+    fn return_and_resolve(&mut self) {
+        confirm_payment(&mut self.runner);
+        return_only_choice(&mut self.runner, self.bears, self.spell);
+        resolve_all(&mut self.runner);
+        assert_eq!(zone(&self.runner, self.spell), Zone::Exile);
+        assert_eq!(zone(&self.runner, self.bears), Zone::Hand);
+    }
+}
+
+/// Marooned, made an artifact, is sacrificed for mana before the return is paid,
+/// so the Bears can be returned then (CR 601.2g + CR 601.2h).
+#[test]
+fn marooned_sacrificed_for_mana_frees_its_creature() {
+    let mut board = MaroonedBoard::new(1, true, 1, true);
+    board.open_window();
+    assert!(board.runner.state().objects[&board.islands[0]].tapped);
+    board.sacrifice(board.marooned[0]);
+    board.return_and_resolve();
+}
+
+/// Each of two Marooned has to go.
+#[test]
+fn two_marooned_sacrificed_for_mana_free_their_creature() {
+    let mut board = MaroonedBoard::new(2, true, 1, true);
+    board.open_window();
+    assert!(board.runner.state().objects[&board.islands[0]].tapped);
+    for aura in board.marooned.clone() {
+        board.sacrifice(aura);
+    }
+    board.return_and_resolve();
+}
+
+/// A Marooned that no mana ability can remove keeps the cast from being offered.
+#[test]
+fn marooned_that_stays_keeps_the_cast_from_being_offered() {
+    assert!(!MaroonedBoard::new(1, false, 1, true).offered());
+    assert!(!MaroonedBoard::new(1, false, 3, true).offered());
+    assert!(!MaroonedBoard::new(1, true, 3, false).offered());
+}
+
+/// Three Islands could pay on their own, but then Marooned would stay.
+#[test]
+fn lands_do_not_pay_past_the_window_that_frees_the_creature() {
+    let mut board = MaroonedBoard::new(1, true, 3, true);
+    board.open_window();
+    board.sacrifice(board.marooned[0]);
+    tap_land(&mut board.runner, board.islands[0]);
+    board.return_and_resolve();
+
+    let mut board = MaroonedBoard::new(1, true, 3, true);
+    board.open_window();
+    for island in board.islands.clone() {
+        tap_land(&mut board.runner, island);
+    }
+    let events = confirm_payment(&mut board.runner);
+    assert_cast_reversed(&board.runner, board.spell, &events);
+    assert_eq!(zone(&board.runner, board.bears), Zone::Battlefield);
+}
+
+/// Only a permanent that forbids paying a cost starts the search for a sacrifice
+/// that frees the return; Helm of Awakening has another static ability.
+#[test]
+fn an_unrelated_static_copies_no_boards() {
+    let copies = |permanents: &[&str]| {
+        let (runner, spell, _) = graveyard_board("Open Communications", permanents);
+        perf_counters::reset();
+        assert!(!offered(&runner, spell), "no creature to return");
+        perf_counters::snapshot().state_clone_for_legality
+    };
+    let without = copies(&["Krark-Clan Ironworks", "Island", "Island", "Island"]);
+    let with = copies(&[
+        "Krark-Clan Ironworks",
+        "Helm of Awakening",
+        "Island",
+        "Island",
+        "Island",
+    ]);
+    assert_eq!(with, without);
+
+    let marooned = MaroonedBoard::new(1, true, 3, true);
+    perf_counters::reset();
+    assert!(marooned.offered());
+    assert!(perf_counters::snapshot().state_clone_for_legality > without);
 }

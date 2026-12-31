@@ -83,6 +83,7 @@ use super::functioning_abilities::{active_static_definitions, static_kind_presen
 use super::game_object::{GameObject, ObjectIncarnationRefExt, PreparedState, PrototypeFormState};
 use super::layers::remove_core_type;
 use super::mana_payment;
+use super::mana_sources::CapacityUse;
 use super::priority;
 use super::quantity::resolve_quantity;
 use super::restrictions;
@@ -15824,6 +15825,7 @@ pub(super) fn reserved_assignment_payable(
         player,
         Some(object_id),
         cost,
+        None,
         if reserved.objects.is_empty() {
             PausedManaPayment::Resumable
         } else {
@@ -27931,8 +27933,20 @@ fn can_feasibly_pay_harmonize_mana_cost_with_probe(
     variant: CastingVariant,
     cost: &ManaCost,
     probe: Option<&PriorityCastProbe>,
+    capacity_use: CapacityUse,
 ) -> bool {
-    if can_feasibly_pay_mana_cost_with_probe(state, player, Some(source_id), cost, probe) {
+    let payable = |state: &GameState, cost: &ManaCost, probe: Option<&PriorityCastProbe>| {
+        can_feasibly_pay_mana_cost_with_options(
+            state,
+            player,
+            Some(source_id),
+            cost,
+            probe,
+            PausedManaPayment::Resumable,
+            capacity_use,
+        )
+    };
+    if payable(state, cost, probe) {
         return true;
     }
     if can_feasibly_pay_mana_cost_with_assist(
@@ -27977,13 +27991,7 @@ fn can_feasibly_pay_harmonize_mana_cost_with_probe(
                 return false;
             };
             creature.tapped = true;
-            can_feasibly_pay_mana_cost_with_probe(
-                &simulated,
-                player,
-                Some(source_id),
-                &reduced_cost,
-                None,
-            )
+            payable(&simulated, &reduced_cost, None)
         })
 }
 
@@ -28296,11 +28304,12 @@ fn prepared_mana_is_payable(
     player: PlayerId,
     prepared: &PreparedSpellCast,
     probe: Option<&PriorityCastProbe>,
+    capacity_use: CapacityUse,
 ) -> bool {
     let Some((x, at_lowest_x)) = prepared_at_lowest_x(state, player, prepared) else {
-        return prepared_price_is_payable(state, player, prepared, probe);
+        return prepared_price_is_payable(state, player, prepared, probe, capacity_use);
     };
-    prepared_price_is_payable(state, player, &at_lowest_x, probe)
+    prepared_price_is_payable(state, player, &at_lowest_x, probe, capacity_use)
         || (!lowest_x_refusal_is_final(
             state,
             player,
@@ -28308,7 +28317,7 @@ fn prepared_mana_is_payable(
             x,
             &prepared.mana_cost,
             &at_lowest_x.mana_cost,
-        ) && prepared_price_is_payable(state, player, prepared, probe))
+        ) && prepared_price_is_payable(state, player, prepared, probe, capacity_use))
 }
 
 /// [`prepared_mana_is_payable`] for the cost `prepared` carries. An {X} still in it counts
@@ -28318,6 +28327,7 @@ fn prepared_price_is_payable(
     player: PlayerId,
     prepared: &PreparedSpellCast,
     probe: Option<&PriorityCastProbe>,
+    capacity_use: CapacityUse,
 ) -> bool {
     can_feasibly_pay_harmonize_mana_cost_with_probe(
         state,
@@ -28326,7 +28336,8 @@ fn prepared_price_is_payable(
         prepared.casting_variant,
         &prepared.mana_cost,
         probe,
-    ) || target_dependent_reduction_makes_payable(state, player, prepared, probe)
+        capacity_use,
+    ) || target_dependent_reduction_makes_payable(state, player, prepared, probe, capacity_use)
         || cast_mana_totals(
             state,
             player,
@@ -28351,6 +28362,7 @@ fn prepared_price_is_payable(
                 prepared.casting_variant,
                 &reduced.cost,
                 probe,
+                capacity_use,
             )
         })
         || optional_variable_cost_makes_prepared_payable(state, player, prepared)
@@ -28435,7 +28447,7 @@ fn alternative_cast_mana_is_payable(
     }
     let terms_state = prepared_payment_terms_state(state, player, prepared);
     let state = terms_state.as_ref().unwrap_or(state);
-    prepared_mana_is_payable(state, player, prepared, None)
+    prepared_mana_is_payable(state, player, prepared, None, CapacityUse::Castability)
         || optional_kicker_declaration_is_payable(state, player, prepared, None)
 }
 
@@ -28636,8 +28648,15 @@ fn can_cast_prepared_now(
                 Err(_) => false,
             }
         });
-        return overload_targets_ok && prepared_mana_is_payable(state, player, prepared, probe);
+        return overload_targets_ok
+            && prepared_mana_is_payable(state, player, prepared, probe, CapacityUse::Castability);
     }
+
+    // CR 601.2g: with the objects of the non-mana part held, a repeatable mana ability
+    // counts once for each other object it can sacrifice.
+    let beside_residual_payable = |held: &GameState| {
+        prepared_mana_is_payable(held, player, prepared, None, CapacityUse::ReservedOffer)
+    };
 
     // CR 118.3 + CR 118.9 + CR 601.2h: The non-mana part of the card's own
     // alternative cost must be payable in full. Payment applies the same check
@@ -28658,7 +28677,16 @@ fn can_cast_prepared_now(
                     CastingVariant::Evoke | CastingVariant::Blitz | CastingVariant::Bestow
                 )
                 && printed_cost_may_be_payable_by_hand(state, player, prepared.object_id);
-            if !printed_cost_is_open {
+            if !printed_cost_is_open
+                && !casting_costs::mana_window_frees_residual(
+                    state,
+                    player,
+                    prepared.object_id,
+                    &residual,
+                    &prepared.mana_cost,
+                    beside_residual_payable,
+                )
+            {
                 return false;
             }
             None
@@ -28946,16 +28974,17 @@ fn can_cast_prepared_now(
         let any = spell_has_legal_targets_with_probe(state, obj.id, player, probe);
         (any, any, false)
     };
-    let base_mana_payable = prepared_mana_is_payable(state, player, prepared, probe)
-        && alternative_residual.as_ref().is_none_or(|residual| {
-            casting_costs::mana_payable_beside_residual(
-                state,
-                player,
-                prepared.object_id,
-                residual,
-                |held| prepared_mana_is_payable(held, player, prepared, None),
-            )
-        });
+    let base_mana_payable =
+        prepared_mana_is_payable(state, player, prepared, probe, CapacityUse::Castability)
+            && alternative_residual.as_ref().is_none_or(|residual| {
+                casting_costs::mana_payable_beside_residual(
+                    state,
+                    player,
+                    prepared.object_id,
+                    residual,
+                    beside_residual_payable,
+                )
+            });
     let creature_face_ok = if optional_kicker {
         (unpaid_targets_ok && base_mana_payable)
             || (kicked_targets_ok
@@ -29031,6 +29060,7 @@ fn target_dependent_reduction_makes_payable(
     player: PlayerId,
     prepared: &PreparedSpellCast,
     probe: Option<&PriorityCastProbe>,
+    capacity_use: CapacityUse,
 ) -> bool {
     // With clean layers the live state is authoritative, so the common
     // no-reduction case is decided without the flush clone.
@@ -29136,6 +29166,7 @@ fn target_dependent_reduction_makes_payable(
                 prepared.casting_variant,
                 cost,
                 None,
+                capacity_use,
             )
         };
         let payable = |cost: &ManaCost| payable_on(flushed, cost);
@@ -31247,11 +31278,12 @@ fn can_feasibly_pay_mana_cost_without_x_with_probe(
 /// CR 601.2f + CR 601.2g-h: [`can_feasibly_pay_mana_cost`] with the paused-Auto
 /// capability explicit (`Unresumable` doesn't count a paused Auto preview as a
 /// payment) and the manual route's capacity estimate named by `capacity_use`.
-pub(super) fn can_feasibly_pay_mana_cost_with_options(
+fn can_feasibly_pay_mana_cost_with_options(
     state: &GameState,
     player: PlayerId,
     source_id: Option<ObjectId>,
     cost: &crate::types::mana::ManaCost,
+    probe: Option<&PriorityCastProbe>,
     paused: PausedManaPayment,
     capacity_use: super::mana_sources::CapacityUse,
 ) -> bool {
@@ -31264,12 +31296,12 @@ pub(super) fn can_feasibly_pay_mana_cost_with_options(
             player,
             source_id,
             &concrete,
-            None,
+            probe,
             paused,
             capacity_use,
         );
     }
-    feasibly_payable_without_x(state, player, source_id, cost, None, paused, capacity_use)
+    feasibly_payable_without_x(state, player, source_id, cost, probe, paused, capacity_use)
 }
 
 fn feasibly_payable_without_x(
@@ -37721,12 +37753,12 @@ pub(crate) fn with_untap_witness_search_scope<R>(action: impl FnOnce() -> R) -> 
 enum WitnessSearch<'a> {
     /// An untap cost's targets, on the shared [`with_untap_witness_search_scope`] budget.
     UntapCost,
-    /// Which cards of the payer's can be in the graveyard when a cost exiles some.
+    /// Where the payer's cards can be when the other costs are paid.
     GraveyardExile(&'a mut ExileWindowSearch),
 }
 
-/// CR 601.2g: how many copies of the game one X announcement may make to find
-/// what the mana window leaves in the graveyard.
+/// CR 601.2g: how many copies of the game one search may make to find what the
+/// mana window leaves to pay the other costs with.
 pub(super) const EXILE_WINDOW_CLONE_BUDGET: u32 = 64;
 
 /// The state of one [`WitnessSearch::GraveyardExile`] search.
@@ -37735,7 +37767,7 @@ pub(super) struct ExileWindowSearch {
     /// `false` once some legal line may have gone unexplored, so that finding
     /// nothing proves nothing.
     conclusive: bool,
-    /// The cards that could pay the exile, wherever they are now.
+    /// The cards worth sacrificing or discarding for mana, tried first.
     payers: HashSet<ObjectId>,
     /// The source, if the cost still needs it in place ({T}).
     reserved: HashSet<ObjectId>,
@@ -39133,8 +39165,8 @@ fn witness_mana_cost_accepts_mana_type(mana_cost: &ManaCost, mana_type: ManaType
 }
 
 /// CR 601.2g + CR 605.3a: the boards one player-chosen mana ability away from
-/// `board`, for a search of what the mana window leaves in the graveyard while
-/// `source_id`'s activation waits for its `mana_cost`.
+/// `board`, for a search of what the mana window leaves to pay with while
+/// `source_id`'s spell or activation waits for its `mana_cost`.
 pub(super) fn exile_window_successors(
     board: &GameState,
     player: PlayerId,

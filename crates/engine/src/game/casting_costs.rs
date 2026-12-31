@@ -4106,6 +4106,95 @@ pub(super) fn mana_payable_beside_residual(
     ) != Some(false)
 }
 
+/// CR 601.2g + CR 601.2h: whether mana abilities used before costs are paid can make
+/// `residual` payable, by sacrificing a permanent whose static ability forbids paying
+/// it now (a Marooned that is an artifact, for Krark-Clan Ironworks).
+/// `mana_payable` judges the mana on each board found, what now floats included.
+///
+/// A search past its copies answers no.
+pub(super) fn mana_window_frees_residual(
+    state: &GameState,
+    player: PlayerId,
+    object_id: ObjectId,
+    residual: &AbilityCost,
+    mana_cost: &ManaCost,
+    mana_payable: impl Fn(&GameState) -> bool,
+) -> bool {
+    let legs = match residual {
+        AbilityCost::Composite { costs } => costs.as_slice(),
+        leaf => std::slice::from_ref(leaf),
+    };
+    // Any other cost (Cabal Therapy's sacrifice) has its objects chosen before the
+    // window, so the cast would be reversed there.
+    if mana_cost.mana_value() == 0 || !legs.iter().all(queued_spell_cost) {
+        return false;
+    }
+    let mut removable = HashSet::new();
+    for (id, _, ability) in super::casting::witness_mana_ability_candidates(state, player) {
+        if let Some(cost) = &ability.cost {
+            cost.for_each_cost_node(&mut |node| {
+                if matches!(node, AbilityCost::Sacrifice(_)) {
+                    removable.extend(super::cost_payability::object_cost_candidates(
+                        state, player, id, node,
+                    ));
+                }
+            });
+        }
+    }
+    removable.retain(|id| {
+        let mut statics = state.objects[id].static_definitions.iter_all();
+        statics.any(|definition| matches!(definition.mode, StaticMode::CantPayCost { .. }))
+    });
+    if removable.is_empty() {
+        return false;
+    }
+
+    let mut search = super::casting::ExileWindowSearch::new(
+        super::casting::EXILE_WINDOW_CLONE_BUDGET,
+        removable.clone(),
+        HashSet::new(),
+    );
+    let left = |board: &GameState| {
+        let battlefield = board.battlefield.iter();
+        battlefield.filter(|id| removable.contains(id)).count()
+    };
+    let mut seen = HashSet::from([super::casting::ExileWindowKey::of(state, player)]);
+    let mut frontier: Vec<GameState> = Vec::new();
+    let mut expanded: Option<GameState> = None;
+    loop {
+        let board = expanded.as_ref().unwrap_or(state);
+        let before = left(board);
+        for mut next in super::casting::exile_window_successors(
+            board,
+            player,
+            object_id,
+            None,
+            mana_cost,
+            &mut search,
+        ) {
+            // `mana_payable` counts the mana of every other ability by itself.
+            let after = left(&next);
+            if after == before || !seen.insert(super::casting::ExileWindowKey::of(&next, player)) {
+                continue;
+            }
+            super::layers::flush_layers(&mut next);
+            if residual.is_payable_for_spell(&next, player, object_id)
+                && mana_payable(&next)
+                && mana_payable_beside_residual(&next, player, object_id, residual, &mana_payable)
+            {
+                return true;
+            }
+            if after > 0 {
+                frontier.push(next);
+            }
+        }
+        let Some(next) = frontier.pop() else {
+            return false;
+        };
+        expanded = Some(next);
+    }
+}
+
 /// CR 601.2g: the permanents whose reservation can change what mana `player` can
 /// make for `object_id`. Holding any other permanent changes no mana probe.
 fn permanents_that_can_fund_mana(
