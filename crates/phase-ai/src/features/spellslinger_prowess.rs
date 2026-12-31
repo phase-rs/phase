@@ -254,7 +254,8 @@ pub(crate) fn has_prowess_parts(keywords: &[Keyword]) -> bool {
 ///
 /// Qualifies when ALL of:
 /// 1. `mode` is in `{SpellCast, SpellCastOrCopy, SpellAbilityCast, SpellAbilityCopy, PlayCard}`
-///    (CR 601.1a: playing a card includes casting it).
+///    (CR 601.1a: playing a card includes casting it), and no
+///    `play_origin_qualifier` (CR 607.2a: a linked-exile trigger is not a cast payoff).
 /// 2. `valid_target` is `None` or `Some(Controller)` — caster-scoped only.
 ///    Opponent-scoped triggers (Esper Sentinel shape) are NOT your payoffs.
 /// 3. `valid_card` is `None` (any spell) OR matches Instant/Sorcery via filter walk.
@@ -277,6 +278,11 @@ fn trigger_is_cast_payoff(t: &TriggerDefinition) -> bool {
             | TriggerMode::PlayCard
     );
     if !mode_ok {
+        return false;
+    }
+    // CR 607.2a: a `PlayCard` trigger scoped to cards "exiled with [this
+    // object]" fires only for its linked exile, not for an arbitrary spell.
+    if t.play_origin_qualifier.is_some() {
         return false;
     }
 
@@ -686,7 +692,8 @@ mod tests {
 
     /// CR 601.1a: "playing a card" includes casting it as a spell, so The
     /// Endstone's parsed `PlayCard` trigger ("play a land or cast a spell") is a
-    /// cast payoff, like Inexorable Tide's parsed `SpellCast` trigger.
+    /// cast payoff, like Inexorable Tide's parsed `SpellCast` trigger. Voltaic
+    /// Visionary's linked-exile `PlayCard` trigger is not (CR 607.2a).
     #[test]
     fn parsed_play_card_trigger_is_cast_payoff() {
         use engine::parser::oracle::parse_oracle_text;
@@ -718,6 +725,31 @@ mod tests {
             .collect();
         assert_eq!(play_card.len(), 1, "got {:?}", endstone.triggers);
         assert!(is_cast_payoff_parts(play_card));
+
+        // CR 607.2a: Voltaic Visionary's `PlayCard` trigger is scoped to cards
+        // exiled with it, so it is not a cast payoff. The reach guard pins the
+        // shape every earlier check accepts: caster-scoped, any card.
+        let visionary = parse_oracle_text(
+            "{T}: This creature deals 2 damage to you. Exile the top card of your library. You may play that card this turn. Activate only as a sorcery.\nWhen you play a card exiled with this creature, transform this creature.",
+            "Voltaic Visionary",
+            &[],
+            &["Creature".to_string()],
+            &["Human".to_string(), "Wizard".to_string()],
+        );
+        let linked: Vec<_> = visionary
+            .triggers
+            .iter()
+            .filter(|t| t.mode == TriggerMode::PlayCard)
+            .collect();
+        assert_eq!(linked.len(), 1, "got {:?}", visionary.triggers);
+        assert_eq!(linked[0].valid_target, Some(TargetFilter::Controller));
+        assert_eq!(linked[0].valid_card, None);
+        assert_eq!(
+            linked[0].play_origin_qualifier,
+            Some(engine::types::ability::PlayOriginQualifier::ExiledWithSource)
+        );
+        assert!(!trigger_is_cast_payoff(linked[0]));
+        assert!(!is_cast_payoff_parts(&visionary.triggers));
     }
 
     #[test]

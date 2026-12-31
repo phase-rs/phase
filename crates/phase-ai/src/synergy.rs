@@ -259,10 +259,12 @@ fn has_spellcast_trigger(card: &CardFace) -> bool {
     card.triggers.iter().any(|trigger| {
         // CR 601.1a: "playing a card" includes casting it as a spell, so a
         // `PlayCard` trigger ("play a land or cast a spell") fires on casts too.
+        // CR 607.2a: a `PlayCard` trigger scoped to cards "exiled with [this
+        // object]" fires only for its linked exile, not for an arbitrary spell.
         matches!(
             trigger.mode,
             TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy | TriggerMode::PlayCard
-        )
+        ) && trigger.play_origin_qualifier.is_none()
     })
 }
 
@@ -524,6 +526,7 @@ mod tests {
     /// CR 601.1a: "playing a card" includes casting it as a spell, so The
     /// Endstone's parsed `PlayCard` trigger ("play a land or cast a spell") is a
     /// spellcast trigger, like Inexorable Tide's parsed `SpellCast` trigger.
+    /// Voltaic Visionary's linked-exile `PlayCard` trigger is not (CR 607.2a).
     #[test]
     fn parsed_play_card_trigger_is_spellcast_trigger() {
         use engine::parser::oracle::parse_oracle_text;
@@ -570,5 +573,24 @@ mod tests {
             endstone.triggers
         );
         assert!(has_spellcast_trigger(&endstone));
+
+        // CR 607.2a: Voltaic Visionary's `PlayCard` trigger is scoped to cards
+        // exiled with it, so it is not a spellcast trigger.
+        let visionary = face(
+            "{T}: This creature deals 2 damage to you. Exile the top card of your library. You may play that card this turn. Activate only as a sorcery.\nWhen you play a card exiled with this creature, transform this creature.",
+            "Voltaic Visionary",
+            "Creature",
+        );
+        assert!(
+            visionary
+                .triggers
+                .iter()
+                .any(|t| t.mode == TriggerMode::PlayCard
+                    && t.play_origin_qualifier
+                        == Some(engine::types::ability::PlayOriginQualifier::ExiledWithSource)),
+            "got {:?}",
+            visionary.triggers
+        );
+        assert!(!has_spellcast_trigger(&visionary));
     }
 }
