@@ -37,10 +37,10 @@
 //! Grafter's Corrupted end-step ability (draw, then optionally put a land onto
 //! the battlefield, CR 603.4) is covered by `corrupted_intervening_if.rs`.
 //!
-//! Trample audit (CR 702.19b): Contaminant Grafter is a 5/5 trampler, so a
-//! blocked Grafter still assigns its excess damage to the player and fires
-//! (V6). The negative legs keep Grafter at home and attack with Grizzly Bears,
-//! which has no trample.
+//! Trample audit (CR 702.19b): V6 has the controller assign lethal damage to
+//! the blocker and choose to assign Contaminant Grafter's excess damage to
+//! the defending player. The negative legs keep Grafter at home and attack
+//! with Grizzly Bears, which has no trample.
 
 use engine::database::card_db::CardDatabase;
 use engine::game::combat::AttackTarget;
@@ -458,9 +458,9 @@ fn grafter_fires_once_when_two_players_are_hit_in_one_step() {
 
 // V2. CR 120.1: combat damage dealt only to a creature or a planeswalker is not
 // damage to a player, so Contaminant Grafter does not fire. Grafter stays home
-// in the negative legs: under CR 702.19b a blocked 5/5 trampler would assign
-// its excess damage to the player and correctly fire. Each leg is its own test
-// so each witnesses its own regression; leg (c) is the paired positive.
+// in the negative legs. CR 702.19b allows a blocked trampler's controller
+// to assign excess damage to the player after assigning lethal damage to
+// blockers. Each leg has its own regression test. Leg (c) is the paired positive.
 
 /// V2(a). Grizzly Bears is blocked by P1's Grizzly Bears and both die: its
 /// only combat damage is dealt to a creature.
