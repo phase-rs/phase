@@ -10,6 +10,7 @@ import { type NavigateFunction, MemoryRouter, Route, Routes, useNavigate } from 
 
 import { GamePage } from "../GamePage.tsx";
 import { PROTOCOL_VERSION, WebSocketAdapter, type WsAdapterEvent } from "../../adapter/ws-adapter.ts";
+import { processRemoteUpdate } from "../../game/dispatch.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { playerToastKey, useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
@@ -67,7 +68,7 @@ vi.mock("../../providers/GameProvider.tsx", () => ({
 }));
 vi.mock("../../game/dispatch.ts", async (original) => ({
   ...(await original<typeof import("../../game/dispatch.ts")>()),
-  dispatchAction: vi.fn(), dispatchResolveAll: vi.fn(), processRemoteUpdate: vi.fn(),
+  dispatchAction: vi.fn(), dispatchResolveAll: vi.fn(),
   restoreGameState: vi.fn(), currentSnapshot: new Map(),
 }));
 vi.mock("../../audio/useAudioContext.ts", () => ({ useAudioContext: vi.fn() }));
@@ -85,7 +86,7 @@ vi.mock("../../components/board/GameBoard.tsx", () => ({ GameBoard: () => null }
 const game = useGameStore.getState();
 const multiplayer = useMultiplayerStore.getState();
 const preferences = usePreferencesStore.getState();
-const table = gameStateFactory.withPlayers(0, 1, 2, 3).priority(0).build();
+const table = gameStateFactory.withPlayers(0, 1, 2, 3).priority(0).build({ match_phase: "InGame", game_number: 1 });
 const duel = gameStateFactory.withPlayers(0, 1).priority(0).build();
 const five = gameStateFactory.withPlayers(0, 1, 2, 3, 4).priority(0).build();
 
@@ -213,6 +214,40 @@ afterEach(() => {
     useMultiplayerStore.setState(multiplayer, true);
     usePreferencesStore.setState(preferences, true);
   });
+});
+
+it("announces the monarch from a socket update and keeps the line across connection loss", async () => {
+  const { adapter, ws } = await connectAdapter();
+  const unsubscribe = adapter.onEvent((event) => {
+    if (event.type === "stateChanged") {
+      void processRemoteUpdate(event.snapshot, event.events, event.logEntries, event.rewindTargets);
+    }
+  });
+  try {
+    expect(screen.queryByText("(Seat 2) is now the monarch.")).not.toBeInTheDocument();
+    await act(async () => {
+      frame(ws, "StateUpdate", { state_revision: 2, state: { ...table, monarch: 1 }, events: [] });
+    });
+
+    const line = await screen.findByText("(Seat 2) is now the monarch.");
+    const status = line.closest('[role="status"]');
+    expect(status).toHaveTextContent(/^Ann \(Seat 2\) is now the monarch\.$/);
+    expect(status).toHaveAttribute("aria-live", "polite");
+
+    const committedBoard = useGameStore.getState().gameState;
+    act(() => {
+      ws.readyState = MockWebSocket.CLOSED;
+      ws.dispatchSynthetic("close");
+    });
+
+    expect(screen.getByText("Connection lost")).toBeInTheDocument();
+    expect(useGameStore.getState().gameState).toBe(committedBoard);
+    expect(screen.getByText("(Seat 2) is now the monarch.")).toBe(line);
+    expect(status).toHaveTextContent(/^Ann \(Seat 2\) is now the monarch\.$/);
+  } finally {
+    unsubscribe();
+    adapter.dispose();
+  }
 });
 
 describe("GamePage — the server's awaited seats", () => {

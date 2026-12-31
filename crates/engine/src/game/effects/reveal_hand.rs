@@ -12,7 +12,7 @@ use std::collections::HashSet;
 
 use crate::game::engine::EngineError;
 use crate::types::events::GameEvent;
-use crate::types::game_state::{GameState, WaitingFor};
+use crate::types::game_state::{GameState, RevealChoicePurpose, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::resolved_commands::{
@@ -72,7 +72,10 @@ pub(super) fn controller_arranges_hand_pick(effect: &Effect) -> bool {
 /// `filter_state_for_viewer` shows them to all players. Private looks (`reveal:
 /// false`) record `private_look_ids` / `private_look_player` so only the ability
 /// controller can see the hand. When a post-reveal card choice is required,
-/// `WaitingFor::RevealChoice` is opened for the caster.
+/// `WaitingFor::RevealChoice` is opened for the caster. When the hand's owner
+/// picks which cards to reveal ("reveals three cards from their hand", "any
+/// number of cards"), that prompt opens for the owner first and nothing is
+/// revealed until it is answered.
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -241,6 +244,7 @@ pub fn resolve(
                 optional: false,
                 decline_runs_continuation: false,
                 cardinality,
+                purpose: RevealChoicePurpose::SelectCardsToReveal,
                 pending_mana_ability: None,
                 library_arranger: None,
             });
@@ -268,9 +272,35 @@ pub fn resolve(
     if random {
         hand.shuffle(state.rng.draw(RandomDraw::Outcome));
     }
-    // CR 701.20a: If a count is specified, reveal only that many cards.
     if let Some(count_expr) = &count {
+        // CR 608.2h: the count is read once, as the instruction is followed.
         let n = resolve_quantity_with_targets(state, count_expr, ability).max(0) as usize;
+        // CR 701.20a + CR 608.2d: "reveals three cards from their hand" — which
+        // cards is the hand owner's choice, so nothing is revealed until they
+        // answer. The answer reveals and publishes the selection.
+        if is_reveal && !random && 0 < n && n < hand.len() {
+            state.set_waiting_for(WaitingFor::RevealChoice {
+                player: target_player,
+                cards: hand,
+                filter: card_filter,
+                optional: false,
+                decline_runs_continuation: false,
+                cardinality: ObjectSelectionCardinality::Exactly {
+                    count: u32::try_from(n).unwrap_or(u32::MAX),
+                },
+                purpose: RevealChoicePurpose::SelectCardsToReveal,
+                pending_mana_ability: None,
+                library_arranger: None,
+            });
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::Reveal,
+                source_id: ability.source_id,
+                subject: None,
+            });
+            return Ok(());
+        }
+        // What is left needs no owner choice: a random selection, no cards, or
+        // the whole hand (CR 609.3).
         hand.truncate(n);
     }
 
@@ -288,7 +318,10 @@ pub fn resolve(
             matches!(
                 &sub.effect,
                 Effect::ChooseFromZone {
-                    candidate_source: ZoneChoiceCandidateSource::Legacy,
+                    // `Legacy` is the reading of abilities saved before the
+                    // parser named the pool.
+                    candidate_source: ZoneChoiceCandidateSource::Legacy
+                        | ZoneChoiceCandidateSource::Tracked,
                     ..
                 }
             )
@@ -310,7 +343,13 @@ pub fn resolve(
     let chooser = ability.original_controller.unwrap_or(ability.controller);
 
     if hand.is_empty() {
-        publish_whole_hand(state, ability, hand);
+        if chosen_by_chain_choose_from_zone {
+            // CR 608.2c: "one of them" names the cards this instruction revealed,
+            // here none, never an earlier instruction's cards.
+            super::publish_reveal_result(state, Vec::new());
+        } else {
+            publish_whole_hand(state, ability, hand);
+        }
         if needs_reveal_choice {
             // CR 608.2c + issue #4950: an empty hand is the degenerate
             // empty-eligible case — a choice was required and there is nothing
@@ -328,6 +367,7 @@ pub fn resolve(
                 optional: true,
                 decline_runs_continuation: false,
                 cardinality: effective_cardinality,
+                purpose: RevealChoicePurpose::PickFromRevealed,
                 pending_mana_ability: None,
                 library_arranger: None,
             });
@@ -428,6 +468,7 @@ pub fn resolve(
                 optional: true,
                 decline_runs_continuation: false,
                 cardinality: effective_cardinality,
+                purpose: RevealChoicePurpose::PickFromRevealed,
                 pending_mana_ability: None,
                 library_arranger: None,
             });
@@ -456,6 +497,7 @@ pub fn resolve(
         optional: choice_optional,
         decline_runs_continuation: false,
         cardinality,
+        purpose: RevealChoicePurpose::PickFromRevealed,
         pending_mana_ability: None,
     });
 
@@ -1387,16 +1429,13 @@ mod tests {
         assert_eq!(state.revealed_cards.len(), 1);
     }
 
-    /// CR 701.20a + CR 107.1: A compound `Offset` reveal count (Klaw — "one plus
-    /// the number of creature cards in your graveyard") resolves to inner+1 and
-    /// truncates the revealed set to exactly that many cards. The controller
-    /// (PlayerId(0)) has 2 creature cards in graveyard, so the count resolves to
-    /// 2 + 1 = 3; the 5-card hand must be truncated to 3 revealed cards. Before
-    /// the parser fix this count was dropped (None) at synthesis, so the whole
-    /// hand would have been revealed — this asserts the Offset both resolves and
-    /// is consumed by the resolver.
+    /// CR 701.20a + CR 608.2d + CR 107.1: a compound `Offset` reveal count (Klaw,
+    /// "one plus the number of creature cards in your graveyard") resolves to
+    /// inner+1. With 2 creature cards in the controller's graveyard and 5 cards in
+    /// the target's hand, the target is asked to pick exactly 3 of the 5, and
+    /// nothing is revealed before they answer.
     #[test]
-    fn reveal_hand_offset_count_truncates_to_inner_plus_one() {
+    fn reveal_hand_offset_count_asks_the_owner_for_inner_plus_one_cards() {
         use crate::types::ability::{CountScope, QuantityExpr, QuantityRef, TypeFilter, ZoneRef};
         use crate::types::card_type::CoreType;
 
@@ -1459,22 +1498,26 @@ mod tests {
         let mut events = Vec::new();
         resolve(&mut state, &ability, &mut events).unwrap();
 
-        // 2 creatures in graveyard + 1 = 3 cards revealed (not the full 5).
-        assert_eq!(
-            state.revealed_cards.len(),
-            3,
-            "Offset count must resolve to inner(2) + 1 = 3 revealed cards"
-        );
+        // 2 creatures in graveyard + 1 = 3 of the 5 cards.
         match &state.waiting_for {
-            WaitingFor::RevealChoice { cards, .. } => {
+            WaitingFor::RevealChoice {
+                player,
+                cards,
+                cardinality,
+                purpose,
+                ..
+            } => {
+                assert_eq!(*player, PlayerId(1));
+                assert_eq!(cards.len(), 5);
                 assert_eq!(
-                    cards.len(),
-                    3,
-                    "choice set is limited to the 3 revealed cards"
+                    *cardinality,
+                    ObjectSelectionCardinality::Exactly { count: 3 }
                 );
+                assert_eq!(*purpose, RevealChoicePurpose::SelectCardsToReveal);
             }
             other => panic!("Expected RevealChoice, got {other:?}"),
         }
+        assert!(state.revealed_cards.is_empty());
     }
 
     #[test]
@@ -1592,6 +1635,7 @@ mod tests {
             optional: true,
             decline_runs_continuation: false,
             cardinality: ObjectSelectionCardinality::SINGLE,
+            purpose: RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
             library_arranger: None,
         };
@@ -1617,6 +1661,7 @@ mod tests {
                 optional: true,
                 decline_runs_continuation: false,
                 cardinality: ObjectSelectionCardinality::SINGLE,
+                purpose: RevealChoicePurpose::PickFromRevealed,
                 pending_mana_ability: None,
                 library_arranger: None,
             },

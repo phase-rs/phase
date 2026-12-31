@@ -364,6 +364,58 @@ pub(crate) fn seat_living_chooser(
     None
 }
 
+/// CR 800.4g + CR 800.4h + CR 608.2m: the player making the open zone choice of
+/// `controller`'s object has left, and so has `controller`, so another player makes
+/// it. The one who does is asked to choose among exactly the objects the prompt
+/// offers now, whichever pool they were gathered from.
+pub(crate) fn seat_substitute_for_open_choice(state: &mut GameState, controller: PlayerId) {
+    let mut prompt = state.waiting_for.clone();
+    let WaitingFor::ChooseFromZoneChoice {
+        player,
+        cards,
+        count,
+        up_to,
+        constraint,
+        source_id,
+        ..
+    } = &mut prompt
+    else {
+        return;
+    };
+    let mut zones: Vec<Zone> = Vec::new();
+    for object in cards.iter().filter_map(|id| state.objects.get(id)) {
+        if !zones.contains(&object.zone) {
+            zones.push(object.zone);
+        }
+    }
+    let Some((&zone, additional_zones)) = zones.split_first() else {
+        return;
+    };
+    let choice = ResolvedAbility::new(
+        Effect::ChooseFromZone {
+            count: *count as u32,
+            zone,
+            additional_zones: additional_zones.to_vec(),
+            zone_owner: ZoneOwner::Controller,
+            filter: None,
+            chooser: ZoneChoiceChooser::Controller,
+            candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+            reciprocal_role: None,
+            gather_role: None,
+            up_to: *up_to,
+            selection: CardSelectionMode::Chosen,
+            constraint: constraint.clone(),
+        },
+        cards.iter().copied().map(TargetRef::Object).collect(),
+        *source_id,
+        controller,
+    );
+    if let Some(only) = seat_living_chooser(state, &choice, controller) {
+        *player = only;
+        state.set_waiting_for(prompt);
+    }
+}
+
 /// CR 800.4g + CR 800.4h: the election of a substitute for `original`, who has
 /// left with the single zone choice of `ability` still to make.
 pub(crate) fn substitute_zone_chooser(
@@ -398,7 +450,8 @@ pub(crate) fn chooses_from_parent_targets(effect: &Effect) -> bool {
     )
 }
 
-/// CR 608.2c: whether `effect` moves the object(s) the preceding choice picked.
+/// CR 608.2c: whether `effect` moves the object(s) the preceding choice picked
+/// ("exile it", "that player discards that card").
 pub(crate) fn moves_the_pick(effect: &Effect) -> bool {
     matches!(
         effect,
@@ -408,8 +461,26 @@ pub(crate) fn moves_the_pick(effect: &Effect) -> bool {
         } | Effect::Bounce {
             target: TargetFilter::ParentTarget,
             ..
+        } | Effect::DiscardCard {
+            target: TargetFilter::ParentTarget,
+            ..
         }
     )
+}
+
+/// CR 608.2c + CR 609.3: whether the preceding choice's pick is the one object
+/// `effect` acts on, so an empty pick does nothing: a move of the pick
+/// ([`moves_the_pick`]) or a perpetual change to it (Wingbright Thief's "that
+/// card perpetually gains").
+pub(crate) fn acts_on_the_pick(effect: &Effect) -> bool {
+    moves_the_pick(effect)
+        || matches!(
+            effect,
+            Effect::ApplyPerpetual {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )
 }
 
 /// CR 608.2d: the one object a mandatory "one of them" pick has left,
@@ -3008,8 +3079,8 @@ fn resolve_zone_owner(
         // correct home in `ZoneOwner::ScopedPlayer`, which resolves the same
         // binding the fan-out sets. Two cards will want it once their parses are
         // repaired — Every Hope Shall Vanish ("a nonland card from each of those
-        // hands") and Tariff ("the creature they control") — both of which
-        // currently misparse to `zone: Exile` and so observe nothing here.
+        // hands"), whose choice is a parser gap, and Tariff ("the creature they
+        // control"), which misparses to `zone: Exile` and so observes nothing here.
         ZoneOwner::Controller => Ok(ability.original_controller.unwrap_or(ability.controller)),
         ZoneOwner::TargetedPlayer => ability
             .targets
