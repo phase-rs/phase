@@ -10388,22 +10388,22 @@ fn per_player_fanout_players_for(
         .collect()
 }
 
-/// CR 601.2c: the seats of a fanout whose targets are already announced, as
-/// `controller` counts them — on resolution (CR 608.2b) and when its targets
-/// change (CR 115.7d). A population narrowed by a player attribute ("each
-/// opponent who has three or more poison counters as you cast this spell")
-/// was fixed as the targets were announced: its seats are the announced
-/// headers, and only their relation is read again, not the attribute.
+/// CR 601.2c: the seats of a fanout whose targets are already announced — on
+/// resolution (CR 608.2b) and when its targets change (CR 115.7d). A population
+/// narrowed by a player attribute ("each opponent who has three or more poison
+/// counters as you cast this spell") was fixed as the targets were announced:
+/// its seats are the announced headers. Neither the attribute nor the relation
+/// is read again, so a later controller of the spell, or of a copy of it
+/// (CR 707.10), keeps every seat, even its own. Any other population is read
+/// live, as `controller` counts it.
 fn per_player_fanout_announced_seats(
     state: &GameState,
     ability: &ResolvedAbility,
     controller: PlayerId,
 ) -> Vec<PlayerId> {
-    let Some(PlayerFilter::PlayerAttribute { relation, .. }) =
-        per_player_target_fanout_population(ability)
-    else {
+    if !per_player_target_fanout_fixes_population(ability) {
         return per_player_fanout_players_for(state, ability, controller);
-    };
+    }
     let announced: Vec<PlayerId> = ability
         .targets
         .iter()
@@ -10414,11 +10414,7 @@ fn per_player_fanout_announced_seats(
         .collect();
     players::apnap_order_from(state, None, controller)
         .into_iter()
-        .filter(|&id| {
-            announced.contains(&id)
-                && players::matches_relation(state, id, controller, *relation)
-                && players::player_exists_for_choice(state, id)
-        })
+        .filter(|id| announced.contains(id) && players::player_exists_for_choice(state, *id))
         .collect()
 }
 
@@ -10725,8 +10721,9 @@ fn validate_per_player_target_fanout_targets(
     // ability's current controller (CR 109.5). A copy keeps the original's
     // targets (CR 707.10) and its controller may leave them unchanged even if
     // illegal (CR 707.10c), so a header can name the copy controller's teammate
-    // or the copy controller. An attribute-gated header keeps the seat it was
-    // announced with (`per_player_fanout_announced_seats`, CR 601.2c).
+    // or the copy controller. An attribute-gated population was settled as the
+    // targets were announced, so its headers stay seats whoever controls the
+    // ability now (`per_player_fanout_announced_seats`, CR 601.2c).
     let seats = per_player_fanout_announced_seats(state, ability, ability.controller);
     let mut current_player = None;
     ability

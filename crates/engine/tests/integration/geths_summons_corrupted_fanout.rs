@@ -12,8 +12,8 @@
 //! targets is determined it doesn't change, even if the information used to
 //! determine it does, so poison counters gained or lost after the cast change
 //! no seat. CR 608.2b: an illegal target is not affected. CR 110.2: a card put
-//! onto the battlefield "under your control" is controlled by the caster, and
-//! its owner is unchanged.
+//! onto the battlefield "under your control" is controlled by whoever controls
+//! the spell as it resolves, and its owner is unchanged.
 //!
 //! CR 115.7a + CR 601.2c: each seat's target is the target for "that
 //! player". Changing targets (Redirect) or choosing new ones for a copy
@@ -23,11 +23,17 @@
 //! change (Deflecting Swat ruling, 2020-04-17), and each target is tied to its
 //! player (Blatant Thievery ruling, 2004-10-04).
 //!
+//! CR 601.2c + CR 608.2b + CR 109.5: "each opponent ... as you cast this spell"
+//! is settled at the cast. A player who later controls the spell (Commandeer)
+//! or a copy of it (Twincast, CR 707.10) keeps the announced seats, even its
+//! own, while "your graveyard" and "under your control" are read from that
+//! player.
+//!
 //! The caster has three poison counters in every game, so a seat leaking onto
 //! the caster would show. Poison counters are set directly on the board.
 //!
-//! Geth's Summons, Redirect, Twincast, Lightning Bolt and Soul Warden are
-//! printed fixture cards; the other creatures are the vanilla Grizzly Bears,
+//! Geth's Summons, Redirect, Twincast, Commandeer, Lightning Bolt and Soul
+//! Warden are printed fixture cards; the other creatures are the vanilla Grizzly Bears,
 //! Runeclaw Bear, Hill Giant, Gray Ogre and Savannah Lions, and P1's graveyard
 //! instant is a Lightning Bolt.
 
@@ -220,7 +226,7 @@ fn cast_spell_choosing(
 }
 
 /// Pass priority until `reached` holds; any prompt other than priority (and
-/// Redirect's "you may" choice, accepted) panics, as does never reaching it.
+/// a retargeting spell's "you may" choice, accepted) panics, as does never reaching it.
 fn pass_until(runner: &mut GameRunner, reached: impl Fn(&GameState) -> bool, what: &str) {
     for _ in 0..32 {
         if reached(runner.state()) {
@@ -258,8 +264,8 @@ fn redirect_choice(board: &mut Board) -> (Vec<TargetRef>, Vec<Vec<TargetRef>>) {
     redirect_spell(&mut board.runner, board.redirect, board.spell)
 }
 
-/// P0 casts `redirect` (mana already in its pool) on `spell` and accepts its
-/// choice; returns the spell's current targets and each position's offered
+/// Cast `redirect` (mana already in its controller's pool) on `spell` and accept
+/// its choice; returns the spell's current targets and each position's offered
 /// new targets.
 fn redirect_spell(
     runner: &mut GameRunner,
@@ -270,7 +276,7 @@ fn redirect_spell(
     pass_until(
         runner,
         |state| matches!(state.waiting_for, WaitingFor::RetargetChoice { .. }),
-        "Redirect's new targets",
+        "the new targets",
     );
     let WaitingFor::RetargetChoice {
         current_targets,
@@ -310,11 +316,17 @@ fn zone_of(runner: &GameRunner, id: ObjectId) -> Zone {
 }
 
 fn assert_returned_under_p0(runner: &GameRunner, id: ObjectId, owner: PlayerId) {
+    assert_returned_under(runner, id, P0, owner);
+}
+
+/// CR 110.2: the card is on the battlefield under `controller`'s control and
+/// its owner is unchanged.
+fn assert_returned_under(runner: &GameRunner, id: ObjectId, controller: PlayerId, owner: PlayerId) {
     let obj = &runner.state().objects[&id];
     assert_eq!(obj.zone, Zone::Battlefield, "{} returned", obj.name);
     assert_eq!(
-        obj.controller, P0,
-        "{} is under the caster's control",
+        obj.controller, controller,
+        "{} is under the resolving player's control",
         obj.name
     );
     assert_eq!(obj.owner, owner, "{} keeps its owner", obj.name);
@@ -718,15 +730,16 @@ fn redirect_cannot_fill_a_declined_seat() {
     assert_eq!(zone_of(&board.runner, board.p2_card), Zone::Graveyard);
 }
 
-/// G13: CR 707.10 + CR 109.5 + CR 608.2b — P1 copies Geth's Summons with
-/// Twincast and keeps every target. For P1's copy "your graveyard" is P1's and
-/// "each opponent" is read from P1: P1 is not its own opponent, so the copy
-/// leaves P1's Hill Giant and P0's Grizzly Bears where they are and puts only
-/// P2's Gray Ogre onto the battlefield under P1's control. P0 is P1's opponent
-/// and poisoned, but was given no seat as the spell was cast, so the copy takes
-/// nothing from P0's graveyard. Geth's Summons then returns P0's and P1's cards.
+/// G13: CR 707.10 + CR 601.2c + CR 109.5 — P1 copies Geth's Summons with
+/// Twincast and keeps every target. The copy keeps the seats announced as the
+/// spell was cast, P1's own among them, so it puts P1's Hill Giant and P2's
+/// Gray Ogre onto the battlefield under P1's control. For P1's copy "your
+/// graveyard" is P1's, so P0's Grizzly Bears are an illegal target for it. P0
+/// was given no seat as the spell was cast, so the copy takes nothing from
+/// P0's graveyard. Geth's Summons then returns P0's Bears; its other two
+/// targets have left their graveyards.
 #[test]
-fn opponents_copy_keeping_targets_skips_its_own_seat() {
+fn opponents_copy_keeping_targets_keeps_the_announced_seats() {
     let mut board = board(3, 3);
     let wanted = [board.mine, board.p1_card, board.p2_card];
     let announced = cast_choosing(&mut board, &wanted);
@@ -761,14 +774,8 @@ fn opponents_copy_keeping_targets_skips_its_own_seat() {
         },
         "the copy's resolution",
     );
-    let p2_card = &board.runner.state().objects[&board.p2_card];
-    assert_eq!(p2_card.zone, Zone::Battlefield, "the copy takes Gray Ogre");
-    assert_eq!(p2_card.controller, P1, "under the copy's controller");
-    assert_eq!(
-        zone_of(&board.runner, board.p1_card),
-        Zone::Graveyard,
-        "P1 is not its own opponent"
-    );
+    assert_returned_under(&board.runner, board.p1_card, P1, P1);
+    assert_returned_under(&board.runner, board.p2_card, P1, P2);
     assert_eq!(zone_of(&board.runner, board.p1_other), Zone::Graveyard);
     assert_eq!(
         zone_of(&board.runner, board.mine),
@@ -778,8 +785,9 @@ fn opponents_copy_keeping_targets_skips_its_own_seat() {
     assert_eq!(zone_of(&board.runner, board.my_other), Zone::Graveyard);
     resolve(&mut board.runner);
     assert_returned_under_p0(&board.runner, board.mine, P0);
-    assert_returned_under_p0(&board.runner, board.p1_card, P1);
-    assert_eq!(board.runner.state().objects[&board.p2_card].controller, P1);
+    assert_returned_under(&board.runner, board.p1_card, P1, P1);
+    assert_returned_under(&board.runner, board.p2_card, P1, P2);
+    assert_eq!(zone_of(&board.runner, board.my_other), Zone::Graveyard);
 }
 
 /// A three-player game with Geth's Summons, Redirect and Lightning Bolt in
@@ -890,4 +898,142 @@ fn both_seats_enter_the_battlefield_together() {
         life + 2,
         "each Soul Warden saw the other enter"
     );
+}
+
+/// P1 has the mana for Commandeer and holds priority.
+fn give_p1_priority_with_seven_blue(runner: &mut GameRunner) {
+    add_mana(runner, P1, ManaType::Blue, 7);
+    pass_until(
+        runner,
+        |state| matches!(state.waiting_for, WaitingFor::Priority { player } if player == P1),
+        "P1's priority",
+    );
+}
+
+/// P1 casts Commandeer ("Gain control of target noncreature spell. You may
+/// choose new targets for it.", {5}{U}{U}) on `spell` and accepts its choice;
+/// returns the spell's current targets and each position's offered new targets.
+fn commandeer_spell(
+    runner: &mut GameRunner,
+    commandeer: ObjectId,
+    spell: ObjectId,
+) -> (Vec<TargetRef>, Vec<Vec<TargetRef>>) {
+    give_p1_priority_with_seven_blue(runner);
+    let choice = redirect_spell(runner, commandeer, spell);
+    assert_eq!(
+        runner.state().objects[&spell].controller,
+        P1,
+        "reach: P1 controls Geth's Summons"
+    );
+    choice
+}
+
+/// G16: CR 601.2c + CR 608.2b + CR 109.5 — in a two-player game P0 targets only
+/// the Grizzly Bears in poisoned P1's graveyard. P1 takes the spell with
+/// Commandeer and leaves its targets unchanged. P1 was the qualifying opponent
+/// as the spell was cast and is still "that player", so the Bears are a legal
+/// target and enter under the control of P1, who controls the spell now.
+#[test]
+fn commandeer_keeps_the_announced_seat_of_the_new_controller() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario.add_real_card(P0, "Geth's Summons", Zone::Hand, db);
+    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db);
+    let bears = scenario
+        .add_creature_to_graveyard(P1, "Grizzly Bears", 2, 2)
+        .id();
+    let mut runner = scenario.build();
+    for player in &mut runner.state_mut().players {
+        player.poison_counters = 3;
+    }
+    add_mana(&mut runner, P0, ManaType::Black, 4);
+    let announced = cast_spell_choosing(&mut runner, spell, &[bears]);
+    assert_eq!(announced.seats, vec![P1], "reach: P1's seat announced");
+    give_p1_priority_with_seven_blue(&mut runner);
+    runner.cast(commandeer).target_objects(&[spell]).commit();
+    // Stop at the new-targets choice, or with only Geth's Summons left if none
+    // is offered, so a lost seat shows as the Bears staying in the graveyard.
+    pass_until(
+        &mut runner,
+        |state| {
+            matches!(state.waiting_for, WaitingFor::RetargetChoice { .. })
+                || (state.stack.len() == 1
+                    && matches!(state.waiting_for, WaitingFor::Priority { .. }))
+        },
+        "Commandeer's resolution",
+    );
+    if let WaitingFor::RetargetChoice {
+        current_targets, ..
+    } = runner.state().waiting_for.clone()
+    {
+        position_of(&current_targets, bears);
+        runner
+            .act(retarget(current_targets.len(), &[]))
+            .expect("keep every target");
+    }
+    assert_eq!(
+        runner.state().objects[&spell].controller,
+        P1,
+        "reach: P1 controls Geth's Summons"
+    );
+    resolve(&mut runner);
+    assert_returned_under(&runner, bears, P1, P1);
+}
+
+/// G17: CR 115.7d + CR 601.2c + CR 109.5 — P1 takes a spell with both seats
+/// announced and chooses new targets. P1's own seat still offers P1's other
+/// creature card and no other player's, P0 gains no seat although P0 is
+/// poisoned and now P1's opponent, and P2's seat keeps its target. Both cards
+/// enter under P1's control. "Your graveyard" is now P1's, so P0's Grizzly
+/// Bears, left as the first target, are illegal and stay in the graveyard.
+#[test]
+fn commandeer_changes_a_target_within_the_new_controllers_own_seat() {
+    let db = crate::support::shared_card_db().expect("integration card fixture must load");
+    let (mut scenario, [spell, ..]) = poisoned_table();
+    let commandeer = scenario.add_real_card(P1, "Commandeer", Zone::Hand, db);
+    let mine = scenario
+        .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+        .id();
+    let p1_card = scenario
+        .add_creature_to_graveyard(P1, "Hill Giant", 3, 3)
+        .id();
+    let p1_other = scenario
+        .add_creature_to_graveyard(P1, "Savannah Lions", 2, 1)
+        .id();
+    let p2_card = scenario
+        .add_creature_to_graveyard(P2, "Gray Ogre", 2, 2)
+        .id();
+    let mut runner = scenario.build();
+    poison(&mut runner);
+    add_mana(&mut runner, P0, ManaType::Black, 4);
+    let announced = cast_spell_choosing(&mut runner, spell, &[mine, p1_card, p2_card]);
+    assert_eq!(announced.seats, vec![P1, P2], "reach: both seats announced");
+    let (current_targets, slot_pools) = commandeer_spell(&mut runner, commandeer, spell);
+    let p1_position = position_of(&current_targets, p1_card);
+    let p2_position = position_of(&current_targets, p2_card);
+    assert!(
+        slot_pools[p1_position].contains(&TargetRef::Object(p1_other)),
+        "P1's seat offers its other creature card: {slot_pools:?}"
+    );
+    for foreign in [mine, p2_card] {
+        assert!(
+            !slot_pools[p1_position].contains(&TargetRef::Object(foreign)),
+            "P1's seat offers only P1's graveyard: {slot_pools:?}"
+        );
+    }
+    for foreign in [mine, p1_card, p1_other] {
+        assert!(
+            !slot_pools[p2_position].contains(&TargetRef::Object(foreign)),
+            "P2's seat offers only P2's graveyard: {slot_pools:?}"
+        );
+    }
+    runner
+        .act(retarget(current_targets.len(), &[(p1_position, p1_other)]))
+        .expect("change P1's target within P1's graveyard");
+    resolve(&mut runner);
+    assert_returned_under(&runner, p1_other, P1, P1);
+    assert_returned_under(&runner, p2_card, P1, P2);
+    assert_eq!(zone_of(&runner, p1_card), Zone::Graveyard);
+    assert_eq!(zone_of(&runner, mine), Zone::Graveyard);
 }
