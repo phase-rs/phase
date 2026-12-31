@@ -49916,7 +49916,8 @@ pub struct ReplacementDefinition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub damage_source_filter: Option<TargetFilter>,
     /// CR 609.7a + CR 400.7: the source chosen as a finite redirect or a "the
-    /// next time" prevention resolves.
+    /// next time" prevention resolves, or the announced target of an "each time target
+    /// permanent would deal damage" modification (Overblaze).
     /// A permanent spell also covers the permanent it becomes on resolution.
     /// Older shields have no recorded incarnation to recover.
     #[serde(default, skip_serializing_if = "Option::is_none")]

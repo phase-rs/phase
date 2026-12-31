@@ -2632,8 +2632,9 @@ pub fn all_preventing_player_protection_qualities(
 /// Graveyard, and for a Stack departure unless the incarnation already has
 /// one, so `NameOnly` with a live storage object of a different incarnation
 /// means no exit snapshot exists for the pinned incarnation: it left a zone
-/// `capture_exit_lki` does not record (the witnessed case is a Channel card
-/// discarded from hand), so its controller cannot be read. The storage object
+/// `capture_exit_lki` does not record (a hand; damage from a card discarded to
+/// its own Channel ability reads the card in the graveyard instead, CR 400.7j),
+/// so its controller cannot be read. The storage object
 /// under the same
 /// `ObjectId` is the same card, whose owner never changes, so a pinned hand
 /// incarnation reanimated by Shallow Grave in response to its Channel ability
@@ -5019,7 +5020,8 @@ mod tests {
         // hand-discard shape with the later return under another controller.
         // Nearest printed route: Ghost-Lit Raider, "Channel — {3}{R}, Discard
         // this card: It deals 4 damage to target creature." Its public activation
-        // is covered by redirected_channel_damage_from_a_discarded_card_is_prevented.
+        // reads the card in the graveyard instead (CR 400.7j); see
+        // redirected_channel_damage_from_a_discarded_card_is_prevented.
         let discarded = create_object(
             &mut state,
             CardId(2),

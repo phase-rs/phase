@@ -846,8 +846,8 @@ fn two_attackers_from_one_opponent_are_one_prevention_application() {
 }
 
 /// CR 108.4a + CR 109.4 + CR 702.16k: Ghost-Lit Raider's Channel cost discards
-/// it from hand, so when its damage resolves the source has no controller and
-/// no exit last-known information survives — the fail-closed read. Vassal's
+/// it from hand, so when its damage resolves the source is the card in the
+/// graveyard (CR 400.7j), which has no controller. Vassal's
 /// Duty redirects 1 of the 4 damage to the protected player P0; the discarded
 /// card's owner is the activator P2, an opponent, so P0's protection prevents
 /// the redirected point. The remaining 3 damage stays on the legendary

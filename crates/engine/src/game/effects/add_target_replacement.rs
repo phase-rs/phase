@@ -1,3 +1,4 @@
+use crate::game::ability_utils::live_target_pin;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::quantity::{quantity_ref_object_scope, resolve_quantity_with_targets};
 use crate::game::replacement::EventModifiers;
@@ -160,6 +161,28 @@ fn bind_replacement_to_trigger_source(
     }
     concretize_triggering_spell_placeholder(valid_card, pin.object_id);
     replacement.triggering_spell = Some(pin);
+    Some(replacement)
+}
+
+/// CR 400.7 + CR 608.2h: "each time target permanent would deal damage" names one object. Pin
+/// the announced occurrence, so damage it deals after leaving is still covered and the new
+/// object it becomes in another zone is not. Without an object nothing is installed: a
+/// definition with no source would cover every source.
+fn bind_replacement_to_parent_target_source(
+    mut replacement: ReplacementDefinition,
+    ability: &ResolvedAbility,
+    state: &GameState,
+) -> Option<ReplacementDefinition> {
+    if replacement.damage_source_filter != Some(TargetFilter::ParentTarget) {
+        return Some(replacement);
+    }
+    let pin = ability
+        .target_occurrences()
+        .into_iter()
+        .find(|(target, _)| matches!(target, TargetRef::Object(_)))
+        .and_then(|(target, pin)| pin.or_else(|| live_target_pin(state, &target)))?;
+    replacement.damage_source_filter = None;
+    replacement.chosen_damage_source = Some(pin);
     Some(replacement)
 }
 
@@ -731,7 +754,12 @@ pub fn resolve(
     // counters on it").
     if matches!(target, ReplacementRecipient::Filter(TargetFilter::None)) {
         let replacement = replacement_with_ability_expiry(replacement, ability)?;
-        let Some(mut replacement) = bind_replacement_to_trigger_source(replacement, state) else {
+        let Some(replacement) = bind_replacement_to_trigger_source(replacement, state) else {
+            return Ok(());
+        };
+        let Some(mut replacement) =
+            bind_replacement_to_parent_target_source(replacement, ability, state)
+        else {
             return Ok(());
         };
         freeze_entry_counter_quantities(&mut replacement, state, ability);

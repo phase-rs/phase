@@ -4668,6 +4668,68 @@ fn a_failed_adventure_paused_by_competing_replacements_is_named_once_after_the_a
     );
 }
 
+/// CR 603.7d + CR 608.2b: "when you do" is an ability of Hypothesizzle, which is in the
+/// graveyard by the time the ability loses its target.
+#[test]
+fn a_failed_reflexive_ability_names_the_spell_that_created_it() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bears = scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    let unsummon = scenario.add_real_card(P1, "Unsummon", Zone::Hand, db);
+    let hypothesizzle = scenario.add_real_card(P0, "Hypothesizzle", Zone::Hand, db);
+    scenario.add_real_card(P0, "Sol Ring", Zone::Hand, db);
+    for _ in 0..2 {
+        scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    }
+    let mana = |color| ManaUnit::new(color, ObjectId(0), false, vec![]);
+    let mut pool = vec![mana(ManaType::Red); 4];
+    pool.push(mana(ManaType::Blue));
+    scenario.with_mana_pool(P0, pool);
+    scenario.with_mana_pool(P1, vec![mana(ManaType::Blue)]);
+    let mut runner = scenario.build();
+
+    runner.cast(hypothesizzle).commit();
+    for _ in 0..2 {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::OptionalEffectChoice { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("discard Sol Ring, the only nonland card");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TriggerTargetSelection { player: P0, .. }
+    ));
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(bears)),
+        })
+        .expect("Grizzly Bears is a legal target");
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.cast(unsummon).target_object(bears).commit();
+
+    let mut rows = Vec::new();
+    while !runner.state().stack.is_empty() {
+        let passed = runner.act(GameAction::PassPriority).expect("pass priority");
+        rows.extend(failure_rows(&passed));
+    }
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
+    assert_eq!(
+        rows,
+        [vec![
+            LogSegment::CardName {
+                name: "Hypothesizzle".into(),
+                object_id: hypothesizzle,
+            },
+            LogSegment::Text("'s ability doesn't resolve: all its targets are illegal".into()),
+        ]]
+    );
+}
+
 /// Activates P0's first ability of `source` at `target` and leaves it on the stack.
 fn activate_onto_stack(runner: &mut GameRunner, source: ObjectId, target: ObjectId) -> ObjectId {
     let depth = runner.state().stack.len();

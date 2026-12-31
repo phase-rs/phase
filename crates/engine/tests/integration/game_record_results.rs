@@ -2046,7 +2046,7 @@ fn a_pile_that_left_is_left_out() {
     }
 }
 
-/// CR 608.2h: the card is seen in the graveyard before the ability it was discarded for resolves.
+/// CR 400.7j: the damage comes from the card in the graveyard, which everyone can see.
 #[test]
 fn a_card_discarded_for_its_own_ability_counts() {
     let mut scenario = duel();
@@ -2063,14 +2063,17 @@ fn a_card_discarded_for_its_own_ability_counts() {
     assert_eq!(runner.life(P1), 18);
     assert_eq!(state.objects[&sniper].zone, Zone::Graveyard);
     assert_eq!(hits_from(state, sniper), [2]);
-    assert_eq!(state.damage_dealt_this_turn[0].source_name, "");
+    assert_eq!(
+        state.damage_dealt_this_turn[0].source_name,
+        "Twinshot Sniper"
+    );
     assert_eq!(counted(state), [(P0, "Twinshot Sniper", 2)]);
 }
 
-/// The damage belongs to the card as it was in the hand, and only the card in the graveyard shows
-/// which one that was. Once it has moved on, the hit is left out of the count.
+/// CR 400.7j + CR 608.2h: the damage comes from the card as it was in the graveyard, where
+/// everyone saw it, also once the Relic has exiled it.
 #[test]
-fn a_channel_hit_is_left_out_when_the_graveyard_is_emptied_first() {
+fn a_channel_hit_counts_when_the_graveyard_is_emptied_first() {
     let mut scenario = duel();
     let sniper = in_hand(&mut scenario, P0, "Twinshot Sniper");
     let relic = in_hand(&mut scenario, P1, "Relic of Progenitus");
@@ -2133,8 +2136,11 @@ fn a_channel_hit_is_left_out_when_the_graveyard_is_emptied_first() {
     assert_eq!(runner.life(P1), 18);
     assert_eq!(state.objects[&sniper].zone, Zone::Exile);
     assert_eq!(hits_from(state, sniper), [2]);
-    assert_eq!(state.damage_dealt_this_turn[0].source_name, "");
-    assert!(counted(state).is_empty(), "{:?}", counted(state));
+    assert_eq!(
+        state.damage_dealt_this_turn[0].source_name,
+        "Twinshot Sniper"
+    );
+    assert_eq!(counted(state), [(P0, "Twinshot Sniper", 2)]);
 }
 
 /// CR 114.3: most emblems have no name, so the card that made it is shown, with

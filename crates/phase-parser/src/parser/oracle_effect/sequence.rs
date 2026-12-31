@@ -3702,6 +3702,7 @@ fn starts_prefix_clause(current_lower: &str) -> bool {
         tag("otherwise"),
         tag("if not"),
         tag("the next time "),
+        tag("each time "),
         tag("at the beginning "),
         // CR 511.2 + CR 603.7a: bare "at end of combat, …" delayed-trigger prefix
         // — companion of the suffix form. Keep the deferred body attached so it
