@@ -742,6 +742,12 @@ fn a_damaged_save_of_an_open_vote_is_refused() {
             assert!(vote["ballots"][0][1].is_u64());
             vote["ballots"][0][1] = 2.into();
         });
+        for count in [0, 2, u32::MAX] {
+            refused(&|vote| {
+                let tallies = vote["tallies"].as_array_mut().unwrap();
+                *tallies.iter_mut().find(|n| **n == 1).unwrap() = count.into();
+            });
+        }
         for list in lists {
             refused(&|vote| assert!(vote[list].as_array_mut().unwrap().pop().is_some()));
         }
@@ -858,12 +864,25 @@ fn damaged_team_order_cannot_offer_an_outsider_or_a_previous_voter() {
     order(&r, P1, &[P1, P2, P3]);
     let saved = save(&r);
     restore(&saved).unwrap();
-    for field in ["outsider", "voted", "empty", "representative"] {
+    for field in [
+        "outsider",
+        "voted",
+        "empty",
+        "representative",
+        "round",
+        "count",
+    ] {
         let mut damaged = saved.clone();
         let data = &mut damaged["state"]["waiting_for"]["data"];
         match field {
             "outsider" => data["candidates"][1] = 0.into(),
             "voted" => data["suspended_vote"]["ballots"][0][0] = 2.into(),
+            "round" => assert!(data
+                .as_object_mut()
+                .unwrap()
+                .remove("suspended_vote")
+                .is_some()),
+            "count" => data["suspended_vote"]["tallies"][0] = 0.into(),
             "empty" => data["suspended_vote"]["remaining_voters"][0][1] = 0.into(),
             _ => data["player"] = 2.into(),
         }

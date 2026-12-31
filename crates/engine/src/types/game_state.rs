@@ -31256,8 +31256,9 @@ pub struct VoteRoundState {
 }
 
 impl VoteRoundState {
-    /// CR 701.38: whether every ballot names one of the choices, and the lists
-    /// parallel to the choices are complete. Only a damaged save fails this.
+    /// CR 701.38: whether every ballot names one of the choices, the counts are the
+    /// ballots', and the lists parallel to the choices are complete. Only a damaged
+    /// save fails this.
     fn is_well_formed(&self) -> bool {
         let choices = self.options.len();
         let candidates = vote_candidate_count(&self.candidate_objects, &self.candidate_players);
@@ -31273,14 +31274,17 @@ impl VoteRoundState {
                 super::ability::VoteTally::TopVotes { .. } => self.outcome_template.is_some(),
             }
             || self.per_choice_effect.len() == choices;
+        let mut counted = vec![0u32; choices];
+        for &(_, index) in &self.ballots {
+            let Some(count) = counted.get_mut(index as usize) else {
+                return false;
+            };
+            *count += 1;
+        }
         self.option_labels.len() == choices
-            && self.tallies.len() == choices
+            && self.tallies == counted
             && candidates_match
             && outcomes_match
-            && self
-                .ballots
-                .iter()
-                .all(|&(_, index)| (index as usize) < choices)
     }
 }
 
@@ -54630,7 +54634,16 @@ impl GameState {
     /// would otherwise fail when the ballots are revealed or carried out.
     fn validate_restored_vote_round(&self) -> Result<(), PersistedRestoreError> {
         let Some(round) = VoteRoundState::from_waiting_for(self.waiting_for.clone()) else {
-            return Ok(());
+            // An order prompt without a round belongs to a zone choice.
+            return match &self.waiting_for {
+                WaitingFor::ChooseFromZoneOpponentChooser {
+                    purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
+                    ..
+                } if self.active_per_player_zone_choice().is_none() => {
+                    Err(PersistedRestoreError::InvalidVoteRound)
+                }
+                _ => Ok(()),
+            };
         };
         if !round.is_well_formed() {
             return Err(PersistedRestoreError::InvalidVoteRound);
