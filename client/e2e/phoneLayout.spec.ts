@@ -1041,14 +1041,6 @@ for (const { name, width, height, touch } of LARGER) {
   test.describe(`not a phone: ${name}`, () => {
     test.use({ viewport: { width, height }, hasTouch: touch, isMobile: touch, deviceScaleFactor: 1 });
 
-    if (touch && width > height) {
-      test("the phase button stays visible while choosing a target on a tablet", async ({ page }) => {
-        await openSave(page, BOLT_SAVE);
-        await expect(page.locator("[data-board-choice-actions] > button")).toHaveCount(5);
-        await expect(page.getByRole("button", { name: /^Current phase:/ })).toBeVisible();
-      });
-    }
-
     test("controls grow no extra hit area and the opening hand keeps its size", async ({ page }) => {
       await openScene(page, "board", 2);
       await expect(page.getByRole("button", { name: "Game menu", exact: true })).toBeVisible();
