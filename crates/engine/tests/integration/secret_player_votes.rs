@@ -20,6 +20,7 @@ const KEEPER: &str = "Whenever players finish voting, each opponent who voted fo
 const TRUTH: &str = "Secret council — Each player secretly votes for truth or consequences, then those votes are revealed. You draw cards equal to the number of truth votes. Then choose an opponent at random. Truth or Consequences deals 3 damage to that player for each consequences vote.";
 const SWORDS: &str = "Exile target creature. Its controller gains life equal to its power.";
 const LEYLINE: &str = "If this card is in your opening hand, you may begin the game with it on the battlefield.\nYou may cast spells as though they had flash.";
+const BREEDING_POOL: &str = "({T}: Add {G} or {U}.)\nAs this land enters, you may pay 2 life. If you don't, it enters tapped.";
 const IMP: &str = "Flying\nWhenever this creature deals combat damage to a creature, destroy that creature.\nDredge 5 (If you would draw a card, you may mill five cards instead. If you do, return this card from your graveyard to your hand.)";
 
 fn board(n: u8) -> GameScenario {
@@ -186,10 +187,13 @@ fn secret_ballots_reveal_assignments_and_pay_recipients() {
                 e,
                 GameEvent::VoteCast { .. } | GameEvent::VoteResolved { .. }
             )));
-            let view = filter_state_for_viewer(r.state(), P2);
-            assert!(
-                matches!(view.waiting_for, WaitingFor::VoteChoice { ballots, tallies, candidate_players, .. } if ballots.is_empty() && tallies == [0, 0, 0] && candidate_players.len() == 3)
-            );
+            for viewer in [P0, P1, P2] {
+                let view = filter_state_for_viewer(r.state(), viewer);
+                assert!(
+                    matches!(view.waiting_for, WaitingFor::VoteChoice { ballots, tallies, candidate_players, .. } if ballots.is_empty() && tallies == [0, 0, 0] && candidate_players.len() == 3)
+                );
+                assert!(view.votes_received_this_resolution.is_empty());
+            }
         }
         let events = vote(&mut r, P2, c);
         let reveal = assert_reveal(
@@ -466,6 +470,35 @@ fn a_departure_that_ends_the_vote_reveals_it() {
     assert_complete(r.state());
 }
 
+/// The choice Breeding Pool asks for as it enters doesn't end the offers.
+#[test]
+fn a_choice_as_the_card_enters_keeps_the_next_offer() {
+    let mut s = board(3);
+    let pool = s
+        .add_land_to_hand(P1, "Breeding Pool")
+        .from_oracle_text(BREEDING_POOL)
+        .id();
+    let mut r = enter(s);
+    for p in [P0, P1, P2] {
+        vote(&mut r, p, 0);
+    }
+    offer(&r, P1);
+    r.act(GameAction::DecideOptionalEffect { accept: true })
+        .unwrap();
+    r.act(GameAction::SelectCards { cards: vec![pool] })
+        .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ReplacementChoice { player: P1, .. }
+    ));
+    r.act(GameAction::ChooseReplacement { index: 0 }).unwrap();
+    assert_eq!(r.state().players[1].life, 18);
+    assert_eq!(r.state().objects[&pool].zone, Zone::Battlefield);
+    assert!(!r.state().objects[&pool].tapped);
+    decide(&mut r, P2, false);
+    assert_complete(r.state());
+}
+
 /// With a single permanent card in hand there is nothing to choose: it enters at once, under
 /// its owner's control, and the next player still gets the offer.
 #[test]
@@ -554,9 +587,27 @@ fn restore_at_ballot_and_offer_preserves_the_outcome() {
     }
     let mut mid = GameRunner::from_state(restore(&saved).unwrap());
     for game in [&mut r, &mut mid] {
-        for (p, index) in [(P1, 1), (P2, 0), (P3, 0)] {
-            vote(game, p, index);
-        }
+        vote(game, P1, 1);
+        vote(game, P2, 0);
+        let events = vote(game, P3, 0);
+        assert_eq!(
+            ballots(&events),
+            [
+                (P0, "Player 2"),
+                (P1, "Player 2"),
+                (P2, "Player 1"),
+                (P3, "Player 1"),
+            ]
+        );
+        assert_reveal(
+            &events,
+            &[
+                ("Player 1", 2),
+                ("Player 2", 2),
+                ("Player 3", 0),
+                ("Player 4", 0),
+            ],
+        );
         offer(game, P2);
     }
     let mut at_offer = GameRunner::from_state(restore(&save(&r)).unwrap());
