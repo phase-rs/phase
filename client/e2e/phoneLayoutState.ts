@@ -31,12 +31,15 @@ const courser = (JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixt
   };
 }).card;
 
-/** The cards of conspire.state.json: without them the engine cannot rebuild the Conspire cost. */
-const conspireCards = Object.fromEntries(["ghastly discovery", "merfolk of the pearl trident", "storm crow"].map((key) => {
+/** One card from the engine's committed card export. */
+function exportedCard(key: string): object {
   const file = new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url);
   const line = readFileSync(file, "utf8").split("\n").find((entry) => entry.startsWith(`{"key":${JSON.stringify(key)},`))!;
-  return [key, (JSON.parse(line) as { card: object }).card];
-}));
+  return (JSON.parse(line) as { card: object }).card;
+}
+
+/** The cards of conspire.state.json: without them the engine cannot rebuild the Conspire cost. */
+const conspireCards = Object.fromEntries(["ghastly discovery", "merfolk of the pearl trident", "storm crow"].map((key) => [key, exportedCard(key)]));
 
 const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
 const land = (name: string, subtypes: string[], oracle_text: string) => ({
@@ -63,13 +66,8 @@ interface TargetCreatureExport {
   keywords: string[];
 }
 
-function creatureWithTriggers(key: EntersTargetCard) {
-  // The committed export supplies fixed stats and parsed triggers for both cards.
-  const entry: { card: TargetCreatureExport } = JSON.parse(readFileSync(
-    new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url), "utf8",
-  ).split("\n").find((line) => line.startsWith(`{"key":${JSON.stringify(key)},`))!);
-  return entry.card;
-}
+// The committed export supplies fixed stats and parsed triggers for both cards.
+const creatureWithTriggers = (key: EntersTargetCard) => exportedCard(key) as TargetCreatureExport;
 
 export const database = {
   island: land("Island", ["Island"], "({T}: Add {U}.)"),

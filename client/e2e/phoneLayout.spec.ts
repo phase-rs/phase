@@ -717,34 +717,21 @@ test.describe("phone 812x375: board choices", () => {
     // Merfolk of the Pearl Trident and Storm Crow are the two blue creatures in the save.
     // The choice buttons cover part of these creatures, as on main, so the test taps a part of the card they leave free.
     const tapCard = async (id: number, chosen: string) => {
-      const point = await (await page.waitForFunction((id) => {
-        type Point = { x: number; y: number };
-        type Pending = { id: number; buttons: string; point: Point; since: number };
-        const state = window as unknown as { tapFree?: Pending };
-        const buttons = JSON.stringify(Array.from(document.querySelectorAll("[data-board-choice-actions] > button"),
-          (button) => button.getBoundingClientRect().toJSON()));
-        const card = document.querySelector(`[data-battlefield-row] [data-permanent-card="${id}"]`);
-        if (!card) return null;
-        const pending = state.tapFree;
-        if (pending && pending.id === id && pending.buttons === buttons
-          && card.contains(document.elementFromPoint(pending.point.x, pending.point.y))) {
-          return performance.now() - pending.since >= 100 ? pending.point : null;
-        }
+      await settled(page);
+      const point = await page.locator(`[data-battlefield-row] [data-permanent-card="${id}"]`).evaluate((card) => {
         const { left, top, right, bottom } = card.getBoundingClientRect();
-        const free: Point[] = [];
+        const free: { x: number; y: number }[] = [];
         for (let y = top + 2; y < bottom - 1; y += 4) {
           for (let x = left + 2; x < right - 1; x += 4) {
             if (card.contains(document.elementFromPoint(x, y))) free.push({ x, y });
           }
         }
-        if (!free.length) return null;
-        const centre = { x: free.reduce((sum, p) => sum + p.x, 0) / free.length, y: free.reduce((sum, p) => sum + p.y, 0) / free.length };
-        const point = free.reduce((best, p) =>
-          Math.hypot(p.x - centre.x, p.y - centre.y) < Math.hypot(best.x - centre.x, best.y - centre.y) ? p : best);
-        state.tapFree = { id, buttons, point, since: performance.now() };
-        return null;
-      }, id, { polling: 50, timeout: 10_000 })).jsonValue();
-      if (!point) throw new Error(`no free point on card ${id}`);
+        if (!free.length) throw new Error("no free point on the card");
+        // The free point nearest the middle of the free part, away from its edges.
+        const middle = { x: free.reduce((sum, p) => sum + p.x, 0) / free.length, y: free.reduce((sum, p) => sum + p.y, 0) / free.length };
+        const off = (p: { x: number; y: number }) => Math.hypot(p.x - middle.x, p.y - middle.y);
+        return free.reduce((best, p) => (off(p) < off(best) ? p : best));
+      });
       await page.touchscreen.tap(point.x, point.y);
       await expect(confirm).toHaveAccessibleName(chosen);
     };
@@ -787,6 +774,7 @@ test.describe("phone 812x375: board choices", () => {
     await expect.poll(async () => (await savedGame(page)).waiting_for.type).toBe("TriggerTargetSelection");
 
     const chip = page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
+    await expect(chip).toBeVisible();
     await chip.tap();
     await expect(page.getByRole("dialog", { name: "Turn phases" })).toBeVisible();
   });
