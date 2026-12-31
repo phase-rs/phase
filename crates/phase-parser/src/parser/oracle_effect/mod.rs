@@ -3097,7 +3097,7 @@ fn player_filter_reads_player_chosen_number(filter: &PlayerFilter) -> bool {
         PlayerFilter::AllExcept { exclude, .. } => {
             player_filter_reads_player_chosen_number(exclude)
         }
-        PlayerFilter::AnyOf { filters } => {
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
             filters.iter().any(player_filter_reads_player_chosen_number)
         }
         // Every other player filter selects on board/turn/event facts and
@@ -19353,7 +19353,7 @@ fn player_filter_reads_chain_local_result(filter: &PlayerFilter) -> bool {
         | PlayerFilter::TrackedSetPossessor { .. }
         | PlayerFilter::VotedFor { .. } => true,
         PlayerFilter::AllExcept { exclude, .. } => player_filter_reads_chain_local_result(exclude),
-        PlayerFilter::AnyOf { filters } => {
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
             filters.iter().any(player_filter_reads_chain_local_result)
         }
         PlayerFilter::ControlsCount { count, .. } => quantity_reads_chain_local_result(count),
@@ -19369,6 +19369,7 @@ fn player_filter_reads_chain_local_result(filter: &PlayerFilter) -> bool {
         | PlayerFilter::OpponentDealtDamage { .. }
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::OwnersOfCardsExiledBySource
@@ -61434,6 +61435,9 @@ fn parse_effect_chain_ir_body(
                 }),
             relative_opponent_scope: ctx.relative_opponent_scope,
             plural_opponent_antecedent: ctx.plural_opponent_antecedent,
+            // CR 506.2 + CR 508.3d: the attack head's "the attacking player"
+            // referent is a property of the whole trigger body.
+            attacking_player_ref: ctx.attacking_player_ref.clone(),
             // CR 603.7a + CR 109.4 (Matt R7-F5): a chunk parsed as part of a
             // stamped delayed-trigger body inherits the stamp index, so a
             // leading "if" inside the body resolves against the same stamp
@@ -64470,7 +64474,12 @@ fn parse_effect_chain_ir_body(
             }
             // CR 608.2c + CR 109.5: a reveal choice is the controller's only when the
             // consuming instruction addresses the controller ("you" / imperative).
-            if let Some(ContinuationAst::RevealHandFilter { binding, .. }) = &followup_continuation
+            if let Some(ContinuationAst::RevealHandFilter {
+                binding,
+                card_filter,
+                choice_optional,
+                ..
+            }) = &followup_continuation
             {
                 let binding = *binding;
                 let reveal_is_player_scoped = non_absorbed
@@ -64480,6 +64489,25 @@ fn parse_effect_chain_ir_body(
                     RevealChoiceBinding::RevealedThisWay => true,
                     RevealChoiceBinding::FromIt => reveal_is_player_scoped,
                 };
+                // CR 701.20a + CR 608.2c: "you choose one of them/those" after one
+                // player's hand reveal names exactly the cards that reveal showed,
+                // still in the hand. An optional choice is made by the reveal
+                // itself, which publishes no set for this step to read.
+                if card_filter.is_none()
+                    && !*choice_optional
+                    && !reveal_is_player_scoped
+                    && is_tracked_pool_choice(&clause.effect)
+                {
+                    if let Effect::ChooseFromZone {
+                        zone,
+                        candidate_source,
+                        ..
+                    } = &mut clause.effect
+                    {
+                        *zone = Zone::Hand;
+                        *candidate_source = ZoneChoiceCandidateSource::Tracked;
+                    }
+                }
                 if gated
                     && reveal_choice_consumer_actor(
                         &text,
