@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
@@ -2055,64 +2057,13 @@ pub(super) fn handle_unless_payment(
                 ref filter,
                 ref from_zone,
             } => {
-                let source = pending_effect.source_id;
-                let ctx =
-                    crate::game::filter::FilterContext::from_source_with_controller(source, player);
-                // The zone population is scanned ACROSS ALL PLAYERS — the
-                // parsed `filter` is the single authority for narrowing it
-                // (e.g. "your graveyard" stamps `tf.controller = Some(You)`;
-                // "an opponent's graveyard" stamps `FilterProp::Owned{Opponent}`;
-                // a bare/possessive-less zone phrase, like an unrestricted
-                // "a graveyard", carries no ownership restriction at all — see
-                // `parse_zone_suffix` in `oracle_target.rs`). Pre-restricting
-                // this scan to the payer's own zone (as a prior version did)
-                // silently narrowed an unrestricted source zone to the payer's
-                // own, even though the printed text named no such restriction.
-                let zone_objects: Vec<ObjectId> = match from_zone {
-                    Some(zone) => state
-                        .objects
-                        .iter()
-                        .filter(|(_, obj)| obj.zone == *zone)
-                        .map(|(id, _)| *id)
-                        .collect(),
-                    None => state.battlefield.iter().copied().collect(),
-                };
-                // CR 118.12: eligibility is governed ENTIRELY by the parsed
-                // `filter` (which already encodes whatever ownership/control
-                // restriction the printed text actually specifies — "you
-                // control" via `tf.controller`, a possessive source zone via
-                // `FilterProp::Owned`, or nothing at all for an unrestricted
-                // noun like Drake Familiar's "an enchantment"). Do NOT impose
-                // an additional blanket `obj.controller == player` restriction
-                // here — that duplicated (and for zone-qualified costs,
-                // silently replaced) the filter's own scoping and made an
-                // unrestricted return-cost impossible to pay with an
-                // opponent-controlled object, even though the Oracle text
-                // named no such restriction.
-                let filter_ref = filter.as_ref();
-                // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
-                let pile = filter_ref.and_then(|f| {
-                    crate::game::filter::scan_linked_pile(state, f, &ctx)
-                });
-                let ctx = ctx.scoped_to(&pile);
-                let eligible: Vec<ObjectId> = zone_objects
-                    .iter()
-                    .filter(|id| {
-                        state
-                            .objects
-                            .get(id)
-                            .map(|obj| {
-                                !obj.is_emblem
-                                    && filter_ref.is_none_or(|f| {
-                                        crate::game::filter::matches_target_filter(
-                                            state, **id, f, &ctx,
-                                        )
-                                    })
-                            })
-                            .unwrap_or(false)
-                    })
-                    .copied()
-                    .collect();
+                let eligible = eligible_unless_return_objects(
+                    state,
+                    player,
+                    pending_effect.source_id,
+                    filter.as_ref(),
+                    *from_zone,
+                );
                 if eligible.len() < count as usize {
                     payment_failed = true;
                 } else {
@@ -4721,6 +4672,67 @@ pub(crate) fn prepare_unless_selection_payment(
     }
 }
 
+/// CR 118.12: the objects `player` can return to hand to pay an unless cost of the source `source`.
+fn eligible_unless_return_objects(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+    filter: Option<&TargetFilter>,
+    from_zone: Option<Zone>,
+) -> Vec<ObjectId> {
+    let ctx = crate::game::filter::FilterContext::from_source_with_controller(source, player);
+    // The zone population is scanned ACROSS ALL PLAYERS — the
+    // parsed `filter` is the single authority for narrowing it
+    // (e.g. "your graveyard" stamps `tf.controller = Some(You)`;
+    // "an opponent's graveyard" stamps `FilterProp::Owned{Opponent}`;
+    // a bare/possessive-less zone phrase, like an unrestricted
+    // "a graveyard", carries no ownership restriction at all — see
+    // `parse_zone_suffix` in `oracle_target.rs`). Pre-restricting
+    // this scan to the payer's own zone (as a prior version did)
+    // silently narrowed an unrestricted source zone to the payer's
+    // own, even though the printed text named no such restriction.
+    let zone_objects: Vec<ObjectId> = match from_zone {
+        Some(zone) => state
+            .objects
+            .iter()
+            .filter(|(_, obj)| obj.zone == zone)
+            .map(|(id, _)| *id)
+            .collect(),
+        None => state.battlefield.iter().copied().collect(),
+    };
+    // CR 118.12: eligibility is governed ENTIRELY by the parsed
+    // `filter` (which already encodes whatever ownership/control
+    // restriction the printed text actually specifies — "you
+    // control" via `tf.controller`, a possessive source zone via
+    // `FilterProp::Owned`, or nothing at all for an unrestricted
+    // noun like Drake Familiar's "an enchantment"). Do NOT impose
+    // an additional blanket `obj.controller == player` restriction
+    // here — that duplicated (and for zone-qualified costs,
+    // silently replaced) the filter's own scoping and made an
+    // unrestricted return-cost impossible to pay with an
+    // opponent-controlled object, even though the Oracle text
+    // named no such restriction.
+    // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan.
+    let pile = filter.and_then(|f| crate::game::filter::scan_linked_pile(state, f, &ctx));
+    let ctx = ctx.scoped_to(&pile);
+    zone_objects
+        .iter()
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .map(|obj| {
+                    !obj.is_emblem
+                        && filter.is_none_or(|f| {
+                            crate::game::filter::matches_target_filter(state, **id, f, &ctx)
+                        })
+                })
+                .unwrap_or(false)
+        })
+        .copied()
+        .collect()
+}
+
 pub(crate) fn eligible_unless_sacrifice_permanents(
     state: &GameState,
     player: PlayerId,
@@ -4915,16 +4927,112 @@ fn settle_unless_selection_unpaid(
     Ok(state.waiting_for.clone())
 }
 
+/// CR 118.12 + CR 702.21a: the unless and ward costs that the source of an open payment has, one of each.
+/// The paused instruction no longer holds the cost, and its stack entry may be gone.
+fn unless_costs_of(state: &GameState, source: ObjectId) -> Vec<AbilityCost> {
+    let mut costs: Vec<AbilityCost> = super::stack::resolving_instructions(state)
+        .filter(|node| node.source_id == source)
+        .filter_map(|node| node.unless_pay.as_ref())
+        .map(|modifier| modifier.cost.clone())
+        .collect();
+    if let Some(object) = state
+        .objects
+        .get(&source)
+        .or_else(|| state.departed_object(source))
+    {
+        let triggers = || {
+            object
+                .trigger_definitions
+                .iter_all()
+                .map(|entry| &entry.definition)
+        };
+        let instructions = triggers()
+            .filter_map(|trigger| trigger.execute.as_deref())
+            .chain(object.abilities.iter())
+            .flat_map(|ability| {
+                std::iter::successors(Some(ability), |node| node.sub_ability.as_deref())
+            });
+        costs.extend(
+            triggers()
+                .filter_map(|trigger| trigger.unless_pay.as_ref())
+                .chain(instructions.filter_map(|node| node.unless_pay.as_ref()))
+                .map(|modifier| modifier.cost.clone()),
+        );
+        costs.extend(object.keywords.iter().filter_map(|keyword| match keyword {
+            Keyword::Ward(cost) => Some(super::triggers::ward_cost_to_ability_cost(cost)),
+            _ => None,
+        }));
+    }
+    let mut each: Vec<AbilityCost> = Vec::new();
+    for cost in costs.into_iter().flat_map(|cost| match cost {
+        AbilityCost::OneOf { costs } => costs,
+        cost => vec![cost],
+    }) {
+        if !each.contains(&cost) {
+            each.push(cost);
+        }
+    }
+    each
+}
+
+/// CR 118.3 + CR 118.12: what `player` can use now to pay the sacrifice or return cost they are
+/// choosing for. `None` if the source doesn't have exactly one cost of that kind.
+fn live_unless_selection(
+    state: &GameState,
+    player: PlayerId,
+    source: ObjectId,
+) -> Option<Vec<ObjectId>> {
+    let sacrifices = matches!(state.waiting_for, WaitingFor::WardSacrificeChoice { .. });
+    let costs = unless_costs_of(state, source);
+    let mut asked = costs.iter().filter(|cost| match cost {
+        AbilityCost::Sacrifice(_) => sacrifices,
+        AbilityCost::ReturnToHand { .. } => !sacrifices,
+        _ => false,
+    });
+    let cost = asked.next()?;
+    if asked.next().is_some() {
+        return None;
+    }
+    match cost {
+        AbilityCost::Sacrifice(cost) => Some(eligible_unless_sacrifice_permanents(
+            state,
+            player,
+            source,
+            &cost.target,
+        )),
+        AbilityCost::ReturnToHand {
+            filter, from_zone, ..
+        } => Some(eligible_unless_return_objects(
+            state,
+            player,
+            source,
+            filter.as_ref(),
+            *from_zone,
+        )),
+        _ => None,
+    }
+}
+
 /// CR 118.3 + CR 800.4a: a payer who is choosing what to sacrifice or return for an unless cost
-/// can't use what a departed player took along. That can be the source itself (P1's Phyrexian
-/// Dreadnought, which "unless you sacrifice any number of creatures with total power 12 or
+/// can't use what a departed player took along, or what is no longer what the cost asks for (an
+/// artifact that only March of the Machines made a creature). What left can be the source itself (P1's
+/// Phyrexian Dreadnought, which "unless you sacrifice any number of creatures with total power 12 or
 /// greater" lets P0 sacrifice), or any enchantment (Drake Familiar). The choice goes on with the
 /// permanents that are left. If they can't pay the cost any more, no answer could, so the payment
 /// settles as unpaid.
 pub(crate) fn settle_unless_selection_after_departure(
     state: &mut GameState,
+    departed: &HashSet<ObjectId>,
     events: &mut Vec<GameEvent>,
 ) -> Result<DepartureSettlement, EngineError> {
+    if !matches!(
+        state.waiting_for,
+        WaitingFor::WardSacrificeChoice { .. } | WaitingFor::UnlessBounceChoice { .. }
+    ) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    // CR 613.1: the effects that ended with the departure no longer apply to what can be used.
+    super::layers::flush_layers(state);
     let (player, permanents, pending_effect, remaining, min_total_power, trigger_event) =
         match &state.waiting_for {
             WaitingFor::WardSacrificeChoice {
@@ -4956,16 +5064,14 @@ pub(crate) fn settle_unless_selection_after_departure(
     {
         return Ok(DepartureSettlement::NotSettled);
     }
-    let left: Vec<ObjectId> = permanents
-        .iter()
-        .copied()
-        .filter(|id| {
-            state
-                .objects
-                .get(id)
-                .is_some_and(|object| object.zone == Zone::Battlefield)
-        })
-        .collect();
+    let left =
+        live_unless_selection(state, player, pending_effect.source_id).unwrap_or_else(|| {
+            permanents
+                .iter()
+                .copied()
+                .filter(|id| state.objects.contains_key(id) && !departed.contains(id))
+                .collect()
+        });
     if left == *permanents {
         return Ok(DepartureSettlement::NotSettled);
     }

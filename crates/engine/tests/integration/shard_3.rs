@@ -67,6 +67,7 @@ mod departed_exile_released_writer;
 mod departed_owned_objects_leave_the_game;
 mod departed_recipient_control_exchange;
 mod departure_completed_announcement_settlement;
+mod departure_ends_what_an_offer_asked_for;
 mod departure_pin_narrowed;
 mod departure_refreshes_open_zone_choice;
 mod derived_display_sharing;

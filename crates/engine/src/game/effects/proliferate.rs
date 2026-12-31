@@ -25,7 +25,7 @@ pub(crate) enum ProliferateThroughReplacementOutcome {
     Prevented,
 }
 
-fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
+pub(crate) fn collect_proliferate_eligible(state: &GameState) -> Vec<TargetRef> {
     // CR 702.26b: phased-out permanents are absent for this choice.
     let mut eligible: Vec<TargetRef> = state
         .battlefield

@@ -43,22 +43,7 @@ pub fn resolve(
     // arm), carrying the completed choice — or right below with no bearer when
     // the player controls no creatures and no choice happens.
 
-    // CR 701.54a: Collect candidate creatures controlled by this player.
-    let candidates: Vec<_> = state
-        .battlefield
-        .iter()
-        .filter_map(|&oid| {
-            let obj = state.objects.get(&oid)?;
-            if obj.controller == controller
-                && obj.zone == Zone::Battlefield
-                && obj.card_types.core_types.contains(&CoreType::Creature)
-            {
-                Some(oid)
-            } else {
-                None
-            }
-        })
-        .collect();
+    let candidates = bearer_candidates(state, controller);
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::RingTemptsYou,
@@ -83,6 +68,22 @@ pub fn resolve(
     });
 
     Ok(())
+}
+
+/// CR 701.54a: the creatures `player` controls, one of which becomes their Ring-bearer.
+pub(crate) fn bearer_candidates(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
+    state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| {
+            state.objects.get(id).is_some_and(|obj| {
+                obj.controller == player
+                    && obj.zone == Zone::Battlefield
+                    && obj.card_types.core_types.contains(&CoreType::Creature)
+            })
+        })
+        .collect()
 }
 
 /// CR 701.54a + CR 701.54d: Count and emit the temptation once its choice

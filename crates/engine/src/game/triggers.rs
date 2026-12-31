@@ -391,7 +391,7 @@ pub(super) fn push_resolving_trigger_context(
 /// CR 702.21a + CR 118.12: Convert a WardCost to an `AbilityCost` for the
 /// counter effect's `unless_pay` modifier. Post-fold, ward and counter share
 /// the unified `AbilityCost` taxonomy.
-fn ward_cost_to_ability_cost(ward_cost: &WardCost) -> AbilityCost {
+pub(super) fn ward_cost_to_ability_cost(ward_cost: &WardCost) -> AbilityCost {
     match ward_cost {
         WardCost::Mana(mana_cost) => AbilityCost::Mana {
             cost: mana_cost.clone(),

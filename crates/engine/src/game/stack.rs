@@ -40,6 +40,7 @@ use super::ability_utils::{
 };
 use super::effects;
 use super::engine_replacement::stamp_cast_variant_paid;
+use super::filter::FilterContext;
 use super::targeting;
 use super::zone_pipeline::{self, ZoneMoveRequest, ZoneMoveResult, ZoneMoveTerminalResult};
 
@@ -1861,6 +1862,91 @@ pub(crate) fn is_spell_copy(state: &GameState, entry: &StackEntry) -> bool {
             .objects
             .get(&entry.id)
             .is_some_and(|object| !object.is_represented_by_a_card())
+}
+
+/// CR 608.2c: the instructions of the spell or ability that is resolving, in the order written.
+pub(crate) fn resolving_instructions(state: &GameState) -> impl Iterator<Item = &ResolvedAbility> {
+    std::iter::successors(
+        state
+            .resolving_stack_entry
+            .as_ref()
+            .and_then(StackEntry::ability),
+        |node| node.sub_ability.as_deref(),
+    )
+}
+
+/// CR 608.2c: the instruction of `source` (or, if the prompt doesn't name it, of what is resolving)
+/// that asks for the open choice, and the context its words are read in: "you" is `player`, or else
+/// the instruction's own controller.
+///
+/// A prompt parks only what follows its instruction. This looks for the instruction that `asks` in the
+/// spell or ability that is resolving, with its die-roll results and other branches (CR 706.1), or, if
+/// `source` is entering, in its own entry replacements (CR 614.1c, Devour). `None` if there isn't
+/// exactly one: then it can't be told which of them asks.
+pub(crate) fn asking_instruction<'a>(
+    state: &'a GameState,
+    source: Option<ObjectId>,
+    player: Option<PlayerId>,
+    asks: impl Fn(&Effect) -> bool,
+) -> Option<(Effect, FilterContext<'a>)> {
+    use crate::types::ability_visit::visit_own_resolution_effects;
+    use std::ops::ControlFlow;
+
+    fn only(found: Vec<Effect>) -> Option<Effect> {
+        let mut found = found.into_iter();
+        let first = found.next()?;
+        found.all(|other| other == first).then_some(first)
+    }
+    let collect = |effect: &Effect, found: &mut Vec<Effect>| {
+        let _ = visit_own_resolution_effects(effect, &mut |nested| {
+            if asks(nested) {
+                found.push(nested.clone());
+            }
+            ControlFlow::Continue(())
+        });
+    };
+
+    let source = source
+        .or_else(|| {
+            state
+                .active_ability_continuation()
+                .map(|parked| parked.chain.source_id)
+        })
+        .or_else(|| {
+            resolving_instructions(state)
+                .next()
+                .map(|node| node.source_id)
+        })?;
+    let mut resolving = Vec::new();
+    let mut context = None;
+    for node in resolving_instructions(state).filter(|node| node.source_id == source) {
+        let before = resolving.len();
+        collect(&node.effect, &mut resolving);
+        if resolving.len() > before {
+            context = Some(FilterContext::from_ability_with_controller(
+                node,
+                player.unwrap_or(node.controller),
+            ));
+        }
+    }
+    if let Some(context) = context {
+        return only(resolving).map(|effect| (effect, context));
+    }
+    let object = state.objects.get(&source)?;
+    let mut entering = Vec::new();
+    for replacement in object.replacement_definitions.iter_all() {
+        let mut next = replacement.execute.as_deref();
+        while let Some(definition) = next {
+            collect(&definition.effect, &mut entering);
+            next = definition.sub_ability.as_deref();
+        }
+    }
+    only(entering).map(|effect| {
+        (
+            effect,
+            FilterContext::from_source_with_controller(source, player.unwrap_or(object.controller)),
+        )
+    })
 }
 
 /// CR 109.4 + CR 113.8 + CR 400.7 + CR 608.2h + CR 608.2m + CR 613.1b: the

@@ -18,6 +18,7 @@ use crate::types::ability::{
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, WaitingFor};
+use crate::types::player::PlayerId;
 
 /// CR 608.2c: Resolve `Effect::ChooseObjectsIntoTrackedSet` — surface a
 /// `WaitingFor::ChooseObjectsSelection` prompt for the affected player.
@@ -26,33 +27,20 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (chooser_filter, filter, min, max, cardinality, eligibility) = match &ability.effect {
-        Effect::ChooseObjectsIntoTrackedSet {
-            chooser,
-            filter,
-            min,
-            max,
-            cardinality,
-            eligibility,
-        } => (
-            chooser.clone(),
-            filter.clone(),
-            *min,
-            *max,
-            *cardinality,
-            eligibility.clone(),
-        ),
-        _ => {
-            return Err(EffectError::MissingParam(
-                "ChooseObjectsIntoTrackedSet".to_string(),
-            ))
-        }
+    let Effect::ChooseObjectsIntoTrackedSet {
+        chooser: chooser_filter,
+        ..
+    } = &ability.effect
+    else {
+        return Err(EffectError::MissingParam(
+            "ChooseObjectsIntoTrackedSet".to_string(),
+        ));
     };
 
     // CR 608.2c: Resolve the chooser to the affected player — the same
     // single-authority player-ref resolver used by `PayCost.payer`. For an
     // "each player's upkeep" trigger this is the upkeep player.
-    let Some(chooser) = resolve_effect_player_ref(state, ability, &chooser_filter) else {
+    let Some(chooser) = resolve_effect_player_ref(state, ability, chooser_filter) else {
         // No resolvable chooser — nothing to select; resolve as a no-op.
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
@@ -67,34 +55,12 @@ pub fn resolve(
     // ability controller, so bind the filter context controller to the
     // chooser (mirrors `pay.rs`'s payer-rebinding pattern).
     let ctx = FilterContext::from_ability_with_controller(ability, chooser);
-    let eligible = eligible_targets(state, &filter, &ctx, eligibility.as_ref());
-
-    // CR 609.3: If a resolving effect asks for more objects than are
-    // available, the player chooses all that are available. Publish an
-    // achievable runtime range at this trust seam so every consumer (engine,
-    // AI, and client) sees the same liveness-preserving cardinality.
-    let (min, max) = match cardinality {
-        // CR 609.3: a mandatory instruction does as much as possible. An
-        // optional exact selection is screened before this resolver can run,
-        // so retain its exact published cardinality for that decision path.
-        Some(ObjectSelectionCardinality::Exactly { count }) if ability.optional => {
-            (count, Some(count))
-        }
-        Some(ObjectSelectionCardinality::Exactly { count }) => {
-            let available = u32::try_from(eligible.len()).unwrap_or(u32::MAX);
-            let achievable = count.min(available);
-            (achievable, Some(achievable))
-        }
-        // CR 107.1c: "any number" — any positive number of the eligible
-        // objects, or zero.
-        Some(ObjectSelectionCardinality::AnyNumber) => {
-            (0, Some(u32::try_from(eligible.len()).unwrap_or(u32::MAX)))
-        }
-        None => {
-            let available = u32::try_from(eligible.len()).unwrap_or(u32::MAX);
-            let max = max.map(|maximum| maximum.min(available));
-            (min.min(max.unwrap_or(available)), max)
-        }
+    let Some(ObjectSelectionOffer { eligible, min, max }) =
+        offer(state, &ability.effect, ability.optional, &ctx)
+    else {
+        return Err(EffectError::MissingParam(
+            "ChooseObjectsIntoTrackedSet".to_string(),
+        ));
     };
 
     // CR 608.2c: Surface the interactive selection. Even with an empty
@@ -116,6 +82,83 @@ pub fn resolve(
     });
 
     Ok(())
+}
+
+/// What an object selection offers: who can be chosen, and how many must and may be.
+pub(crate) struct ObjectSelectionOffer {
+    pub(crate) eligible: Vec<TargetRef>,
+    pub(crate) min: u32,
+    pub(crate) max: Option<u32>,
+}
+
+/// CR 608.2c + CR 608.2d: what the selection `effect` offers on the board as it is now. `None` if it
+/// selects nothing.
+fn offer(
+    state: &GameState,
+    effect: &Effect,
+    optional: bool,
+    ctx: &FilterContext,
+) -> Option<ObjectSelectionOffer> {
+    let Effect::ChooseObjectsIntoTrackedSet {
+        filter,
+        min,
+        max,
+        cardinality,
+        eligibility,
+        ..
+    } = effect
+    else {
+        return None;
+    };
+    let eligible = eligible_targets(state, filter, ctx, eligibility.as_ref());
+
+    // CR 609.3: If a resolving effect asks for more objects than are
+    // available, the player chooses all that are available. Publish an
+    // achievable runtime range at this trust seam so every consumer (engine,
+    // AI, and client) sees the same liveness-preserving cardinality.
+    let (min, max) = match *cardinality {
+        // CR 609.3: a mandatory instruction does as much as possible. An
+        // optional exact selection is screened before this resolver can run,
+        // so retain its exact published cardinality for that decision path.
+        Some(ObjectSelectionCardinality::Exactly { count }) if optional => (count, Some(count)),
+        Some(ObjectSelectionCardinality::Exactly { count }) => {
+            let available = u32::try_from(eligible.len()).unwrap_or(u32::MAX);
+            let achievable = count.min(available);
+            (achievable, Some(achievable))
+        }
+        // CR 107.1c: "any number" — any positive number of the eligible
+        // objects, or zero.
+        Some(ObjectSelectionCardinality::AnyNumber) => {
+            (0, Some(u32::try_from(eligible.len()).unwrap_or(u32::MAX)))
+        }
+        None => {
+            let available = u32::try_from(eligible.len()).unwrap_or(u32::MAX);
+            let max = max.map(|maximum| maximum.min(available));
+            ((*min).min(max.unwrap_or(available)), max)
+        }
+    };
+    Some(ObjectSelectionOffer { eligible, min, max })
+}
+
+/// CR 608.2d: what the open selection offers `chooser` on the board as it is now, and whether it was
+/// agreed to and has to name an exact number. `None` if its instruction can't be told.
+pub(crate) fn live_offer(
+    state: &GameState,
+    chooser: PlayerId,
+) -> Option<(ObjectSelectionOffer, bool)> {
+    let (effect, ctx) =
+        crate::game::stack::asking_instruction(state, None, Some(chooser), |effect| {
+            matches!(effect, Effect::ChooseObjectsIntoTrackedSet { .. })
+        })?;
+    let optional = ctx.ability.is_some_and(|ability| ability.optional);
+    let exact = matches!(
+        effect,
+        Effect::ChooseObjectsIntoTrackedSet {
+            cardinality: Some(ObjectSelectionCardinality::Exactly { .. }),
+            ..
+        }
+    );
+    Some((offer(state, &effect, optional, &ctx)?, optional && exact))
 }
 
 /// CR 122.1 + CR 101.2: A counter-removal selection may include only objects

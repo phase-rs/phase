@@ -1064,6 +1064,8 @@ pub(crate) fn eliminate_players(
             super::effects::copy_choice::capture_copy_target_answers(state),
         )
     };
+    // CR 608.2d: which offered objects are what the open choice asks for, before any effect ends.
+    let asked_for = super::engine_resolution_choices::offered_as_asked_for(state);
     let fanout_labels = (!leaving_set.is_empty())
         .then(|| fanout_mode_labels(state))
         .flatten();
@@ -1828,15 +1830,15 @@ pub(crate) fn eliminate_players(
             };
 
         // CR 800.4a + CR 608.2d: an open choice among listed objects (what to copy, a card in a
-        // revealed hand) loses those that left with their owner, and is skipped if none is left.
+        // revealed hand) is offered again on the board as it is now, and is skipped if nothing is left.
+        let departed =
+            super::engine_resolution_choices::moved_by_departure(&events[first_event..sweep_end]);
         let departed_candidates =
             if state.departed_owned_objects_rules == DepartedOwnedObjectsRules::LeaveTheGame {
-                let departed = super::engine_resolution_choices::moved_by_departure(
-                    &events[first_event..sweep_end],
-                );
                 match super::engine_resolution_choices::settle_departed_candidates_after_departure(
                     state,
                     &departed,
+                    asked_for.as_ref(),
                     events,
                     departure_triggers,
                 ) {
@@ -1863,11 +1865,11 @@ pub(crate) fn eliminate_players(
         }
 
         // CR 118.3 + CR 800.4a: an open choice of what to sacrifice or return for an unless
-        // cost loses the permanents that left with their owner.
+        // cost is offered again too, or the cost is unpaid if what is left can't pay it.
         let unless_selection =
             if state.departed_owned_objects_rules == DepartedOwnedObjectsRules::LeaveTheGame {
                 match super::engine_payment_choices::settle_unless_selection_after_departure(
-                    state, events,
+                    state, &departed, events,
                 ) {
                     Ok(settlement) => settlement,
                     Err(error) => {

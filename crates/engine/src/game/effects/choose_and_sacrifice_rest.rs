@@ -512,6 +512,150 @@ pub(crate) fn step_keeper_count(
     Ok(())
 }
 
+/// CR 800.4a + CR 608.2d: what `target_player`'s open choice of what to keep offers can have changed with
+/// a departure. If it did, that player is asked again, by the step that asked, about what they control
+/// now, or the walk goes on without them. Returns whether it did.
+pub(crate) fn ask_open_choice_again(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<bool, EffectError> {
+    let context = |source: ObjectId, controller: PlayerId| {
+        FilterContext::from_source_with_controller(source, controller)
+    };
+    match state.waiting_for.clone() {
+        WaitingFor::CategoryChoice {
+            player,
+            target_player,
+            categories,
+            chooser_scope,
+            choose_filter,
+            sacrifice_filter,
+            source_controller,
+            eligible_per_category,
+            source_id,
+            remaining_players,
+            all_kept,
+            scoped_players,
+        } => {
+            let live = compute_eligible_per_category(
+                state,
+                target_player,
+                &categories,
+                &choose_filter,
+                &context(source_id, source_controller),
+            );
+            if live == eligible_per_category || !players::is_alive(state, player) {
+                return Ok(false);
+            }
+            state.set_waiting_for(WaitingFor::Priority { player });
+            let seats: Vec<PlayerId> = std::iter::once(target_player)
+                .chain(remaining_players)
+                .collect();
+            advance_to_next_player(
+                state,
+                &categories,
+                chooser_scope,
+                source_controller,
+                source_id,
+                &seats,
+                all_kept,
+                &choose_filter,
+                &sacrifice_filter,
+                &scoped_players,
+                events,
+            )?;
+        }
+        WaitingFor::KeepWithinTotalPowerChoice {
+            player,
+            target_player,
+            eligible,
+            cap,
+            choose_filter,
+            sacrifice_filter,
+            chooser_scope,
+            source_id,
+            source_controller,
+            remaining_players,
+            all_kept,
+            scoped_players,
+        } => {
+            let live = compute_eligible_creatures(
+                state,
+                target_player,
+                &choose_filter,
+                &context(source_id, source_controller),
+            );
+            if live == eligible || !players::is_alive(state, player) {
+                return Ok(false);
+            }
+            state.set_waiting_for(WaitingFor::Priority { player });
+            let seats: Vec<PlayerId> = std::iter::once(target_player)
+                .chain(remaining_players)
+                .collect();
+            step_total_power(
+                state,
+                source_id,
+                source_controller,
+                chooser_scope,
+                &seats,
+                all_kept,
+                &choose_filter,
+                &sacrifice_filter,
+                cap,
+                &scoped_players,
+                events,
+            )?;
+        }
+        WaitingFor::KeepExactPermanentsChoice {
+            player,
+            target_player,
+            eligible,
+            required_count,
+            minimum_count,
+            keeper_counter,
+            choose_filter,
+            sacrifice_filter,
+            chooser_scope,
+            source_id,
+            source_controller,
+            remaining_players,
+            all_kept,
+            scoped_players,
+        } => {
+            let live = compute_eligible_creatures(
+                state,
+                target_player,
+                &choose_filter,
+                &context(source_id, source_controller),
+            );
+            if live == eligible || !players::is_alive(state, player) {
+                return Ok(false);
+            }
+            state.set_waiting_for(WaitingFor::Priority { player });
+            let seats: Vec<PlayerId> = std::iter::once(target_player)
+                .chain(remaining_players)
+                .collect();
+            step_keeper_count(
+                state,
+                source_id,
+                source_controller,
+                chooser_scope,
+                &seats,
+                all_kept,
+                &choose_filter,
+                &sacrifice_filter,
+                required_count,
+                minimum_count,
+                keeper_counter.as_ref(),
+                &scoped_players,
+                events,
+            )?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// Try to auto-resolve when every category has at most one eligible permanent.
 fn try_auto_resolve(eligible: &[Vec<ObjectId>]) -> Option<Vec<Option<ObjectId>>> {
     let mut choices: Vec<Option<ObjectId>> = Vec::with_capacity(eligible.len());

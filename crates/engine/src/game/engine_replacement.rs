@@ -5596,9 +5596,69 @@ fn handle_copy_token_source_choice(
     Ok(state.waiting_for.clone())
 }
 
-/// CR 800.4a + CR 707.2: an object that left with a departing player can't be chosen to be copied any
-/// more, so an open choice of what to copy (Clone, Metamorphic Alteration, Esix, Fractal Bloom) goes
-/// on with the objects that are left. If none is, the choice is impossible and is skipped (CR 609.3),
+/// CR 608.2d + CR 614.12a + CR 707.5: what the open choice of what to copy offers on the board as it
+/// is now, by the authority that raised it. `None` if the effect that asks can't be found any more.
+fn live_copy_targets(state: &GameState) -> Option<Vec<ObjectId>> {
+    let WaitingFor::CopyTargetChoice {
+        player,
+        source_id,
+        max_mana_value,
+        purpose,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    let chosen_permanent_filter = || {
+        super::functioning_abilities::active_replacements(state)
+            .filter(|(_, object, _)| object.id == *source_id)
+            .filter_map(|(_, _, replacement)| {
+                super::replacement::EventModifiers::first_non_modifier_ability(
+                    replacement.execute.as_deref(),
+                )
+            })
+            .find_map(|work| match &*work.effect {
+                Effect::ChoosePermanent { filter } => Some(filter),
+                _ => None,
+            })
+    };
+    match purpose {
+        CopyTargetPurpose::BecomeCopy => {
+            if super::replacement::pending_entry_copy_choice_is_live(state) {
+                return super::replacement::live_entry_copy_targets(state);
+            }
+            let Effect::BecomeCopy { target, .. } =
+                &*copy_effect_for_source(state, *source_id)?.effect
+            else {
+                return None;
+            };
+            Some(super::replacement::find_entry_copy_targets(
+                state,
+                target,
+                *source_id,
+                *player,
+                *max_mana_value,
+            ))
+        }
+        CopyTargetPurpose::CopyTokenSource
+            if super::replacement::parked_token_substitute(
+                state,
+                *source_id,
+                TokenSubstituteChoice::CopySource,
+            ) =>
+        {
+            super::replacement::live_token_copy_targets(state, *player)
+        }
+        CopyTargetPurpose::CopyTokenSource | CopyTargetPurpose::PersistChosenAttribute => Some(
+            find_copy_targets(state, chosen_permanent_filter()?, *source_id, *player, None),
+        ),
+    }
+}
+
+/// CR 800.4a + CR 608.2d + CR 707.2: an open choice of what to copy (Clone, Metamorphic Alteration,
+/// Esix, Fractal Bloom) goes on with what can be copied after a departure. An object that left with
+/// its owner can't, and neither can one that was a creature only because of an effect that left (March
+/// of the Machines). If none can, the choice is impossible and is skipped (CR 609.3),
 /// and what it was made for goes on without a copy: a Clone enters as itself. `departed`
 /// holds what the departure moved.
 pub(crate) fn settle_copy_choice_after_departure(
@@ -5617,11 +5677,13 @@ pub(crate) fn settle_copy_choice_after_departure(
     if !super::players::is_alive(state, *player) {
         return Ok(DepartureSettlement::NotSettled);
     }
-    let remaining: Vec<ObjectId> = valid_targets
-        .iter()
-        .copied()
-        .filter(|id| state.objects.contains_key(id) && !departed.contains(id))
-        .collect();
+    let remaining = live_copy_targets(state).unwrap_or_else(|| {
+        valid_targets
+            .iter()
+            .copied()
+            .filter(|id| state.objects.contains_key(id) && !departed.contains(id))
+            .collect()
+    });
     if remaining == *valid_targets {
         return Ok(DepartureSettlement::NotSettled);
     }

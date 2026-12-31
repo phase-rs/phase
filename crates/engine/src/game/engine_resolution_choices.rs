@@ -12,6 +12,7 @@ use crate::types::ability::{
     ReciprocalZoneChoiceRole, ResolvedAbility, TapCreaturesSelectionMode, TargetRef,
 };
 use crate::types::actions::{GameAction, LearnOption, OutsideGameSelection};
+use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
     ActionResult, BatchCompletion, CastOfferKind, ChangeZoneCountPolicy, ChosenDamageSource,
@@ -30,6 +31,7 @@ use crate::types::zones::Zone;
 use super::ability_utils::node_has_stack_target_declaration;
 use super::effects;
 use super::effects::choose::PlayerChoiceHolder;
+use super::effects::choose_objects_into_tracked_set::ObjectSelectionOffer;
 use super::elimination::DepartureTriggers;
 use super::engine::EngineError;
 use super::triggers::{self, ConsumedTriggerEventScope, EntryOccurrenceCollector};
@@ -725,10 +727,6 @@ fn reconcile_direct_optional_sacrifice_after_departure(
     events: &mut Vec<GameEvent>,
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
-    use crate::types::events::PlayerActionKind;
-    use crate::types::game_state::ResolvingTriggerContext;
-    use crate::types::resolution::OptionalEffectFrame;
-
     let (Some(root), WaitingFor::EffectZoneChoice { player, .. }) = (
         admitted_direct_optional_sacrifice_root(state),
         &state.waiting_for,
@@ -759,7 +757,23 @@ fn reconcile_direct_optional_sacrifice_after_departure(
 
     // CR 118.3 + CR 118.12: a cost that cannot be paid in full takes the
     // ordinary decline.
-    let ability = Box::new(root.clone());
+    let root = root.clone();
+    decline_accepted_instruction(state, root, events, departure_triggers)
+}
+
+/// CR 608.2d + CR 118.12: the optional instruction `root` was agreed to, and the choice it asked for has
+/// become impossible, so it goes on as if it had been declined. The parked continuation must be its own.
+fn decline_accepted_instruction(
+    state: &mut GameState,
+    root: ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    use crate::types::events::PlayerActionKind;
+    use crate::types::game_state::ResolvingTriggerContext;
+    use crate::types::resolution::OptionalEffectFrame;
+
+    let ability = Box::new(root);
     let Some(frame) = state
         .take_active_ability_continuation()
         .map_err(|error| EngineError::InvalidAction(error.to_string()))?
@@ -2050,35 +2064,81 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     Ok(DepartureSettlement::Settled)
 }
 
-/// CR 800.4a + CR 608.2d: an open choice that lists what can be chosen loses what left with the
-/// departing players (`departed`): "The player can't choose an option that's illegal or
-/// impossible". It goes on with the rest. If nothing is left, no answer could name anything, so a
-/// choice that has to name something is skipped (CR 609.3), and the instruction it belongs to does
-/// as much as possible without it.
+/// CR 800.4a + CR 608.2d: an open choice that lists what can be chosen is judged again after a
+/// departure: "The player can't choose an option that's illegal or impossible". What left with the
+/// departing players (`departed`) can't be chosen, and neither can an object that lost what the
+/// choice asks for because an effect ended with its source (an artifact that only March of the
+/// Machines made a creature, a card that only Painter's Servant made red). The authority that made
+/// the offer judges it on the board as it is now, wherever the prompt or the asking instruction
+/// still says what was asked for (`asked_for` is what [`offered_as_asked_for`] said before the
+/// departure). The choice goes on with the rest. If nothing is left, no answer
+/// could name anything, so a choice that has to name something is skipped (CR 609.3), and the
+/// instruction it belongs to does as much as possible without it.
 ///
 /// This covers the choice of what to copy (Clone), of a card in a revealed hand (Duress), of cards in
-/// a zone (Author of Shadows), of a source of damage (Harm's Way) and of permanents that aren't
-/// targets (Zenos yae Galvus). A vote, a player choice, an unless cost and the zone choices of
-/// [`ZoneChoiceDepartureRefresh`] have settlements of their own.
+/// a zone (Author of Shadows), of a source of damage (Harm's Way), of permanents that aren't targets
+/// (Zenos yae Galvus), of what to sacrifice, return, blight or keep (Eldrazi Monument, Shrieking Drake,
+/// Cataclysm), of a Ring-bearer, a creature to encode on or to pair with and what to proliferate, and of
+/// what to pay a resolving cost with (Rent Is Due). A vote, a player choice, an unless cost, a
+/// player-scope instruction and the zone choices of [`ZoneChoiceDepartureRefresh`] have settlements of
+/// their own.
 pub(crate) fn settle_departed_candidates_after_departure(
     state: &mut GameState,
     departed: &HashSet<ObjectId>,
+    asked_for: Option<&AskedFor>,
     events: &mut Vec<GameEvent>,
     departure_triggers: DepartureTriggers,
 ) -> Result<DepartureSettlement, EngineError> {
+    if !matches!(
+        state.waiting_for,
+        WaitingFor::CopyTargetChoice { .. }
+            | WaitingFor::RevealChoice { .. }
+            | WaitingFor::ChooseFromZoneChoice { .. }
+            | WaitingFor::DamageSourceChoice { .. }
+            | WaitingFor::ChooseObjectsSelection { .. }
+            | WaitingFor::EffectZoneChoice {
+                mass_library_order: None,
+                is_cost_payment: false,
+                ..
+            }
+            | WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice | PayCostKind::TapCreatures { .. },
+                resume: CostResume::Resolution,
+                ..
+            }
+            | WaitingFor::ChooseRingBearer { .. }
+            | WaitingFor::CategoryChoice { .. }
+            | WaitingFor::KeepWithinTotalPowerChoice { .. }
+            | WaitingFor::KeepExactPermanentsChoice { .. }
+            | WaitingFor::CipherEncodeChoice { .. }
+            | WaitingFor::PairChoice { .. }
+            | WaitingFor::ProliferateChoice { .. }
+    ) || state.pending_player_scope_sacrifice_choice.is_some()
+        || state.pending_player_scope_choice.is_some()
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    // CR 613.1: the effects that ended with the departure no longer apply to what is offered.
+    super::layers::flush_layers(state);
     let remains =
         |state: &GameState, id: &ObjectId| state.objects.contains_key(id) && !departed.contains(id);
     match &state.waiting_for {
         WaitingFor::CopyTargetChoice { .. } => {
             super::engine_replacement::settle_copy_choice_after_departure(state, departed, events)
         }
-        WaitingFor::RevealChoice { player, cards, .. } => {
+        WaitingFor::RevealChoice {
+            player,
+            cards,
+            filter,
+            ..
+        } => {
             let player = *player;
             let remaining: Vec<ObjectId> = cards
                 .iter()
                 .copied()
                 .filter(|id| remains(state, id))
                 .collect();
+            let remaining = effects::reveal_hand::still_offered(state, remaining, filter);
             if remaining == *cards || !super::players::is_alive(state, player) {
                 return Ok(DepartureSettlement::NotSettled);
             }
@@ -2119,9 +2179,11 @@ pub(crate) fn settle_departed_candidates_after_departure(
         } => {
             let player = *player;
             let first_of_two = matches!(reciprocal_role, Some(ReciprocalZoneChoiceRole::Produce));
-            let remaining: Vec<ObjectId> = cards
-                .iter()
-                .copied()
+            // Every other choice is among particular objects ("one of those cards"), whatever they are
+            // now.
+            let remaining: Vec<ObjectId> = effects::choose_from_zone::live_category_choice(state)
+                .unwrap_or_else(|| cards.clone())
+                .into_iter()
                 .filter(|id| remains(state, id))
                 .collect();
             if remaining == *cards || !super::players::is_alive(state, player) {
@@ -2152,14 +2214,24 @@ pub(crate) fn settle_departed_candidates_after_departure(
             answer_with_nothing_after_departure(state, events, departure_triggers, player)
         }
         WaitingFor::DamageSourceChoice {
-            player, options, ..
+            player,
+            source_filter,
+            options,
         } => {
             let player = *player;
-            let remaining: Vec<ObjectId> = options
-                .iter()
-                .copied()
-                .filter(|id| remains(state, id))
-                .collect();
+            // CR 609.7a: the parked instruction is the one that asks for the source.
+            let remaining: Vec<ObjectId> = match state.active_ability_continuation() {
+                Some(parked) => effects::choose_damage_source::damage_source_options(
+                    state,
+                    &parked.chain,
+                    source_filter,
+                ),
+                None => options
+                    .iter()
+                    .copied()
+                    .filter(|id| remains(state, id))
+                    .collect(),
+            };
             if remaining == *options || !super::players::is_alive(state, player) {
                 return Ok(DepartureSettlement::NotSettled);
             }
@@ -2176,7 +2248,14 @@ pub(crate) fn settle_departed_candidates_after_departure(
             resume_instructions_after_departure(state, events)?;
             Ok(DepartureSettlement::Settled)
         }
-        WaitingFor::ChooseObjectsSelection { eligible, .. } => {
+        WaitingFor::ChooseObjectsSelection {
+            player,
+            eligible,
+            min,
+            max,
+            ..
+        } => {
+            let player = *player;
             let remaining: Vec<TargetRef> = eligible
                 .iter()
                 .filter(|target| match target {
@@ -2185,24 +2264,414 @@ pub(crate) fn settle_departed_candidates_after_departure(
                 })
                 .cloned()
                 .collect();
-            if remaining != *eligible {
-                // The resolver also asks when nothing can be chosen, and takes the empty answer.
+            let damage_pool = state
+                .active_ability_continuation()
+                .and_then(|parked| effects::deal_damage::parked_recipient_pool(&parked.chain));
+            if damage_pool.is_some_and(|pool| pool == *eligible) {
+                return settle_damage_recipient_after_departure(state, player, remaining, events);
+            }
+            let (offer, optional_exact) =
+                effects::choose_objects_into_tracked_set::live_offer(state, player).unwrap_or((
+                    ObjectSelectionOffer {
+                        eligible: remaining,
+                        min: *min,
+                        max: *max,
+                    },
+                    false,
+                ));
+            if offer.eligible == *eligible {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            // CR 608.2d: "remove a counter from each of two creatures" that was agreed to can't be done
+            // with one, so nothing is chosen, and what it was to be done for doesn't happen.
+            let available = u32::try_from(offer.eligible.len()).unwrap_or(u32::MAX);
+            let impossible = optional_exact && offer.min > available;
+            if impossible {
+                if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                    frame
+                        .pending
+                        .chain
+                        .set_optional_effect_performed_recursive(false);
+                }
+            }
+            // The resolver also asks when nothing can be chosen, and takes the empty answer.
+            state.edit_waiting_for(|waiting| {
+                if let WaitingFor::ChooseObjectsSelection {
+                    eligible, min, max, ..
+                } = waiting
+                {
+                    let (offered, limit) = if impossible {
+                        (Vec::new(), 0)
+                    } else {
+                        (offer.eligible, available)
+                    };
+                    *min = offer.min.min(limit);
+                    *max = offer.max.map(|max| max.min(limit));
+                    *eligible = offered;
+                }
+            });
+            Ok(DepartureSettlement::NotSettled)
+        }
+        // The settlements of a player-scope instruction and of a `ChangeZone` pick ran before this.
+        WaitingFor::EffectZoneChoice {
+            player,
+            cards,
+            count,
+            up_to,
+            source_id,
+            effect_kind,
+            ..
+        } => {
+            let player = *player;
+            let (source, kind, up_to) = (*source_id, *effect_kind, *up_to);
+            let still_asked_for = offered_as_asked_for(state);
+            let lost = |id: &ObjectId| match (asked_for, &still_asked_for) {
+                (Some(before), Some(now)) => {
+                    before.chooser == now.chooser
+                        && before.source == now.source
+                        && before.matching.contains(id)
+                        && !now.matching.contains(id)
+                }
+                _ => false,
+            };
+            let remaining: Vec<ObjectId> = cards
+                .iter()
+                .copied()
+                .filter(|id| remains(state, id) && !lost(id))
+                .collect();
+            if remaining == *cards || !super::players::is_alive(state, player) {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            // CR 118.12: "You may sacrifice two creatures. If you do, …" can't be done with one.
+            if !up_to && remaining.len() < *count {
+                let agreed_to = super::stack::resolving_instructions(state)
+                    .next()
+                    .filter(|root| {
+                        root.optional
+                            && root.source_id == source
+                            && root.controller == player
+                            && EffectKind::from(&root.effect) == kind
+                    })
+                    .filter(|_| state.active_ability_continuation().is_some())
+                    .cloned();
+                if let Some(root) = agreed_to {
+                    return decline_accepted_instruction(state, root, events, departure_triggers);
+                }
+            }
+            let none_remain = remaining.is_empty();
+            state.edit_waiting_for(|waiting| {
+                if let WaitingFor::EffectZoneChoice {
+                    cards,
+                    count,
+                    min_count,
+                    ..
+                } = waiting
+                {
+                    // CR 609.3: an instruction that has to be followed does as much as possible.
+                    *count = (*count).min(remaining.len());
+                    *min_count = (*min_count).min(remaining.len());
+                    *cards = remaining;
+                }
+            });
+            if !none_remain {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            // As in the resolver, for "If you can't": nothing could be sacrificed.
+            if !up_to && kind == EffectKind::Sacrifice {
+                state.cost_payment_failed_flag = true;
+            }
+            answer_with_nothing_after_departure(state, events, departure_triggers, player)
+        }
+        WaitingFor::PayCost {
+            player,
+            kind,
+            choices,
+            min_count,
+            ..
+        } => {
+            let player = *player;
+            let kind = kind.clone();
+            let mut remaining: Vec<ObjectId> = choices
+                .iter()
+                .copied()
+                .filter(|id| remains(state, id))
+                .collect();
+            let asking = super::stack::asking_instruction(state, None, Some(player), |effect| {
+                matches!(effect, Effect::PayCost { .. })
+            });
+            if let Some((Effect::PayCost { cost, .. }, ctx)) = asking {
+                let filter = match &cost {
+                    AbilityCost::Sacrifice(cost) => Some(&cost.target),
+                    AbilityCost::TapCreatures { filter, .. } => Some(filter),
+                    _ => None,
+                };
+                if let Some(filter) = filter {
+                    remaining.retain(|id| {
+                        super::filter::matches_target_filter(state, *id, filter, &ctx)
+                    });
+                }
+            }
+            if remaining == *choices || !super::players::is_alive(state, player) {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            let payable = remaining.len() >= *min_count
+                && match &kind {
+                    PayCostKind::TapCreatures {
+                        mode: TapCreaturesSelectionMode::Aggregate(aggregate),
+                        ..
+                    } => aggregate
+                        .satisfied_by(casting_costs::tap_creatures_total_power(state, &remaining)),
+                    _ => true,
+                };
+            if payable {
                 state.edit_waiting_for(|waiting| {
-                    if let WaitingFor::ChooseObjectsSelection {
-                        eligible, min, max, ..
-                    } = waiting
-                    {
-                        let available = u32::try_from(remaining.len()).unwrap_or(u32::MAX);
-                        *min = (*min).min(available);
-                        *max = max.map(|max| max.min(available));
-                        *eligible = remaining;
+                    if let WaitingFor::PayCost { choices, count, .. } = waiting {
+                        *count = (*count).min(remaining.len());
+                        *choices = remaining;
                     }
                 });
+                return Ok(DepartureSettlement::NotSettled);
             }
+            // CR 118.3 + CR 118.12: the payment that was agreed to can't be made, so it isn't.
+            let event_start = events.len();
+            if kind == PayCostKind::Sacrifice {
+                let waiting_for = super::engine_payment_choices::handle_optional_effect_choice(
+                    state, false, events,
+                )?;
+                adopt_answer_after_departure(
+                    state,
+                    events,
+                    departure_triggers,
+                    event_start,
+                    ResolutionChoiceOutcome::WaitingFor(waiting_for),
+                );
+            } else {
+                state.cost_payment_failed_flag = true;
+                set_priority(state, player);
+                resume_departure_instructions_and_collect_span(state, events, event_start)?;
+            }
+            Ok(DepartureSettlement::Settled)
+        }
+        WaitingFor::ChooseRingBearer { player, candidates } => {
+            let player = *player;
+            let remaining = effects::ring::bearer_candidates(state, player);
+            if remaining == *candidates || !super::players::is_alive(state, player) {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            if !remaining.is_empty() {
+                state.edit_waiting_for(|waiting| {
+                    if let WaitingFor::ChooseRingBearer { candidates, .. } = waiting {
+                        *candidates = remaining;
+                    }
+                });
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            let event_start = events.len();
+            let outcome = finish_ring_temptation(state, player, None, events);
+            adopt_answer_after_departure(state, events, departure_triggers, event_start, outcome);
+            Ok(DepartureSettlement::Settled)
+        }
+        WaitingFor::CategoryChoice { .. }
+        | WaitingFor::KeepWithinTotalPowerChoice { .. }
+        | WaitingFor::KeepExactPermanentsChoice { .. } => {
+            let event_start = events.len();
+            let asked_again =
+                effects::choose_and_sacrifice_rest::ask_open_choice_again(state, events)
+                    .map_err(|error| EngineError::InvalidAction(error.to_string()))?;
+            if !asked_again
+                || matches!(
+                    state.waiting_for,
+                    WaitingFor::CategoryChoice { .. }
+                        | WaitingFor::KeepWithinTotalPowerChoice { .. }
+                        | WaitingFor::KeepExactPermanentsChoice { .. }
+                )
+            {
+                return Ok(DepartureSettlement::NotSettled);
+            }
+            resume_departure_instructions_and_collect_span(state, events, event_start)?;
+            Ok(DepartureSettlement::Settled)
+        }
+        // These can also be answered with nothing.
+        WaitingFor::CipherEncodeChoice { player, .. } => {
+            let hosts = super::cipher::legal_encode_creatures(state, *player);
+            if let Some(frame) = state.resolution_stack.active_cipher_encode_mut() {
+                frame.creatures = hosts.clone();
+            }
+            state.edit_waiting_for(|waiting| {
+                if let WaitingFor::CipherEncodeChoice { creatures, .. } = waiting {
+                    *creatures = hosts;
+                }
+            });
+            Ok(DepartureSettlement::NotSettled)
+        }
+        WaitingFor::PairChoice {
+            player, choices, ..
+        } => {
+            let partners: Vec<ObjectId> = choices
+                .iter()
+                .copied()
+                .filter(|id| super::pairing::is_unpaired_creature_you_control(state, *id, *player))
+                .collect();
+            state.edit_waiting_for(|waiting| {
+                if let WaitingFor::PairChoice { choices, .. } = waiting {
+                    *choices = partners;
+                }
+            });
+            Ok(DepartureSettlement::NotSettled)
+        }
+        WaitingFor::ProliferateChoice { .. } => {
+            let live = effects::proliferate::collect_proliferate_eligible(state);
+            state.edit_waiting_for(|waiting| {
+                if let WaitingFor::ProliferateChoice { eligible, .. } = waiting {
+                    *eligible = live;
+                }
+            });
             Ok(DepartureSettlement::NotSettled)
         }
         _ => Ok(DepartureSettlement::NotSettled),
     }
+}
+
+/// CR 701.54a + CR 701.54d: `player`'s choice of a Ring-bearer is made, or there was none to choose, and
+/// the resolution goes on.
+fn finish_ring_temptation(
+    state: &mut GameState,
+    player: crate::types::player::PlayerId,
+    bearer: Option<ObjectId>,
+    events: &mut Vec<GameEvent>,
+) -> ResolutionChoiceOutcome {
+    let event_start = events.len();
+    effects::ring::complete_temptation(state, player, bearer, events);
+    let waiting_for = finish_with_continuation(state, player, events);
+    // CR 603.2 + CR 701.54: RingTemptsYou observer triggers are batched
+    // while ChooseRingBearer pauses spell resolution (issue #1017).
+    batch_or_drain_observer_triggers(state, events, event_start, events.len(), false)
+        .unwrap_or(ResolutionChoiceOutcome::WaitingFor(waiting_for))
+}
+
+/// What [`offered_as_asked_for`] found, and for whose choice about which source.
+pub(crate) struct AskedFor {
+    chooser: crate::types::player::PlayerId,
+    source: ObjectId,
+    matching: HashSet<ObjectId>,
+}
+
+/// CR 608.2d: which objects of an open choice of what to sacrifice, return, move, tap or blight match
+/// the words of the instruction that asks: "sacrifice a creature", "return a creature you control to its
+/// owner's hand". `None` for any other prompt, and if the instruction can't be told.
+///
+/// The prompt doesn't hold those words, nor who "you" is in them, and some of them can't be read back
+/// from here ("a land other than the destroyed one"). So this only tells what a departure changed: an
+/// object that matched before it and doesn't after it can't be chosen any more.
+pub(crate) fn offered_as_asked_for(state: &GameState) -> Option<AskedFor> {
+    let WaitingFor::EffectZoneChoice {
+        player,
+        cards,
+        source_id,
+        effect_kind,
+        ..
+    } = &state.waiting_for
+    else {
+        return None;
+    };
+    let asked = *effect_kind;
+    // "Sacrifice this artifact" after "sacrifice a creature" asks for nothing.
+    let population = |effect: &Effect| {
+        effect
+            .target_filter()
+            .filter(|filter| filter.names_enumerable_population())
+            .cloned()
+    };
+    let asks = |effect: &Effect| {
+        let same_kind = match effect {
+            // CR 701.68a: blight asks for a creature its player controls that can get the counters.
+            Effect::BlightEffect { .. } => return asked == EffectKind::BlightEffect,
+            // A returned permanent is asked for with the prompt of a zone change.
+            Effect::Bounce { .. } => matches!(asked, EffectKind::Bounce | EffectKind::ChangeZone),
+            Effect::Sacrifice { .. }
+            | Effect::ChangeZone { .. }
+            | Effect::BounceAll { .. }
+            | Effect::SetTapState { .. }
+            | Effect::PutAtLibraryPosition { .. } => EffectKind::from(effect) == asked,
+            _ => false,
+        };
+        same_kind && population(effect).is_some()
+    };
+    let mut matching: Option<HashSet<ObjectId>> = None;
+    for you in [Some(*player), None] {
+        let Some((effect, ctx)) =
+            super::stack::asking_instruction(state, Some(*source_id), you, asks)
+        else {
+            continue;
+        };
+        let matching = matching.get_or_insert_default();
+        if let Effect::BlightEffect { count, .. } = effect {
+            matching.extend(effects::blight::blightable_creatures(state, *player, count));
+        } else if let Some(filter) = population(&effect) {
+            matching.extend(
+                cards
+                    .iter()
+                    .copied()
+                    .filter(|id| super::filter::matches_target_filter(state, *id, &filter, &ctx)),
+            );
+        }
+    }
+    Some(AskedFor {
+        chooser: *player,
+        source: *source_id,
+        matching: matching?,
+    })
+}
+
+/// CR 608.2d + CR 120.1: `player` is choosing who or what the parked instruction deals damage to
+/// (Comet, Stellar Pup, Wicked Guardian), and `remaining` is still in the game. Only battles, creatures,
+/// planeswalkers and players can be dealt damage. As when the instruction is first reached, a choice
+/// between several is asked for, a single one is taken, and with none no damage is dealt (CR 609.3).
+fn settle_damage_recipient_after_departure(
+    state: &mut GameState,
+    player: crate::types::player::PlayerId,
+    mut remaining: Vec<TargetRef>,
+    events: &mut Vec<GameEvent>,
+) -> Result<DepartureSettlement, EngineError> {
+    remaining.retain(|target| match target {
+        TargetRef::Object(id) => state.objects.get(id).is_some_and(|object| {
+            object.card_types.core_types.iter().any(|core_type| {
+                matches!(
+                    core_type,
+                    CoreType::Battle | CoreType::Creature | CoreType::Planeswalker
+                )
+            })
+        }),
+        TargetRef::Player(_) => true,
+    });
+    let unchanged = matches!(
+        &state.waiting_for,
+        WaitingFor::ChooseObjectsSelection { eligible, .. } if *eligible == remaining
+    );
+    if unchanged || !super::players::is_alive(state, player) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    if let Some(frame) = state.active_ability_continuation_frame_mut() {
+        let parked = frame.pending.chain.as_mut();
+        effects::deal_damage::bind_recipient_pool(parked, &remaining);
+        match remaining.as_slice() {
+            // "If you do" finds that it wasn't done.
+            [] => parked.set_optional_effect_performed_recursive(false),
+            [only] => parked.set_unpinned_targets(vec![only.clone()]),
+            _ => {}
+        }
+    }
+    if remaining.len() > 1 {
+        state.edit_waiting_for(|waiting| {
+            if let WaitingFor::ChooseObjectsSelection { eligible, .. } = waiting {
+                *eligible = remaining;
+            }
+        });
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    set_priority(state, player);
+    resume_instructions_after_departure(state, events)?;
+    Ok(DepartureSettlement::Settled)
 }
 
 /// CR 609.3: `chooser` has nothing left to choose, so the open choice of cards is answered with
@@ -12216,17 +12685,7 @@ pub(super) fn handle_resolution_choice(
                     "Invalid ring-bearer choice".to_string(),
                 ));
             }
-            let event_start = events.len();
-            super::effects::ring::complete_temptation(state, player, Some(target), events);
-            let waiting_for = finish_with_continuation(state, player, events);
-            // CR 603.2 + CR 701.54: RingTemptsYou observer triggers are batched
-            // while ChooseRingBearer pauses spell resolution (issue #1017).
-            if let Some(outcome) =
-                batch_or_drain_observer_triggers(state, events, event_start, events.len(), false)
-            {
-                return Ok(outcome);
-            }
-            ResolutionChoiceOutcome::WaitingFor(waiting_for)
+            finish_ring_temptation(state, player, Some(target), events)
         }
         // CR 709.5f-g: the controller picked which door (half) of the targeted
         // Room to lock/unlock. Validate the (op, door) pair is one the prompt

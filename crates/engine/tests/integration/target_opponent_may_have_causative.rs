@@ -2149,38 +2149,13 @@ fn rakdos_end_step_picker_departure_republishes_a_payable_pool() {
     assert_picker_completed(&runner);
 }
 
-fn assert_picker_non_interference(runner: &GameRunner, source: ObjectId) {
-    let state = runner.state();
-    // `cards` is deliberately not matched: the departure sweep may freely
-    // refresh the candidate list without replacing the pending accepted choice.
-    assert!(
-        matches!(
-            &state.waiting_for,
-            WaitingFor::EffectZoneChoice {
-                player: P0,
-                source_id,
-                effect_kind: EffectKind::Sacrifice,
-                zone: Zone::Battlefield,
-                up_to: false,
-                ..
-            } if *source_id == source
-        ),
-        "the accepted positive-only sacrifice picker must remain open for {source:?}: {:?}",
-        state.waiting_for
-    );
-    assert!(state.player_actions_this_way.contains(&ACCEPTED_SACRIFICE));
-    assert!(
-        state
-            .active_ability_continuation()
-            .unwrap()
-            .chain
-            .context
-            .optional_effect_performed
-    );
-}
-
+/// Braids's Frightful Return: "You may sacrifice a creature. If you do, each opponent discards a card."
+/// Braids, Arisen Nightmare: "… you may sacrifice an artifact, creature, enchantment, land, or
+/// planeswalker. If you do, each opponent may sacrifice a permanent of their choice …" P0 said yes, and
+/// P2 leaves with everything P0 could sacrifice. There is nothing to choose any more (CR 608.2d), so P0
+/// isn't asked, nothing is sacrificed, and what follows "If you do" doesn't happen (CR 118.12).
 #[test]
-fn positive_only_braids_sacrifice_pickers_are_outside_departure_decline() {
+fn a_braids_sacrifice_that_a_departure_made_impossible_does_nothing() {
     let db = shared_card_db().expect("curated printed cards");
     for nightmare in [None, Some("Braids, Arisen Nightmare")] {
         let mut scenario = three_players();
@@ -2244,11 +2219,6 @@ fn positive_only_braids_sacrifice_pickers_are_outside_departure_decline() {
             .condition
             .as_ref()
             .is_some_and(AbilityCondition::is_optional_effect_performed));
-        let picker_source = state
-            .resolving_stack_entry
-            .as_ref()
-            .expect("the accepted picker is resolving")
-            .source_id;
         let before = (
             runner.life(P0),
             runner.life(P1),
@@ -2261,9 +2231,11 @@ fn positive_only_braids_sacrifice_pickers_are_outside_departure_decline() {
             pool_count(&runner) < count,
             "no live creature or permanent can replace the gifts"
         );
-        // With a short pool, admitting a controller picker with only a
-        // positive scoped rider would wrongly consume the key and picker.
-        assert_picker_non_interference(&runner, picker_source);
+        assert!(runner.state().resolving_stack_entry.is_none());
+        assert_eq!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        );
         assert_eq!(
             (
                 runner.life(P0),
@@ -2393,10 +2365,8 @@ fn minn_illusion_death_puts_only_from_the_controllers_hand() {
 /// for a face that is claimed. Braids's Frightful Return sits with them
 /// because it has no registry row, so its fixture face must carry no marker.
 /// The runtime claim for it is chapter III, which binds one announced target
-/// opponent. Chapter III only: chapter I's positive-only sacrifice picker still stalls on a concession exactly as
-/// on main (it is pinned by
-/// positive_only_braids_sacrifice_pickers_are_outside_departure_decline), so
-/// this row is not a claim about chapter I. Tell Me What You See's
+/// opponent. This row is not a claim about chapter I, whose sacrifice after a concession is tested by
+/// a_braids_sacrifice_that_a_departure_made_impossible_does_nothing. Tell Me What You See's
 /// `condition_wrong` row was removed with the draw-allowance fix. It and the
 /// other five dilemma observers carry `other` for the fresh modal card-copy
 /// announcement gap (CR 707.12 + CR 601.2b).

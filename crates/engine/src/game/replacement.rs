@@ -22785,6 +22785,44 @@ pub(crate) fn pending_entry_copy_choice_is_live(state: &GameState) -> bool {
         && as_enters_copy_for_entry(state, &pending.proposed, *rid).is_some()
 }
 
+/// CR 614.12a + CR 707.5: what the live pre-entry copy choice
+/// ([`pending_entry_copy_choice_is_live`]) offers on the board as it is now.
+pub(super) fn live_entry_copy_targets(state: &GameState) -> Option<Vec<ObjectId>> {
+    let pending = state.pending_replacement.as_ref()?;
+    let [rid] = pending.candidates.as_slice() else {
+        return None;
+    };
+    Some(
+        as_enters_copy_choice(state, &pending.proposed, *rid)
+            .map(|choice| choice.valid_targets)
+            .unwrap_or_default(),
+    )
+}
+
+/// CR 614.6 + CR 707.1: what the parked token substitute's copy-source choice (Esix, Fractal
+/// Bloom) offers `decider` on the board as it is now.
+pub(super) fn live_token_copy_targets(
+    state: &GameState,
+    decider: PlayerId,
+) -> Option<Vec<ObjectId>> {
+    let parked = state.pending_replacement.as_ref()?.token_substitute?;
+    if parked.awaits != TokenSubstituteChoice::CopySource {
+        return None;
+    }
+    let definition = replacement_definition_for_id(state, parked.replacement)?;
+    let TokenSubstituteShape::CopySource { filter, .. } = token_substitute_shape(definition)?
+    else {
+        return None;
+    };
+    Some(super::engine_replacement::find_copy_targets(
+        state,
+        &filter,
+        parked.replacement.source,
+        decider,
+        None,
+    ))
+}
+
 /// CR 614.1c + CR 614.12a: the shape whose life payment is made before the
 /// permanent enters: a mandatory `Moved` self-replacement whose execute is a
 /// single any-amount `PayLife` cost (no follow-up chain, no condition).

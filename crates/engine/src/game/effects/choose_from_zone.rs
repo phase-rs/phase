@@ -10,7 +10,7 @@ use crate::game::topology;
 use crate::types::ability::{
     effect_refs_parent_target, keyed_target_pin_is_current, CardSelectionMode, ChoiceRepetition,
     ChooseFromZoneConstraint, Effect, EffectError, EffectKind, ForEachCategoryAction,
-    InstructionResultDeclaration, ParentTargetMissingReason, PerPlayerScope,
+    InstructionResultDeclaration, IterationCategory, ParentTargetMissingReason, PerPlayerScope,
     ReciprocalZoneChoiceRole, ResolvedAbility, TargetFilter, TargetRef, TurnOrderAnchor,
     TypedFilter, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
@@ -708,7 +708,16 @@ pub fn resolve_for_each_category(
         }
     };
     super::publish_fresh_tracked_set(state, Vec::new());
-    let member_filters = match action {
+    let member_filters = category_member_filters(category, action);
+    prompt_next_category_member(state, ability, &pool, member_filters, events)
+}
+
+/// CR 608.2c: what can be chosen for each member of `category`, in the order the members are asked for.
+fn category_member_filters(
+    category: IterationCategory,
+    action: &ForEachCategoryAction,
+) -> Vec<TargetFilter> {
+    match action {
         ForEachCategoryAction::PutCounter { target, .. } => category
             .member_filters()
             .into_iter()
@@ -717,8 +726,35 @@ pub fn resolve_for_each_category(
             })
             .collect(),
         ForEachCategoryAction::ExileFromPool { .. } => category.member_filters(),
+    }
+}
+
+/// CR 608.2d: what the open choice for one member of a category (Call the Spirit Dragons: "a Dragon
+/// you control of that color") offers on the board as it is now. `None` for any other open choice.
+pub(crate) fn live_category_choice(state: &GameState) -> Option<Vec<ObjectId>> {
+    let pending = state.active_per_category_zone_choice()?;
+    let Effect::ForEachCategory {
+        category, action, ..
+    } = &pending.ability.effect
+    else {
+        return None;
     };
-    prompt_next_category_member(state, ability, &pool, member_filters, events)
+    let zone = match action {
+        ForEachCategoryAction::ExileFromPool { zone, .. } => *zone,
+        ForEachCategoryAction::PutCounter { .. } => Zone::Battlefield,
+    };
+    // The members after the open one are still to come.
+    let member_filters = category_member_filters(*category, action);
+    let open = member_filters
+        .len()
+        .checked_sub(pending.remaining_member_filters.len() + 1)?;
+    Some(filter_category_pool(
+        state,
+        &pending.ability,
+        &pending.pool,
+        zone,
+        member_filters.get(open)?,
+    ))
 }
 
 /// Deprecated alias kept for call-site clarity during migration — dispatches to

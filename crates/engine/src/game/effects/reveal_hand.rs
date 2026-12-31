@@ -505,6 +505,26 @@ pub(crate) fn reveal_selected_hand_cards(
     });
 }
 
+/// CR 608.2d: which of the `cards` offered from a revealed or looked-at hand still match `card_filter`
+/// on the board as it is now. The prompt doesn't say which other cards were revealed.
+pub(crate) fn still_offered(
+    state: &GameState,
+    cards: Vec<ObjectId>,
+    card_filter: &TargetFilter,
+) -> Vec<ObjectId> {
+    let asking = crate::game::stack::asking_instruction(state, None, None, |effect| {
+        matches!(
+            effect,
+            Effect::RevealHand { card_filter: asked, .. } | Effect::RevealFromHand { filter: asked, .. }
+                if asked == card_filter
+        )
+    });
+    match asking {
+        Some((_, ctx)) => matching_cards(state, &ctx, cards, card_filter),
+        None => cards,
+    }
+}
+
 /// CR 107.3a + CR 601.2b: the hand cards a reveal's card choice may select,
 /// evaluated in the resolving ability's context (dynamic thresholds).
 fn matching_hand_cards(
@@ -513,12 +533,26 @@ fn matching_hand_cards(
     hand: Vec<ObjectId>,
     card_filter: &TargetFilter,
 ) -> Vec<ObjectId> {
+    matching_cards(
+        state,
+        &FilterContext::from_ability(ability),
+        hand,
+        card_filter,
+    )
+}
+
+fn matching_cards(
+    state: &GameState,
+    ctx: &FilterContext,
+    cards: Vec<ObjectId>,
+    card_filter: &TargetFilter,
+) -> Vec<ObjectId> {
     if matches!(card_filter, TargetFilter::Any) {
-        return hand;
+        return cards;
     }
-    let ctx = FilterContext::from_ability(ability);
-    hand.into_iter()
-        .filter(|&id| matches_target_filter(state, id, card_filter, &ctx))
+    cards
+        .into_iter()
+        .filter(|&id| matches_target_filter(state, id, card_filter, ctx))
         .collect()
 }
 
