@@ -3002,8 +3002,8 @@ pub(crate) fn select_mana_payment_with_life_budget(
     };
 
     // CR 118.3a: the player pins physical units, so a pin is given up only when no
-    // complete payment uses it. The pins the ordinary payment spends come first and
-    // are never given up.
+    // complete payment can add it to the pins already being spent. The pins the
+    // ordinary payment spends come first and are never given up.
     let (honored, unspent): (Vec<_>, Vec<_>) = pins
         .iter()
         .enumerate()
@@ -3155,8 +3155,10 @@ type PlanRank = (usize, Vec<bool>, std::cmp::Reverse<usize>);
 /// a bipartite graph, a matching that fills every slot and one that uses every
 /// pinned unit imply a matching that does both (Mendelsohn and Dulmage), and the
 /// units such matchings can use form a matroid, so taking pins one at a time finds
-/// a largest usable set. No allocation is ever enumerated: the work grows with the
-/// ways to pay the distinct symbols, not with the pool or the pins.
+/// a largest usable set. Paying never enumerates allocations: the number of matchings
+/// grows with the ways to pay the distinct symbols, not with the ways to assign the
+/// pool or the pins. [`Self::residuals`] does list each way to divide the cost between
+/// the pool and the sources.
 struct ExactPayment<'a> {
     shards: &'a [ManaCostShard],
     generic: u32,
