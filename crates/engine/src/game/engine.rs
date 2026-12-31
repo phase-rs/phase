@@ -23346,7 +23346,7 @@ pub(super) fn complete_departed_trigger_target_step(
 /// - `Unlimited` (Crucible-of-Worlds-with-no-rider): no tracking.
 ///
 /// CR 601.2a: the frequency spent is that of the grant that admitted the land
-/// (`casting::graveyard_land_play_frequency`, captured before the move), never
+/// (`casting::graveyard_land_play_election`, captured before the move), never
 /// another graveyard grant on the same source.
 fn record_graveyard_play_permission(
     state: &mut GameState,
@@ -23727,6 +23727,7 @@ pub(crate) fn play_land_face_during_resolution(
         None,
         None,
         None,
+        &Default::default(),
         events,
     ))
 }
@@ -23768,6 +23769,7 @@ pub(crate) fn play_land_during_resolution(
         None,
         None,
         None,
+        &Default::default(),
         events,
     ))
 }
@@ -23856,16 +23858,6 @@ fn handle_play_land(
             .find(|(obj_id, _)| *obj_id == object_id)
             .map(|(_, source_id)| *source_id);
     let in_graveyard_with_permission = gy_permission_source.is_some();
-    // CR 601.2a + CR 110.4: the frequency of the grant that admitted the land,
-    // captured before the land leaves the graveyard; it decides the slot prompt
-    // and the ledger the play spends.
-    let gy_permission_grant = gy_permission_source.map(|source| {
-        (
-            source,
-            super::casting::graveyard_land_play_frequency(state, player, object_id, source),
-        )
-    });
-
     // CR 401.5 + CR 305.1: Check top of library for
     // `TopOfLibraryCastPermission { play_mode: Play }` (Future Sight,
     // Bolas's Citadel, Magus of the Future, The Fourth Doctor).
@@ -23902,6 +23894,23 @@ fn handle_play_land(
         None
     };
     let in_exile_with_permission = exile_play_authorization.is_some();
+
+    // CR 601.2a + CR 110.4: the elected graveyard grant, captured before the
+    // land leaves the graveyard; it decides the slot prompt, the ledger the
+    // play spends and the rider the land gains.
+    let (gy_permission_grant, gy_entry_rider) = match gy_permission_source {
+        Some(listed) => {
+            let (source, frequency, rider) = super::casting::graveyard_land_play_election(
+                state,
+                player,
+                object_id,
+                listed,
+                exile_play_authorization.is_some(),
+            );
+            (Some((source, frequency)), rider)
+        }
+        None => Default::default(),
+    };
 
     if !in_hand
         && !in_graveyard_with_permission
@@ -24001,6 +24010,7 @@ fn handle_play_land(
         gy_permission_grant,
         exile_play_authorization,
         library_permission_src,
+        &gy_entry_rider,
         events,
     ) {
         LandPlayCommit::Entered => {
@@ -24053,6 +24063,7 @@ fn commit_land_play(
     gy_permission_grant: Option<(ObjectId, Option<CastFrequency>)>,
     exile_play_authorization: Option<casting::ExileLandPlayAuthorization>,
     library_permission_src: Option<(ObjectId, CastFrequency)>,
+    entry_rider: &crate::types::ability::PendingEntersModifications,
     events: &mut Vec<GameEvent>,
 ) -> LandPlayCommit {
     let land_played = GameEvent::LandPlayed {
@@ -24132,6 +24143,40 @@ fn commit_land_play(
             if let Some(slot) = proposed.battlefield_entry_tap_state_mut() {
                 *slot = crate::types::zones::EtbTapState::Tapped;
             }
+        }
+    }
+
+    // CR 611.3d + CR 400.7b: the permission's "it gains …" rider rides the
+    // entry itself, so it survives a replacement pause and is installed on the
+    // permanent after the CR 400.7 reset.
+    if super::casting_costs::enters_rider_applies(state, object_id, entry_rider) {
+        if let crate::types::proposed_event::ProposedEvent::ZoneChange {
+            enter_with_grants, ..
+        } = &mut proposed
+        {
+            let duration = entry_rider
+                .duration
+                .as_deref()
+                .cloned()
+                .unwrap_or(crate::types::ability::Duration::Permanent);
+            let grant = crate::types::ability::AbilityDefinition::new(
+                crate::types::ability::AbilityKind::Spell,
+                crate::types::ability::Effect::GenericEffect {
+                    static_abilities: vec![crate::types::ability::StaticDefinition::continuous()
+                        .affected(crate::types::ability::TargetFilter::SelfRef)
+                        .modifications(entry_rider.modifications.clone())],
+                    duration: Some(duration),
+                    target: None,
+                    end_cost: None,
+                },
+            );
+            crate::types::proposed_event::EnterWithGrants::append(
+                enter_with_grants,
+                [crate::types::proposed_event::EnterWithGrant {
+                    grant,
+                    controller: player,
+                }],
+            );
         }
     }
 

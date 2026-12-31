@@ -9287,15 +9287,15 @@ pub fn graveyard_lands_playable_by_permission(
     results.extend(
         graveyard_land_play_grants(state, player)
             .into_iter()
-            .map(|(land, source, _)| (land, source)),
+            .map(|(land, source, ..)| (land, source)),
     );
     results
 }
 
 /// CR 116.2a + CR 305.1 + CR 601.2a: every land in `player`'s graveyard a
 /// graveyard permission (`GraveyardCastPermission` with `play_mode: Play`) lets
-/// them play, with the source and the frequency of the grant that admits it,
-/// source-major.
+/// them play, with the source, the frequency and the entry rider of the grant
+/// that admits it, source-major.
 ///
 /// Only grants usable now (filter matches and per-turn slot available) are
 /// considered. Exactly one usable grant admits the land and its slot is spent.
@@ -9312,7 +9312,12 @@ pub fn graveyard_lands_playable_by_permission(
 fn graveyard_land_play_grants(
     state: &GameState,
     player: PlayerId,
-) -> Vec<(ObjectId, ObjectId, CastFrequency)> {
+) -> Vec<(
+    ObjectId,
+    ObjectId,
+    CastFrequency,
+    crate::types::ability::PendingEntersModifications,
+)> {
     let Some(player_data) = state.players.iter().find(|p| p.id == player) else {
         return Vec::new();
     };
@@ -9354,26 +9359,54 @@ fn graveyard_land_play_grants(
                 [first, ..] if admitting.iter().all(|grant| !grant.is_bounded()) => *first,
                 _ => continue,
             };
-            grants.push((land, source_id, grant.frequency));
+            grants.push((
+                land,
+                source_id,
+                grant.frequency,
+                grant.enters_modifications.clone(),
+            ));
         }
     }
     grants
 }
 
-/// CR 116.2a + CR 601.2a: the frequency of the graveyard Play grant on
-/// `source` that admits playing `land` (see `graveyard_land_play_grants`), or
-/// `None` when no such grant does (a `PlayFromExile` source, recorded by its
-/// own path).
-pub(crate) fn graveyard_land_play_frequency(
+/// CR 116.2a + CR 601.2a: the graveyard authority a play of `land` uses, as
+/// `(source, frequency, rider)`. `listed_source` is the source
+/// [`graveyard_lands_playable_by_permission`] listed first for the land.
+///
+/// Rider-free grants are elected before rider-bearing ones (CR 611.3d: Serra
+/// Paragon's "If you do, it gains …"), keeping source order within each tier.
+/// A land admitted by its own `PlayFromExile` permission (`own_permission`)
+/// takes no rider and keeps the listed source, whose frequency is `None` when
+/// it has no graveyard grant.
+pub(crate) fn graveyard_land_play_election(
     state: &GameState,
     player: PlayerId,
     land: ObjectId,
-    source: ObjectId,
-) -> Option<CastFrequency> {
-    graveyard_land_play_grants(state, player)
+    listed_source: ObjectId,
+    own_permission: bool,
+) -> (
+    ObjectId,
+    Option<CastFrequency>,
+    crate::types::ability::PendingEntersModifications,
+) {
+    let mut grants = graveyard_land_play_grants(state, player)
         .into_iter()
-        .find(|(candidate, grant_source, _)| *candidate == land && *grant_source == source)
-        .map(|(_, _, frequency)| frequency)
+        .filter(|(candidate, ..)| *candidate == land);
+    let elected = if own_permission {
+        grants
+            .find(|(_, source, ..)| *source == listed_source)
+            .map(|(_, source, frequency, _)| (source, Some(frequency), Default::default()))
+    } else {
+        let (rider_free, bearing): (Vec<_>, Vec<_>) =
+            grants.partition(|(.., rider)| rider.is_empty());
+        rider_free
+            .into_iter()
+            .chain(bearing)
+            .next()
+            .map(|(_, source, frequency, rider)| (source, Some(frequency), rider))
+    };
+    elected.unwrap_or((listed_source, None, Default::default()))
 }
 
 /// The elected authority for a land play from exile. The object-attached and

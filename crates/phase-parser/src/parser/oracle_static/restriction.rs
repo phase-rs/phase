@@ -3515,6 +3515,38 @@ fn inject_owner_you_filter_prop(filter: TargetFilter) -> Option<TargetFilter> {
     }
 }
 
+/// CR 611.3d + CR 400.7b: the "it gains \"…\"" body of a graveyard
+/// permission's "If you do, …" rider. Only granted triggers that parsed
+/// completely are accepted: coverage does not walk the permission mode's
+/// `enters_modifications`, so an unsupported inner ability would otherwise show
+/// as supported. A granted replacement (The Eighth Doctor) declines: the latch
+/// grants it on the stack, where "would leave the battlefield … exile" also
+/// redirects the spell's own entry.
+fn parse_graveyard_gains_rider(
+    rider: &str,
+) -> Option<crate::types::ability::PendingEntersModifications> {
+    let (remainder, modifications, duration) =
+        crate::parser::oracle_effect::try_parse_cast_this_way_gains_rider_body(rider)?;
+    let supported = modifications.iter().all(|modification| {
+        matches!(
+            modification,
+            ContinuousModification::GrantTrigger { trigger }
+                if !matches!(trigger.mode, crate::types::triggers::TriggerMode::Unknown(_))
+                    && trigger
+                        .execute
+                        .as_deref()
+                        .is_some_and(|def| !crate::parser::oracle::has_unimplemented(def))
+        )
+    });
+    (supported && duration.is_none() && is_punctuation_only(remainder)).then_some(
+        crate::types::ability::PendingEntersModifications {
+            modifications,
+            cast_filter: None,
+            duration: None,
+        },
+    )
+}
+
 /// CR 305.1 + CR 601.2a + CR 700.6: Parse the disjunctive once-per-turn
 /// graveyard play/cast permission — "Once during each of your turns, you may
 /// play a <land-filter> or cast a <spell-filter> from your graveyard." — into a
@@ -3533,10 +3565,10 @@ fn inject_owner_you_filter_prop(filter: TargetFilter) -> Option<TargetFilter> {
 /// filter (The Eighth Doctor: both "historic permanent"), the union collapses
 /// to that single filter; otherwise it emits `TargetFilter::Or`.
 ///
-/// A trailing rider ("If you do, it gains \"…\"") is intentionally rejected:
-/// the granted leave-battlefield exile rider is a CR 614.1a Moved replacement
-/// on the resolved permanent. Parsing only the permission would make coverage
-/// report support while dropping rules text.
+/// A trailing "If you do, it gains \"…\"" rider rides the permission as
+/// `enters_modifications` (CR 611.3d + CR 400.7b); see
+/// [`parse_graveyard_gains_rider`]. Any other trailing text declines the whole
+/// permission, so coverage never reports support while dropping rules text.
 fn try_parse_disjunctive_graveyard_cast_permission(
     text: &str,
     lower: &str,
@@ -3555,9 +3587,16 @@ fn try_parse_disjunctive_graveyard_cast_permission(
     .or_else(|| {
         nom_tag_lower(lower, lower, "once each turn, you may play ").map(|rest| (rest, false))
     })?;
-    if nom_primitives::scan_contains(rest, "if you do, it gains") {
-        return None;
-    }
+    // CR 611.3d: peel the "If you do, …" rider before the disjunction split, so
+    // the quoted ability's text can't be mistaken for a branch.
+    let (rest, enters_modifications) = match nom_primitives::split_once_on(rest, "if you do, ") {
+        Ok((_, (before, after))) => {
+            // The quoted body keeps its printed case.
+            let rider = text.get(lower.len() - after.len()..)?;
+            (before, parse_graveyard_gains_rider(rider)?)
+        }
+        Err(_) => (rest, Default::default()),
+    };
 
     // CR 305.1 + CR 601.2a: The disjunction connector " or cast " splits the
     // land-play branch from the spell-cast branch. `split_once_on` is the
@@ -3646,7 +3685,7 @@ fn try_parse_disjunctive_graveyard_cast_permission(
         pool: GraveyardPermissionPool::OwnGraveyard,
         cast_limit: PermissionCastLimit::Unlimited,
         mana_spend_permission: None,
-        enters_modifications: Default::default(),
+        enters_modifications,
     })
     .affected(affected)
     .description(text.to_string());

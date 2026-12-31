@@ -247,7 +247,9 @@ pub(crate) fn check_swallowed_clauses(
 
         let mut found = Vec::new();
         detect_replacement(&cleaned, fragment, &scoped, &evidence, &mut found);
-        let without_cast_grant_rider = strip_represented_cast_grant_redirect(&cleaned, &evidence);
+        let without_graveyard_rider = strip_represented_graveyard_gains_rider(&cleaned, &evidence);
+        let without_cast_grant_rider =
+            strip_represented_cast_grant_redirect(&without_graveyard_rider, &evidence);
         let without_copy_type_exception =
             strip_represented_copy_type_exceptions(&without_cast_grant_rider, &evidence);
         detect_replacement_instead(&without_copy_type_exception, fragment, &scoped, &mut found);
@@ -4896,6 +4898,36 @@ fn enters_with_finality_this_way_is_only_if_marker(
         && !residual.contains(" as if ") // allow-noncombinator: swallow detector marker scan on classified text
         && !residual.contains(" even if "); // allow-noncombinator: swallow detector marker scan on classified text
     !has_other_if
+}
+
+/// CR 608.2c + CR 611.3d: a graveyard cast permission carrying
+/// `enters_modifications` represents "If you do, it gains …", quoted ability
+/// included. Removes only that sentence, so any
+/// other conditional or replacement wording stays visible to the audit.
+fn strip_represented_graveyard_gains_rider<'a>(
+    cleaned: &'a str,
+    evidence: &UnitEvidence,
+) -> Cow<'a, str> {
+    if !evidence.any_static_mode(|mode| {
+        matches!(
+            mode,
+            StaticMode::GraveyardCastPermission {
+                enters_modifications,
+                ..
+            } if !enters_modifications.is_empty()
+        )
+    }) {
+        return Cow::Borrowed(cleaned);
+    }
+    let Ok((_, (before, after))) =
+        crate::parser::oracle_nom::primitives::split_once_on(cleaned, "if you do, ")
+    else {
+        return Cow::Borrowed(cleaned);
+    };
+    match crate::parser::oracle_effect::try_parse_cast_this_way_gains_rider_body(after) {
+        Some((remainder, _, _)) => Cow::Owned(format!("{before}{remainder}")),
+        None => Cow::Borrowed(cleaned),
+    }
 }
 
 /// CR 608.2c + CR 611.2a: the delivering read for the gains-modifications rider —

@@ -18103,8 +18103,73 @@ fn neighbouring_cast_permissions_keep_their_parse() {
         "Serra Paragon",
         &["Flying"],
     );
-    assert!(serra.statics.is_empty());
-    assert_eq!(unimplemented_names(&serra), ["static_structure"]);
+    assert_eq!(serra.statics.len(), 1);
+    assert!(unimplemented_names(&serra).is_empty());
+}
+
+/// The rider modifications of the one graveyard permission `parsed` carries.
+fn graveyard_gains_rider(
+    parsed: &crate::parser::oracle::ParsedAbilities,
+) -> Vec<ContinuousModification> {
+    assert!(unimplemented_names(parsed).is_empty());
+    assert!(
+        parsed.parse_warnings.is_empty(),
+        "{:?}",
+        parsed.parse_warnings
+    );
+    let [def] = parsed.statics.as_slice() else {
+        panic!("expected one static, got {:?}", parsed.statics);
+    };
+    assert_eq!(def.condition, Some(StaticCondition::DuringYourTurn));
+    let StaticMode::GraveyardCastPermission {
+        frequency: CastFrequency::OncePerTurn,
+        play_mode: CardPlayMode::Play,
+        enters_modifications,
+        ..
+    } = &def.mode
+    else {
+        panic!(
+            "expected a once-per-turn play permission, got {:?}",
+            def.mode
+        );
+    };
+    enters_modifications.modifications.clone()
+}
+
+/// CR 611.3d: the "If you do, it gains …" rider rides the permission.
+#[test]
+fn graveyard_permission_gains_rider_parses_serra_paragon() {
+    let serra = parse_creature_card(
+        "Flying\nOnce during each of your turns, you may play a land from your graveyard or cast a permanent spell with mana value 3 or less from your graveyard. If you do, it gains \"When this permanent is put into a graveyard from the battlefield, exile it and you gain 2 life.\"",
+        "Serra Paragon",
+        &["Flying"],
+    );
+    let mods = graveyard_gains_rider(&serra);
+    let [ContinuousModification::GrantTrigger { trigger }] = mods.as_slice() else {
+        panic!("expected one granted trigger, got {mods:?}");
+    };
+    assert_eq!(trigger.origin, Some(Zone::Battlefield));
+    assert_eq!(trigger.destination, Some(Zone::Graveyard));
+}
+
+/// A rider the engine can't model keeps the whole permission unsupported.
+#[test]
+fn graveyard_permission_unmodeled_gains_rider_declines() {
+    for tail in [
+        "it gains \"Florble the wug.\"",
+        "it gains \"When this permanent is put into a graveyard from the battlefield, florble the wug.\"",
+        "you gain 2 life.",
+        // The Eighth Doctor's rider: a granted replacement.
+        "it gains \"If this permanent would leave the battlefield, exile it instead of putting it anywhere else.\"",
+    ] {
+        let parsed = parse_creature_card(
+            &format!("Once during each of your turns, you may play a land from your graveyard or cast a permanent spell with mana value 3 or less from your graveyard. If you do, {tail}"),
+            "Test Paragon",
+            &[],
+        );
+        assert!(parsed.statics.is_empty(), "{tail}: {:?}", parsed.statics);
+        assert_eq!(unimplemented_names(&parsed), ["static_structure"], "{tail}");
+    }
 }
 
 #[test]

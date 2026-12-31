@@ -12141,13 +12141,21 @@ fn resolve_guards_in_casting_permission(permission: &mut CastingPermission) {
     }
 }
 
-/// CR 611.2: a static's modifications are the only definition carriers it has
-/// (a granted graveyard cast permission's `enters_modifications` holds only a
-/// cast-this-way rider's modifications — today the Tomb's type change, which
-/// carries no definition).
+/// CR 611.2: a static's definition carriers are its modifications and, for a
+/// graveyard cast permission, the "it gains …" rider's modifications
+/// (CR 611.3d) on the mode.
 fn resolve_guards_in_static(static_def: &mut StaticDefinition) {
     for modification in &mut static_def.modifications {
         resolve_guards_in_continuous_mod(modification);
+    }
+    if let StaticMode::GraveyardCastPermission {
+        enters_modifications,
+        ..
+    } = &mut static_def.mode
+    {
+        for modification in &mut enters_modifications.modifications {
+            resolve_guards_in_continuous_mod(modification);
+        }
     }
 }
 
