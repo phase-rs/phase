@@ -372,36 +372,46 @@ function cross(one: readonly Point[], other: readonly Point[]): boolean {
   return false;
 }
 
-/** Whether a quadratic curve reaches one of the two sides `a = ±half` of a box where its other
- *  coordinate `b` is within `otherHalf`. */
-function reachesSide(
-  a0: number, a1: number, a2: number, half: number,
-  b0: number, b1: number, b2: number, otherHalf: number,
-): boolean {
+/** Whether a quadratic curve meets the edge from `p` to `q`. */
+function reachesEdge(p: Point, q: Point, { from, bend, tip }: Curve): boolean {
+  const [dx, dy] = [q.x - p.x, q.y - p.y];
+  // Each of the curve's points, across the edge's line and along it from `p`.
+  const [a0, a1, a2] = [from, bend, tip].map((r) => dx * (r.y - p.y) - dy * (r.x - p.x));
+  const [b0, b1, b2] = [from, bend, tip].map((r) => dx * (r.x - p.x) + dy * (r.y - p.y));
   const square = a0 - 2 * a1 + a2;
   const linear = 2 * (a1 - a0);
-  for (const side of [-half, half]) {
-    const constant = a0 - side;
-    const discriminant = linear * linear - 4 * square * constant;
-    if (discriminant < 0) continue;
-    // The form of the roots that stays exact when `square` is nearly zero; a root that does
-    // not exist comes out infinite or NaN, and neither is within 0 to 1.
-    const q = -(linear + (linear < 0 ? -1 : 1) * Math.sqrt(discriminant)) / 2;
-    for (const t of [q / square, constant / q]) {
-      if (t >= 0 && t <= 1
-        && Math.abs((1 - t) * (1 - t) * b0 + 2 * (1 - t) * t * b1 + t * t * b2) <= otherHalf + ROUNDING) return true;
-    }
-  }
-  return false;
+  const discriminant = linear * linear - 4 * square * a0;
+  if (discriminant < 0) return false;
+  // The form of the roots that stays exact when `square` is nearly zero; a root that does
+  // not exist comes out infinite or NaN, and neither is within 0 to 1.
+  const root = -(linear + (linear < 0 ? -1 : 1) * Math.sqrt(discriminant)) / 2;
+  const length = Math.hypot(dx, dy);
+  return [root / square, a0 / root].some((t) => {
+    if (!(t >= 0 && t <= 1)) return false;
+    const along = (1 - t) * (1 - t) * b0 + 2 * (1 - t) * t * b1 + t * t * b2;
+    return along >= -ROUNDING * length && along <= (length + ROUNDING) * length;
+  });
 }
 
-/** Whether a curve meets `box`: it starts inside, or reaches one of the sides. */
-function curveMeetsBox(box: Box, { from, bend, tip }: Curve): boolean {
-  const [a, b, c] = [from, bend, tip].map((point) => within(box, point));
-  const [hw, hh] = [box.width / 2, box.height / 2];
-  return contains(box, from)
-    || reachesSide(a.x, b.x, c.x, hw, a.y, b.y, c.y, hh)
-    || reachesSide(a.y, b.y, c.y, hh, a.x, b.x, c.x, hw);
+/** Whether a curve meets a convex `shape`, its corners clockwise: it starts inside, or
+ *  reaches one of the edges. */
+function meets(shape: readonly Point[], curve: Curve): boolean {
+  const next = (i: number) => shape[(i + 1) % shape.length];
+  const inside = shape.every((p, i) =>
+    (next(i).x - p.x) * (curve.from.y - p.y) - (next(i).y - p.y) * (curve.from.x - p.x) >= 0);
+  return inside || shape.some((p, i) => reachesEdge(p, next(i), curve));
+}
+
+/** The parts of a label the player sees: all of it, or what reaches past each side of `cover`. */
+function shownParts(label: Box, cover: LiveRect | null): Point[][] {
+  const shape = cornersOf(label);
+  if (!cover) return [shape];
+  return [
+    cut(shape, "x", cover.left, "below"),
+    cut(shape, "x", cover.left + cover.width, "above"),
+    cut(shape, "y", cover.top, "below"),
+    cut(shape, "y", cover.top + cover.height, "above"),
+  ].filter((part) => part.length > 2);
 }
 
 /** How a new arrow bends: the choice in BOW_CHOICES with the least cost for the names, the
@@ -413,6 +423,7 @@ export function chooseBow(
   labels: readonly Label[],
   ownIds: readonly string[],
   drawn: readonly Curve[],
+  cover: LiveRect | null = null,
 ): number {
   const length = Math.hypot(tip.x - from.x, tip.y - from.y);
   const full = fullBow(length);
@@ -424,7 +435,7 @@ export function chooseBow(
     return x > Math.min(from.x, tip.x) - near && x < Math.max(from.x, tip.x) + near
       && y > Math.min(from.y, tip.y) - near && y < Math.max(from.y, tip.y) + near
       && !ids.some((id) => ownIds.includes(id));
-  });
+  }).map((label) => shownParts(label, cover));
   const side = tip.x >= from.x ? 1 : -1;
   let best = { bow: 0, cost: Infinity };
   for (const choice of BOW_CHOICES) {
@@ -438,7 +449,7 @@ export function chooseBow(
         leaves = true;
       }
     }
-    const crossed = others.filter((label) => curveMeetsBox(label, curve)).length;
+    const crossed = others.filter((parts) => parts.some((part) => meets(part, curve))).length;
     const middle = middleOf(curve);
     const cost = crossed
       + (leaves ? COST.edge : 0)

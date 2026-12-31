@@ -386,13 +386,14 @@ export class ArrowStage {
 
   /** Draws every arrow. True while one has further to go. */
   private draw(input: StageInput, seen: Seen, now: number, elapsed: number): boolean {
-    const labels = (this.arrows.size > 0 ? readLabels(seen) : []).filter((label) => !this.cover || !covers(this.cover.rect, label));
+    const all = this.arrows.size > 0 ? readLabels(seen) : [];
+    const labels = all.filter((label) => !this.cover || !covers(this.cover.rect, label));
     const share = input.motionScale === 0 ? 1 : 1 - Math.exp(-elapsed / CLOSE_UP_MS);
     const closingUp = this.shareEnds(share);
 
     let busy = this.fitSize(share) || closingUp;
     for (const [key, arrow] of this.arrows) {
-      if (this.drawArrow(arrow, labels, input, now, elapsed)) busy = true;
+      if (this.drawArrow(arrow, all, input, now, elapsed)) busy = true;
       if (arrow.leaving && arrow.strength === 0) {
         arrow.drawing.group.remove();
         this.arrows.delete(key);
@@ -585,7 +586,7 @@ export class ArrowStage {
   private bowFor(relation: ArrowRelation, start: Point, end: Point, labels: readonly Label[]): number {
     const drawn = [...this.arrows.values()].flatMap(({ leaving, born, bow, from, to }) =>
       (!leaving && born !== null && from.point && to.point ? [curveOf(from.point, to.point, bow)] : []));
-    return chooseBow(start, end, labels, (relation.objectIds ?? []).map(String), drawn);
+    return chooseBow(start, end, labels, (relation.objectIds ?? []).map(String), drawn, this.cover?.rect);
   }
 
   private strengthOf(arrow: Arrow, { focus, damageDone }: StageInput, now: number): number {

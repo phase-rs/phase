@@ -883,12 +883,14 @@ describe("ArrowLayer", () => {
     const SPELL = 7;
     const TARGET = 101;
 
-    function spell() {
-      const row = document.createElement("div");
+    function spell(targetX = 500) {
+      const panel = document.body.appendChild(document.createElement("div"));
+      panel.dataset.stackPanel = "";
+      boxes.set(panel, new DOMRect(500, 80, 160, 220));
+      const row = panel.appendChild(document.createElement("div"));
       row.dataset.stackEntry = String(SPELL);
       boxes.set(row, new DOMRect(500, 100, 160, 40));
-      document.body.append(row);
-      place("objectId", TARGET, 500, 500);
+      place("objectId", TARGET, targetX, 500);
       const relations = targetRelations([buildStackEntry({ id: SPELL, source_id: SPELL })], {
         details: { [SPELL]: { source_name: "Test Spell", kind_label: "Spell", targets: [{ target: { Object: TARGET }, label: "Test Target" }] } },
         objects: buildObjectMap(buildGameObject({ name: "Test Target", id: TARGET, controller: 0, zone: "Battlefield" })),
@@ -898,6 +900,40 @@ describe("ArrowLayer", () => {
     }
 
     it("is straight when nothing is in its way", () => {
+      spell();
+      settle();
+      expect(bend("7-0")).toBeCloseTo(0, 5);
+    });
+
+    function nameAt(box: DOMRect) {
+      const host = place("objectId", 20, 450, 230);
+      const name = host.appendChild(document.createElement("span"));
+      name.dataset.cardLabel = "";
+      boxes.set(name, box);
+    }
+
+    it("bends round the part of a name that shows beside the stack panel", () => {
+      // The name's middle lies under the panel; its left 15 px show.
+      nameAt(new DOMRect(485, 290, 40, 10));
+      spell(300);
+      settle();
+      const shown = new DOMRect(485, 290, 15, 10);
+      const line = arrow("7-0")!.querySelector("[data-arrow-line]")!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+      const onDrawn = (t: number) => {
+        const rest = 1 - t;
+        return {
+          x: rest * rest * line[0] + 2 * rest * t * line[2] + t * t * line[4],
+          y: rest * rest * line[1] + 2 * rest * t * line[3] + t * t * line[5],
+        };
+      };
+      for (let i = 0; i <= 500; i++) expect(inside(onDrawn(i / 500), shown), `sample ${i}`).toBe(false);
+      const [from, to] = [start("7-0"), tip("7-0")];
+      const straight = (t: number) => ({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t });
+      expect(Array.from({ length: 501 }, (_, i) => straight(i / 500)).some((point) => inside(point, shown))).toBe(true);
+    });
+
+    it("stays straight past a name that lies wholly under the stack panel", () => {
+      nameAt(new DOMRect(560, 250, 40, 10));
       spell();
       settle();
       expect(bend("7-0")).toBeCloseTo(0, 5);

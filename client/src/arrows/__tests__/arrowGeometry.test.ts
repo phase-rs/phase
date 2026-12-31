@@ -290,6 +290,13 @@ describe("chooseBow", () => {
     expect(crossed(chosen, [label], start, end)).toHaveLength(0);
   });
 
+  it("counts what shows of a name that lies partly under the stack panel, also on a turned card", () => {
+    // A quarter turn lays it from x = 185 to 245; the panel covers it right of x = 210.
+    const label: Label = { x: 215, y: 400, width: 10, height: 60, turn: Math.PI / 2, ids: ["7"] };
+    const panel = { left: 210, top: 300, width: 100, height: 200 };
+    expect(chooseBow(from, tip, [label], [], [], panel)).toBeCloseTo(-0.3 * fullBow(600));
+  });
+
   it("takes a bend that only just clears a name", () => {
     const narrow: Label = { x: 200, y: 400, width: 10, height: 10, turn: 0, ids: ["7"] };
     // The 30% bend passes 0.02 px left of this one, on the side the straight line is on:
