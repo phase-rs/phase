@@ -4905,6 +4905,17 @@ fn priority_actions_with_probe_inner(
         ));
     }
 
+    if crate::game::engine::mana_choice_before_loss(state, player) {
+        for object_id in mana_sources::undoable_mana_taps(state, player) {
+            actions.push(candidate(
+                GameAction::UntapLandForMana { object_id },
+                TacticalClass::Mana,
+                Some(player),
+            ));
+        }
+        return actions;
+    }
+
     // CR 702.61a + CR 702.61b: While a spell with split second is on the stack,
     // players can't cast spells or activate non-mana abilities. Special actions
     // (PlayLand, Foretell) and mana abilities remain permitted.
@@ -6772,8 +6783,7 @@ fn bottom_card_actions(
 /// CR 605.3a: Generate mana activation candidates for untapped permanents.
 /// Used for ManaPayment/UnlessPayment contexts only — NOT for priority (the engine
 /// auto-taps mana sources during spell casting via pay_mana_cost → auto_tap_mana_sources).
-// Note: UntapLandForMana is intentionally omitted — it is a human-only undo action.
-// AI never populates lands_tapped_for_mana, so the handler would reject it anyway.
+// Payment prompts omit undo. Only a priority decision before a loss offers it.
 fn mana_tap_actions(state: &GameState, player: PlayerId) -> Vec<CandidateAction> {
     mana_sources::activatable_mana_actions_for_player(state, player)
         .into_iter()

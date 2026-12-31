@@ -5650,6 +5650,13 @@ export interface DerivedViews {
    * `engine::game::derived_views::DerivedViews::undoable_mana_taps`.
    */
   undoable_mana_taps?: ObjectId[];
+  /**
+   * CR 734.1: the viewing player's mana abilities that can still be reversed
+   * and whose source has no undo on the board, such as a sacrificed Treasure
+   * (`UntapLandForMana` with its id). Omitted when empty. Mirrors
+   * `engine::game::derived_views::DerivedViews::reversible_mana_abilities`.
+   */
+  reversible_mana_abilities?: VisibleCard[];
   /** Engine-authored Planechase state and planar-die legality. */
   planechase?: PlanechaseView | null;
   /** Engine-authored Archenemy state. */

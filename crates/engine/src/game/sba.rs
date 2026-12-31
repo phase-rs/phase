@@ -352,7 +352,7 @@ fn run_state_based_action_iterations(
         }
         // CR 704.5a-c + CR 704.6c: collect every player-loss SBA from this
         // check before applying any of them.
-        let losses = player_losses(state);
+        let losses = ready_player_losses(state);
         if !losses.is_empty() {
             any_performed = true;
             let outcome = super::elimination::eliminate_players(state, &losses, departures, events);
@@ -958,6 +958,18 @@ fn player_losses(state: &GameState) -> BTreeMap<PlayerId, BTreeSet<LossReason>> 
         for loser in losers {
             losses.entry(loser).or_default().insert(reason);
         }
+    }
+    losses
+}
+
+// CR 704.3 + CR 104.4a + CR 734.1: never split one loss event around a reversal.
+pub(super) fn ready_player_losses(state: &GameState) -> BTreeMap<PlayerId, BTreeSet<LossReason>> {
+    let losses = player_losses(state);
+    if losses
+        .keys()
+        .any(|&p| super::engine::mana_reversal_open(state, p))
+    {
+        return BTreeMap::new();
     }
     losses
 }

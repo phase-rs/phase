@@ -15483,38 +15483,44 @@ impl PartialEq for SpellPaymentInverse {
 
 impl Eq for SpellPaymentInverse {}
 
-/// CR 602.2b + CR 734.1: the reversible part of an unfinished activation.
+/// CR 602.2b + CR 734.1: the payment inverse and any choices left after reversal.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ActivationReversal {
     pub undo: Vec<SpellCastUndo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mana: Option<ActivationManaReplay>,
+    pub history: Option<ManaHistory>,
 }
 
-/// A finished ability and its receipts in the live journal.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct FinishedManaAbility {
-    pub journal: std::ops::Range<usize>,
-    pub actions: Vec<ResolutionPaymentTranscriptEntry>,
-}
-
-/// Finished abilities outside the inverse base, followed by the open ability.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub(crate) struct ActivationManaReplay {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub finished: Vec<FinishedManaAbility>,
-    pub journal_start: usize,
-    pub actions: Vec<ResolutionPaymentTranscriptEntry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suspended: Option<SuspendedManaReplay>,
-}
-
-/// Private replay inputs. No reversal may apply these edits to the live game.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub(crate) struct SuspendedManaReplay {
-    pub undo: Vec<SpellCastUndo>,
+pub(crate) struct ManaHistory {
+    pub owner: PlayerId,
+    pub base: Vec<SpellCastUndo>,
     pub rng_position: u128,
     pub knowledge: Box<ProductKnowledgeState>,
+    pub abilities: Vec<crate::game::derived_views::VisibleCard>,
+    pub steps: Vec<ManaStep>,
+    pub phase: ManaHistoryPhase,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) enum ManaHistoryPhase {
+    InProgress {
+        open: Vec<usize>,
+    },
+    Offered {
+        leaver: Option<PlayerId>,
+        later: Vec<ManaStep>,
+        eligible: Vec<usize>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(crate) struct ManaStep {
+    pub action: ResolutionPaymentTranscriptEntry,
+    pub occurrence: Option<usize>,
+    pub journal: std::ops::Range<usize>,
+    pub next_pip_id: u64,
+    pub next_object_id: u64,
 }
 
 /// CR 734.1: inverse edits captured at the existing action boundary. Paths

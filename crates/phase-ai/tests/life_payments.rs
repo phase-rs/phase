@@ -633,6 +633,75 @@ fn assert_never_taken(state: &GameState, action: &GameAction) {
 }
 
 #[test]
+fn reverses_the_last_life_payment_before_passing() {
+    use engine::game::mana_sources::activatable_mana_actions_for_player;
+    use engine::game::scenario_db::GameScenarioDbExt;
+    use engine::types::mana::ManaType;
+    use engine::types::zones::Zone;
+
+    let db = engine::database::CardDatabase::from_integration_fixture_cached().unwrap();
+    let mut s = GameScenario::new_n_player(3, 684);
+    s.at_phase(Phase::PreCombatMain).with_life(P0, 1);
+    for player in [P0, P1, PlayerId(2)] {
+        s.with_library_top(player, &["Forest"; 3]);
+    }
+    let borrowed = s
+        .add_creature(P1, "Grizzly Bears", 2, 2)
+        .controlled_by(P0)
+        .id();
+    let gift = s.add_real_card(P0, "Evershrike's Gift", Zone::Graveyard, &db);
+    let lands = ["Mountain", "Mana Confluence"]
+        .map(|name| s.add_real_card(P0, name, Zone::Battlefield, &db));
+    let mut r = s.build();
+    r.act(GameAction::ActivateAbility {
+        source_id: gift,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Manual,
+    })
+    .unwrap();
+    for (land, color) in lands.into_iter().zip([ManaType::Red, ManaType::White]) {
+        let tap = activatable_mana_actions_for_player(r.state(), P0)
+            .into_iter()
+            .find(|a| {
+                matches!(a, GameAction::TapLandForMana { selection, .. }
+                if selection.source.object_id == land && selection.mana_type == color)
+            })
+            .unwrap();
+        r.act(tap).unwrap();
+    }
+    r.act(GameAction::PassPriority).unwrap();
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::BlightChoice { creatures, .. } if creatures.as_slice() == [borrowed])
+    );
+    r.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert_eq!(r.life(P0), 0);
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    let contract = engine::ai_support::AiDecisionContract::issue(r.state(), P0);
+    for object_id in lands {
+        assert!(contract.permits(r.state(), P0, &GameAction::UntapLandForMana { object_id }));
+    }
+    for difficulty in LEVELS {
+        let mut line = GameRunner::from_state(r.state().clone());
+        let mut rng = SmallRng::seed_from_u64(42);
+        for _ in 0..lands.len() {
+            let action = choose_action(line.state(), P0, &config(difficulty), &mut rng).unwrap();
+            assert!(matches!(action, GameAction::UntapLandForMana { .. }));
+            line.act(action).unwrap();
+            if line.life(P0) > 0 {
+                break;
+            }
+        }
+        assert_eq!(line.life(P0), 1);
+        assert!(!line.state().players[0].is_eliminated);
+        assert!(line.state().players[1].is_eliminated);
+        assert!(!line.state().objects[&lands[1]].tapped);
+    }
+}
+
+#[test]
 fn elven_passage_is_not_activated_at_one_life() {
     for protection in [None, Some(Protection::MineMineMine)] {
         let (state, action) = elven_passage(1, protection);

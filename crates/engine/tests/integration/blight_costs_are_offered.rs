@@ -1,5 +1,7 @@
 use crate::support::shared_card_db;
-use engine::ai_support::legal_actions;
+use engine::ai_support::{
+    auto_pass_recommended_for_viewer, legal_actions, legal_actions_for_viewer,
+};
 use engine::database::CardDatabase;
 use engine::game::effects::attach::attach_to;
 use engine::game::engine::EngineError;
@@ -16,7 +18,7 @@ use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     ActionDisposition, ActionResult, CastPaymentMode, ManaChoice, PersistedGameState,
-    PersistedRestoreFinalization, ReplacementChoiceKind, WaitingFor,
+    PersistedRestoreFinalization, PriorityPassingMode, ReplacementChoiceKind, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaType, ManaUnit};
@@ -607,7 +609,9 @@ fn gift_with_borrowed<const B: usize, const N: usize>(
     });
     let (borrowed, aura) = (creatures[0], auras[0]);
     let lands = ["Plains", "Swamp"].map(|name| s.add_real_card(P0, name, Zone::Battlefield, db()));
-    s.add_real_card(P0, "Island", Zone::Library, db());
+    for seat in 0..players {
+        s.add_real_card(PlayerId(seat), "Island", Zone::Library, db());
+    }
     let ids = extras.map(|name| s.add_real_card(P0, name, Zone::Battlefield, db()));
     s.add_real_card(P0, "Forest", Zone::Graveyard, db());
     let mut runner = s.build();
@@ -642,6 +646,7 @@ fn tap_for_gift(r: &mut GameRunner, land: ObjectId) {
     assert!(matches!(
         r.state().waiting_for,
         WaitingFor::ManaPayment { player: P0, .. }
+            | WaitingFor::ManaAbilityManaPayment { player: P0, .. }
     ));
     let action = activatable_mana_actions_for_player(r.state(), P0)
         .into_iter()
@@ -702,7 +707,7 @@ impl GiftBoard {
         assert!(state.stack.is_empty());
         assert!(state.pending_cast.is_none());
         assert!(state.pending_replacement.is_none());
-        assert!(!holds_inverse(&self.runner));
+        assert!(!state.allows_cancel_cast);
         assert_eq!(state.objects[&self.gift].zone, Zone::Graveyard);
         // CR 704.5m: the departure's unattached Aura is put into the graveyard.
         assert_eq!(state.objects[&self.aura].zone, Zone::Graveyard);
@@ -925,9 +930,27 @@ fn gift_reversal_publishes_the_departure_of_a_creature_sacrificed_for_mana() {
     assert_eq!(assert_blight(r, bears, 2), &[bears]);
     let result = board.concede();
     let r = &mut board.runner;
-    assert!(!r.state().objects[&board.lands[0]].tapped);
-    assert_departures(&result, &[bears, tusk]);
-    assert_one_beast(r, tusk, &result);
+    assert!(r.state().objects[&board.lands[0]].tapped);
+    assert_departures(&result, &[bears]);
+    assert_eq!(r.state().players[0].mana_pool.total(), 3);
+    assert_one_beast(
+        &mut GameRunner::from_state(r.state().clone()),
+        tusk,
+        &result,
+    );
+    undo_mana(r, altar);
+    assert_eq!(r.state().players[0].mana_pool.total(), 1);
+    assert_eq!(r.state().stack.len(), 1);
+    assert_eq!(r.state().stack[0].source_id, tusk);
+    finish(r);
+    assert_eq!(
+        r.state()
+            .battlefield
+            .iter()
+            .filter(|id| r.state().objects[*id].name == "Beast")
+            .count(),
+        1
+    );
 }
 
 fn assert_replacement_order(r: &GameRunner, replacements: [ObjectId; 2]) {
@@ -1213,10 +1236,14 @@ fn gift_refreshes_the_surviving_blight_choice_after_concession() {
 }
 
 #[test]
-fn gift_reverses_manual_payment_back_to_before_the_first_tap() {
+fn gift_refunds_manual_payment_and_offers_both_taps() {
     let (mut board, _) = gift_board([]);
     board.activate(CastPaymentMode::Manual);
-    board.concede_and_check_payment(false);
+    reload(&mut board.runner, |_| {});
+    board.concede();
+    board.assert_retired();
+    assert_eq!(published_mana_undos(&board.runner), board.lands);
+    undo_lands(&mut board.runner, board.lands);
 }
 
 #[test]
@@ -1326,9 +1353,8 @@ fn gift_reverses_when_the_chosen_creature_can_no_longer_take_the_counters() {
                 .contains(&CoreType::Creature),
             creature
         );
-        assert!(lands.iter().all(|id| !state.objects[id].tapped));
-        assert_eq!(state.players[0].mana_pool.total(), 0);
-        assert!(!holds_inverse(&r));
+        undo_lands(&mut r, lands);
+        let state = r.state();
         assert_eq!(state.objects[&gift].zone, Zone::Graveyard);
         assert!(activation(&r, gift, 0).is_some());
     }
@@ -1340,6 +1366,7 @@ fn hatchet_bully_refunds_manual_payment_when_its_counter_recipient_changes_contr
     s.at_phase(Phase::PreCombatMain);
     let recipient = stolen_dreadmaw(&mut s);
     let replacements = blight_replacements(&mut s);
+    let hero = s.add_real_card(P0, "Heartfire Hero", Zone::Battlefield, db());
     let bully = s.add_real_card(P0, "Hatchet Bully", Zone::Battlefield, db());
     let lands = [(); 3].map(|_| s.add_real_card(P0, "Mountain", Zone::Battlefield, db()));
     let mut r = s.build();
@@ -1355,7 +1382,7 @@ fn hatchet_bully_refunds_manual_payment_when_its_counter_recipient_changes_contr
         WaitingFor::TargetSelection { player: P0, .. }
     ));
     r.act(GameAction::ChooseTarget {
-        target: Some(TargetRef::Player(PlayerId(2))),
+        target: Some(TargetRef::Object(hero)),
     })
     .unwrap();
     for land in lands {
@@ -1367,8 +1394,24 @@ fn hatchet_bully_refunds_manual_payment_when_its_counter_recipient_changes_contr
         WaitingFor::PayCost { player: P0, choices, .. } if choices.contains(&recipient)
     ));
     assert!(lands.iter().all(|id| r.state().objects[id].tapped));
+    let mut paid = GameRunner::from_state(r.state().clone());
+    select_offered_creature(&mut paid, recipient);
+    assert_replacement_order(&paid, replacements);
+    paid.act(GameAction::ChooseReplacement { index: 0 })
+        .unwrap();
+    assert_eq!(
+        paid.state()
+            .stack
+            .iter()
+            .map(|e| e.source_id)
+            .collect::<Vec<_>>(),
+        [bully, hero]
+    );
     abandon_parked_blight(&mut r, recipient, replacements, PlayerId(2));
-    assert!(lands.iter().all(|id| !r.state().objects[id].tapped));
+    assert!(r.state().objects[&hero]
+        .counters(Reader::Outside)
+        .is_empty());
+    undo_lands(&mut r, lands);
     assert!(!r.state().objects[&bully].tapped);
     assert_eq!(r.state().players[0].mana_pool.total(), 0);
 }
@@ -1377,6 +1420,7 @@ fn hatchet_bully_refunds_manual_payment_when_its_counter_recipient_changes_contr
 fn soul_immolation_is_cancelled_when_the_chosen_creature_changes_controller() {
     let mut s = GameScenario::new_n_player(3, 684);
     s.at_phase(Phase::PreCombatMain);
+    let island = s.add_real_card(P1, "Island", Zone::Library, db());
     let recipient = stolen_dreadmaw(&mut s);
     let replacements = blight_replacements(&mut s);
     let spell = s.add_real_card(P0, "Soul Immolation", Zone::Hand, db());
@@ -1395,6 +1439,7 @@ fn soul_immolation_is_cancelled_when_the_chosen_creature_changes_controller() {
     r.act(GameAction::ChooseX { value: 2 }).unwrap();
     assert_blight(&r, recipient, 2);
     abandon_parked_blight(&mut r, recipient, replacements, PlayerId(2));
+    assert_eq!(r.state().objects[&island].zone, Zone::Exile);
     assert_eq!(r.state().objects[&spell].zone, Zone::Hand);
     assert_eq!(r.state().players[0].mana_pool, before);
 }
@@ -1712,6 +1757,38 @@ fn unpayable_election_retires_an_activation_loaded_without_its_proposal() {
     }
 }
 
+fn buttons(r: &GameRunner) -> Vec<ObjectId> {
+    let state = r.state();
+    let filtered = engine::game::visibility::filter_state_for_viewer(state, P0);
+    engine::game::derived_views::derive_filtered_views(state, &filtered, Some(P0))
+        .reversible_mana_abilities
+        .into_iter()
+        .map(|a| a.object_id)
+        .collect()
+}
+
+fn undo_mana(r: &mut GameRunner, object_id: ObjectId) {
+    let library = r.state().library_of(P0).clone();
+    let position = r.state().rng.get_word_pos();
+    let high = r.state().rng.high_water();
+    assert!(published_mana_undos(r).contains(&object_id) || buttons(r).contains(&object_id));
+    r.act(GameAction::UntapLandForMana { object_id }).unwrap();
+    assert_eq!(r.state().library_of(P0), &library);
+    assert_eq!(r.state().rng.get_word_pos(), position);
+    assert_eq!(r.state().rng.high_water(), high);
+    assert!(r.state().players[1].is_eliminated);
+}
+
+fn undo_lands<const N: usize>(r: &mut GameRunner, lands: [ObjectId; N]) {
+    assert_eq!(r.state().players[0].mana_pool.total() as usize, N);
+    for id in lands {
+        assert!(r.state().objects[&id].tapped);
+        undo_mana(r, id);
+        assert!(!r.state().objects[&id].tapped);
+    }
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+}
+
 fn published_mana_undos(r: &GameRunner) -> Vec<ObjectId> {
     let state = r.state();
     let filtered = engine::game::visibility::filter_state_for_viewer(state, P0);
@@ -1802,6 +1879,7 @@ fn activate_altar(r: &mut GameRunner, altar: ObjectId, colossus: ObjectId) {
     assert!(matches!(
         r.state().waiting_for,
         WaitingFor::ManaPayment { player: P0, .. }
+            | WaitingFor::ManaAbilityManaPayment { player: P0, .. }
     ));
     r.act(GameAction::ActivateAbility {
         source_id: altar,
@@ -1814,18 +1892,10 @@ fn activate_altar(r: &mut GameRunner, altar: ObjectId, colossus: ObjectId) {
     );
 }
 
-fn assert_private_mana_replay(r: &GameRunner, actions: usize) {
+fn assert_private_mana_replay(r: &GameRunner) {
     use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
 
     let state = r.state();
-    let saved = serde_json::to_value(state).unwrap();
-    assert_eq!(
-        saved["activation_reversal"]["mana"]["actions"]
-            .as_array()
-            .unwrap()
-            .len(),
-        actions
-    );
     for viewer in [Some(P0), Some(P1), Some(PlayerId(2)), None] {
         let view = match viewer {
             Some(player) => filter_state_for_viewer(state, player),
@@ -1846,18 +1916,13 @@ fn gift_keeps_the_shuffle_while_the_altar_waits_for_a_color_across_restore() {
     let r = &mut board.runner;
     tap_for_gift(r, board.lands[0]);
     activate_altar(r, altar, colossus);
-    assert_private_mana_replay(r, 1);
+    assert_private_mana_replay(r);
     r.act(GameAction::SelectCards {
         cards: vec![colossus],
     })
     .unwrap();
     assert_colossus_shuffles(r, &[colossus]);
-    assert_private_mana_replay(r, 2);
-    let saved = serde_json::to_value(r.state()).unwrap();
-    assert!(saved["activation_reversal"]["undo"]
-        .as_array()
-        .unwrap()
-        .is_empty());
+    assert_private_mana_replay(r);
     reload(r, |_| {});
     assert!(matches!(
         r.state().waiting_for,
@@ -1880,6 +1945,9 @@ fn gift_keeps_the_shuffle_while_the_altar_waits_for_a_color_across_restore() {
     assert_eq!(r.state().players[0].mana_pool.total(), 0);
     board.concede();
     board.assert_retired();
+    assert_eq!(published_mana_undos(&board.runner), [board.lands[0]]);
+    assert!(buttons(&board.runner).is_empty());
+    undo_mana(&mut board.runner, board.lands[0]);
     let state = board.runner.state();
     assert!(!state.objects[&board.lands[0]].tapped);
     assert_eq!(state.players[0].mana_pool.total(), 1);
@@ -1909,9 +1977,9 @@ fn assert_colossus_shuffles(r: &GameRunner, cards: &[ObjectId]) {
     assert_eq!(shuffles.count(), cards.len());
 }
 
-// CR 734.1: the Plains paid only for Gift, so it untaps during reversal.
+// CR 734.1: the Plains paid only for Gift and may be untapped.
 #[test]
-fn gift_reverses_the_plains_but_keeps_the_sacrifice_shuffle_and_altar_mana() {
+fn gift_offers_the_plains_but_keeps_the_sacrifice_shuffle_and_altar_mana() {
     let (mut board, [altar, colossus]) = gift_board(["Ashnod's Altar", "Darksteel Colossus"]);
     board.announce(CastPaymentMode::Manual);
     let r = &mut board.runner;
@@ -1927,6 +1995,8 @@ fn gift_reverses_the_plains_but_keeps_the_sacrifice_shuffle_and_altar_mana() {
     assert_eq!(r.state().players[0].mana_pool.total(), 1);
     board.concede();
     board.assert_retired();
+    assert_eq!(board.runner.state().players[0].mana_pool, before_payment);
+    undo_mana(&mut board.runner, board.lands[0]);
     let state = board.runner.state();
     let plains = board.lands[0];
     assert!(!state.objects[&plains].tapped);
@@ -2020,7 +2090,7 @@ fn use_petal(r: &mut GameRunner, petal: ObjectId, color: ManaType) {
 
 // CR 734.1: Petal paid for Gift alone. The Altar and shuffle stand.
 #[test]
-fn gift_restores_petal_across_a_shuffle_and_a_departure_or_control_change() {
+fn gift_offers_petal_across_a_shuffle_and_a_departure_or_control_change() {
     for control_change in [false, true] {
         let mut s = GameScenario::new_n_player(3, 42);
         s.at_phase(Phase::PreCombatMain);
@@ -2050,9 +2120,6 @@ fn gift_restores_petal_across_a_shuffle_and_a_departure_or_control_change() {
                     .act(GameAction::UntapLandForMana { object_id: swamp })
                     .unwrap();
             }
-            let saved = serde_json::to_value(runner.state()).unwrap();
-            let finished = &saved["activation_reversal"]["mana"]["finished"];
-            assert_eq!(finished.as_array().unwrap().len(), 1);
         }
         sacrifice_colossus(&mut runner, altar, colossus);
         for restore in [false, true] {
@@ -2089,7 +2156,10 @@ fn gift_restores_petal_across_a_shuffle_and_a_departure_or_control_change() {
                 WaitingFor::Priority { player: P0 }
             ));
             assert!(state.stack.is_empty() && state.pending_cast.is_none());
-            assert!(!holds_inverse(&r));
+            assert_eq!(state.objects[&petal].zone, Zone::Graveyard);
+            assert_eq!(buttons(&r), [petal]);
+            undo_mana(&mut r, petal);
+            let state = r.state();
             assert_eq!(state.objects[&gift].zone, Zone::Graveyard);
             assert_eq!(state.objects[&petal].zone, Zone::Battlefield);
             assert!(!state.objects[&petal].tapped && !state.objects[&swamp].tapped);
@@ -2104,7 +2174,7 @@ fn gift_restores_petal_across_a_shuffle_and_a_departure_or_control_change() {
 }
 
 #[test]
-fn gift_restores_petal_after_an_unrelated_concession_during_the_altar() {
+fn gift_offers_petal_after_an_unrelated_concession_during_the_altar() {
     for color_prompt in [false, true] {
         let name = if color_prompt {
             "Phyrexian Altar"
@@ -2152,6 +2222,9 @@ fn gift_restores_petal_after_an_unrelated_concession_during_the_altar() {
         assert_eq!(assert_blight(r, board.borrowed, 2), &[board.borrowed]);
         board.concede();
         board.assert_retired();
+        assert_eq!(buttons(&board.runner), [petal]);
+        assert!(published_mana_undos(&board.runner).is_empty());
+        undo_mana(&mut board.runner, petal);
         let state = board.runner.state();
         assert!(state.players[3].is_eliminated);
         assert_eq!(state.objects[&petal].zone, Zone::Battlefield);
@@ -2166,7 +2239,7 @@ fn gift_restores_petal_after_an_unrelated_concession_during_the_altar() {
 }
 
 #[test]
-fn gift_restores_only_the_petal_when_swamp_paid_for_the_shuffle() {
+fn gift_offers_only_the_petal_when_swamp_paid_for_the_shuffle() {
     for (restore, undo, depart) in [
         (false, false, false),
         (true, false, false),
@@ -2209,6 +2282,9 @@ fn gift_restores_only_the_petal_when_swamp_paid_for_the_shuffle() {
         assert_eq!(pool.count_color(ManaType::Colorless), 2);
         board.concede();
         board.assert_retired();
+        assert_eq!(buttons(&board.runner), [petal]);
+        assert!(published_mana_undos(&board.runner).is_empty());
+        undo_mana(&mut board.runner, petal);
         let r = &mut board.runner;
         assert_colossus_shuffles(r, &[colossus]);
         let state = r.state();
@@ -2247,7 +2323,7 @@ fn gift_restores_only_the_petal_when_swamp_paid_for_the_shuffle() {
 }
 
 #[test]
-fn gift_reconsiders_earlier_petal_at_the_second_shuffle() {
+fn gift_offers_each_independent_petal_after_two_shuffles() {
     for needed in [false, true] {
         let (mut board, [first, second, altar, other, a, b]) = gift_board([
             "Lotus Petal",
@@ -2267,6 +2343,12 @@ fn gift_reconsiders_earlier_petal_at_the_second_shuffle() {
         assert_eq!(assert_blight(r, board.borrowed, 2), &[board.borrowed]);
         board.concede();
         board.assert_retired();
+        assert_eq!(buttons(&board.runner).contains(&first), !needed);
+        undo_mana(&mut board.runner, second);
+        if !needed {
+            undo_mana(&mut board.runner, first);
+        }
+        assert!(buttons(&board.runner).is_empty());
         let state = board.runner.state();
         assert_eq!(
             state.objects[&first].zone,
@@ -2288,7 +2370,7 @@ fn gift_reconsiders_earlier_petal_at_the_second_shuffle() {
 
 // CR 734.1: the unreversed Altar spent Petal's black mana.
 #[test]
-fn gift_cannot_restore_petal_when_it_paid_for_the_altar_that_shuffled() {
+fn gift_cannot_offer_petal_when_it_paid_for_the_altar_that_shuffled() {
     let mut s = GameScenario::new_n_player(3, 42);
     s.at_phase(Phase::PreCombatMain);
     let bears = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
@@ -2320,6 +2402,15 @@ fn gift_cannot_restore_petal_when_it_paid_for_the_altar_that_shuffled() {
     r.act(GameAction::PassPriority).unwrap();
     assert_eq!(assert_blight(&r, bears, 2), &[bears]);
     r.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert_eq!(r.mana_ability_is_independent(petal), Some(false));
+    assert_eq!(r.mana_ability_is_independent(altar), Some(false));
+    assert_eq!(r.mana_ability_is_independent(plains), Some(true));
+    assert!(buttons(&r).is_empty());
+    assert_eq!(published_mana_undos(&r), [plains]);
+    assert!(r
+        .act(GameAction::UntapLandForMana { object_id: petal })
+        .is_err());
+    undo_mana(&mut r, plains);
     let state = r.state();
     assert!(state.players[1].is_eliminated);
     assert!(matches!(
@@ -2337,6 +2428,814 @@ fn gift_cannot_restore_petal_when_it_paid_for_the_altar_that_shuffled() {
         3
     );
     assert_colossus_shuffles(&r, &[colossus]);
+    // Only the irreversible shuffle and its payment remain.
+    assert!(holds_inverse(&r));
+    engine::game::engine::select_priority_passing_mode(
+        r.state_mut(),
+        P0,
+        PriorityPassingMode::AutoPass,
+    )
+    .unwrap();
+    assert!(recommended(&r));
+}
+
+fn start_gift_with_xantcha(mut s: GameScenario, xantcha: ObjectId, gift: ObjectId) -> GameRunner {
+    s.with_mana_pool(
+        P1,
+        [ManaType::Red, ManaType::Black, ManaType::Colorless]
+            .map(|c| ManaUnit::new(c, ObjectId(0), false, vec![]))
+            .to_vec(),
+    );
+    let mut r = s.build();
+    r.state_mut().active_player = P1;
+    r.state_mut().priority_player = P1;
+    r.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
+    r.cast(xantcha).resolve();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::EntryControllerChoice { player: P1, .. }
+    ));
+    r.act(GameAction::ChooseEntryController { opponent: P0 })
+        .unwrap();
+    finish(&mut r);
+    assert_eq!(r.state().objects[&xantcha].controller, P0);
+    for _ in 0..80 {
+        if r.state().active_player == P0 && r.state().phase == Phase::PreCombatMain {
+            break;
+        }
+        if matches!(r.state().waiting_for, WaitingFor::Priority { .. }) {
+            r.act(GameAction::PassPriority).unwrap();
+        } else {
+            let action = legal_actions(r.state()).into_iter().next().unwrap();
+            r.act(action).unwrap();
+        }
+    }
+    assert_eq!(r.state().active_player, P0);
+    r.act(GameAction::ActivateAbility {
+        source_id: gift,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Manual,
+    })
+    .unwrap();
+    r
+}
+
+// CR 704.3 + CR 104.4a: losing the protection creates one loss event.
+#[test]
+fn simultaneous_losses_wait_for_the_mana_reversal_choice() {
+    for (land, life) in [("Plains", 0), ("Mana Confluence", 1)] {
+        let mut s = GameScenario::new_n_player(3, 42);
+        s.at_phase(Phase::PostCombatMain);
+        for player in [P0, P1, PlayerId(2)] {
+            s.with_library_top(player, &["Forest"; 3]);
+        }
+        s.add_real_card(P1, "Abyssal Persecutor", Zone::Battlefield, db());
+        s.with_life(P0, life).with_life(PlayerId(2), 0);
+        let xantcha = s.add_real_card(P1, "Xantcha, Sleeper Agent", Zone::Hand, db());
+        let gift = s.add_real_card(P0, "Evershrike's Gift", Zone::Graveyard, db());
+        let [mountain, white] =
+            ["Mountain", land].map(|n| s.add_real_card(P0, n, Zone::Battlefield, db()));
+        let mut r = start_gift_with_xantcha(s, xantcha, gift);
+        tap_for_gift(&mut r, mountain);
+        let tap = activatable_mana_actions_for_player(r.state(), P0)
+            .into_iter()
+            .find(|a| {
+                matches!(a, GameAction::TapLandForMana { selection, .. }
+                if selection.source.object_id == white && selection.mana_type == ManaType::White)
+            })
+            .unwrap();
+        r.act(tap).unwrap();
+        r.act(GameAction::PassPriority).unwrap();
+        assert_eq!(assert_blight(&r, xantcha, 2), [xantcha]);
+        r.act(GameAction::Concede { player_id: P1 }).unwrap();
+        assert!(r.state().players[1].is_eliminated);
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        for seat in [0, 2] {
+            assert_eq!(r.state().players[seat].life, 0);
+            assert!(!r.state().players[seat].is_eliminated);
+        }
+        let mut keep = GameRunner::from_state(r.state().clone());
+        keep.act(GameAction::PassPriority).unwrap();
+        assert_eq!(
+            keep.state().waiting_for,
+            WaitingFor::GameOver { winner: None }
+        );
+        if life == 1 {
+            undo_mana(&mut r, white);
+            assert_eq!(r.life(P0), 1);
+            assert_eq!(
+                r.state().waiting_for,
+                WaitingFor::GameOver { winner: Some(P0) }
+            );
+        } else {
+            undo_mana(&mut r, mountain);
+            assert!(!r.state().players[2].is_eliminated);
+            r.act(GameAction::UntapLandForMana { object_id: white })
+                .unwrap();
+            assert_eq!(r.state().waiting_for, WaitingFor::GameOver { winner: None });
+        }
+    }
+}
+
+#[test]
+fn gift_reversal_lets_the_player_keep_or_reverse_each_mana_ability() {
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PostCombatMain);
+    for player in [P0, P1, PlayerId(2)] {
+        s.add_real_card(player, "Island", Zone::Library, db());
+    }
+    let xantcha = s.add_real_card(P1, "Xantcha, Sleeper Agent", Zone::Hand, db());
+    let gift = s.add_real_card(P0, "Evershrike's Gift", Zone::Graveyard, db());
+    let spend = s.add_real_card(P0, "Raise the Alarm", Zone::Hand, db());
+    let [mountain, petal] =
+        ["Mountain", "Lotus Petal"].map(|n| s.add_real_card(P0, n, Zone::Battlefield, db()));
+    let mut r = start_gift_with_xantcha(s, xantcha, gift);
+    tap_for_gift(&mut r, mountain);
+    use_petal(&mut r, petal, ManaType::White);
+    r.act(GameAction::PassPriority).unwrap();
+    assert_eq!(assert_blight(&r, xantcha, 2), [xantcha]);
+    r.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(r.state().players[1].is_eliminated);
+    assert!(r.state().stack.is_empty() && r.state().pending_cast.is_none());
+    assert_eq!(r.state().objects[&gift].zone, Zone::Graveyard);
+    assert!(r.state().objects[&mountain].tapped);
+    assert_eq!(r.state().objects[&petal].zone, Zone::Graveyard);
+    let pool = &r.state().players[0].mana_pool;
+    assert_eq!(pool.total(), 2);
+    assert_eq!(pool.count_color(ManaType::White), 1);
+    assert_eq!(pool.count_color(ManaType::Red), 1);
+    assert_private_mana_replay(&r);
+    let other = engine::game::derived_views::derive_views(r.state(), Some(PlayerId(2)));
+    assert!(other.reversible_mana_abilities.is_empty() && other.undoable_mana_taps.is_empty());
+    let mut prefs = GameRunner::from_state(r.state().clone());
+    let stops = vec![engine::types::phase::PhaseStop {
+        phase: Phase::End,
+        scope: engine::types::phase::PhaseStopScope::AllTurns,
+    }];
+    engine::game::engine::apply(
+        prefs.state_mut(),
+        PlayerId(2),
+        GameAction::SetPhaseStops {
+            stops: stops.clone(),
+        },
+    )
+    .unwrap();
+    assert_eq!(prefs.state().phase_stops.get(&PlayerId(2)), Some(&stops));
+    undo_mana(&mut prefs, petal);
+    assert_eq!(prefs.state().phase_stops.get(&PlayerId(2)), Some(&stops));
+    assert_eq!(prefs.state().objects[&petal].zone, Zone::Battlefield);
+    assert_eq!(prefs.state().players[0].mana_pool.total(), 1);
+    assert_eq!(
+        prefs.state().players[0]
+            .mana_pool
+            .count_color(ManaType::Red),
+        1
+    );
+
+    let mut passed = GameRunner::from_state(r.state().clone());
+    passed.act(GameAction::PassPriority).unwrap();
+    assert!(!holds_inverse(&passed));
+    assert!(buttons(&passed).is_empty());
+    assert!(passed
+        .act(GameAction::UntapLandForMana { object_id: petal })
+        .is_err());
+    for restore in [false, true] {
+        if restore {
+            reload(&mut r, |_| {});
+        }
+        assert_eq!(published_mana_undos(&r), [mountain]);
+        assert_eq!(buttons(&r), [petal]);
+        for [first, second] in [[petal, mountain], [mountain, petal]] {
+            let mut branch = GameRunner::from_state(r.state().clone());
+            undo_mana(&mut branch, first);
+            assert_eq!(branch.state().players[0].mana_pool.total(), 1);
+            assert_eq!(
+                branch.state().players[0]
+                    .mana_pool
+                    .units()
+                    .next()
+                    .unwrap()
+                    .source_id,
+                second
+            );
+            assert_eq!(branch.state().objects[&mountain].tapped, first == petal);
+            assert_eq!(
+                branch.state().objects[&petal].zone,
+                if first == petal {
+                    Zone::Battlefield
+                } else {
+                    Zone::Graveyard
+                }
+            );
+            undo_mana(&mut branch, second);
+            assert_eq!(branch.state().players[0].mana_pool.total(), 0);
+            assert!(!branch.state().objects[&mountain].tapped);
+            assert_eq!(branch.state().objects[&petal].zone, Zone::Battlefield);
+        }
+    }
+    cast_offered(&mut r, spend);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    assert!(buttons(&r).is_empty());
+    assert!(r
+        .act(GameAction::UntapLandForMana { object_id: petal })
+        .is_err());
+    finish(&mut r);
+    assert_eq!(r.state().objects[&spend].zone, Zone::Graveyard);
+}
+
+// CR 119.4 + CR 734.1 + CR 704.5a: the final life can be paid and the payment reversed.
+#[test]
+fn a_due_loss_waits_for_the_mana_reversal_choice() {
+    for (name, life) in [("Mana Confluence", 1), ("Ancient Tomb", 2)] {
+        let (mut b, [land]) = gift_board([name]);
+        b.runner.state_mut().players[0].life = life;
+        let other = b.lands[0];
+        let refused = activatable_mana_actions_for_player(b.runner.state(), P0)
+            .into_iter()
+            .find(|a| a.source_object() == Some(b.lands[1]))
+            .unwrap();
+        b.announce(CastPaymentMode::Manual);
+        tap_for_gift(&mut b.runner, other);
+        tap_for_gift(&mut b.runner, land);
+        assert_eq!(b.runner.state().players[0].life, 0);
+        pay_and_reverse(&mut b);
+        let r = &mut b.runner;
+        assert!(!r.state().players[0].is_eliminated);
+        let actions = legal_actions(r.state());
+        assert_eq!(actions.len(), 3);
+        assert!(actions.contains(&GameAction::PassPriority));
+        for object_id in [other, land] {
+            assert!(actions.contains(&GameAction::UntapLandForMana { object_id }));
+        }
+        assert!(activatable_mana_actions_for_player(r.state(), P0).is_empty());
+        assert!(r.act(refused).is_err());
+
+        let mut keep = GameRunner::from_state(r.state().clone());
+        keep.act(GameAction::PassPriority).unwrap();
+        assert!(keep.state().players[0].is_eliminated);
+        assert!(keep.state().players[1].is_eliminated);
+        assert!(!holds_inverse(&keep));
+
+        let mut concede = GameRunner::from_state(r.state().clone());
+        concede.act(GameAction::Concede { player_id: P0 }).unwrap();
+        assert!(!holds_inverse(&concede));
+        assert_eq!(
+            concede.state().waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(2))
+            }
+        );
+
+        undo_mana(r, other);
+        assert_eq!(r.state().players[0].life, 0);
+        assert!(!r.state().players[0].is_eliminated);
+        undo_mana(r, land);
+        assert_eq!(r.state().players[0].life, life);
+        assert!(!r.state().players[0].is_eliminated);
+        assert!(!r.state().objects[&land].tapped);
+        assert_eq!(r.state().players[0].mana_pool.total(), 0);
+    }
+}
+
+#[test]
+fn legacy_undo_only_activation_keeps_its_whole_inverse() {
+    let (mut b, _) = gift_board([]);
+    b.announce(CastPaymentMode::Manual);
+    reload(&mut b.runner, |state| {
+        state["activation_reversal"]
+            .as_object_mut()
+            .unwrap()
+            .remove("history");
+    });
+    for land in b.lands {
+        tap_for_gift(&mut b.runner, land);
+    }
+    b.runner.act(GameAction::PassPriority).unwrap();
+    assert_blight(&b.runner, b.borrowed, 2);
+    b.concede_and_check_payment(false);
+}
+
+fn pay_and_reverse(b: &mut GiftBoard) {
+    b.runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(assert_blight(&b.runner, b.borrowed, 2), [b.borrowed]);
+    b.concede();
+    b.assert_retired();
+}
+
+#[test]
+fn nested_signet_releases_a_mountain_but_never_the_shuffle() {
+    for shuffle in [true, false] {
+        let mut s = GameScenario::new_n_player(3, 42);
+        s.at_phase(Phase::PreCombatMain);
+        let gift = s.add_real_card(P0, "Evershrike's Gift", Zone::Graveyard, db());
+        let borrowed = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+        let aura = s.add_real_card(P0, "Control Magic", Zone::Battlefield, db());
+        let [plains, mountain, signet, altar] =
+            ["Plains", "Mountain", "Rakdos Signet", "Ashnod's Altar"]
+                .map(|n| s.add_real_card(P0, n, Zone::Battlefield, db()));
+        let fodder =
+            shuffle.then(|| s.add_real_card(P0, "Darksteel Colossus", Zone::Battlefield, db()));
+        s.add_real_card(P0, "Island", Zone::Library, db());
+        let mut b = GiftBoard {
+            runner: s.build(),
+            gift,
+            borrowed,
+            aura,
+            lands: [plains, mountain],
+        };
+        attach_to(b.runner.state_mut(), aura, borrowed);
+        evaluate_layers(b.runner.state_mut());
+        b.announce(CastPaymentMode::Manual);
+        let r = &mut b.runner;
+        open_signet(r, signet);
+        if let Some(id) = fodder {
+            activate_altar(r, altar, id);
+            r.act(GameAction::SelectCards { cards: vec![id] }).unwrap();
+        } else {
+            tap_for_gift(r, mountain);
+        }
+        assert!(matches!(
+            r.state().waiting_for,
+            WaitingFor::ManaAbilityManaPayment { .. }
+        ));
+        r.act(GameAction::PassPriority).unwrap();
+        tap_for_gift(r, plains);
+        pay_and_reverse(&mut b);
+        let r = &mut b.runner;
+        assert!(!published_mana_undos(r).contains(&mountain));
+        undo_mana(r, signet);
+        assert!(!r.state().objects[&signet].tapped);
+        if let Some(id) = fodder {
+            assert_colossus_shuffles(r, &[id]);
+            assert_eq!(
+                r.state().players[0]
+                    .mana_pool
+                    .count_color(ManaType::Colorless),
+                2
+            );
+            assert!(r
+                .act(GameAction::UntapLandForMana { object_id: altar })
+                .is_err());
+        } else {
+            undo_mana(r, mountain);
+            assert!(!r.state().objects[&mountain].tapped);
+        }
+    }
+}
+
+fn open_signet(r: &mut GameRunner, signet: ObjectId) {
+    r.act(GameAction::ActivateAbility {
+        source_id: signet,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Manual,
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaAbilityManaPayment { .. }
+    ));
+}
+
+#[test]
+fn cancelling_the_signet_offers_its_inner_tap_but_not_an_earlier_tap() {
+    let (mut b, [mountain, signet, petal]) =
+        gift_board(["Mountain", "Rakdos Signet", "Lotus Petal"]);
+    let swamp = b.lands[1];
+    let tap = activatable_mana_actions_for_player(b.runner.state(), P0)
+        .into_iter()
+        .find(|a| a.source_object() == Some(swamp))
+        .unwrap();
+    b.runner.act(tap).unwrap();
+    b.announce(CastPaymentMode::Manual);
+    let r = &mut b.runner;
+    open_signet(r, signet);
+    tap_for_gift(r, mountain);
+    r.act(GameAction::CancelCast).unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    use_petal(r, petal, ManaType::White);
+    pay_and_reverse(&mut b);
+    let r = &mut b.runner;
+    assert_eq!(published_mana_undos(r), [mountain]);
+    assert_eq!(buttons(r), [petal]);
+    assert!(r
+        .act(GameAction::UntapLandForMana { object_id: swamp })
+        .is_err());
+    undo_mana(r, petal);
+    undo_mana(r, mountain);
+    assert!(r.state().objects[&swamp].tapped);
+    assert_eq!(r.state().players[0].mana_pool.total(), 1);
+    assert!(published_mana_undos(r).is_empty());
+}
+
+#[test]
+fn an_earlier_tap_cannot_take_the_later_taps_flare_bonus() {
+    let (mut b, [mountain, _]) = gift_board(["Mountain", "Mana Flare"]);
+    let plains = b.lands[0];
+    let tap = activatable_mana_actions_for_player(b.runner.state(), P0)
+        .into_iter()
+        .find(|a| a.source_object() == Some(mountain))
+        .unwrap();
+    b.runner.act(tap).unwrap();
+    b.announce(CastPaymentMode::Manual);
+    tap_for_gift(&mut b.runner, plains);
+    pay_and_reverse(&mut b);
+    let r = &mut b.runner;
+    assert_eq!(published_mana_undos(r), [plains]);
+    assert!(r
+        .act(GameAction::UntapLandForMana {
+            object_id: mountain
+        })
+        .is_err());
+    assert_eq!(
+        r.state().players[0].mana_pool.count_color(ManaType::White),
+        2
+    );
+    undo_mana(r, plains);
+    assert!(r.state().objects[&mountain].tapped);
+    assert_eq!(r.state().players[0].mana_pool.total(), 2);
+    assert_eq!(r.state().players[0].mana_pool.count_color(ManaType::Red), 2);
+}
+
+#[test]
+fn reversing_petal_keeps_the_signets_pinned_payment() {
+    let (mut b, [petal, signet]) = gift_board(["Lotus Petal", "Rakdos Signet"]);
+    let swamp = b.lands[1];
+    let r = &mut b.runner;
+    activate_gift_with_petal(r, b.gift, petal, ManaType::White);
+    tap_for_gift(r, swamp);
+    open_signet(r, signet);
+    let pip_id = r.state().players[0]
+        .mana_pool
+        .units()
+        .find(|u| u.source_id == swamp)
+        .unwrap()
+        .pip_id;
+    r.act(GameAction::SpendPoolMana { pip_id }).unwrap();
+    r.act(GameAction::PassPriority).unwrap();
+    pay_and_reverse(&mut b);
+    let r = &mut b.runner;
+    undo_mana(r, petal);
+    assert!(r.state().objects[&swamp].tapped && r.state().objects[&signet].tapped);
+    assert!(r.state().players[0]
+        .mana_pool
+        .units()
+        .all(|u| u.source_id == signet));
+    undo_mana(r, signet);
+    assert!(r.state().players[0].mana_pool.contains_pip(pip_id));
+    undo_mana(r, swamp);
+}
+
+#[test]
+fn altar_releases_its_payment_and_repeated_activations_undo_newest_first() {
+    for repeated in [false, true] {
+        let name = if repeated {
+            "Ashnod's Altar"
+        } else {
+            "Transmogrant Altar"
+        };
+        let (mut b, [altar, first, second]) = gift_board([
+            name,
+            "Ornithopter",
+            if repeated { "Grizzly Bears" } else { "Forest" },
+        ]);
+        let [plains, swamp] = b.lands;
+        // The automatic planner counts on the Transmogrant Altar, so the offer list can miss this board.
+        b.runner
+            .act(GameAction::ActivateAbility {
+                source_id: b.gift,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual,
+            })
+            .unwrap();
+        let r = &mut b.runner;
+        tap_for_gift(r, plains);
+        if !repeated {
+            tap_for_gift(r, swamp);
+        }
+        activate_altar(r, altar, first);
+        r.act(GameAction::SelectCards { cards: vec![first] })
+            .unwrap();
+        if repeated {
+            activate_altar(r, altar, second);
+            r.act(GameAction::SelectCards {
+                cards: vec![second],
+            })
+            .unwrap();
+        }
+
+        pay_and_reverse(&mut b);
+        let r = &mut b.runner;
+        if repeated {
+            assert_eq!(buttons(r), [altar]);
+            undo_mana(r, altar);
+            assert_eq!(r.state().objects[&second].zone, Zone::Battlefield);
+            assert_eq!(r.state().objects[&first].zone, Zone::Graveyard);
+            assert_eq!(r.state().players[0].mana_pool.total(), 3);
+        } else {
+            assert!(r
+                .act(GameAction::UntapLandForMana { object_id: swamp })
+                .is_err());
+        }
+        undo_mana(r, altar);
+        assert_eq!(r.state().objects[&first].zone, Zone::Battlefield);
+        if !repeated {
+            undo_mana(r, swamp);
+        }
+        assert_eq!(r.state().players[0].mana_pool.total(), 1);
+    }
+}
+
+#[test]
+fn a_standing_signet_blocks_the_whole_tap_including_triggered_mana() {
+    let (mut b, [land, flare, signet]) = gift_board(["Mountain", "Mana Flare", "Rakdos Signet"]);
+    b.announce(CastPaymentMode::Manual);
+    let r = &mut b.runner;
+    tap_for_gift(r, land);
+    assert_eq!(r.state().players[0].mana_pool.count_color(ManaType::Red), 2);
+    open_signet(r, signet);
+    let pip_id = r.state().players[0]
+        .mana_pool
+        .units()
+        .find(|u| u.source_id == flare)
+        .unwrap()
+        .pip_id;
+    r.act(GameAction::SpendPoolMana { pip_id }).unwrap();
+    r.act(GameAction::PassPriority).unwrap();
+    tap_for_gift(r, b.lands[0]);
+    pay_and_reverse(&mut b);
+    let r = &mut b.runner;
+    assert_eq!(r.mana_ability_is_independent(land), Some(false));
+    assert!(!published_mana_undos(r).contains(&land));
+    assert!(r
+        .act(GameAction::UntapLandForMana { object_id: land })
+        .is_err());
+    undo_mana(r, signet);
+    undo_mana(r, land);
+    // Both taps triggered the same permanent. Undoing the Mountain must
+    // leave the Plains and its own bonus intact.
+    let pool = &r.state().players[0].mana_pool;
+    assert_eq!(pool.total(), 2);
+    assert_eq!(pool.count_color(ManaType::White), 2);
+}
+
+#[test]
+fn undoing_a_tracked_tap_removes_the_departed_flares_bonus() {
+    let (mut b, [flare]) = gift_board(["Mana Flare"]);
+    b.runner.state_mut().objects.get_mut(&flare).unwrap().owner = P1;
+    let plains = b.lands[0];
+    b.announce(CastPaymentMode::Manual);
+    tap_for_gift(&mut b.runner, plains);
+    pay_and_reverse(&mut b);
+    let r = &mut b.runner;
+    assert_eq!(r.state().objects[&flare].zone, Zone::Exile);
+    assert!(r.state().lands_tapped_for_mana[&P0].contains(&plains));
+    assert_eq!(r.state().players[0].mana_pool.total(), 2);
+    undo_mana(r, plains);
+    assert!(!r.state().objects[&plains].tapped);
+    assert_eq!(r.state().players[0].mana_pool.total(), 0);
+}
+
+#[test]
+fn a_petal_reversal_keeps_departure_triggers_once_and_can_reopen_ordering() {
+    for order in [false, true] {
+        let (mut b, [petal], sources) = gift_with_borrowed(
+            3,
+            [
+                (P1, "Thragtusk"),
+                (
+                    P1,
+                    if order {
+                        "Slogurk, the Overslime"
+                    } else {
+                        "Grizzly Bears"
+                    },
+                ),
+            ],
+            ["Lotus Petal"],
+        );
+        activate_gift_with_petal(&mut b.runner, b.gift, petal, ManaType::White);
+        tap_for_gift(&mut b.runner, b.lands[1]);
+        b.runner.act(GameAction::PassPriority).unwrap();
+        assert_blight(&b.runner, b.borrowed, 2);
+        b.concede();
+        let r = &mut b.runner;
+        if order {
+            order_departure_triggers(r, P0, P0, sources);
+        }
+        assert_eq!(r.state().stack.len(), if order { 2 } else { 1 });
+        undo_mana(r, petal);
+        if order {
+            order_departure_triggers(r, P0, P0, sources);
+        }
+        assert_eq!(
+            r.state()
+                .stack
+                .iter()
+                .filter(|e| e.source_id == sources[0])
+                .count(),
+            1
+        );
+        finish(r);
+        assert_eq!(
+            r.state()
+                .battlefield
+                .iter()
+                .filter(|id| r.state().objects[*id].name == "Beast")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn a_ceased_treasure_has_a_named_undo() {
+    let mut s = GameScenario::new_n_player(3, 42);
+    s.at_phase(Phase::PreCombatMain);
+    let bears = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    s.add_real_card(P0, "Control Magic", Zone::Battlefield, db());
+    let gift = s.add_real_card(P0, "Evershrike's Gift", Zone::Graveyard, db());
+    let spell = s.add_real_card(P0, "Strike It Rich", Zone::Hand, db());
+    let mountain = s.add_real_card(P0, "Mountain", Zone::Battlefield, db());
+    s.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])],
+    );
+    let mut r = s.build();
+    evaluate_layers(r.state_mut());
+    r.cast(spell).resolve();
+    let treasure = *r
+        .state()
+        .battlefield
+        .iter()
+        .find(|id| r.state().objects[*id].is_token)
+        .unwrap();
+    r.act(GameAction::ActivateAbility {
+        source_id: gift,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Manual,
+    })
+    .unwrap();
+    tap_for_gift(&mut r, mountain);
+    r.act(GameAction::ActivateAbility {
+        source_id: treasure,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::Auto,
+    })
+    .unwrap();
+    r.act(GameAction::ChooseManaColor {
+        choice: ManaChoice::SingleColor(ManaType::White),
+        count: 1,
+    })
+    .unwrap();
+    r.act(GameAction::PassPriority).unwrap();
+    assert_blight(&r, bears, 2);
+    r.act(GameAction::Concede { player_id: P1 }).unwrap();
+    assert!(!r.state().objects.contains_key(&treasure));
+    let views = engine::game::derived_views::derive_views(r.state(), Some(P0));
+    assert_eq!(views.reversible_mana_abilities.len(), 1);
+    let button = &views.reversible_mana_abilities[0];
+    assert_eq!(button.name, "Treasure");
+    assert_eq!(button.object_id, treasure);
+    undo_mana(&mut r, button.object_id);
+    assert_eq!(r.state().objects[&treasure].zone, Zone::Battlefield);
+    assert_eq!(r.state().players[0].mana_pool.total(), 1);
+}
+
+fn recommended(r: &GameRunner) -> bool {
+    let (actions, _, _) = legal_actions_for_viewer(r.state(), P0);
+    auto_pass_recommended_for_viewer(r.state(), P0, &actions)
+}
+
+fn assert_offer_held(r: &GameRunner) {
+    assert!(!recommended(r));
+    for mode in [
+        PriorityPassingMode::Standard,
+        PriorityPassingMode::SkipLowUseWindows,
+        PriorityPassingMode::AutoPass,
+        PriorityPassingMode::FullControl,
+    ] {
+        let mut copy = GameRunner::from_state(r.state().clone());
+        engine::game::engine::select_priority_passing_mode(copy.state_mut(), P0, mode).unwrap();
+        assert!(!recommended(&copy), "{mode:?}");
+        assert!(holds_inverse(&copy));
+    }
+}
+
+#[test]
+fn later_departure_and_auto_pass_preserve_the_offer() {
+    let (mut due, [land]) = gift_board(["Mana Confluence"]);
+    due.runner.state_mut().players[0].life = 1;
+    due.announce(CastPaymentMode::Manual);
+    tap_for_gift(&mut due.runner, due.lands[0]);
+    tap_for_gift(&mut due.runner, land);
+    pay_and_reverse(&mut due);
+    assert_eq!(due.runner.life(P0), 0);
+    assert!(activatable_mana_actions_for_player(due.runner.state(), P0).is_empty());
+    assert_offer_held(&due.runner);
+    undo_mana(&mut due.runner, land);
+    assert_offer_held(&due.runner);
+    assert!(!legal_actions(due.runner.state())
+        .iter()
+        .any(|a| matches!(a, GameAction::UntapLandForMana { .. })));
+    undo_mana(&mut due.runner, due.lands[0]);
+    assert!(!holds_inverse(&due.runner));
+    engine::game::engine::select_priority_passing_mode(
+        due.runner.state_mut(),
+        P0,
+        PriorityPassingMode::AutoPass,
+    )
+    .unwrap();
+    assert!(recommended(&due.runner));
+
+    let (mut b, [petal], _) = gift_with_borrowed(4, [(P1, "Grizzly Bears")], ["Lotus Petal"]);
+    activate_gift_with_petal(&mut b.runner, b.gift, petal, ManaType::White);
+    tap_for_gift(&mut b.runner, b.lands[1]);
+    b.runner.act(GameAction::PassPriority).unwrap();
+    assert_blight(&b.runner, b.borrowed, 2);
+    b.runner
+        .act(GameAction::pick_priority_passing_mode(
+            b.runner.state(),
+            P0,
+            engine::types::game_state::PriorityPassingMode::AutoPass,
+        ))
+        .unwrap();
+    b.concede();
+    b.assert_retired();
+    let r = &mut b.runner;
+    r.act(GameAction::Concede {
+        player_id: PlayerId(3),
+    })
+    .unwrap();
+    assert_eq!(buttons(r), [petal]);
+    assert_offer_held(r);
+    undo_mana(r, petal);
+    assert!(buttons(r).is_empty());
+    assert!(!recommended(r));
+    assert!(r.state().players[3].is_eliminated);
+    assert_eq!(r.state().objects[&petal].zone, Zone::Battlefield);
+}
+
+#[test]
+fn reversing_borrowed_petal_never_returns_its_departed_owner() {
+    let (mut b, [petal]) = gift_board(["Lotus Petal"]);
+    b.runner.state_mut().objects.get_mut(&petal).unwrap().owner = P1;
+    activate_gift_with_petal(&mut b.runner, b.gift, petal, ManaType::White);
+    tap_for_gift(&mut b.runner, b.lands[1]);
+    pay_and_reverse(&mut b);
+    let r = &mut b.runner;
+    undo_mana(r, petal);
+    assert!(r
+        .state()
+        .objects
+        .get(&petal)
+        .is_none_or(|o| o.zone != Zone::Battlefield));
+    assert_eq!(r.state().players[0].mana_pool.total(), 1);
+}
+
+#[test]
+fn a_discard_paid_before_the_mana_window_stays_committed() {
+    let mut s = main_phase(&[]);
+    let bouncer = s.add_real_card(P0, "Waterfront Bouncer", Zone::Battlefield, db());
+    let creature = s.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db());
+    let island = s.add_real_card(P0, "Island", Zone::Battlefield, db());
+    let discard = s.add_real_card(P0, "Forest", Zone::Hand, db());
+    s.add_real_card(P0, "Mountain", Zone::Hand, db());
+    let mut r = s.build();
+    r.act(GameAction::ActivateAbility {
+        source_id: bouncer,
+        ability_index: 0,
+        payment_mode: CastPaymentMode::AutoExceptSacrificialMana,
+    })
+    .unwrap();
+    r.act(GameAction::ChooseTarget {
+        target: Some(TargetRef::Object(creature)),
+    })
+    .unwrap();
+    assert!(matches!(
+        r.state().waiting_for,
+        WaitingFor::PayCost {
+            kind: engine::types::game_state::PayCostKind::Discard,
+            ..
+        }
+    ));
+    r.act(GameAction::SelectCards {
+        cards: vec![discard],
+    })
+    .unwrap();
+    assert_eq!(r.state().objects[&discard].zone, Zone::Graveyard);
+    tap_for_gift(&mut r, island);
+    assert!(r.act(GameAction::CancelCast).is_err());
+    r.act(GameAction::PassPriority).unwrap();
+    finish(&mut r);
+    assert_eq!(r.state().objects[&creature].zone, Zone::Hand);
+    assert_eq!(r.state().objects[&discard].zone, Zone::Graveyard);
+    assert!(r.state().objects[&bouncer].tapped);
 }
 
 #[test]

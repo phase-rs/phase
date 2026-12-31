@@ -1302,6 +1302,19 @@ fn fast_priority_action(
         return None;
     }
 
+    // CR 734.1 + CR 704.3: passing here would lose. Reverse one payment, then
+    // decide again.
+    if engine::game::engine::mana_choice_before_loss(state, ai_player) {
+        let undo = |action: &&GameAction| matches!(action, GameAction::UntapLandForMana { .. });
+        let found = match issued {
+            Some(contract) => contract.candidates.iter().map(|c| &c.action).find(undo),
+            None => domain.actions().iter().find(undo),
+        };
+        if found.is_some() {
+            return found.cloned();
+        }
+    }
+
     let pass_authority = engine::game::priority::pass_priority_structurally_legal(state, ai_player);
     if large_board_main_phase_has_no_development_sources(state, ai_player) {
         return (pass_authority && !has_certified_fetch_then_cast_route(state, ai_player))

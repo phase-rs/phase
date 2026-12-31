@@ -799,22 +799,36 @@ pub(crate) fn interaction_submitter_for_owner(
 /// submitter: a player controlling another player (Mindslaver) receives the
 /// controlled player's undos, and the controlled player receives none. The
 /// typed interaction derives its undo choices from the same per-owner list.
-pub(crate) fn undoable_mana_taps_for_submitter(
+pub(crate) fn mana_undos_for_submitter(
     state: &GameState,
     submitter: PlayerId,
-) -> Vec<ObjectId> {
+) -> (Vec<ObjectId>, Vec<super::derived_views::VisibleCard>) {
     let mut undoable = Vec::new();
+    let mut buttons = Vec::new();
     for (owner, _) in semantic_slots(state) {
         if interaction_submitter_for_owner(state, owner) != submitter {
             continue;
         }
         for object_id in super::mana_sources::undoable_mana_taps(state, owner) {
-            if !undoable.contains(&object_id) {
+            if let Some(source) = super::engine_casting::offer(state)
+                .and_then(|h| h.abilities.get(h.newest(object_id)?))
+                .filter(|_| {
+                    !state.objects.get(&object_id).is_some_and(|o| {
+                        o.zone == crate::types::zones::Zone::Battlefield
+                            && o.tapped
+                            && !(0..o.abilities.len()).any(|i| {
+                                super::casting::can_activate_ability_now(state, owner, object_id, i)
+                            })
+                    })
+                })
+            {
+                buttons.push(source.clone());
+            } else if !undoable.contains(&object_id) {
                 undoable.push(object_id);
             }
         }
     }
-    undoable
+    (undoable, buttons)
 }
 
 fn interaction_authorized_submitters(state: &GameState) -> Vec<PlayerId> {

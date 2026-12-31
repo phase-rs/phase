@@ -354,6 +354,7 @@
     "blockWithNoneConfirm": "もう一度タップ: ブロックなし",
     "selectAttackerForBlocker": "このブロッカーが防御する攻撃クリーチャーを選択",
     "companionToHand": "相棒を手札へ",
+    "undoManaAbility": "{{name}}のマナ能力を取り消す",
     "endContinuousEffect": "{{source}}の効果を終了 —",
     "resolve": "解決",
     "resolveTooltip": "全員がパスした場合にスタックの一番上を解決できるよう、優先権をパスします。ショートカット: Space。",

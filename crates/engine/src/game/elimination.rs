@@ -5,10 +5,10 @@ use crate::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use crate::types::ability::{Effect, EventOutcomes, ResolvedAbility, TargetFilter, TargetRef};
 use crate::types::events::{GameEvent, LossReason};
 use crate::types::game_state::{
-    ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd, GameEndCause, GameState,
-    LeavingGameDeparture, PayCostKind, PayableResource, PendingCast, PendingCostMoveResume,
-    PendingSacrificeCostCompletion, SpellAlternativeCostElection, StackEntryKind, WaitingFor,
-    ZoneDeparture,
+    ActionDisposition, ActiveSearchDecisionAuthority, CostResume, EventLosses, GameEnd,
+    GameEndCause, GameState, LeavingGameDeparture, PayCostKind, PayableResource, PendingCast,
+    PendingCostMoveResume, PendingSacrificeCostCompletion, SpellAlternativeCostElection,
+    StackEntryKind, WaitingFor, ZoneDeparture,
 };
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::match_config::MatchPhase;
@@ -3418,7 +3418,11 @@ fn try_departure_announcement_tail(
 /// CR 734.1 + CR 734.2: a partial reversal can leave the announcement live.
 /// Retire only that activation, keeping triggers from actions that stood.
 /// An activation has no stack entry of its own before it is finalized.
-pub(super) fn abandon_reversed_activation(state: &mut GameState, activation: &PendingCast) {
+pub(super) fn abandon_reversed_activation(
+    state: &mut GameState,
+    activation: &PendingCast,
+    disposition: ActionDisposition,
+) {
     let mut retired = false;
     let player = activation.ability.controller;
     for owner in state.live_pending_cast_owners() {
@@ -3435,7 +3439,12 @@ pub(super) fn abandon_reversed_activation(state: &mut GameState, activation: &Pe
             state.pending_replacement = None;
             state.replacement_may_cost_paused = false;
         }
-        super::announcement_triggers::publish_abandoned_announcement(state, owner);
+        if !disposition.is_applied() {
+            let pending = state.pending_cast_at(owner).unwrap().clone();
+            super::casting::handle_cancel_cast(state, &pending, &mut Vec::new());
+        } else {
+            super::announcement_triggers::publish_abandoned_announcement(state, owner);
+        }
         state.retire_pending_cast_owner(owner, player);
         retired = true;
     }
@@ -3455,17 +3464,16 @@ pub(super) fn reverse_unpayable_cast(
     pending_cast: &PendingCast,
     events: &mut Vec<GameEvent>,
 ) -> DepartureResume {
+    let mut disposition = ActionDisposition::Applied;
     let resume = try_departure_announcement_tail(state, events, |state, events| {
         let action = crate::types::actions::GameAction::Concede { player_id: leaver };
         if pending_cast.activation_ability_index.is_some() {
             let published = super::engine_casting::preserve_independent_activation_action(
                 state, before, true, &action,
             );
-            if let Some(inverse) = state.activation_reversal.take() {
-                super::engine_casting::restore_sparse_cast_fields(state, &inverse.undo, None)?;
-                if let Some(published) = published {
-                    *events = published;
-                }
+            disposition = super::engine_casting::refund_activation(state, Some(leaver))?;
+            if let Some(published) = published {
+                *events = published;
             }
             return Ok(state.waiting_for.clone());
         }
@@ -3482,8 +3490,12 @@ pub(super) fn reverse_unpayable_cast(
     if pending_cast.activation_ability_index.is_none() {
         return resume;
     }
-    state.activation_reversal = None;
-    abandon_reversed_activation(state, pending_cast);
+    if disposition.is_applied() {
+        state.activation_reversal = None;
+    } else {
+        super::play_trace::casting_procedure_reversed(state);
+    }
+    abandon_reversed_activation(state, pending_cast, disposition);
     // CR 117.5 + CR 704.3 + CR 603.3b: the departure already collected every
     // event, but state-based actions are still owed before the next priority.
     if state.game_end.is_none() && matches!(state.waiting_for, WaitingFor::Priority { .. }) {

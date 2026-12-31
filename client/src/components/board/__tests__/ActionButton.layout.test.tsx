@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { EndContinuousEffectOffer, GameState } from "../../../adapter/types";
@@ -85,6 +85,19 @@ describe("the corner panel's rows read top to bottom in DOM order", () => {
     const calming = screen.getByRole("button", { name: /^End Calming Licid's effect/ });
     expect(calming).toHaveAttribute("title", "End Calming Licid's effect —");
     expect(calming.querySelector(".corner-action-offer-label svg, .corner-action-offer-label img")).not.toBeNull();
+  });
+
+  it("names each mana ability that has no undo on the board, and undoes the one pressed", () => {
+    emptyStackWindow([]);
+    const state = useGameStore.getState().gameState!;
+    useGameStore.setState({ gameState: { ...state, derived: { ...state.derived, reversible_mana_abilities: [
+      { object_id: 41, name: "Lotus Petal" }, { object_id: 42, name: "Treasure" },
+    ] } } as GameState });
+    const { container } = render(<ActionButton />);
+    const offers = within(container.querySelector(".corner-action-offers") as HTMLElement).getAllByRole("button");
+    expect(offers.map((b) => b.textContent?.trim())).toEqual(["Undo Lotus Petal mana ability", "Undo Treasure mana ability"]);
+    fireEvent.click(offers[1]);
+    expect(dispatchAction).toHaveBeenCalledExactlyOnceWith({ type: "UntapLandForMana", data: { object_id: 42 } });
   });
 
   it("keeps the dash with the word before it, so it never wraps alone", () => {

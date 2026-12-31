@@ -474,8 +474,8 @@ struct PendingRead {
 enum Reversal {
     /// CR 734.1: a cancel reverses the entire play in progress.
     Process,
-    /// Untapping a manually tapped land reverses the latest mana ability it activated.
-    ManaSource(ObjectId),
+    /// The source and how many later activations of it must stand.
+    ManaSource(ObjectId, usize),
     /// Withdrawing a mana ability at its payment window reverses that activation alone, in the
     /// shape CR 734.1 gives a reversal: mana abilities activated meanwhile stand. The activation
     /// is named by its source and its `PendingManaAbility::chain_place`.
@@ -493,7 +493,7 @@ impl UndoPoint {
     /// An untap names the land alone, so it undoes whichever of its mana abilities this is.
     fn undone_by(&self, reversal: Reversal) -> bool {
         match (self.undoes, reversal) {
-            (Reversal::ManaAbility(source, _), Reversal::ManaSource(untapped)) => {
+            (Reversal::ManaAbility(source, _), Reversal::ManaSource(untapped, _)) => {
                 source == untapped
             }
             (made, asked) => made == asked,
@@ -1089,7 +1089,7 @@ fn classify(action: &GameAction, prompt: &WaitingFor) -> Choice {
                 }),
         ),
         GameAction::UntapLandForMana { object_id } => {
-            Choice::Reverse(Reversal::ManaSource(*object_id))
+            Choice::Reverse(Reversal::ManaSource(*object_id, 0))
         }
         GameAction::SetAutoPass { .. }
         | GameAction::CancelAutoPass
@@ -1579,7 +1579,17 @@ pub(crate) fn begin_action(
         let next_object_id = state.next_object_id;
         let mut cost = None;
         let (entry, continues) = match choice {
-            Choice::Reverse(reversal) => {
+            Choice::Reverse(mut reversal) => {
+                if let Reversal::ManaSource(source, skip) = &mut reversal {
+                    if let Some(h) = super::engine_casting::offer(state) {
+                        if let Some(i) = h.newest(*source) {
+                            *skip = h.abilities[i + 1..]
+                                .iter()
+                                .filter(|a| a.object_id == *source)
+                                .count();
+                        }
+                    }
+                }
                 return Some(TraceSnapshot {
                     before,
                     reverses: Some(reversal),
@@ -1688,7 +1698,7 @@ pub(crate) fn cast_mana_abilities_reversed(state: &mut GameState) {
             .take_while(|point| point.undoes != Reversal::Process)
             .filter_map(|point| match point.undoes {
                 Reversal::ManaAbility(source, place) => Some((source, place)),
-                Reversal::Process | Reversal::ManaSource(_) => None,
+                Reversal::Process | Reversal::ManaSource(..) => None,
             })
             .collect();
         trace.reversed.extend(abilities);
@@ -1758,6 +1768,10 @@ pub(crate) fn end_action(
     for (source, place) in reversed {
         reverse(state, Reversal::ManaAbility(source, place));
     }
+    let offered = state
+        .activation_reversal
+        .as_ref()
+        .and_then(|r| r.history.as_ref());
     let tapped = &state.lands_tapped_for_mana;
     if let Some(trace) = state.play_trace.as_deref_mut() {
         // A play begins at the action after which one is in progress, whatever prompt that
@@ -1770,9 +1784,11 @@ pub(crate) fn end_action(
         trace.undo.retain(|point| match point.undoes {
             Reversal::Process => true,
             // An untap's request; no point is kept under it.
-            Reversal::ManaSource(_) => false,
+            Reversal::ManaSource(..) => false,
             Reversal::ManaAbility(source, _) => {
-                began_play || tapped.values().any(|ids| ids.contains(&source))
+                began_play
+                    || tapped.values().any(|ids| ids.contains(&source))
+                    || offered.is_some_and(|h| h.abilities.iter().any(|a| a.object_id == source))
             }
         });
     }
@@ -1786,11 +1802,16 @@ fn reverse(state: &mut GameState, reversal: Reversal) {
     let Some(trace) = state.play_trace.as_deref() else {
         return;
     };
+    let skip = match reversal {
+        Reversal::ManaSource(_, skip) => skip,
+        _ => 0,
+    };
     let Some(point) = trace
         .undo
         .iter()
         .rev()
-        .find(|point| point.undone_by(reversal))
+        .filter(|point| point.undone_by(reversal))
+        .nth(skip)
     else {
         return;
     };
@@ -1799,15 +1820,23 @@ fn reverse(state: &mut GameState, reversal: Reversal) {
         .iter()
         .find(|point| point.undoes == Reversal::Process)
         .map(|point| point.before.entries.len());
+    let reversal = point.undoes;
     let reversed_at = point.before.entries.len();
+    let next = trace
+        .undo
+        .iter()
+        .filter(|p| p.undoes == reversal)
+        .map(|p| p.before.entries.len())
+        .find(|&at| at > reversed_at)
+        .unwrap_or(trace.entries.len());
     let mut restored = (*point.before).clone();
     for (at, entry) in trace.entries.iter().enumerate().skip(reversed_at + 1) {
         let ability = trace.mana_ability_entries.get(&at);
         let dropped = match reversal {
             Reversal::Process => ability.is_none(),
             // The reversed activation's own answers, wherever they sit.
-            Reversal::ManaAbility(source, place) => ability == Some(&(source, place)),
-            Reversal::ManaSource(_) => false,
+            Reversal::ManaAbility(source, place) => at < next && ability == Some(&(source, place)),
+            Reversal::ManaSource(..) => false,
         };
         if dropped {
             continue;
