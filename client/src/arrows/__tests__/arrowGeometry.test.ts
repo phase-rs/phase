@@ -236,6 +236,15 @@ describe("chooseBow", () => {
     expect(crossed(chosen, [label])).toHaveLength(0);
   });
 
+  it("goes past the full bend only where the full one still crosses a name", () => {
+    const wide: Label = { x: 200, y: 400, width: 90, height: 14, turn: 0, ids: ["7"] };
+    expect(crossed(fullBow(600), [wide])).not.toHaveLength(0);
+    expect(chooseBow(from, tip, [wide], [], [])).toBeCloseTo(1.2 * fullBow(600));
+    const narrower: Label = { ...wide, width: 70 };
+    expect(crossed(1.2 * fullBow(600), [narrower])).toHaveLength(0);
+    expect(chooseBow(from, tip, [narrower], [], [])).toBeCloseTo(fullBow(600));
+  });
+
   it("stays straight when no bend crosses fewer names", () => {
     const start: Label = { x: 200, y: 700, width: 40, height: 40, turn: 0, ids: ["7"] };
     expect(crossed(0, [start])).not.toHaveLength(0);

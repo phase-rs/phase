@@ -43,8 +43,9 @@ const STUB_LENGTH = 56;
 const BOW = 0.15;
 const LONGEST_BOW = 80;
 /** The shares of that bend an arrow may take to keep clear of things, straight first; below
- *  0 on the other side. */
-const BOW_CHOICES = [0, 0.3, -0.3, 0.6, -0.6, 1, -1];
+ *  0 on the other side. The last two go past the full bend: a later choice wins only where it
+ *  leaves less in the way than every earlier one. */
+const BOW_CHOICES = [0, 0.3, -0.3, 0.6, -0.6, 1, -1, 1.2, -1.2];
 /** A curve is looked at in at least this many points, and a long one every few pixels, so
  *  that no name slips between two of them. */
 const BOW_SAMPLES = 60;
@@ -384,8 +385,8 @@ export function chooseBow(
 ): number {
   const length = Math.hypot(tip.x - from.x, tip.y - from.y);
   const full = fullBow(length);
-  // The full bow, the deepest choice, leaves the straight line by half its depth.
-  const reach = length * full / 2;
+  // The deepest bow, 1.2 of the full one, leaves the straight line by half its depth.
+  const reach = length * full * 0.6;
   const drawnMiddles = drawn.map(middleOf);
   const others = labels
     .filter(({ ids, x, y, width, height }) => {
