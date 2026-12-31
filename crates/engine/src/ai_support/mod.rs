@@ -276,6 +276,7 @@ pub fn validated_candidate_actions_for_semantic_owner(
     state: &GameState,
     semantic_owner: PlayerId,
 ) -> Vec<CandidateAction> {
+    let _window_witness_scope = crate::game::casting::window_witness_snapshot_scope(state);
     crate::game::casting::with_untap_witness_search_scope(|| {
         let pipeline = FilterPipeline::default_pipeline();
         let mut actions = pipeline.apply(
@@ -3554,32 +3555,58 @@ fn ordinary_activation_indices(
         })
 }
 
-/// CR 118.3: collect one object's unaffordable non-mana activated abilities.
-fn collect_activation_block_reasons_for_object(
-    state: &GameState,
+/// Shared state for one CR 118.3 activation-block display pass.
+struct BlockReasonCollector<'a> {
+    state: &'a GameState,
     player: PlayerId,
-    gates: &restrictions::ActivationRestrictionStaticGates,
-    obj_id: ObjectId,
-    required_activation_zone: Option<Zone>,
-    examined: &mut usize,
-    out: &mut HashMap<ObjectId, Vec<AbilityBlockEntry>>,
-) {
-    let mut entries: Vec<AbilityBlockEntry> = Vec::new();
-    for ability_index in
-        ordinary_activation_indices(state, player, obj_id, required_activation_zone)
-    {
-        *examined += 1;
-        if let Some(reason) =
-            casting::activation_cost_block_reason(state, player, obj_id, ability_index, gates)
+    gates: restrictions::ActivationRestrictionStaticGates,
+    offered_by_object: Option<&'a HashMap<ObjectId, Vec<GameAction>>>,
+    examined: usize,
+    blocked: HashMap<ObjectId, Vec<AbilityBlockEntry>>,
+}
+
+impl BlockReasonCollector<'_> {
+    /// CR 118.3: collect one object's unaffordable non-mana activated abilities.
+    /// When `offered_by_object` is supplied from the already-computed decision
+    /// snapshot, any `(obj_id, ability_index)` already offered as an
+    /// `ActivateAbility` action is skipped immediately without re-judging its cost.
+    fn collect_for_object(&mut self, obj_id: ObjectId, required_activation_zone: Option<Zone>) {
+        let offered_for_object = self.offered_by_object.and_then(|map| map.get(&obj_id));
+        let mut entries: Vec<AbilityBlockEntry> = Vec::new();
+        for ability_index in
+            ordinary_activation_indices(self.state, self.player, obj_id, required_activation_zone)
         {
-            entries.push(AbilityBlockEntry {
+            if offered_for_object.is_some_and(|actions| {
+                actions.iter().any(|action| {
+                    matches!(
+                        action,
+                        GameAction::ActivateAbility {
+                            source_id,
+                            ability_index: offered_index,
+                            ..
+                        } if *source_id == obj_id && *offered_index == ability_index
+                    )
+                })
+            }) {
+                continue;
+            }
+            self.examined += 1;
+            if let Some(reason) = casting::activation_cost_block_reason(
+                self.state,
+                self.player,
+                obj_id,
                 ability_index,
-                reason,
-            });
+                &self.gates,
+            ) {
+                entries.push(AbilityBlockEntry {
+                    ability_index,
+                    reason,
+                });
+            }
         }
-    }
-    if !entries.is_empty() {
-        out.insert(obj_id, entries);
+        if !entries.is_empty() {
+            self.blocked.insert(obj_id, entries);
+        }
     }
 }
 
@@ -3618,10 +3645,28 @@ fn collect_activation_block_reasons_for_object(
 /// snapshot's scope, and in one shared mana-window search budget for the same
 /// reason.
 pub fn activation_block_reasons(state: &GameState) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
-    crate::game::casting::with_untap_witness_search_scope(|| activation_block_reasons_inner(state))
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        activation_block_reasons_inner(state, None)
+    })
 }
 
-fn activation_block_reasons_inner(state: &GameState) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
+/// CR 118.3: [`activation_block_reasons`] reusing the decision snapshot's
+/// already-computed `legal_actions_by_object` map so abilities already offered
+/// (including manual mana-window offers proved on another thread) are skipped
+/// directly and the display read-out never runs a manual mana-window search.
+pub fn activation_block_reasons_with_offered(
+    state: &GameState,
+    offered_by_object: &HashMap<ObjectId, Vec<GameAction>>,
+) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
+    crate::game::casting::with_untap_witness_search_scope(|| {
+        activation_block_reasons_inner(state, Some(offered_by_object))
+    })
+}
+
+fn activation_block_reasons_inner(
+    state: &GameState,
+    offered_by_object: Option<&HashMap<ObjectId, Vec<GameAction>>>,
+) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
     // CR 117.1b: only actionable at priority.
     let WaitingFor::Priority { player } = &state.waiting_for else {
         return HashMap::new();
@@ -3655,9 +3700,14 @@ fn activation_block_reasons_inner(state: &GameState) -> HashMap<ObjectId, Vec<Ab
     let _window_witness_scope = casting::window_witness_snapshot_scope(state);
 
     // Share one restriction snapshot across the read-out.
-    let gates = restrictions::ActivationRestrictionStaticGates::compute(state);
-    let mut blocked: HashMap<ObjectId, Vec<AbilityBlockEntry>> = HashMap::new();
-    let mut examined = 0usize;
+    let mut collector = BlockReasonCollector {
+        state,
+        player,
+        gates: restrictions::ActivationRestrictionStaticGates::compute(state),
+        offered_by_object,
+        examined: 0,
+        blocked: HashMap::new(),
+    };
 
     // CR 602.2: controllers and explicitly permitted activators can act.
     for &obj_id in &state.battlefield {
@@ -3665,15 +3715,7 @@ fn activation_block_reasons_inner(state: &GameState) -> HashMap<ObjectId, Vec<Ab
             if obj.controller == player
                 || casting::object_permits_non_controller_activation(state, player, obj)
             {
-                collect_activation_block_reasons_for_object(
-                    state,
-                    player,
-                    &gates,
-                    obj_id,
-                    None,
-                    &mut examined,
-                    &mut blocked,
-                );
+                collector.collect_for_object(obj_id, None);
             }
         }
     }
@@ -3685,50 +3727,28 @@ fn activation_block_reasons_inner(state: &GameState) -> HashMap<ObjectId, Vec<Ab
         for &obj_id in &state.command_zone {
             if let Some(obj) = state.objects.get(&obj_id) {
                 if obj.controller == player {
-                    collect_activation_block_reasons_for_object(
-                        state,
-                        player,
-                        &gates,
-                        obj_id,
-                        None,
-                        &mut examined,
-                        &mut blocked,
-                    );
+                    collector.collect_for_object(obj_id, None);
                 }
             }
         }
     }
 
     for obj_id in off_battlefield_activation_sources(state, player) {
-        collect_activation_block_reasons_for_object(
-            state,
-            player,
-            &gates,
-            obj_id,
-            None,
-            &mut examined,
-            &mut blocked,
-        );
+        collector.collect_for_object(obj_id, None);
     }
 
     // CR 702.170b: the plot special action on the top card of this player's own
     // library. Player-scoped BY CONSTRUCTION (it is the top of that player's
     // library), not by an `obj.controller` filter — as in the offer path.
     if let Some((top_id, _src_id)) = casting::top_of_library_plot_source(state, player) {
-        collect_activation_block_reasons_for_object(
-            state,
-            player,
-            &gates,
-            top_id,
-            Some(Zone::Library),
-            &mut examined,
-            &mut blocked,
-        );
+        collector.collect_for_object(top_id, Some(Zone::Library));
     }
 
-    crate::game::perf_counters::record_activation_block_display_abilities_examined(examined);
+    crate::game::perf_counters::record_activation_block_display_abilities_examined(
+        collector.examined,
+    );
 
-    truncate_activation_block_reasons(blocked)
+    truncate_activation_block_reasons(collector.blocked)
 }
 
 /// CR 118.3: enforce [`MAX_ACTIVATION_BLOCK_TOTAL`] on the TOTAL entry count
@@ -3775,6 +3795,23 @@ pub fn activation_block_reasons_for_viewer(
 ) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
     if crate::game::turn_control::is_authorized_submitter(state, viewer) {
         activation_block_reasons(state)
+    } else {
+        HashMap::new()
+    }
+}
+
+/// CR 117.1 + CR 118.3: viewer-scoped sibling of
+/// [`activation_block_reasons_with_offered`], reusing the decision snapshot's
+/// already-computed `legal_actions_by_object` map so transport builders stay
+/// consistent with manual offers across threads without running a manual
+/// mana-window search on the display path.
+pub fn activation_block_reasons_for_viewer_with_offered(
+    state: &GameState,
+    viewer: PlayerId,
+    offered_by_object: &HashMap<ObjectId, Vec<GameAction>>,
+) -> HashMap<ObjectId, Vec<AbilityBlockEntry>> {
+    if crate::game::turn_control::is_authorized_submitter(state, viewer) {
+        activation_block_reasons_with_offered(state, offered_by_object)
     } else {
         HashMap::new()
     }

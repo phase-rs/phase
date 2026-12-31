@@ -5086,7 +5086,10 @@ pub fn get_legal_actions_js() -> JsValue {
             // this entry point takes no viewer and has no client consumer. Every
             // transport serving a seat must call `activation_block_reasons_for_viewer`.
             activation_block_reasons: object_id_record(
-                engine::ai_support::activation_block_reasons(state),
+                engine::ai_support::activation_block_reasons_with_offered(
+                    state,
+                    &legal_actions_by_object,
+                ),
             ),
             stuck_diagnostic: engine::ai_support::stuck_decision_diagnostic(state),
             viewer_interaction: engine::game::interaction::derive_viewer_interaction(
@@ -5214,7 +5217,11 @@ fn legal_actions_result_for_viewer(state: &GameState, viewer: PlayerId) -> Legal
         // CR 117.1: viewer-scoped sibling — empty for a viewer without action
         // authority, mirroring `legal_actions_for_viewer` above.
         activation_block_reasons: object_id_record(
-            engine::ai_support::activation_block_reasons_for_viewer(state, viewer),
+            engine::ai_support::activation_block_reasons_for_viewer_with_offered(
+                state,
+                viewer,
+                &legal_actions_by_object,
+            ),
         ),
         stuck_diagnostic: engine::ai_support::stuck_decision_diagnostic(state),
         viewer_interaction: engine::game::interaction::derive_viewer_interaction(

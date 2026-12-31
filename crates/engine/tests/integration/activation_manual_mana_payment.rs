@@ -14,7 +14,10 @@ use crate::support::shared_card_db;
 use engine::ai_support::{
     legal_actions_full, ActionMetadata, CandidateAction, FilterPipeline, TacticalClass,
 };
-use engine::game::casting::{activated_ability_definitions, MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET};
+use engine::game::casting::{
+    activated_ability_definitions, MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET,
+    MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET,
+};
 use engine::game::mana_abilities::is_mana_ability;
 use engine::game::perf_counters;
 use engine::game::printed_cards::rehydrate_game_from_card_db;
@@ -7332,20 +7335,27 @@ fn one_legal_action_snapshot_bounds_the_window_witness_work() {
     add_distinct_bodies(&mut scenario);
     let runner = build(scenario);
     let budget = MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64;
+    let clone_budget = MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64;
 
     perf_counters::reset();
-    let (actions, _, _) = legal_actions_full(runner.state());
+    let (actions, _, by_object) = legal_actions_full(runner.state());
     let counters = perf_counters::window_witness_search_snapshot();
     assert!(
-        counters.boards >= budget / 4 && counters.refusals > 0,
+        counters.boards > 0 && counters.probes > 0 && counters.refusals > 0,
         "reach-guard: the manual offers ran the witness search across the board \
          until the budget refused more ({counters:?}), so the cap below is not vacuous"
     );
-    assert_eq!(
-        counters.charged(),
-        budget,
-        "the enumeration's window work is bounded by the shared budget \
-         (60 abilities, each allowed 256 boards and probes alone)"
+    assert!(
+        counters.charged() <= budget,
+        "all window work of one enumeration is bounded by one shared budget ({counters:?})"
+    );
+    assert!(
+        counters.boards + counters.probes <= clone_budget,
+        "whole-state clones + probes are capped at {clone_budget} ({counters:?})"
+    );
+    assert!(
+        counters.charged() == budget || counters.boards + counters.probes == clone_budget,
+        "reach-guard: the snapshot exhausted its cumulative budget or clone cap ({counters:?})"
     );
     for &mage in &mages {
         assert!(
@@ -7357,38 +7367,40 @@ fn one_legal_action_snapshot_bounds_the_window_witness_work() {
         );
     }
 
-    // CR 601.2g: the preflight enumeration is the other surface that offers
-    // these abilities. It shares the same bounded budget instead of opening a
-    // fresh per-offer search, so it cannot spend more than one snapshot's work.
+    // CR 601.2g (#10190 security review): preflight, display block reasons, and
+    // repeat refreshes of the SAME state revision share the board position's
+    // cumulative budget and memo — none of them resets the budget or clones new
+    // witness boards.
     perf_counters::reset();
     engine::game::engine::priority_window_is_actionless_for_tests(runner.state());
-    let counters = perf_counters::window_witness_search_snapshot();
-    assert!(
-        counters.boards >= budget / 4 && counters.refusals > 0,
-        "reach-guard: preflight ran the witness search across the board ({counters:?})"
-    );
+    let preflight = perf_counters::window_witness_search_snapshot();
     assert_eq!(
-        counters.charged(),
-        budget,
-        "preflight's window work is bounded by the shared budget"
+        (preflight.boards, preflight.probes, preflight.charged()),
+        (0, 0, 0),
+        "preflight on the same board revision must reuse the cumulative budget ({preflight:?})"
     );
 
-    // CR 601.2g: the budget belongs to one enumeration. Closing its scope
-    // restores the unscoped state, so a later refresh of the same board is
-    // bounded by a fresh budget of its own — neither starved by the spent one
-    // nor left running unbounded searches.
+    perf_counters::reset();
+    let post_state = runner.state().clone();
+    let _reasons = engine::ai_support::activation_block_reasons_for_viewer_with_offered(
+        &post_state,
+        P0,
+        &by_object,
+    );
+    let display = perf_counters::window_witness_search_snapshot();
+    assert_eq!(
+        (display.boards, display.probes, display.charged()),
+        (0, 0, 0),
+        "display block reasons must perform zero manual-window searches ({display:?})"
+    );
+
     perf_counters::reset();
     legal_actions_full(runner.state());
-    let counters = perf_counters::window_witness_search_snapshot();
-    assert!(
-        counters.boards >= budget / 4,
-        "reach-guard: the refresh ran its own search ({counters:?}), so the \
-         spent budget did not leak into it"
-    );
+    let refresh = perf_counters::window_witness_search_snapshot();
     assert_eq!(
-        counters.charged(),
-        budget,
-        "the refresh is bounded by one budget too"
+        (refresh.boards, refresh.probes, refresh.charged()),
+        (0, 0, 0),
+        "repeating legal_actions_full on the same state revision must not reset the budget ({refresh:?})"
     );
 }
 
@@ -7422,15 +7434,20 @@ fn one_candidate_batch_bounds_the_window_witness_work() {
     let _judged = FilterPipeline::default_pipeline().apply(runner.state(), candidates);
     let counters = perf_counters::window_witness_search_snapshot();
 
+    let budget = MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64;
+    let clone_budget = MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64;
     assert!(
-        counters.boards >= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64 / 4 && counters.refusals > 0,
+        counters.boards > 0 && counters.probes > 0 && counters.refusals > 0,
         "reach-guard: the batch's manual verdicts ran the witness search across \
          the board until the budget refused more ({counters:?})"
     );
-    assert_eq!(
-        counters.charged(),
-        MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64,
-        "one candidate batch's window work is bounded by the shared budget"
+    assert!(
+        counters.charged() <= budget && counters.boards + counters.probes <= clone_budget,
+        "one candidate batch's window work and clones are bounded ({counters:?})"
+    );
+    assert!(
+        counters.charged() == budget || counters.boards + counters.probes == clone_budget,
+        "reach-guard: the batch exhausted the shared cap ({counters:?})"
     );
 }
 
@@ -7499,10 +7516,15 @@ fn snapshot_validation_keeps_a_proven_manual_offer_after_the_budget_is_spent() {
     let counters = perf_counters::window_witness_search_snapshot();
     let raw_validation_clones = perf_counters::snapshot().raw_validation_state_clones;
 
-    assert_eq!(
-        counters.charged(),
-        MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64,
-        "reach-guard: generation spent the snapshot's whole budget ({counters:?})"
+    let budget = MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64;
+    let clone_budget = MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64;
+    assert!(
+        counters.charged() <= budget && counters.boards + counters.probes <= clone_budget,
+        "generation + validation stayed within the cumulative budget and clone cap ({counters:?})"
+    );
+    assert!(
+        counters.charged() == budget || counters.boards + counters.probes == clone_budget,
+        "reach-guard: generation spent the snapshot's whole budget or clone cap ({counters:?})"
     );
     assert!(
         counters.scopes_opened_spent >= 1,
@@ -7563,10 +7585,15 @@ fn a_spent_snapshot_turns_later_offers_away_before_any_window_work() {
         fewer.screens_refused > 0,
         "reach-guard: the readiness passes refused the tapped Drum ({fewer:?})"
     );
-    assert_eq!(
-        fewer.charged(),
-        MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64,
-        "reach-guard: the budget ran out ({fewer:?})"
+    let budget = MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64;
+    let clone_budget = MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64;
+    assert!(
+        fewer.charged() <= budget && fewer.boards + fewer.probes <= clone_budget,
+        "window work and clones stayed within the cumulative cap ({fewer:?})"
+    );
+    assert!(
+        fewer.charged() == budget || fewer.boards + fewer.probes == clone_budget,
+        "reach-guard: the budget or clone cap ran out ({fewer:?})"
     );
     assert_eq!(
         (
@@ -7612,18 +7639,58 @@ fn a_spent_snapshot_turns_later_offers_away_before_any_window_work() {
 fn the_block_reason_read_out_bounds_the_window_witness_work() {
     let (runner, automaton, index, mages) = spent_snapshot_board(40);
 
+    // Standalone display read-out never launches a manual mana-window search.
     perf_counters::reset();
-    let reasons = engine::ai_support::activation_block_reasons(runner.state());
-    let counters = perf_counters::window_witness_search_snapshot();
+    let _standalone = engine::ai_support::activation_block_reasons(runner.state());
+    let standalone_counters = perf_counters::window_witness_search_snapshot();
+    assert_eq!(
+        (
+            standalone_counters.boards,
+            standalone_counters.probes,
+            standalone_counters.charged()
+        ),
+        (0, 0, 0),
+        "display-only activation_block_reasons must run zero manual-window searches ({standalone_counters:?})"
+    );
+
+    // Full server response path: `legal_actions_full` proves the Automaton's
+    // Manual offer within one bounded cumulative budget, and the subsequent
+    // display read-out on a cloned `post_state` reuses `by_object` with zero
+    // additional manual-window searches.
+    perf_counters::reset();
+    let (_, _, by_object) = legal_actions_full(runner.state());
+    let offer_counters = perf_counters::window_witness_search_snapshot();
+    let post_state = runner.state().clone();
+    let reasons = engine::ai_support::activation_block_reasons_for_viewer_with_offered(
+        &post_state,
+        P0,
+        &by_object,
+    );
+    let combined = perf_counters::window_witness_search_snapshot();
 
     assert!(
-        counters.boards > 0 && counters.probes > 0 && counters.refusals > 0,
-        "reach-guard: the read-out searched until the budget refused more ({counters:?})"
+        offer_counters.boards > 0 && offer_counters.probes > 0 && offer_counters.refusals > 0,
+        "reach-guard: legal_actions_full ran bounded window work ({offer_counters:?})"
     );
     assert_eq!(
-        counters.charged(),
-        MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64,
-        "one read-out's window work is bounded by one budget"
+        (
+            combined.boards,
+            combined.probes,
+            combined.charged(),
+            combined.refusals
+        ),
+        (
+            offer_counters.boards,
+            offer_counters.probes,
+            offer_counters.charged(),
+            offer_counters.refusals
+        ),
+        "display read-out must add zero manual-window work to the response path ({offer_counters:?} -> {combined:?})"
+    );
+    assert!(
+        combined.charged() <= MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64
+            && combined.boards + combined.probes <= MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64,
+        "combined response-path work stays within the cumulative budget and clone cap ({combined:?})"
     );
     let reported = |id: ObjectId, index: usize| {
         reasons
@@ -7632,7 +7699,7 @@ fn the_block_reason_read_out_bounds_the_window_witness_work() {
     };
     assert!(
         !reported(automaton, index),
-        "the Altar funds the Automaton's {{1}}"
+        "the Altar funds the Automaton's {{1}} and legal_actions_full already offered it"
     );
     assert!(
         mages.iter().all(|&mage| reported(mage, 0)),
@@ -8889,5 +8956,424 @@ fn cancelling_an_ability_emits_no_event_but_cancelling_a_spell_does() {
         cancelled_casts(&cancel_spell.events),
         1,
         "cancelling the spell reports it once"
+    );
+}
+
+/// CR 601.2g (#10190 security F1): across repeated server state-update cycles on
+/// a sixty-Azure-Mage board, same-revision refreshes (`legal_actions_full`,
+/// preflight, and `activation_block_reasons_for_viewer_with_offered`) share one
+/// cumulative budget and add zero extra clones, display read-outs never run the
+/// manual mana-window search, and advancing through multiple real priority
+/// updates keeps cumulative window clones strictly bounded.
+#[test]
+fn several_state_updates_bound_cumulative_window_witness_work() {
+    let (mut runner, automaton, index, mages) = spent_snapshot_board(60);
+    let clone_budget = MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64;
+    let work_budget = MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64;
+
+    let run_server_response = |state: &engine::types::game_state::GameState| {
+        let (actions, _, by_object) = legal_actions_full(state);
+        engine::game::engine::priority_window_is_actionless_for_tests(state);
+        let post_state = state.clone();
+        let before_display = perf_counters::window_witness_search_snapshot();
+        let reasons = engine::ai_support::activation_block_reasons_for_viewer_with_offered(
+            &post_state,
+            P0,
+            &by_object,
+        );
+        let after_display = perf_counters::window_witness_search_snapshot();
+        assert_eq!(
+            (
+                after_display.boards - before_display.boards,
+                after_display.probes - before_display.probes,
+                after_display.charged() - before_display.charged(),
+            ),
+            (0, 0, 0),
+            "display block reasons must spend zero manual-window work on every update"
+        );
+        (actions, reasons)
+    };
+
+    perf_counters::reset();
+    let (actions_1, reasons_1) = run_server_response(runner.state());
+    let after_first = perf_counters::window_witness_search_snapshot();
+    assert!(
+        after_first.boards > 0 && after_first.probes > 0 && after_first.refusals > 0,
+        "reach-guard: first response exercised the bounded witness search ({after_first:?})"
+    );
+    assert!(
+        actions_1.contains(&GameAction::ActivateAbility {
+            source_id: automaton,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Manual,
+        }),
+        "Automaton's manual offer is present"
+    );
+    assert!(
+        !reasons_1
+            .get(&automaton)
+            .is_some_and(|e| e.iter().any(|entry| entry.ability_index == index)),
+        "Automaton is not reported blocked"
+    );
+    assert!(
+        mages.iter().all(|&m| reasons_1
+            .get(&m)
+            .is_some_and(|e| e.iter().any(|x| x.ability_index == 0))),
+        "all sixty Mages are reported blocked"
+    );
+
+    // Repeat server response on the exact same revision adds zero window work.
+    let _ = run_server_response(runner.state());
+    let after_second_same_rev = perf_counters::window_witness_search_snapshot();
+    assert_eq!(
+        (
+            after_second_same_rev.boards,
+            after_second_same_rev.probes,
+            after_second_same_rev.charged(),
+        ),
+        (
+            after_first.boards,
+            after_first.probes,
+            after_first.charged()
+        ),
+        "a repeat response on the same state revision must add zero window work"
+    );
+
+    // Advance through real priority state updates: P0 passes -> P1 holds priority
+    // -> P1 passes -> BeginCombat with P0 holding priority on a new revision.
+    let wf = runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes priority");
+    assert_eq!(wf.waiting_for, WaitingFor::Priority { player: P1 });
+    let _ = run_server_response(runner.state());
+    let after_p1 = perf_counters::window_witness_search_snapshot();
+    assert_eq!(
+        (after_p1.boards, after_p1.probes),
+        (after_first.boards, after_first.probes),
+        "P1 controls no manual mana producers so P1's update spends zero window clones"
+    );
+
+    let wf = runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes priority into combat");
+    assert_eq!(wf.waiting_for, WaitingFor::Priority { player: P0 });
+    let (actions_combat, _) = run_server_response(runner.state());
+    let _ = run_server_response(runner.state());
+    let cumulative = perf_counters::window_witness_search_snapshot();
+    assert!(
+        actions_combat.contains(&GameAction::ActivateAbility {
+            source_id: automaton,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Manual,
+        }),
+        "Automaton remains offered on the later priority update"
+    );
+    assert!(
+        cumulative.boards + cumulative.probes <= 2 * clone_budget,
+        "cumulative clones+probes across 5 server responses (2 P0 revisions + 1 P1 + 2 refreshes) \
+         must stay within 2x the small clone cap ({cumulative:?})"
+    );
+    assert!(
+        cumulative.charged() <= 2 * work_budget,
+        "cumulative charged window units across all updates stay tightly bounded ({cumulative:?})"
+    );
+}
+
+/// CR 601.2g (#10190 late note): `validated_candidate_actions_for_semantic_owner`
+/// shares one window-search scope across candidate generation and filter
+/// validation, reusing the Automaton's payment proof without recomputing it or
+/// falling back to `RawValidation` clones.
+#[test]
+fn semantic_owner_validation_shares_window_proof_without_recomputing() {
+    let (runner, automaton, index, mages) = spent_snapshot_board(40);
+    let clone_budget = MANA_ABILITY_WINDOW_SNAPSHOT_CLONE_BUDGET as u64;
+    let work_budget = MANA_ABILITY_WINDOW_SNAPSHOT_BUDGET as u64;
+
+    perf_counters::reset();
+    let validated =
+        engine::ai_support::validated_candidate_actions_for_semantic_owner(runner.state(), P0);
+    let counters = perf_counters::window_witness_search_snapshot();
+    let raw_validation_clones = perf_counters::snapshot().raw_validation_state_clones;
+
+    assert!(
+        counters.scopes_opened_spent >= 1,
+        "reach-guard: semantic-owner validation shared the spent outer scope ({counters:?})"
+    );
+    assert!(
+        counters.charged() <= work_budget && counters.boards + counters.probes <= clone_budget,
+        "semantic-owner generation + validation stayed within one cumulative budget ({counters:?})"
+    );
+    assert!(
+        keeps_manual_automaton(&validated, automaton, index),
+        "Automaton's manual offer is kept"
+    );
+    assert_eq!(
+        raw_validation_clones, 0,
+        "semantic-owner validation reused the proof without RawValidation fallback"
+    );
+    assert!(
+        !validated.iter().any(|candidate| matches!(
+            candidate.action,
+            GameAction::ActivateAbility { source_id, .. } if mages.contains(&source_id)
+        )),
+        "no Azure Mage is offered"
+    );
+}
+
+fn automaton_discard_ability_index(runner: &GameRunner, automaton: ObjectId) -> usize {
+    runner.state().objects[&automaton]
+        .abilities
+        .iter()
+        .position(|ability| {
+            engine::types::ability::cost_has_component(&ability.cost, |component| {
+                matches!(component, AbilityCost::Discard { .. })
+            })
+        })
+        .expect("Mindless Automaton carries a discard-cost activated ability")
+}
+
+/// CR 601.2g + CR 602.2b + CR 605.3b + CR 608.2c (#10190 review F2):
+/// Empowered Autogenerator ("{T}: Put a charge counter on this artifact. Add X
+/// mana of any one color, where X is the number of charge counters on this
+/// artifact.") starts with 0 charge counters, so its inline preamble puts the
+/// first counter on it before producing 1 mana of the chosen color. With an
+/// untapped Empowered Autogenerator, Mindless Automaton, an Island in hand, and
+/// an empty pool, the production path offers `Manual`, activates Autogenerator
+/// in the payment window, chooses a color, pays {1}, discards the Island, and
+/// resolves the Automaton activation.
+#[test]
+fn empowered_autogenerator_funds_mindless_automaton_manual_activation() {
+    let mut scenario = scenario_at_main();
+    let automaton = add(&mut scenario, P0, "Mindless Automaton", Zone::Battlefield);
+    let generator = add(
+        &mut scenario,
+        P0,
+        "Empowered Autogenerator",
+        Zone::Battlefield,
+    );
+    let island = add(&mut scenario, P0, "Island", Zone::Hand);
+    let mut runner = build(scenario);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&generator)
+        .expect("Empowered Autogenerator")
+        .tapped = false;
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&automaton)
+        .expect("Mindless Automaton")
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Plus1Plus1, 2);
+    let index = automaton_discard_ability_index(&runner, automaton);
+
+    assert_eq!(
+        offered_payment_modes(&runner, automaton, index),
+        vec![CastPaymentMode::Manual],
+        "CR 601.2g: Empowered Autogenerator's inline preamble funds Mindless Automaton for Manual payment"
+    );
+
+    let waiting_for = activate_index(&mut runner, automaton, index, CastPaymentMode::Manual);
+    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+
+    let mana_index = mana_ability_index(&runner, generator);
+    let waiting_for = runner
+        .act(GameAction::ActivateAbility {
+            source_id: generator,
+            ability_index: mana_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Empowered Autogenerator activates in the manual window")
+        .waiting_for;
+    assert!(
+        matches!(waiting_for, WaitingFor::ChooseManaColor { .. }),
+        "Empowered Autogenerator prompts for the color after placing its charge counter: {waiting_for:?}"
+    );
+    let waiting_for = runner
+        .act(GameAction::ChooseManaColor {
+            choice: engine::types::game_state::ManaChoice::SingleColor(ManaType::Blue),
+            count: 1,
+        })
+        .expect("choosing Blue produces {U}")
+        .waiting_for;
+    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+    assert!(tapped(&runner, generator), "Empowered Autogenerator tapped");
+    assert_eq!(
+        runner.state().objects[&generator]
+            .counters(Reader::Outside)
+            .get(&CounterType::Generic("charge".to_string()))
+            .copied()
+            .unwrap_or(0),
+        1,
+        "Empowered Autogenerator gained its charge counter before producing mana"
+    );
+    assert_eq!(pool_total(&runner), 1, "one {{U}} is in the pool");
+
+    // Confirming mana payment pays {1} and auto-discards the sole Island in hand.
+    let waiting_for = pass(&mut runner);
+    assert!(is_priority(&waiting_for), "{waiting_for:?}");
+    assert_eq!(pool_total(&runner), 0, "the {{U}} paid the {{1}}");
+    assert!(
+        in_zone(&runner, island, Zone::Graveyard),
+        "Island was discarded"
+    );
+
+    resolve_stack(&mut runner);
+    assert_eq!(
+        runner.state().objects[&automaton]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        3,
+        "Mindless Automaton resolved and gained its third +1/+1 counter"
+    );
+}
+
+/// CR 601.2g + CR 107.1c + CR 605.3b (#10190 F2 sibling — reveal-then-mana):
+/// Metalworker ("{T}: Reveal any number of artifact cards in your hand. Add
+/// {C}{C} for each card revealed this way.") is admitted by the same capacity
+/// screen and witness continuation as Empowered Autogenerator.
+#[test]
+fn metalworker_funds_mindless_automaton_manual_activation() {
+    let mut scenario = scenario_at_main();
+    let automaton = add(&mut scenario, P0, "Mindless Automaton", Zone::Battlefield);
+    let metalworker = add(&mut scenario, P0, "Metalworker", Zone::Battlefield);
+    let artifact_in_hand = add(&mut scenario, P0, "Sol Ring", Zone::Hand);
+    let mut runner = build(scenario);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&metalworker)
+        .expect("Metalworker")
+        .has_summoning_sickness = false;
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&automaton)
+        .expect("Mindless Automaton")
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Plus1Plus1, 2);
+    let index = automaton_discard_ability_index(&runner, automaton);
+
+    assert_eq!(
+        offered_payment_modes(&runner, automaton, index),
+        vec![CastPaymentMode::Manual],
+        "CR 601.2g: Metalworker with an artifact in hand funds Mindless Automaton for Manual payment"
+    );
+
+    let waiting_for = activate_index(&mut runner, automaton, index, CastPaymentMode::Manual);
+    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+
+    let mana_index = mana_ability_index(&runner, metalworker);
+    let waiting_for = runner
+        .act(GameAction::ActivateAbility {
+            source_id: metalworker,
+            ability_index: mana_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Metalworker activates in the manual window")
+        .waiting_for;
+    assert!(
+        matches!(waiting_for, WaitingFor::RevealChoice { .. }),
+        "Metalworker asks which artifact cards in hand to reveal: {waiting_for:?}"
+    );
+    let waiting_for = runner
+        .act(GameAction::SelectCards {
+            cards: vec![artifact_in_hand],
+        })
+        .expect("revealing Sol Ring adds {C}{C}")
+        .waiting_for;
+    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+    assert_eq!(pool_total(&runner), 2, "Metalworker added {{C}}{{C}}");
+
+    // Confirming mana payment pays {1} and auto-discards the sole Sol Ring in hand.
+    let waiting_for = pass(&mut runner);
+    assert!(is_priority(&waiting_for), "{waiting_for:?}");
+    assert_eq!(
+        pool_total(&runner),
+        1,
+        "one {{C}} floats after paying {{1}}"
+    );
+    assert!(in_zone(&runner, artifact_in_hand, Zone::Graveyard));
+
+    resolve_stack(&mut runner);
+    assert_eq!(
+        runner.state().objects[&automaton]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        3,
+        "Mindless Automaton resolved and gained its third +1/+1 counter"
+    );
+}
+
+/// CR 601.2g + CR 608.2d + CR 605.3b (#10190 F2 sibling — chosen-recipient mana):
+/// Victory Chimes ("{T}: A player of your choice adds {C}.") is admitted by the
+/// same capacity screen and witness continuation as Empowered Autogenerator.
+#[test]
+fn victory_chimes_funds_mindless_automaton_manual_activation() {
+    let mut scenario = scenario_at_main();
+    let automaton = add(&mut scenario, P0, "Mindless Automaton", Zone::Battlefield);
+    let chimes = add(&mut scenario, P0, "Victory Chimes", Zone::Battlefield);
+    let island = add(&mut scenario, P0, "Island", Zone::Hand);
+    let mut runner = build(scenario);
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&automaton)
+        .expect("Mindless Automaton")
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Plus1Plus1, 2);
+    let index = automaton_discard_ability_index(&runner, automaton);
+
+    assert_eq!(
+        offered_payment_modes(&runner, automaton, index),
+        vec![CastPaymentMode::Manual],
+        "CR 601.2g: Victory Chimes funds Mindless Automaton for Manual payment"
+    );
+
+    let waiting_for = activate_index(&mut runner, automaton, index, CastPaymentMode::Manual);
+    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+
+    let mana_index = mana_ability_index(&runner, chimes);
+    let waiting_for = runner
+        .act(GameAction::ActivateAbility {
+            source_id: chimes,
+            ability_index: mana_index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Victory Chimes activates in the manual window")
+        .waiting_for;
+    assert!(
+        matches!(waiting_for, WaitingFor::NamedChoice { .. }),
+        "Victory Chimes asks which player adds {{C}}: {waiting_for:?}"
+    );
+    let waiting_for = runner
+        .act(GameAction::ChooseOption {
+            choice: P0.0.to_string(),
+        })
+        .expect("choosing P0 adds {C} to P0's pool")
+        .waiting_for;
+    assert!(is_mana_payment(&waiting_for), "{waiting_for:?}");
+    assert_eq!(pool_total(&runner), 1, "Victory Chimes added {{C}}");
+
+    // Confirming mana payment pays {1} and auto-discards the sole Island in hand.
+    let waiting_for = pass(&mut runner);
+    assert!(is_priority(&waiting_for), "{waiting_for:?}");
+    assert_eq!(pool_total(&runner), 0);
+    assert!(in_zone(&runner, island, Zone::Graveyard));
+
+    resolve_stack(&mut runner);
+    assert_eq!(
+        runner.state().objects[&automaton]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0),
+        3,
+        "Mindless Automaton resolved and gained its third +1/+1 counter"
     );
 }

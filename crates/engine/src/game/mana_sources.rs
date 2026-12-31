@@ -4131,7 +4131,7 @@ fn mana_ability_plannable_for_payment(
         ManaPayabilityMode::Planning,
         gates,
     ) && activation_condition_satisfied(state, controller, object_id, idx, ability)
-        && matches!(&*ability.effect, Effect::Mana { .. })
+        && payment_production_restrictions(ability).is_some()
 }
 
 /// CR 107.1c + CR 701.20a + CR 605.1a: the parts of a mana ability shaped
@@ -4335,8 +4335,11 @@ fn usable_mana_ability_net(
             // credited, so the per-outcome production is sized without it.
             let mut production = mana_abilities::ability_from_mana_production(ability);
             production.cost = None;
-            let activation_cost =
-                mana_abilities::mana_sub_cost_of(&ability.cost).map_or(0, |cost| cost.mana_value());
+            let activation_cost = if capacity_use == CapacityUse::ActivationWindow {
+                0
+            } else {
+                mana_abilities::mana_sub_cost_of(&ability.cost).map_or(0, |cost| cost.mana_value())
+            };
             let repeated_type_bonus =
                 taps_for_mana_repeated_type_bonus(state, object_id, controller);
             #[expect(clippy::disallowed_methods, reason = "mana capacity search")]
@@ -4360,8 +4363,11 @@ fn usable_mana_ability_net(
         let shape = reveal_then_mana_shape(ability)?;
         let gross =
             reveal_then_mana_gross(state, object_id, controller, ability, &shape, casting_spell);
-        let activation_cost =
-            mana_abilities::mana_sub_cost_of(&ability.cost).map_or(0, |cost| cost.mana_value());
+        let activation_cost = if capacity_use == CapacityUse::ActivationWindow {
+            0
+        } else {
+            mana_abilities::mana_sub_cost_of(&ability.cost).map_or(0, |cost| cost.mana_value())
+        };
         let repeated_type_bonus = taps_for_mana_repeated_type_bonus(state, object_id, controller);
         return Some(net_with_repeated_type_bonus(
             gross,

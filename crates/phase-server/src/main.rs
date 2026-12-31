@@ -52,7 +52,7 @@ use axum::{Json, Router};
 use clap::Parser;
 use engine::ai_deck_manifest::AiDeckManifest;
 use engine::ai_support::{
-    activation_block_reasons_for_viewer as engine_activation_block_reasons_for_viewer,
+    activation_block_reasons_for_viewer_with_offered as engine_activation_block_reasons_for_viewer_with_offered,
     auto_pass_recommended_for_viewer as engine_auto_pass_for_viewer,
     end_continuous_effect_offers as engine_end_continuous_effect_offers,
     mana_payment_shortcut_actions as engine_mana_payment_shortcut_actions,
@@ -1513,8 +1513,11 @@ fn build_game_started_message(
     // state binding its sibling `spell_costs` came from. No `if is_actor`
     // wrapper: the entry point self-gates on `turn_control::is_authorized_submitter`,
     // which is the SAME function `server_core::is_acting` delegates to.
-    let activation_block_reasons =
-        engine_activation_block_reasons_for_viewer(&session.state, player);
+    let activation_block_reasons = engine_activation_block_reasons_for_viewer_with_offered(
+        &session.state,
+        player,
+        &decision.legal_actions_by_object,
+    );
     debug_assert!(
         activation_block_reasons.is_empty() || is_actor,
         "a non-empty CR 118.3 read-out implies an authorized viewer"
@@ -1600,8 +1603,8 @@ fn build_state_update_message(
     let end_continuous_effect_offers = engine_end_continuous_effect_offers(&player_legals);
     // Intermediate snapshots carry no decision; read-outs must follow that
     // same disclosure boundary, even when this seat would otherwise act.
-    let activation_block_reasons = actor_decision.map_or_else(HashMap::new, |_| {
-        engine_activation_block_reasons_for_viewer(raw_state, player)
+    let activation_block_reasons = actor_decision.map_or_else(HashMap::new, |d| {
+        engine_activation_block_reasons_for_viewer_with_offered(raw_state, player, d.by_object)
     });
 
     ServerMessage::StateUpdate {
@@ -5167,6 +5170,187 @@ mod lifecycle_tests {
         assert!(
             other.is_empty(),
             "a non-acting recipient of the SAME ActionResult gets an empty map; got {other:?}"
+        );
+    }
+
+    /// CR 118.3 + CR 601.2g (#10190 security F1): `build_state_update_message`
+    /// reuses `decision.by_object` when building `activation_block_reasons`, so
+    /// even when the message is constructed on a different thread from
+    /// `legal_actions_full`, a manually offered sacrifice-funded activation is
+    /// NOT reported blocked while an unaffordable `{3}{U}` activation IS.
+    #[test]
+    fn state_update_reuses_manual_activation_offer_in_block_readout() {
+        use engine::game::game_object::GameObject;
+        use engine::types::ability::{
+            AbilityCost, AbilityDefinition, AbilityKind, Effect, ManaProduction, QuantityExpr,
+            SacrificeCost, TargetFilter, TypeFilter, TypedFilter,
+        };
+        use engine::types::card_type::CoreType;
+        use engine::types::game_state::{CastPaymentMode, GameState, WaitingFor};
+        use engine::types::identifiers::{CardId, ObjectId};
+        use engine::types::mana::{ManaCost, ManaCostShard};
+        use engine::types::phase::Phase;
+        use engine::types::player::PlayerId;
+        use engine::types::zones::Zone;
+        use std::sync::Arc as StdArc;
+
+        const P0: PlayerId = PlayerId(0);
+        let mut raw_state = GameState::new_two_player(42);
+        raw_state.phase = Phase::PreCombatMain;
+        raw_state.waiting_for = WaitingFor::Priority { player: P0 };
+        raw_state.priority_player = P0;
+
+        let add_obj = |state: &mut GameState, name: &str, zone: Zone, core: CoreType| -> ObjectId {
+            let id = ObjectId(state.next_object_id);
+            state.next_object_id += 1;
+            let mut obj = GameObject::new(id, CardId(id.0), P0, name.to_string(), zone);
+            obj.card_types.core_types.push(core);
+            state.objects.insert(id, obj);
+            match zone {
+                Zone::Battlefield => state.battlefield.push_back(id),
+                Zone::Hand => state.players[0].hand.push_back(id),
+                _ => {}
+            }
+            id
+        };
+
+        // Sacrifice-cost mana producer (Ashnod's Altar shape): Sacrifice a creature -> Add {C}{C}.
+        let altar = add_obj(
+            &mut raw_state,
+            "Altar",
+            Zone::Battlefield,
+            CoreType::Artifact,
+        );
+        {
+            let sac_mana = AbilityDefinition::new(
+                AbilityKind::Activated,
+                Effect::Mana {
+                    produced: ManaProduction::Colorless {
+                        count: QuantityExpr::Fixed { value: 2 },
+                    },
+                    restrictions: Vec::new(),
+                    grants: Vec::new(),
+                    expiry: None,
+                    target: None,
+                },
+            )
+            .cost(AbilityCost::Sacrifice(SacrificeCost::count(
+                TargetFilter::Typed(TypedFilter::new(TypeFilter::Creature)),
+                1,
+            )));
+            StdArc::make_mut(&mut raw_state.objects.get_mut(&altar).unwrap().abilities)
+                .push(sac_mana);
+        }
+        // Creature fodder to sacrifice.
+        let _fodder = add_obj(
+            &mut raw_state,
+            "Bears",
+            Zone::Battlefield,
+            CoreType::Creature,
+        );
+        // Payable via Manual Altar route: {1}: Draw a card.
+        let payable_engine = add_obj(
+            &mut raw_state,
+            "Manual Engine",
+            Zone::Battlefield,
+            CoreType::Artifact,
+        );
+        {
+            let ability = AbilityDefinition::new(
+                AbilityKind::Activated,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+            )
+            .cost(AbilityCost::Mana {
+                cost: ManaCost::generic(1),
+            });
+            StdArc::make_mut(
+                &mut raw_state
+                    .objects
+                    .get_mut(&payable_engine)
+                    .unwrap()
+                    .abilities,
+            )
+            .push(ability);
+        }
+        // Unaffordable: {3}{U}: Draw a card (Altar cannot make {U}).
+        let blocked_mage = add_obj(
+            &mut raw_state,
+            "Azure Mage",
+            Zone::Battlefield,
+            CoreType::Creature,
+        );
+        {
+            let ability = AbilityDefinition::new(
+                AbilityKind::Activated,
+                Effect::Draw {
+                    count: QuantityExpr::Fixed { value: 1 },
+                    target: TargetFilter::Controller,
+                },
+            )
+            .cost(AbilityCost::Mana {
+                cost: ManaCost::Cost {
+                    shards: vec![ManaCostShard::Blue],
+                    generic: 3,
+                },
+            });
+            StdArc::make_mut(&mut raw_state.objects.get_mut(&blocked_mage).unwrap().abilities)
+                .push(ability);
+        }
+
+        let (legal_actions, spell_costs, by_object) =
+            engine::ai_support::legal_actions_full(&raw_state);
+        assert!(
+            legal_actions.contains(&engine::types::actions::GameAction::ActivateAbility {
+                source_id: payable_engine,
+                ability_index: 0,
+                payment_mode: CastPaymentMode::Manual,
+            }),
+            "reach-guard: legal_actions_full offered Manual activation via Altar"
+        );
+        let result: server_core::session::ActionResult = (
+            raw_state,
+            Vec::new(),
+            legal_actions,
+            Vec::new(),
+            false,
+            spell_costs,
+            by_object,
+        );
+        let full_key = server_core::FullSessionKey {
+            game_code: "GAME02".to_string(),
+            generation: 1,
+        };
+
+        // Build StateUpdate on a fresh thread (empty thread-local window cache)
+        // to prove `d.by_object` reuse works across threads without re-searching.
+        let reasons = std::thread::Builder::new()
+            .stack_size(32 * 1024 * 1024)
+            .spawn(move || {
+                let source = crate::game_executor::StateUpdateSource::from_result(&result, 1);
+                match build_state_update_message(&source, &full_key, P0, Vec::new(), &[]) {
+                    ServerMessage::StateUpdate {
+                        activation_block_reasons,
+                        ..
+                    } => activation_block_reasons,
+                    other => panic!("expected StateUpdate, got {other:?}"),
+                }
+            })
+            .expect("spawn builder thread")
+            .join()
+            .expect("builder thread finished cleanly");
+
+        assert!(
+            !reasons.contains_key(&payable_engine),
+            "already-offered manual activation must not be reported blocked: {reasons:?}"
+        );
+        assert!(
+            reasons
+                .get(&blocked_mage)
+                .is_some_and(|entries| entries.len() == 1),
+            "unaffordable {{3}}{{U}} activation must still be reported blocked: {reasons:?}"
         );
     }
 

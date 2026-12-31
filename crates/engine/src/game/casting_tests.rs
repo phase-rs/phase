@@ -67467,21 +67467,24 @@ fn a_window_cost_proof_answers_only_its_own_board_and_manual_window() {
         window_cost_proven(state, &key),
         "the first board's proof still stands"
     );
-    // The proof is bound to the snapshot's root board by identity, not by
-    // content: an untouched copy is another board, so it is searched afresh
-    // (and records nothing), however equal its contents compare.
+    // The proof is bound to the board position and revision, so an untouched
+    // clone of the same revision (such as the server's `post_state` snapshot)
+    // reuses the proof without re-searching, while a later revision or altered
+    // board does not alias it.
     let copy = state.clone();
     assert!(
-        !window_cost_proven(&copy, &key),
-        "a copy of the root board is not the board the proof was made on"
+        window_cost_proven(&copy, &key),
+        "an identical clone at the same revision shares the board's proof"
     );
     assert!(
         can_pay_ability_cost_now(&copy, P0, automaton, &cost, Some(index), &manual()),
-        "the copy's own search still finds the Altar's window"
+        "the identical clone reuses the proved Altar window"
     );
+    let mut next_revision = state.clone();
+    next_revision.state_revision += 1;
     assert!(
-        !window_cost_proven(&copy, &key),
-        "only the root board records a proof"
+        !window_cost_proven(&next_revision, &key),
+        "a newer state revision does not inherit an older revision's proof"
     );
 }
 
