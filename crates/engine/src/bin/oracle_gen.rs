@@ -62,6 +62,9 @@ struct CardExportEntry {
     /// Populated by scanning per-set MTGJSON files in `data/mtgjson/sets/`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     rarities: BTreeSet<Rarity>,
+    /// Alternate names the card has been printed with (CR 201.6), from the same files.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    alternate_names: BTreeSet<String>,
     /// Bracket-axis signals stamped during export. Omitted when every flag is
     /// false to keep card-data.json compact.
     #[serde(default, skip_serializing_if = "is_clean_signals")]
@@ -794,7 +797,7 @@ enum FacePriority {
 struct CardWorkCtx<'a> {
     filter_names: &'a [String],
     token_source_metadata: &'a HashMap<TokenSourceMetadataKey, TokenSourceMetadata>,
-    rarity_map: &'a HashMap<String, BTreeSet<Rarity>>,
+    printing_facts: &'a HashMap<String, PrintingFacts>,
     bracket_lists: &'a BracketLists,
     trace_enabled: bool,
 }
@@ -868,8 +871,11 @@ fn build_card_work<'a>(
                 work.unimplemented_faces += 1;
             }
 
-            let rarities = ctx
-                .rarity_map
+            let PrintingFacts {
+                rarities,
+                alternate_names,
+            } = ctx
+                .printing_facts
                 .get(&face.name.to_lowercase())
                 .cloned()
                 .unwrap_or_default();
@@ -886,6 +892,7 @@ fn build_card_work<'a>(
                     printings: source.printings.clone(),
                     rulings: source.rulings.clone(),
                     rarities,
+                    alternate_names,
                     bracket_signals,
                     trace_input: ctx
                         .trace_enabled
@@ -927,8 +934,11 @@ fn build_card_work<'a>(
             } else {
                 Vec::new()
             };
-            let rarities = ctx
-                .rarity_map
+            let PrintingFacts {
+                rarities,
+                alternate_names,
+            } = ctx
+                .printing_facts
                 .get(&face.name.to_lowercase())
                 .cloned()
                 .unwrap_or_default();
@@ -947,6 +957,7 @@ fn build_card_work<'a>(
                     printings: faces[0].printings.clone(),
                     rulings,
                     rarities,
+                    alternate_names,
                     bracket_signals,
                     trace_input: ctx
                         .trace_enabled
@@ -965,8 +976,11 @@ fn build_card_work<'a>(
             work.unimplemented_faces += 1;
         }
 
-        let rarities = ctx
-            .rarity_map
+        let PrintingFacts {
+            rarities,
+            alternate_names,
+        } = ctx
+            .printing_facts
             .get(&face.name.to_lowercase())
             .cloned()
             .unwrap_or_default();
@@ -983,6 +997,7 @@ fn build_card_work<'a>(
                 printings: faces[0].printings.clone(),
                 rulings: faces[0].rulings.clone(),
                 rarities,
+                alternate_names,
                 bracket_signals,
                 trace_input: ctx
                     .trace_enabled
@@ -1046,7 +1061,15 @@ fn write_oracle_subtypes(
     }
 }
 
-fn build_rarity_map(mtgjson_path: &std::path::Path) -> HashMap<String, BTreeSet<Rarity>> {
+/// What the per-set MTGJSON files say about one card face, over all its printings.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct PrintingFacts {
+    rarities: BTreeSet<Rarity>,
+    alternate_names: BTreeSet<String>,
+}
+
+/// Scan the per-set MTGJSON files into a lowercase face name → facts map.
+fn build_printing_facts(mtgjson_path: &std::path::Path) -> HashMap<String, PrintingFacts> {
     let sets_dir = mtgjson_path
         .parent()
         .unwrap_or_else(|| std::path::Path::new("."))
@@ -1054,13 +1077,13 @@ fn build_rarity_map(mtgjson_path: &std::path::Path) -> HashMap<String, BTreeSet<
 
     if !sets_dir.exists() {
         tracing::warn!(
-            "Sets directory {} not found — rarities will be empty",
+            "Sets directory {} not found — rarities and alternate names will be empty",
             sets_dir.display()
         );
         return HashMap::new();
     }
 
-    let mut map: HashMap<String, BTreeSet<Rarity>> = HashMap::new();
+    let mut map: HashMap<String, PrintingFacts> = HashMap::new();
     let mut set_count: usize = 0;
 
     let entries = match std::fs::read_dir(&sets_dir) {
@@ -1094,31 +1117,39 @@ fn build_rarity_map(mtgjson_path: &std::path::Path) -> HashMap<String, BTreeSet<
         };
 
         set_count += 1;
-        for card in set_file.data.cards {
-            let rarity = match card.rarity.as_str() {
-                "common" => Rarity::Common,
-                "uncommon" => Rarity::Uncommon,
-                "rare" => Rarity::Rare,
-                "mythic" => Rarity::Mythic,
-                "special" => Rarity::Special,
-                "bonus" => Rarity::Bonus,
-                _ => continue,
-            };
-            let key = card
-                .face_name
-                .as_deref()
-                .unwrap_or(&card.name)
-                .to_lowercase();
-            map.entry(key).or_default().insert(rarity);
-        }
+        add_printing_facts(&mut map, set_file.data.cards);
     }
 
     tracing::info!(
-        "Scanned {set_count} set files, {} cards with rarity data",
+        "Scanned {set_count} set files, {} cards with printing data",
         map.len()
     );
 
     map
+}
+
+/// Add one set's printings to `map`. A printing with a rarity we do not model
+/// still contributes its alternate name.
+fn add_printing_facts(map: &mut HashMap<String, PrintingFacts>, cards: Vec<SetCard>) {
+    for card in cards {
+        let rarity = match card.rarity.as_str() {
+            "common" => Some(Rarity::Common),
+            "uncommon" => Some(Rarity::Uncommon),
+            "rare" => Some(Rarity::Rare),
+            "mythic" => Some(Rarity::Mythic),
+            "special" => Some(Rarity::Special),
+            "bonus" => Some(Rarity::Bonus),
+            _ => None,
+        };
+        let alternate_name = card.face_flavor_name.or(card.flavor_name);
+        if rarity.is_none() && alternate_name.is_none() {
+            continue;
+        }
+        let key = card.face_name.unwrap_or(card.name).to_lowercase();
+        let facts = map.entry(key).or_default();
+        facts.rarities.extend(rarity);
+        facts.alternate_names.extend(alternate_name);
+    }
 }
 
 #[derive(Default, Clone)]
@@ -1519,8 +1550,8 @@ fn main() {
         }
     }
 
-    // Scan per-set MTGJSON files to build a card name → rarities map.
-    let rarity_map = build_rarity_map(&mtgjson_path);
+    // Scan per-set MTGJSON files for each card's rarities and alternate names.
+    let printing_facts = build_printing_facts(&mtgjson_path);
     let token_source_metadata = build_token_source_metadata(&mtgjson_path, &atomic);
 
     let set_catalog = data_dir
@@ -1569,7 +1600,7 @@ fn main() {
     let ctx = CardWorkCtx {
         filter_names: &filter_names,
         token_source_metadata: &token_source_metadata,
-        rarity_map: &rarity_map,
+        printing_facts: &printing_facts,
         bracket_lists: &bracket_lists,
         trace_enabled: trace_args.is_some(),
     };
@@ -2656,6 +2687,7 @@ mod tests {
             printings: printings.iter().map(|s| s.to_string()).collect(),
             rulings: Vec::new(),
             rarities: BTreeSet::new(),
+            alternate_names: BTreeSet::new(),
             bracket_signals: BracketSignals::default(),
             trace_input: None,
         }
@@ -2938,6 +2970,8 @@ mod tests {
             uuid: format!("{name}-uuid"),
             name: name.to_string(),
             face_name: face_name.map(str::to_string),
+            flavor_name: None,
+            face_flavor_name: None,
             rarity: "rare".to_string(),
             identifiers: SetIdentifiers {
                 scryfall_id: printing_id.map(str::to_string),
@@ -2949,6 +2983,67 @@ mod tests {
                 spellbook: spellbook.iter().map(|card| card.to_string()).collect(),
             },
         }
+    }
+
+    #[test]
+    fn printing_facts_collect_every_alternate_name_and_rarity() {
+        let printing = |name: &str, face: Option<&str>, rarity: &str, names: [Option<&str>; 2]| {
+            let [flavor_name, face_flavor_name] = names.map(|name| name.map(str::to_string));
+            SetCard {
+                rarity: rarity.to_string(),
+                flavor_name,
+                face_flavor_name,
+                ..set_card_with_metadata(name, face, None, None, &[], &[])
+            }
+        };
+        let azcanta = "Search for Azcanta // Azcanta, the Sunken Ruin";
+        let both = Some("Heart of the Explorer // The Lost Valley");
+        let mut map = HashMap::new();
+        add_printing_facts(
+            &mut map,
+            vec![
+                printing("Command Tower", None, "common", [None, None]),
+                printing("Command Tower", None, "rare", [Some("The Spire"), None]),
+                printing(
+                    azcanta,
+                    Some("Search for Azcanta"),
+                    "rare",
+                    [both, Some("Heart of the Explorer")],
+                ),
+                printing("Plain Card", None, "unmodeled", [None, None]),
+            ],
+        );
+        // A later set, whose rarity the engine does not model.
+        add_printing_facts(
+            &mut map,
+            vec![printing(
+                "Command Tower",
+                None,
+                "unmodeled",
+                [Some("Croft Manor"), None],
+            )],
+        );
+
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        assert_eq!(
+            map,
+            HashMap::from([
+                (
+                    "command tower".to_string(),
+                    PrintingFacts {
+                        rarities: BTreeSet::from([Rarity::Common, Rarity::Rare]),
+                        alternate_names: names(&["Croft Manor", "The Spire"]),
+                    }
+                ),
+                (
+                    "search for azcanta".to_string(),
+                    PrintingFacts {
+                        rarities: BTreeSet::from([Rarity::Rare]),
+                        alternate_names: names(&["Heart of the Explorer"]),
+                    }
+                ),
+            ])
+        );
     }
 
     #[test]
@@ -3396,12 +3491,12 @@ mod tests {
         let atomic = load_atomic_fixture();
         let filter_names = Vec::new();
         let token_source_metadata = HashMap::new();
-        let rarity_map = HashMap::new();
+        let printing_facts = HashMap::new();
         let bracket_lists = BracketLists::default();
         let ctx = CardWorkCtx {
             filter_names: &filter_names,
             token_source_metadata: &token_source_metadata,
-            rarity_map: &rarity_map,
+            printing_facts: &printing_facts,
             bracket_lists: &bracket_lists,
             trace_enabled: false,
         };

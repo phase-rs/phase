@@ -68,4 +68,19 @@ describe.skipIf(!INPUTS_PRESENT)("canonicalCardNames — over the real engine", 
       { count: 1, name: "Summon: Choco/Mog" },
     ]);
   }, 300_000);
+
+  it("resolves an alternate printed name and keeps its printing", async () => {
+    const { canonicalizeDeckNames } = await import("../canonicalCardNames");
+    const { parseMtgaDeck } = await import("../deckParser");
+
+    const result = await canonicalizeDeckNames(parseMtgaDeck("1 Balin's Tomb (LTC) 357"));
+
+    expect(result.main).toEqual([
+      {
+        count: 1,
+        name: "Ancient Tomb",
+        sourcePrinting: { setCode: "ltc", collectorNumber: "357" },
+      },
+    ]);
+  }, 300_000);
 });

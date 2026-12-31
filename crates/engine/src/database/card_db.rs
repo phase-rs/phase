@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::Path;
@@ -490,6 +491,7 @@ impl CardDatabase {
                         face_order: entry.face_index,
                         printings: entry.printings,
                         rulings: entry.rulings,
+                        alternate_names: entry.alternate_names,
                         bracket_signals: entry.bracket_signals,
                     }
                 }
@@ -516,6 +518,7 @@ impl CardDatabase {
                         face_order: aux.face_index,
                         printings: aux.printings,
                         rulings: aux.rulings,
+                        alternate_names: aux.alternate_names,
                         bracket_signals: aux.bracket_signals,
                     }
                 }
@@ -536,6 +539,7 @@ impl CardDatabase {
                     face_order: entry.face_index,
                     printings: entry.printings,
                     rulings: entry.rulings,
+                    alternate_names: entry.alternate_names,
                     bracket_signals: entry.bracket_signals,
                 },
             )
@@ -553,9 +557,21 @@ impl CardDatabase {
         let mut rulings_index: HashMap<String, Vec<Ruling>> = HashMap::new();
         let mut bracket_signals_by_name: HashMap<String, BracketSignals> =
             HashMap::with_capacity(entries.size_hint().0);
+        let mut alternate_names: Vec<(String, String)> = Vec::new();
 
         for (export_key, entry) in entries {
             let storage_key = export_key.to_lowercase();
+            // One printed face can also be stored under a hidden `[<oracle id>]` key.
+            // Only the record under the printed name speaks for its alternate names, or
+            // the copy would make them look claimed by two cards.
+            if entry.face.header().name.to_lowercase() == storage_key {
+                alternate_names.extend(
+                    entry
+                        .alternate_names
+                        .into_iter()
+                        .map(|name| (name, storage_key.clone())),
+                );
+            }
             if let Some(face_order) = entry.face_order {
                 face_order_index.insert(storage_key.clone(), face_order);
             }
@@ -601,7 +617,8 @@ impl CardDatabase {
         stamp_split_off_stack_names(&mut face_index, &oracle_id_index, &layout_index);
         let face_index = FaceIndex(face_index);
         let search_face_keys = build_search_face_keys(&face_index, &face_order_index);
-        let name_alias_index = build_name_alias_index(face_index.keys());
+        let mut name_alias_index = build_name_alias_index(face_index.keys());
+        register_alternate_names(&mut name_alias_index, &face_index, alternate_names);
         let creature_type_vocabulary = collect_creature_type_vocabulary(
             face_index.headers().map(|(_, header)| header.card_type),
         );
@@ -654,7 +671,8 @@ impl CardDatabase {
     /// indices. Legalities are intentionally empty: AI workers never run a
     /// deck-legality check, and the built DB retains only the normalized
     /// `legalities` form (there is no raw `HashMap<String, String>` source to
-    /// re-emit — see `from_export_entries`).
+    /// re-emit — see `from_export_entries`). Alternate names are left out too: `names`
+    /// and every name a running game holds are printed face names.
     pub fn export_subset_json(&self, names: &std::collections::BTreeSet<String>) -> String {
         let mut out: HashMap<String, CardExportEntry> = HashMap::with_capacity(names.len());
         for name in names {
@@ -675,6 +693,7 @@ impl CardDatabase {
                 face_index: self.face_order_index.get(&key).copied(),
                 printings: self.printings_index.get(&key).cloned().unwrap_or_default(),
                 rulings: self.rulings_index.get(&key).cloned().unwrap_or_default(),
+                alternate_names: BTreeSet::new(),
                 bracket_signals: self
                     .bracket_signals_by_name
                     .get(&key)
@@ -1195,7 +1214,7 @@ impl CardDatabase {
     ///    single-faced card whose printed name contains a separator
     ///    (`"SP//dr, Piloted by Peni"`, `"Summon: Choco/Mog"`) is not mistaken
     ///    for a composite name.
-    /// 2. Alias fold (`build_name_alias_index`).
+    /// 2. Alias fold (`build_name_alias_index`, then `register_alternate_names`).
     /// 3. Composite split (`split_composite_name`), taking the **front** face,
     ///    then retrying steps 1 and 2 against that front segment.
     ///
@@ -1461,6 +1480,39 @@ pub(crate) fn build_name_alias_index<'a>(
         .collect()
 }
 
+/// CR 201.6: a card printed with an alternate name has only its real name for deck
+/// construction, so `(alternate name, card key)` pairs become further aliases of the card.
+/// They rank last: a printed name or an existing alias keeps its card, and an alternate
+/// name that two cards claim is dropped.
+fn register_alternate_names(
+    aliases: &mut HashMap<String, String>,
+    face_index: &FaceIndex,
+    alternate_names: Vec<(String, String)>,
+) {
+    let mut claims: HashMap<String, Option<String>> = HashMap::new();
+    for (name, key) in alternate_names {
+        let folded = fold_card_name_key(&name);
+        if face_index.contains_key(&folded) || aliases.contains_key(&folded) {
+            continue;
+        }
+        match claims.entry(folded) {
+            Entry::Vacant(claim) => {
+                claim.insert(Some(key));
+            }
+            Entry::Occupied(mut claim) => {
+                if claim.get().as_deref() != Some(key.as_str()) {
+                    claim.insert(None);
+                }
+            }
+        }
+    }
+    aliases.extend(
+        claims
+            .into_iter()
+            .filter_map(|(alias, key)| key.map(|key| (alias, key))),
+    );
+}
+
 /// The face separator of a composite multi-face name: the first `//` (spaced
 /// or glued) when the name contains one, otherwise the first single `/`.
 /// Returns the text before and after it, untrimmed. A printed name can itself
@@ -1555,6 +1607,10 @@ struct CardExportEntry {
     /// Official WotC rulings; populated on the front face only for multi-face cards.
     #[serde(default)]
     rulings: Vec<Ruling>,
+    /// Alternate names the card has been printed with (CR 201.6). Optional so older
+    /// card-data exports remain loadable.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    alternate_names: BTreeSet<String>,
     /// Bracket-axis signals stamped by the export pipeline (Task 4). Cards
     /// exported before Task 4 will deserialize to all-false `BracketSignals::default()`.
     #[serde(default)]
@@ -1569,6 +1625,7 @@ struct ExportRecord {
     face_order: Option<usize>,
     printings: Vec<String>,
     rulings: Vec<Ruling>,
+    alternate_names: BTreeSet<String>,
     bracket_signals: BracketSignals,
 }
 
@@ -1648,6 +1705,8 @@ struct ExportRecordAux {
     printings: Vec<String>,
     #[serde(default)]
     rulings: Vec<Ruling>,
+    #[serde(default)]
+    alternate_names: BTreeSet<String>,
     #[serde(default)]
     bracket_signals: BracketSignals,
 }
@@ -2047,6 +2106,7 @@ mod tests {
             face_order,
             printings: Vec::new(),
             rulings: Vec::new(),
+            alternate_names: BTreeSet::new(),
             bracket_signals: BracketSignals::default(),
         }
     }
@@ -2601,6 +2661,154 @@ mod tests {
             db.get_face_by_name("Cafe").map(|face| face.name.as_str()),
             Some("Cafe")
         );
+    }
+
+    /// An export holding `(key, printed name, alternate names)` records.
+    fn alternate_names_export(cards: &[(&str, &str, &[&str])]) -> String {
+        let records = cards.iter().map(|(key, name, alternate_names)| {
+            let mut record = serde_json::to_value(test_face(name)).unwrap();
+            record["alternate_names"] = serde_json::json!(alternate_names);
+            (key.to_string(), record)
+        });
+        serde_json::Value::Object(records.collect()).to_string()
+    }
+
+    /// The printed name `name` resolves to, which every loader must agree on.
+    fn resolves_to(json: &str, name: &str) -> Option<String> {
+        let [eager, lazy, fixture] = [
+            CardDatabase::from_json_str(json).unwrap(),
+            CardDatabase::from_export_bytes(json.into()).unwrap(),
+            CardDatabase::from_export_text_typing_faces_on_read(json.to_string()).unwrap(),
+        ]
+        .map(|db| db.get_face_by_name(name).map(|face| face.name.clone()));
+        assert_eq!(eager, lazy, "{name}");
+        assert_eq!(eager, fixture, "{name}");
+        eager
+    }
+
+    /// CR 201.6: Balin's Tomb is Ancient Tomb for deck construction.
+    #[test]
+    fn alternate_name_resolves_to_the_real_card() {
+        let json = alternate_names_export(&[("ancient tomb", "Ancient Tomb", &["Balin's Tomb"])]);
+        for spelling in ["Balin's Tomb", "balin's tomb", "Balin\u{2019}s Tomb"] {
+            assert_eq!(
+                resolves_to(&json, spelling).as_deref(),
+                Some("Ancient Tomb"),
+                "{spelling}"
+            );
+        }
+        let db = CardDatabase::from_json_str(&json).unwrap();
+        assert_eq!(
+            db.canonical_name("Balin's Tomb").as_deref(),
+            Some("Ancient Tomb")
+        );
+    }
+
+    #[test]
+    fn every_alternate_name_of_one_card_resolves() {
+        let json = alternate_names_export(&[(
+            "command tower",
+            "Command Tower",
+            &["The Spire", "Croft Manor"],
+        )]);
+        for name in ["The Spire", "Croft Manor", "Command Tower"] {
+            assert_eq!(
+                resolves_to(&json, name).as_deref(),
+                Some("Command Tower"),
+                "{name}"
+            );
+        }
+    }
+
+    /// Synthetic: no printed alternate name collides with another card today.
+    #[test]
+    fn alternate_name_never_beats_a_real_name_or_existing_alias() {
+        let json = alternate_names_export(&[
+            ("first", "First", &["Second", "Third", "Fourth", "Own Name"]),
+            ("second", "Second", &[]),
+            ("the third", "The Third", &[]),
+            ("fóurth", "Fóurth", &[]),
+        ]);
+        for (name, printed) in [
+            ("Second", "Second"),
+            ("Third", "The Third"),
+            ("Fourth", "Fóurth"),
+            ("Own Name", "First"),
+        ] {
+            assert_eq!(resolves_to(&json, name).as_deref(), Some(printed), "{name}");
+        }
+        // Found only by folding, where the alternate name could answer for the real one.
+        assert_ne!(resolves_to(&json, "Sécond").as_deref(), Some("First"));
+    }
+
+    /// Synthetic: no printed alternate name is shared by two cards today.
+    #[test]
+    fn alternate_name_claimed_by_two_cards_is_dropped() {
+        let json = alternate_names_export(&[
+            ("first", "First", &["Shared", "Mine"]),
+            ("second", "Second", &["Shared"]),
+        ]);
+        assert_eq!(resolves_to(&json, "Shared"), None);
+        assert_eq!(resolves_to(&json, "Mine").as_deref(), Some("First"));
+    }
+
+    /// A meld back is also stored under a hidden key. That copy is the same card, so
+    /// it must not make the name look claimed twice.
+    #[test]
+    fn a_hidden_copy_of_a_face_does_not_claim_its_alternate_name() {
+        let json = alternate_names_export(&[
+            ("back", "Back", &["Other Back"]),
+            ("back [o-1]", "Back", &["Other Back"]),
+        ]);
+        assert_eq!(resolves_to(&json, "Other Back").as_deref(), Some("Back"));
+        let db = CardDatabase::from_json_str(&json).unwrap();
+        assert_eq!(db.lookup_key("Other Back"), "back");
+    }
+
+    /// MTGJSON gives each side of a two-sided card its own alternate name.
+    #[test]
+    fn both_halves_of_an_alternate_two_sided_name_resolve() {
+        let mut export: serde_json::Value = serde_json::from_str(&alternate_names_export(&[
+            (
+                "search for azcanta",
+                "Search for Azcanta",
+                &["Heart of the Explorer"],
+            ),
+            (
+                "azcanta, the sunken ruin",
+                "Azcanta, the Sunken Ruin",
+                &["The Lost Valley"],
+            ),
+        ]))
+        .unwrap();
+        for (order, key) in ["search for azcanta", "azcanta, the sunken ruin"]
+            .into_iter()
+            .enumerate()
+        {
+            export[key]["scryfall_oracle_id"] = serde_json::json!("o-azcanta");
+            export[key]["face_index"] = serde_json::json!(order);
+        }
+        let db = CardDatabase::from_json_str(&export.to_string()).unwrap();
+        assert_eq!(
+            db.canonical_name("Heart of the Explorer // The Lost Valley")
+                .as_deref(),
+            Some("Search for Azcanta // Azcanta, the Sunken Ruin")
+        );
+        assert_eq!(
+            db.canonical_name("The Lost Valley").as_deref(),
+            Some("Azcanta, the Sunken Ruin")
+        );
+    }
+
+    #[test]
+    fn export_without_alternate_names_still_loads() {
+        let json = serde_json::json!({ "ancient tomb": test_face("Ancient Tomb") }).to_string();
+        assert!(!json.contains("alternate_names"));
+        assert_eq!(
+            resolves_to(&json, "Ancient Tomb").as_deref(),
+            Some("Ancient Tomb")
+        );
+        assert_eq!(resolves_to(&json, "Balin's Tomb"), None);
     }
 
     #[test]

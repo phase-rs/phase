@@ -11666,6 +11666,47 @@ mod tests {
             .any(|r| r.contains("Llanowar Elves")));
     }
 
+    /// CR 201.6: Balin's Tomb has only the name Ancient Tomb for deck construction, so
+    /// one of each is two copies of one card (CR 903.5b).
+    #[test]
+    fn alternate_name_is_known_and_counts_as_a_copy_of_the_real_card() {
+        let mut export: Value = serde_json::from_str(&basic_supertype_test_db()).unwrap();
+        let mut tomb = export["llanowar elves"].clone();
+        tomb["name"] = "Ancient Tomb".into();
+        tomb["alternate_names"] = serde_json::json!(["Balin's Tomb"]);
+        export["ancient tomb"] = tomb;
+        let db = CardDatabase::from_json_str(&export.to_string()).unwrap();
+        let check = |tombs: &[&str]| {
+            let mut main: Vec<String> = tombs.iter().map(|name| name.to_string()).collect();
+            main.extend(expand("Plains", 99 - tombs.len()));
+            evaluate_deck_compatibility(
+                &db,
+                &DeckCompatibilityRequest {
+                    main_deck: main,
+                    commander: vec!["Legal Commander".to_string()],
+                    selected_format: Some(SelectedFormat::Tag(GameFormat::Commander)),
+                    player_count: default_player_count(),
+                    ..Default::default()
+                },
+            )
+        };
+
+        let one = check(&["Balin's Tomb"]);
+        assert_eq!(one.unknown_cards, Vec::<String>::new());
+        assert!(one.commander.compatible, "{:?}", one.commander.reasons);
+
+        let both = check(&["Balin's Tomb", "Ancient Tomb"]);
+        assert!(!both.commander.compatible);
+        assert!(
+            both.commander
+                .reasons
+                .iter()
+                .any(|reason| reason.contains("Ancient Tomb")),
+            "{:?}",
+            both.commander.reasons
+        );
+    }
+
     #[test]
     fn commander_singleton_permits_mixed_basic_variants() {
         let db = CardDatabase::from_json_str(&basic_supertype_test_db()).unwrap();
