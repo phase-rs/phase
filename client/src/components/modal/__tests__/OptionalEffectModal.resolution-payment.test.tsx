@@ -280,6 +280,15 @@ it("retains the occurrence and only links the authorized preview on fallback", (
   }
 });
 
+it("keeps both answers available when the wait description is malformed", () => {
+  const frame = paymentFrame("Dawn");
+  Object.assign(frame.wait.data, { description: 42 });
+  render(prompt(frame));
+  action("Yes");
+  fireEvent.click(action("No"));
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith({ type: "DecideOptionalEffect", data: { accept: false } });
+});
+
 it("drops all typed context on each independent wire mismatch", () => {
   const good = paymentFrame("Dawn");
   const { rerender } = render(prompt(good));

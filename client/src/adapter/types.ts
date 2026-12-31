@@ -2821,7 +2821,10 @@ export interface VisibleCard { object_id: ObjectId; name: string }
 export type MoveOrigin = { type: "Graveyard"; player: PlayerRef };
 export type MoveDestination = { type: "Hand"; player: PlayerRef } | { type: "Battlefield"; controller: PlayerRef };
 
+export type SearchedCard = { type: "BasicLand" };
+
 export type ChoiceQuestion =
+  | { type: "SearchLibrary"; library: PlayerRef; find: SearchedCard | null }
   | { type: "MoveCard"; card: VisibleCard; from: MoveOrigin; to: MoveDestination }
   | { type: "ChooseCastingCost"; caster: PlayerRef; alternative: CastingCostOperand | null; otherwise: OtherwiseCost }
   | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
@@ -2838,6 +2841,8 @@ export type ChoiceQuestion =
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | { type: "SearchLibrary"; library: PlayerRef }
+  | { type: "DontSearch" }
   | { type: "MoveCard"; answer: AutoMayChoice }
   | { type: "ResolutionPayment"; answer: AutoMayChoice }
   | { type: "Kick" | "DeclineKicker"; family: KickerFamily; damage_instruction?: { amount: number } }
