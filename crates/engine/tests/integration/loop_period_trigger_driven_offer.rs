@@ -1,4 +1,4 @@
-//! CR 732.2a/b/c: a trigger-driven recorded period owned by the priority holder is offered at the
+//! CR 733.2a/b/c: a trigger-driven recorded period owned by the priority holder is offered at the
 //! window where its recurrence stands on top of the stack, and a confirmed proposal replays it.
 //!
 //! Board A is `abdel_adrian_animate_dead_altar_board`'s and Board B is
@@ -329,7 +329,7 @@ fn offered(board: Board) -> Option<(Drive, Vec<Apply>)> {
         top_trigger_source(state)
     );
     match board {
-        // CR 603.6a + CR 732.2a: Altar of the Brood also triggers for Abdel Adrian's Soldier. The
+        // CR 603.6a + CR 733.2a: Altar of the Brood also triggers for Abdel Adrian's Soldier. The
         // period is offered at the window where Abdel Adrian's trigger, whose resolution asks the
         // cycle's optional exile, is back on top, named by that trigger's return to the top.
         Board::A => {
@@ -377,7 +377,7 @@ fn offer_cost(board: Board, applies: &[Apply]) -> LoopDetectCost {
     cost
 }
 
-/// CR 732.2a + CR 732.2b + CR 732.2c: each board is offered at its first recurrence window, and
+/// CR 733.2a + CR 733.2b + CR 733.2c: each board is offered at its first recurrence window, and
 /// taking a fixed count replays the period.
 #[test]
 fn a_trigger_driven_period_is_offered_at_its_first_recurrence_window_and_taken() {
@@ -447,7 +447,7 @@ fn all_altar_triggers(sources: &[String]) -> bool {
     sources.iter().all(|name| name == "Altar of the Brood")
 }
 
-/// CR 603.3b + CR 732.2a + CR 732.2c: under identity ordering Board A's Altar of the Brood
+/// CR 603.3b + CR 733.2a + CR 733.2c: under identity ordering Board A's Altar of the Brood
 /// triggers accumulate beneath the recurrence, and the period is offered and taken.
 #[test]
 fn an_accumulating_stack_beneath_the_recurrence_is_offered_and_taken() {
@@ -516,7 +516,7 @@ fn an_accumulating_stack_beneath_the_recurrence_is_offered_and_taken() {
     );
 }
 
-/// CR 603.6a + CR 608.1 + CR 732.2a: Board A is offered at the window where Abdel Adrian's trigger
+/// CR 603.6a + CR 608.1 + CR 733.2a: Board A is offered at the window where Abdel Adrian's trigger
 /// is back on top, for the period its base offer performs.
 #[test]
 fn board_a_is_offered_at_abdels_recurrence_for_its_base_period() {
@@ -535,7 +535,7 @@ fn board_a_is_offered_at_abdels_recurrence_for_its_base_period() {
     );
 }
 
-/// CR 603.3d + CR 732.2a: Board B is offered at the window where Preston's trigger is back on top,
+/// CR 603.3d + CR 733.2a: Board B is offered at the window where Preston's trigger is back on top,
 /// for the cycle it performed, and the offer asks the cycle's announced targets.
 #[test]
 fn board_b_is_offered_at_its_base_window_with_its_target_answers() {
@@ -573,10 +573,10 @@ fn board_b_is_offered_at_its_base_window_with_its_target_answers() {
     );
 }
 
-/// The AI's candidates at Board A's offer, which names no winner, hold no declaration, so its one
-/// legal answer is the decline.
+/// The AI's candidates at Board A's offer, which names no winner and states no take of its own,
+/// are the declare at the offered count beside the decline (CR 733.2a).
 #[test]
-fn the_ai_answers_a_trigger_driven_offer_naming_no_winner_with_the_decline() {
+fn the_ai_is_shown_a_trigger_driven_offer_naming_no_winner_at_its_offered_count() {
     let Some((drive, _)) = offered(Board::A) else {
         return;
     };
@@ -591,17 +591,21 @@ fn the_ai_answers_a_trigger_driven_offer_naming_no_winner_with_the_decline() {
         ),
         "reach: the offer names no winner"
     );
+    let expected = vec![
+        GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(1000),
+            template: None,
+        },
+        GameAction::DeclineShortcut,
+    ];
     assert_eq!(
         engine::ai_support::candidate_actions(state)
             .into_iter()
             .map(|candidate| candidate.action)
             .collect::<Vec<_>>(),
-        vec![GameAction::DeclineShortcut]
+        expected
     );
-    assert_eq!(
-        engine::ai_support::legal_actions(state),
-        vec![GameAction::DeclineShortcut]
-    );
+    assert_eq!(engine::ai_support::legal_actions(state), expected);
 }
 
 /// Each apply evaluates the loop shortcut at most once, through the take and on to the next window
@@ -920,7 +924,7 @@ pub(crate) fn recorded_declaration(
     }
 }
 
-/// CR 732.2a + CR 603.5: on `board`'s recorded-period offer, a declaration answering a "may"
+/// CR 733.2a + CR 603.5: on `board`'s recorded-period offer, a declaration answering a "may"
 /// `flip` names otherwise than the confirmed period did is refused into the manual-play handback,
 /// and the declaration of the recorded answers is admitted and taken. `taken` is asserted of the
 /// state after the take.
@@ -1027,7 +1031,7 @@ fn assert_the_declared_may_answer_must_be_the_recorded_one(
     taken(&offer, state);
 }
 
-/// CR 732.2a + CR 603.5: Felidar Guardian's "you may exile another target permanent you control"
+/// CR 733.2a + CR 603.5: Felidar Guardian's "you may exile another target permanent you control"
 /// drives Board B's recurrence; declaring it declined is refused, declaring it taken is admitted.
 #[test]
 fn a_declared_recurrence_may_must_be_the_confirmed_periods_answer() {
@@ -1038,7 +1042,7 @@ fn a_declared_recurrence_may_must_be_the_confirmed_periods_answer() {
     );
 }
 
-/// CR 732.2a + CR 603.5: Soul's Attendant's "you may gain 1 life" does not drive the recurrence;
+/// CR 733.2a + CR 603.5: Soul's Attendant's "you may gain 1 life" does not drive the recurrence;
 /// declaring it declined is still refused, and the take of the recorded answer gains the life.
 #[test]
 fn a_declared_optional_may_outside_the_recurrence_must_be_the_confirmed_periods_answer() {
@@ -1059,7 +1063,7 @@ fn a_declared_optional_may_outside_the_recurrence_must_be_the_confirmed_periods_
     );
 }
 
-/// CR 732.2a/c: a live recorded-period declaration is taken through the public Declare/Respond
+/// CR 733.2a/c: a live recorded-period declaration is taken through the public Declare/Respond
 /// actions. The control commits every recorded attendant gain. With P0's life one cycle's gains
 /// short of `i32::MAX`, the first replayed cycle lands the total on the cap and every later cycle's
 /// gains are held there, yet each cycle comes round and every Accept is accepted: the total ends at
@@ -1378,7 +1382,7 @@ fn public_recorded_period_replay_rejects_later_energy_overflow_atomically() {
     assert_eq!(fits.state().players[0].energy, u32::MAX);
 }
 
-/// CR 732.2a + CR 603.5: the recorded offer `drive` stands on states each "may" as fixed. A
+/// CR 733.2a + CR 603.5: the recorded offer `drive` stands on states each "may" as fixed. A
 /// response pinning one is refused and the offer stands; a response pinning none declares the
 /// confirmed period's own answers, and its take replays the period.
 fn assert_recorded_mays_are_fixed_at_the_interaction_ingress(mut drive: Drive) {
@@ -1497,7 +1501,7 @@ fn assert_recorded_mays_are_fixed_at_the_interaction_ingress(mut drive: Drive) {
     );
 }
 
-/// CR 732.2a + CR 603.5: Board B's recorded offer states each "may" as fixed at the interaction
+/// CR 733.2a + CR 603.5: Board B's recorded offer states each "may" as fixed at the interaction
 /// ingress.
 #[test]
 fn a_recorded_offers_may_is_fixed_at_the_interaction_ingress() {
@@ -1507,7 +1511,7 @@ fn a_recorded_offers_may_is_fixed_at_the_interaction_ingress() {
     assert_recorded_mays_are_fixed_at_the_interaction_ingress(drive);
 }
 
-/// CR 732.2a + CR 603.5: Soul's Attendant's "you may gain 1 life", outside Board B's
+/// CR 733.2a + CR 603.5: Soul's Attendant's "you may gain 1 life", outside Board B's
 /// recurrence, is stated as the confirmed period's answer at the interaction ingress, and a pin
 /// against it is refused.
 #[test]
@@ -1567,7 +1571,7 @@ fn accepted(proposed: GameState) -> GameState {
     runner.state().clone()
 }
 
-/// CR 732.2c: a proposal restored from a save is taken only while its declared choices are the
+/// CR 733.2c: a proposal restored from a save is taken only while its declared choices are the
 /// ones its recorded period performs. One whose template answers a recorded "may" the other way is
 /// handed back with nothing taken, through the persisted codec and through bare serde; the
 /// proposal as declared is taken through both, Preston, the Vanisher making one token a
@@ -1727,7 +1731,7 @@ fn declaring_attendant(offer: &GameState, answers: [MayChoiceOption; 2]) -> Deci
     template
 }
 
-/// CR 732.2a + CR 603.5: Soul's Attendant ("Whenever another creature enters, you may gain 1
+/// CR 733.2a + CR 603.5: Soul's Attendant ("Whenever another creature enters, you may gain 1
 /// life.") asked twice in a period is two choices, and a declaration names each: one answering
 /// either occurrence otherwise than the period did is handed back with nothing taken, and the
 /// period's own answers are taken, gaining 1 life for each recorded take in each repetition.
@@ -1793,7 +1797,7 @@ fn a_repeated_may_is_declared_per_occurrence() {
     }
 }
 
-/// CR 732.2a + CR 603.5: a recorded offer whose period asks Soul's Attendant twice is published
+/// CR 733.2a + CR 603.5: a recorded offer whose period asks Soul's Attendant twice is published
 /// with each occurrence as its own fixed "may", and the response declares both.
 #[test]
 fn a_repeated_recorded_may_is_fixed_per_occurrence_at_the_interaction_ingress() {
@@ -1805,7 +1809,7 @@ fn a_repeated_recorded_may_is_fixed_per_occurrence_at_the_interaction_ingress() 
     }
 }
 
-/// CR 732.2a: two published points on one slot name no single choice, so an offer restored with
+/// CR 733.2a: two published points on one slot name no single choice, so an offer restored with
 /// such points is published to its proposer without a shortcut schema or any choice.
 #[test]
 fn a_restored_offer_whose_points_share_a_slot_is_not_published() {
@@ -1919,7 +1923,7 @@ fn a_saved_order_take_records_its_marker_edits_in_each_repetition() {
     assert_eq!(replayed.decision_templates, capture.end.decision_templates);
 }
 
-/// CR 603.3b + CR 732.2a: P0's saved orders answer each repetition's three batches as the
+/// CR 603.3b + CR 733.2a: P0's saved orders answer each repetition's three batches as the
 /// certificate holds them, so clearing them while the offer is open changes no repetition: the
 /// take of 3 makes a Soldier each repetition and mills each opponent's seven cards, as far as they
 /// go (CR 701.17b). The cleared orders stay cleared after it.
@@ -1949,7 +1953,7 @@ fn a_cleared_saved_order_still_answers_the_take() {
     assert!(saved_order_owners(state).is_empty());
 }
 
-/// CR 603.3b + CR 732.2b: P1 controls no permanent and holds no card, so at place 1 it has no game
+/// CR 603.3b + CR 733.2b: P1 controls no permanent and holds no card, so at place 1 it has no game
 /// choice other than passing, whatever P0 clears of its saved orders while the offer is open (the
 /// certificate answers each repetition's orders): the refusal stands across the clear at no cost,
 /// and a clear made before P1's first Shorten meets the same refusal.
@@ -2030,7 +2034,7 @@ fn altar_and_marvel_resolve_first(state: &GameState) -> Option<GameAction> {
     Some(GameAction::OrderTriggers { order })
 }
 
-/// CR 732.2a + CR 732.2c + CR 104.3a + CR 800.4a + CR 101.2: each repetition Animate Dead ("When
+/// CR 733.2a + CR 733.2c + CR 104.3a + CR 800.4a + CR 101.2: each repetition Animate Dead ("When
 /// this Aura leaves the battlefield, that creature's controller sacrifices it.") puts Abdel Adrian,
 /// a permanent P0 controls, into P0's graveyard, and Abdel Adrian ("exile any number of other
 /// nonland permanents you control until Abdel Adrian leaves the battlefield. Create a 1/1 white

@@ -13,6 +13,7 @@ import {
   optionalEffectChoiceWaitingForFactory,
 } from "../../../test/factories/gameStateFactory.ts";
 import { SHORT_LANDSCAPE_QUERY } from "../../../constants/ui.ts";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { OptionalEffectModalContent } from "../OptionalEffectModal.tsx";
 
@@ -289,9 +290,8 @@ describe("OptionalEffectModalContent", () => {
 
     renderModal(waitingFor, { [solemn.id]: solemn });
 
-    expect(
-      screen.getByText("When Solemn Simulacrum dies, you may draw a card."),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2 }).nextElementSibling)
+      .toHaveTextContent("When Solemn Simulacrum dies, you may draw a card.");
   });
 
   it("names the captured trigger source when the live object reverted to its printed name", () => {
@@ -314,9 +314,8 @@ describe("OptionalEffectModalContent", () => {
     expect(
       screen.getByRole("dialog", { name: "Solemn Simulacrum - Optional Effect" }),
     ).toBeInTheDocument();
-    expect(
-      screen.getByText("When Solemn Simulacrum dies, you may draw a card."),
-    ).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2 }).nextElementSibling)
+      .toHaveTextContent("When Solemn Simulacrum dies, you may draw a card.");
     // Legacy prompts without a presentation still use the raw source ID.
     expect(screen.getByRole("img", { name: "Clone" })).toBeInTheDocument();
   });
@@ -565,7 +564,7 @@ describe("choice presentation", () => {
       const source = gameObjectFactory.named("Ponder").withId(100).build();
       const subject = gameObjectFactory.named("Forest").withId(44).build();
       const waitingFor = optionalEffectChoiceWaitingForFactory
-        .withData({ source_id: source.id, decision_subject_id: subject.id }).build();
+        .withData({ source_id: source.id, source_display_name: source.name, decision_subject_id: subject.id }).build();
       const rules_text = { before: "Look {U}.\n".repeat(20), highlighted: "You may shuffle.", after: "\nDraw." };
       const { container } = render(<OptionalEffectModalContent
         presentation={{ ...ponder, rules_text }} waitingFor={waitingFor}
@@ -586,7 +585,9 @@ describe("choice presentation", () => {
   const bident: ChoicePresentation = {
     interaction_id: "test.2" as InteractionId,
     source: { name: "Bident of Thassa", object_id: 100 },
-    trigger_events: [{ label: "Bears dealt 2 combat damage to Player 1" }],
+    trigger_events: [{ player: 1, event: { type: "DamageDealt", data: {
+      source: "Grizzly Bears", amount: 2, kind: "Combat", recipient: { type: "Player" },
+    } } }],
     question: { type: "DrawCards", player: you, count: 1 },
     default_answer: { type: "Accept" },
     outcomes: [
@@ -607,7 +608,8 @@ describe("choice presentation", () => {
       interaction_id: capturedDraw.interaction_id as InteractionId,
     } as ChoicePresentation;
     const prompt = (view: ChoicePresentation) => (
-      <OptionalEffectModalContent presentation={view} waitingFor={keyed()} dispatch={dispatch} />
+      <OptionalEffectModalContent presentation={view} waitingFor={optionalEffectChoiceWaitingForFactory
+        .withData({ ...keyed().data, source_id: capturedDraw.source.object_id, source_display_name: capturedDraw.source.name }).build()} dispatch={dispatch} />
     );
     const localized = vi.mocked(useLocalizedCardContent);
     const translation = "カード１枚を引いてもよい。";
@@ -727,11 +729,29 @@ describe("choice presentation", () => {
     expect(screen.getByRole("button", { name: "Outside" })).toHaveFocus();
   });
 
+  it("omits unknown steps and shows the lobby name as plain text", () => {
+    const playerNames = useMultiplayerStore.getState().playerNames;
+    const name = "Zoë {R} {{count}} $&";
+    useMultiplayerStore.setState({ playerNames: new Map([[1, name]]) });
+    try {
+      const presentation = structuredClone(bident);
+      presentation.trigger_events.unshift({ event: { type: "Future" } } as never);
+      render(<OptionalEffectModalContent presentation={presentation} waitingFor={keyed()} dispatch={vi.fn()} />);
+      expect(screen.getAllByRole("listitem").map(item => item.textContent)).toEqual([
+        `✓ Grizzly Bears dealt 2 combat damage to \u2068${name}\u2069`, "Draw a card?",
+      ]);
+    } finally {
+      act(() => useMultiplayerStore.setState({ playerNames }));
+    }
+  });
+
   it("orders the trigger, completed look, current question and draw, with a legacy fallback", () => {
     const presentation: ChoicePresentation = {
       ...ponder,
       source: { name: "Pondering Mage", object_id: 100 },
-      trigger_events: [{ label: "Pondering Mage entered" }],
+      trigger_events: [{ player: 0, event: { type: "ZoneChanged", data: {
+        card: { type: "Named", data: "Pondering Mage" }, from: "Stack", to: "Battlefield",
+      } } }],
       done_steps: [{ type: "LookAtTop", library: you, count: 3 }],
       later_steps: [{ type: "Draw", player: you, count: 1 }],
     };
@@ -741,7 +761,7 @@ describe("choice presentation", () => {
     const { rerender } = render(prompt(presentation));
     const rows = () => screen.getAllByRole("listitem").map((item) => [item.textContent, item.getAttribute("aria-current")]);
     expect(rows()).toEqual([
-      ["✓ Pondering Mage entered", null],
+      ["✓ Pondering Mage entered the battlefield", null],
       ["✓ Look at 3", null],
       ["Shuffle your library?", "step"],
       ["Draw a card", null],
@@ -758,13 +778,17 @@ describe("choice presentation", () => {
       done_steps: [{ type: "LookAtTop", library: player, count: 1 }],
       later_steps: [{ type: "Draw", player, count: 2 }],
     }} waitingFor={optionalWaitingFor()} dispatch={vi.fn()} />);
-    expect(screen.getByText("Look at the top 1 of Seat 2's library")).toBeInTheDocument();
-    expect(screen.getByText("Have Seat 2 draw 2 cards")).toBeInTheDocument();
+    expect(screen.getAllByRole("listitem").map(item => item.textContent)).toEqual([
+      "✓ Look at the top 1 of Seat 2's library",
+      "Shuffle Seat 2's library?",
+      "Have Seat 2 draw 2 cards",
+    ]);
   });
 
   it("opens Ponder with Keep first and focused, Enter declines without remembering", async () => {
     const dispatch = vi.fn();
-    render(<OptionalEffectModalContent presentation={ponder} waitingFor={optionalWaitingFor()} dispatch={dispatch} />);
+    render(<OptionalEffectModalContent presentation={ponder} waitingFor={optionalEffectChoiceWaitingForFactory
+      .withData({ ...optionalWaitingFor().data, source_display_name: "Ponder" }).build()} dispatch={dispatch} />);
     expect(screen.getByRole("dialog", { name: "Shuffle your library?" })).toBeInTheDocument();
     expect(screen.getByText("Ponder")).toBeInTheDocument();
     const keep = screen.getByRole("button", { name: "Keep this order" });
@@ -782,7 +806,7 @@ describe("choice presentation", () => {
     const dispatch = vi.fn();
     render(<OptionalEffectModalContent presentation={bident} waitingFor={keyed()} dispatch={dispatch} />);
     expect(screen.getByRole("dialog", { name: "Draw a card?" })).toBeInTheDocument();
-    expect(screen.getByText(/Bears dealt 2 combat damage/)).toBeInTheDocument();
+    expect(screen.getByText(/Grizzly Bears dealt 2 combat damage to \u2068Seat 2\u2069/)).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(checkbox));
     fireEvent.click(screen.getByRole("button", { name: label }));
     expect(dispatch).toHaveBeenCalledWith({

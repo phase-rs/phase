@@ -643,6 +643,8 @@ function surfacesOf(selector: string, seen: Seen): { readonly showing: readonly 
 
 /** Where `shown` is on screen, read once per frame. */
 function rectOf(shown: Element, seen: Seen): LiveRect | null {
+  // A spell copy waiting to lift off has a reserved box but no visible surface.
+  if (shown.getAttribute("data-copy-peel") === "waiting") return null;
   let rect = seen.rects.get(shown);
   if (rect === undefined) {
     rect = shownRect(shown, picturedData(shown) ? picturedRect : undefined);

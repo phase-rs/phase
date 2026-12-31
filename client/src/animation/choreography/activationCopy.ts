@@ -8,6 +8,7 @@ import { objectBack } from "../../services/sleeves.ts";
 import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
+import { stackPressureFromLength } from "../../utils/stackPressure.ts";
 import { skipsDrawMotion } from "../cardFlightTiming.ts";
 import type { BoardArcRequest, ChoreographyContext } from "../presenters/types.ts";
 import { stackCardPose, stackEntryPicturePending, stackEntryShownPicture } from "../stackAnchor.ts";
@@ -62,8 +63,9 @@ export function presentActivationCopy(effect: StepEffect, context: ChoreographyC
     || context.reduceMotion || context.vfxQuality === "minimal" || skipsDrawMotion()) return;
   const pre = useGameStore.getState().gameState;
   const post = useAnimationStore.getState().animationNewState;
+  if (!post || stackPressureFromLength(Math.max(pre?.stack.length ?? 0, post.stack.length)) === "Instant") return;
   const activated = activatedPermanent(event, pre, post);
-  if (!activated || !post) return;
+  if (!activated) return;
   const { source, entry } = activated;
   const entryId = entry.id;
   // An open battlefield drawer covers the stack as well: a copy from it would land out of sight.
@@ -72,7 +74,8 @@ export function presentActivationCopy(effect: StepEffect, context: ChoreographyC
   if (!from) return;
   const face = boardFace(source);
   const back = objectBack(pre, source.id);
-  const stillThere: BoardArcRequest["stillThere"] = (game) => game?.stack.some(({ id }) => id === entryId) ?? false;
+  const stillThere: BoardArcRequest["stillThere"] = (game) => game !== null
+    && stackPressureFromLength(game.stack.length) !== "Instant" && game.stack.some(({ id }) => id === entryId);
   let mountBy: number | undefined;
   let holdBy: number | undefined;
   // How many frames in a row the place the copy aims at has held still. One is not

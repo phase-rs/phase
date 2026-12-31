@@ -17,13 +17,18 @@ import { COUNTER_COLORS, computePTDisplay, hasOtherPrintedFace } from "../../vie
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { CardArtFallback } from "./CardArtFallback.tsx";
+import { HeldPicture } from "./HeldPicture.tsx";
+import { useHeldPicture } from "../../hooks/useHeldPicture.ts";
 import { useObjectBack } from "../../hooks/useObjectBack.ts";
 import { CardBackFallback } from "./CardBackFallback.tsx";
 import { frameNeedsLightText, getCardDisplayColors, getFrameGradient } from "./cardFrame.ts";
+import { tileFaceOf, useTileFace } from "./useTileFace.ts";
 
 interface ArtCropCardProps {
   objectId: number;
   foilHidden?: boolean;
+  /** The board tile: it marks the face it has painted, for a card turning over. */
+  keepsFace?: boolean;
 }
 
 const PT_COLORS: Record<PTColor, string> = {
@@ -39,7 +44,7 @@ export function artCropNameFontSize(isCompactHeight: boolean): string {
     : "clamp(6.5px, calc(var(--art-crop-h) * 0.105), calc(11.5px * var(--screen-scale)))";
 }
 
-export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: ArtCropCardProps) {
+export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden, keepsFace = false }: ArtCropCardProps) {
   const { t } = useTranslation("game");
   const obj = useGameStore((s) => s.gameState?.objects[objectId]);
   const counterDisplay = useCounterDisplay(objectId);
@@ -69,7 +74,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
   const sleeve = useObjectBack(obj?.id);
   const faceDownMarker = faceDownMarkerRef(obj?.face_down ?? false, obj?.face_down_cause);
   const imageIsToken = renderCardBack ? faceDownMarker !== null : isToken;
-  const { src, advanceFailedSource, ownerFace } = useCardImage(renderCardBack ? "" : imageLookup.name, {
+  const { src, isLoading, advanceFailedSource, ownerFace } = useCardImage(renderCardBack ? "" : imageLookup.name, {
     size: imageIsToken ? "normal" : "art_crop",
     faceIndex: imageLookup.faceIndex,
     isToken: renderCardBack ? faceDownMarker !== null : isToken,
@@ -84,6 +89,8 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
     ownerPrinting: renderCardBack ? undefined : imageLookup.ownerPrinting,
   });
 
+  const { picture: heldPicture, onLoad: onOwnPicture, drop: dropHeldPicture } = useHeldPicture(objectId);
+
   const { frameGradient, lightText, ptDisplay } = useMemo(() => {
     if (!obj) return { frameGradient: "", lightText: false, ptDisplay: null };
     const isLand = obj.card_types.core_types.includes("Land");
@@ -95,10 +102,18 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
     };
   }, [obj, controllerIdentity]);
 
-  if (!obj) return null;
-
   // A face-down tile without a marker is its back; anything else is its art once that has a source.
   const artSrc = renderCardBack && !faceDownMarker ? null : src;
+  const tileFace = useTileFace(
+    keepsFace && obj ? tileFaceOf(obj) : undefined,
+    artSrc,
+    undefined,
+    obj !== undefined && !artSrc && (renderCardBack || !isLoading),
+    advanceFailedSource,
+  );
+
+  if (!obj) return null;
+
   // CR 712 vs CR 710: `back_face != null` is NOT "has a second face" — a
   // Kamigawa flip card stores its alternative half in the same slot and has no
   // face 1 to inspect. Use the engine-provided layout discriminant.
@@ -150,7 +165,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
   } as CSSProperties;
 
   return (
-    <div className="relative select-none drop-shadow-[0_4px_6px_rgba(0,0,0,0.6)]" style={{ width: "var(--art-crop-w)", height: "var(--art-crop-h)" }}>
+    <div className="relative select-none drop-shadow-[0_4px_6px_rgba(0,0,0,0.6)]" style={{ width: "var(--art-crop-w)", height: "var(--art-crop-h)" }} data-painted-face={tileFace.painted}>
 
       {/* 1. OUTER BLACK BORDER */}
       <div className="absolute inset-0 rounded-[6px] bg-[#151515] p-[3px] border border-black">
@@ -201,6 +216,9 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
                   <CardArtFallback name={cardName} variant="artCrop" className="h-full w-full" />
                 )}
               </div>
+              {heldPicture && !renderCardBack && (src || isLoading) && (
+                <HeldPicture picture={heldPicture} className="absolute inset-0 h-full w-full object-cover" />
+              )}
               {artSrc && (
                 <CardFoilImage
                   ownerFace={ownerFace}
@@ -209,8 +227,17 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
                   src={artSrc}
                   alt={cardName}
                   draggable={false}
-                  onError={() => advanceFailedSource?.(artSrc)}
+                  onLoad={(event) => {
+                    tileFace.onLoad?.(event);
+                    onOwnPicture?.(event);
+                  }}
+                  onError={() => {
+                    dropHeldPicture();
+                    advanceFailedSource?.(artSrc);
+                  }}
                   className="absolute inset-0 w-full h-full object-cover"
+                  data-permanent-art={tileFace.painted && !tileFace.hidePicture ? "" : undefined}
+                  style={tileFace.hidePicture ? { opacity: 0 } : undefined}
                 />
               )}
 
@@ -225,7 +252,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
               <div className="absolute top-0.5 right-0.5 z-[60] flex flex-col items-end gap-0.5">
                 {counters.map((row) => {
                   const type = row.counter;
-                  // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this
+                  // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this
                   // counter unboundedly — render ∞ instead of the (still-finite) real count.
                   const unbounded = isUnbounded(row);
                   return (
@@ -263,7 +290,7 @@ export const ArtCropCard = memo(function ArtCropCard({ objectId, foilHidden }: A
 
       {/* 5b. GOLDEN DEVOTION/TRACKER BADGE */}
       {!isToken && devotionValue != null && (
-        <div className="game-scaled-chrome absolute -bottom-[2px] -left-[2px] z-20 flex items-center justify-center">
+        <div data-card-devotion="" className="game-scaled-chrome absolute -bottom-[2px] -left-[2px] z-20 flex items-center justify-center">
           <div className="w-[18px] h-[18px] rounded-[2px] bg-gradient-to-br from-[#f2cc59] to-[#c78b1e] border border-[#4a350d] flex items-center justify-center shadow-[inset_0_1px_1px_rgba(255,255,255,0.7),inset_0_-1px_1px_rgba(0,0,0,0.3),0_2px_4px_rgba(0,0,0,0.8)]">
              <span className="font-bold text-[#1a1304] text-[12px] leading-none drop-shadow-[0_1px_0_rgba(255,255,255,0.3)] mt-[1px]">
                {devotionValue}

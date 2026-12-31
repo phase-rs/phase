@@ -895,7 +895,7 @@ describe("P2P saying reply lane", () => {
     await reattach();
     const queued = guest.submitAction(untimedPayment, 1);
     guestInternals.handleHostDisconnect(guestInternals.session);
-    await expect(queued).rejects.toMatchObject({ code: "P2P_ERROR" });
+    await expect(queued).rejects.toMatchObject({ code: "ACTION_OUTCOME_UNKNOWN" });
 
     // 2c. A frame the transport accepted is in doubt too:
     const sentConn = await reattach();
@@ -905,7 +905,7 @@ describe("P2P saying reply lane", () => {
         (m) => (m as { type?: string }).type === "action",
       )).toBe(true));
     guestInternals.handleHostDisconnect(guestInternals.session);
-    await expect(sentAction).rejects.toMatchObject({ code: "P2P_ERROR" });
+    await expect(sentAction).rejects.toMatchObject({ code: "ACTION_OUTCOME_UNKNOWN" });
 
     // 2d. A queued saying is in doubt for the same reason:
     await reattach();

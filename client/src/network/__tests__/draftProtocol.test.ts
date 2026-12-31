@@ -2056,6 +2056,72 @@ it("bounds exact intent and admits only a well-formed owner projection", () => {
   })).toThrow("Missing accepted draft deck sideboard");
 });
 
+describe("normalizeDraftPlayerView lobby banner field validation", () => {
+  const wrapWelcome = (viewOverrides: Record<string, unknown>) =>
+    validateDraftMessage({
+      type: "draft_welcome",
+      draftProtocolVersion: DRAFT_PROTOCOL_VERSION,
+      draftToken: "tok-1",
+      seatIndex: 1,
+      draftCode: "ABC123",
+      workspaceState: null,
+      view: {
+        ...validDraftView,
+        ...viewOverrides,
+      },
+    });
+
+  it("accepts valid kind, pod_policy, pick_clock, tournament_format, post_draft_play, pack_count, and pack_set_codes", () => {
+    const msg = wrapWelcome({
+      kind: "Sealed",
+      pod_policy: "Casual",
+      pick_clock: "Inapplicable",
+      tournament_format: "SingleElimination",
+      post_draft_play: "TournamentPairings",
+      pack_count: 6,
+      pack_set_codes: ["TDM", "TDM", "TDM", "TDM", "TDM", "TDM"],
+    });
+    expect(msg.type).toBe("draft_welcome");
+    if (msg.type === "draft_welcome") {
+      expect(msg.view.kind).toBe("Sealed");
+      expect(msg.view.pod_policy).toBe("Casual");
+      expect(msg.view.pick_clock).toBe("Inapplicable");
+      expect(msg.view.tournament_format).toBe("SingleElimination");
+      expect(msg.view.post_draft_play).toBe("TournamentPairings");
+      expect(msg.view.pack_count).toBe(6);
+      expect(msg.view.pack_set_codes).toEqual(["TDM", "TDM", "TDM", "TDM", "TDM", "TDM"]);
+    }
+
+    const legacyMsg = wrapWelcome({
+      kind: "Traditional",
+      pod_policy: "Competitive",
+      tournament_format: "Swiss",
+      pack_count: 3,
+      pack_set_codes: ["", "", ""],
+    });
+    expect(legacyMsg.type).toBe("draft_welcome");
+    if (legacyMsg.type === "draft_welcome") {
+      expect(legacyMsg.view.pick_clock).toBeUndefined();
+    }
+  });
+
+  it.each([
+    ["unknown kind", { kind: "toString" }, /kind must be a known draft kind/],
+    ["non-string kind", { kind: 42 }, /kind must be a known draft kind/],
+    ["unknown pod_policy", { pod_policy: "Relaxed" }, /pod_policy must be Competitive or Casual/],
+    ["unknown pick_clock", { pick_clock: "Fast" }, /pick_clock must be Timed, Untimed, or Inapplicable/],
+    ["unknown tournament_format", { tournament_format: "RoundRobin" }, /tournament_format must be Swiss or SingleElimination/],
+    ["unknown post_draft_play", { post_draft_play: "Forever" }, /post_draft_play must be a known post-draft play mode/],
+    ["negative pack_count", { pack_count: -1 }, /pack_count must be a u8 count/],
+    ["fractional pack_count", { pack_count: 3.5 }, /pack_count must be a u8 count/],
+    ["out-of-range pack_count", { pack_count: 256 }, /pack_count must be a u8 count/],
+    ["non-array pack_set_codes", { pack_set_codes: "TDM" }, /pack_set_codes must be a string array/],
+    ["non-string pack_set_codes entry", { pack_set_codes: ["TDM", 123] }, /pack_set_codes must be a string array/],
+  ])("rejects %s on a peer view", (_label, overrides, pattern) => {
+    expect(() => wrapWelcome(overrides)).toThrow(pattern);
+  });
+});
+
 it("validates draft_log visibility, pack groups, seat bounds, and capacity on DraftPlayerView", () => {
   const seatView = {
     ...validDraftView,

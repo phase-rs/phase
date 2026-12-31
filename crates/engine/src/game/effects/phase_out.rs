@@ -20,7 +20,7 @@ use crate::game::filter::{
     matches_target_filter, matches_target_filter_including_phased_out, FilterContext,
 };
 use crate::game::game_object::{ObjectIncarnationRefExt, PhaseOutCause};
-use crate::game::phasing::{phase_in_object, phase_in_player, phase_out_object, phase_out_player};
+use crate::game::phasing::{phase_in_object, phase_in_player, phase_out_objects, phase_out_player};
 use crate::types::ability::{
     phase_out_filter_is_context_union, Effect, EffectError, EffectKind, ResolvedAbility,
     TargetFilter, TargetRef,
@@ -30,19 +30,20 @@ use crate::types::game_state::GameState;
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::player::PlayerId;
 
-/// CR 702.26a: Resolve `Effect::PhaseOut` by phasing out every targeted
+/// CR 702.26b: Resolve `Effect::PhaseOut` by phasing out every targeted
 /// permanent (or every permanent matching the effect's mass filter, e.g.
 /// "All permanents you control phase out" from Teferi's Protection). Phased-
 /// out objects remain on the battlefield (CR 702.26d); we delegate to
-/// `phase_out_object` which also cascades to indirectly-phased attachments
-/// and removes everything from combat (CR 506.4 + CR 702.26g).
+/// `phase_out_objects`, which settles the whole batch before emitting events,
+/// cascades to indirectly-phased attachments (CR 702.26g), and removes
+/// everything from combat (CR 506.4).
 pub fn resolve(
     state: &mut GameState,
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let target = match &ability.effect {
-        Effect::PhaseOut { target } => target.clone(),
+        Effect::PhaseOut { target, .. } => target.clone(),
         _ => return Ok(()),
     };
 
@@ -64,20 +65,18 @@ pub fn resolve(
     // selects ONE role. When the player role was chosen and no object target
     // was declared, the object leg is not an affected population and must not
     // be swept from the same filter.
-    let object_targets = if player_role_excludes_object_sweep(ability, &target, &player_targets) {
+    let mut object_targets = if player_role_excludes_object_sweep(ability, &target, &player_targets)
+    {
         Vec::new()
     } else {
         collect_object_targets(state, ability, &target)
     };
     let target_set: HashSet<ObjectId> = object_targets.iter().copied().collect();
-    for oid in object_targets {
-        // CR 702.26h: attachments whose host is also in this mass set phase out
-        // only indirectly via the host's CR 702.26g cascade, not as direct targets.
-        if attachment_host_in_set(state, oid, &target_set) {
-            continue;
-        }
-        phase_out_object(state, oid, PhaseOutCause::Directly, events);
-    }
+    // An attachment whose host is also in this set phases out through the
+    // host's CR 702.26g cascade. `phase_out_objects` gets the CR 702.26h status
+    // right either way; dropping it here keeps the host's event before its own.
+    object_targets.retain(|&oid| !attachment_host_in_set(state, oid, &target_set));
+    phase_out_objects(state, &object_targets, PhaseOutCause::Directly, events);
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::PhaseOut,
@@ -95,7 +94,7 @@ pub fn resolve_phase_in(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let target = match &ability.effect {
-        Effect::PhaseIn { target } => target.clone(),
+        Effect::PhaseIn { target, .. } => target.clone(),
         _ => return Ok(()),
     };
 
@@ -210,6 +209,7 @@ fn uses_event_context_pins(ability: &ResolvedAbility) -> bool {
         &ability.effect,
         Effect::PhaseOut {
             target: target @ TargetFilter::Or { .. },
+            ..
         } if phase_out_filter_is_context_union(target) && uses_triggering_source(target)
     )
 }
@@ -560,6 +560,7 @@ fn collect_phase_in_targets(
 mod tests {
     use super::*;
     use crate::game::combat::AttackTarget;
+    use crate::game::phasing::phase_out_object;
     use crate::game::scenario::{GameRunner, GameScenario, P0, P1};
     use crate::game::zones::create_object;
     use crate::types::ability::{ControllerRef, MultiTargetSpec, QuantityExpr, TypedFilter};
@@ -609,6 +610,7 @@ mod tests {
             let ability = ResolvedAbility::new(
                 Effect::PhaseOut {
                     target: filter.clone(),
+                    scope: crate::types::ability::EffectScope::Single,
                 },
                 targets,
                 source,
@@ -621,6 +623,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: TargetFilter::SelfRef,
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Object(chosen)],
             source,
@@ -644,10 +647,11 @@ mod tests {
         let source = add_creature(&mut state, PlayerId(0), "Source");
         let mine = add_creature(&mut state, PlayerId(0), "Mine");
         let theirs = add_creature(&mut state, PlayerId(1), "Theirs");
-        let phase_out = |target: &TargetFilter, targets| {
+        let phase_out = |target: &TargetFilter, scope, targets| {
             ResolvedAbility::new(
                 Effect::PhaseOut {
                     target: target.clone(),
+                    scope,
                 },
                 targets,
                 source,
@@ -664,9 +668,17 @@ mod tests {
                     TargetRef::Player(_) => None,
                 })
                 .collect();
-            let mut up_to_one = phase_out(&creature, targets.clone());
+            let mut up_to_one = phase_out(
+                &creature,
+                crate::types::ability::EffectScope::Single,
+                targets.clone(),
+            );
             up_to_one.multi_target = Some(MultiTargetSpec::up_to(QuantityExpr::Fixed { value: 1 }));
-            let mut optional = phase_out(&creature, targets);
+            let mut optional = phase_out(
+                &creature,
+                crate::types::ability::EffectScope::Single,
+                targets,
+            );
             optional.optional_targeting = true;
             for ability in [up_to_one, optional] {
                 assert_eq!(
@@ -686,7 +698,11 @@ mod tests {
             &mut Vec::new(),
         );
         let yours = TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You));
-        let mut collected = collect_object_targets(&state, &phase_out(&yours, vec![]), &yours);
+        let mut collected = collect_object_targets(
+            &state,
+            &phase_out(&yours, crate::types::ability::EffectScope::All, vec![]),
+            &yours,
+        );
         collected.sort();
         assert_eq!(collected, vec![source, mine]);
     }
@@ -708,6 +724,7 @@ mod tests {
                     TargetFilter::Typed(TypedFilter::creature()),
                 ],
             },
+            scope: crate::types::ability::EffectScope::Single,
         };
         assert!(crate::types::ability::effect_has_stack_target_declaration(
             &effect
@@ -759,6 +776,7 @@ mod tests {
                             },
                         ],
                     },
+                    scope: crate::types::ability::EffectScope::Single,
                 },
                 inherited
                     .iter()
@@ -832,6 +850,7 @@ mod tests {
                     target: TargetFilter::Or {
                         filters: vec![TargetFilter::SelfRef, context_leaf],
                     },
+                    scope: crate::types::ability::EffectScope::Single,
                 },
                 vec![TargetRef::Object(chosen)],
                 source,
@@ -883,6 +902,7 @@ mod tests {
                 target: TargetFilter::Or {
                     filters: vec![TargetFilter::SelfRef, TargetFilter::ParentTarget],
                 },
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Object(attachment)],
             host,
@@ -919,6 +939,7 @@ mod tests {
                 target: TargetFilter::Typed(
                     TypedFilter::creature().controller(ControllerRef::TargetPlayer),
                 ),
+                scope: crate::types::ability::EffectScope::All,
             },
             vec![TargetRef::Player(PlayerId(1))],
             source,
@@ -961,6 +982,7 @@ mod tests {
                         TargetFilter::Typed(TypedFilter::creature()),
                     ],
                 },
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Player(PlayerId(1))],
             source,
@@ -1001,6 +1023,7 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: target.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Player(PlayerId(1))],
             source,
@@ -1052,6 +1075,7 @@ mod tests {
         let mut ability = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: target.clone(),
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Player(PlayerId(0))],
             source,
@@ -1099,6 +1123,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::PhaseIn {
                 target: TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
+                scope: crate::types::ability::EffectScope::All,
             },
             Vec::new(),
             source,
@@ -1157,6 +1182,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::PhaseIn {
                 target: TargetFilter::ParentTarget,
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![TargetRef::Object(target)],
             source,
@@ -1249,6 +1275,7 @@ mod tests {
                     AbilityKind::Spell,
                     Effect::PhaseIn {
                         target: TargetFilter::ParentTarget,
+                        scope: crate::types::ability::EffectScope::Single,
                     },
                 )),
                 uses_tracked_set: false,

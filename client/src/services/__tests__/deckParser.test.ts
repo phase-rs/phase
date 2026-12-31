@@ -973,6 +973,14 @@ describe('sourcePrinting capture', () => {
     expect(repairParsedDeck({ main: [entry, malformed], sideboard: [] }).main).toEqual([{ count: 2, name: 'Forest' }]);
   });
 
+  it('keeps set-only printings apart from numbered ones and exports them without a printing', () => {
+    const setOnly = { count: 1, name: 'Counterspell', sourcePrinting: { setCode: '5ed' } };
+    const numbered = { ...setOnly, sourcePrinting: { setCode: '5ed', collectorNumber: '77' } };
+    const deck = repairParsedDeck({ main: [setOnly, numbered, setOnly], sideboard: [] });
+    expect(deck.main).toEqual([{ ...setOnly, count: 2 }, numbered]);
+    expect(exportMtgaDeck({ main: [{ ...setOnly, finishIntent: 'foil' }], sideboard: [] })).toContain('1 Counterspell *F*');
+  });
+
   it('merges matching printings case-insensitively by set and keeps collector numbers exact', () => {
     const entry = { count: 2, name: 'Forest', sourcePrinting: { setCode: 'one', collectorNumber: '276a' } };
     expect(deduplicateEntries([

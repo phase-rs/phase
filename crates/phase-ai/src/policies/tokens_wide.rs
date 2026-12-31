@@ -190,6 +190,9 @@ mod tests {
             waiting_for: WaitingFor::DeclareAttackers {
                 player: AI,
                 valid_attacker_ids: vec![],
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),
@@ -237,6 +240,7 @@ mod tests {
         let card_id = CardId(id);
         let oid = create_object(state, card_id, AI, format!("Token Gen {id}"), Zone::Hand);
         let token_effect = Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Saproling".to_string(),
             power: PtValue::Fixed(1),

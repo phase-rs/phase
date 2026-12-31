@@ -252,12 +252,32 @@ pub fn witness_payment_continuation(
 /// without its continuation search. `None` when `state` is not an affiliated
 /// payment, the action is rejected, or the root is not finalized by this step.
 pub fn finalizes_in_one_step(state: &GameState, action: &GameAction) -> Option<GameState> {
+    finalize_with_spell_costs(state, action, |_| None)
+}
+
+/// CR 601.2h–i: follow only the prepaid spell's own costs, retaining the
+/// same finalization proof even when a later answer reverses the cast.
+pub(super) fn finalize_with_spell_costs(
+    state: &GameState,
+    action: &GameAction,
+    mut answer: impl FnMut(&GameState) -> Option<GameAction>,
+) -> Option<GameState> {
     let PaymentContinuationState::Affiliated(root) = classify_payment_continuation(state) else {
         return None;
     };
     let baseline = WitnessBaseline::capture(state, &root)?;
     let mut successor = state.clone();
-    let result = apply_as_current_for_simulation(&mut successor, action.clone()).ok()?;
+    let mut result = apply_as_current_for_simulation(&mut successor, action.clone()).ok()?;
+    let mut remaining = state
+        .pending_cast
+        .as_ref()
+        .map_or(0, |p| p.unpaid_spell_costs.len());
+    while settling_spell_costs(&successor, &root) {
+        remaining = remaining.checked_sub(1)?;
+        let action = answer(&successor)?;
+        let step = apply_as_current_for_simulation(&mut successor, action).ok()?;
+        result.events.extend(step.events);
+    }
     (!root_present(&successor, &root)
         && finalized_root_matches(&successor, &root, &baseline, &result.events))
     .then_some(successor)
@@ -418,7 +438,7 @@ pub fn witness_targeted_cast_offer(
     }
 }
 
-/// CR 601.2a + CR 709.3 + CR 712.11b + CR 715.3 + CR 720.3: the spell whose
+/// CR 601.2a + CR 709.3 + CR 712.8b + CR 716.3 + CR 721.3: the spell whose
 /// announcement a `CastSpell`, or a face or casting-variant election, starts or
 /// resumes. A `CastSpell` names it; an election names the object of the prompt
 /// it answers and re-enters that object's announcement. A keyword
@@ -893,10 +913,7 @@ fn witness_payment_continuations_inner(
             }
             continue;
         }
-        if matches!(
-            classify_payment_continuation(&successor),
-            PaymentContinuationState::Affiliated(ref current_root) if current_root == &root
-        ) {
+        if still_paying(&successor, &root, &mut unexplored) {
             queue.push_back(WitnessNode {
                 root_index: index,
                 root_action: action.clone(),
@@ -992,10 +1009,7 @@ fn witness_payment_continuations_inner(
             }
             continue;
         }
-        if matches!(
-            classify_payment_continuation(&next_state),
-            PaymentContinuationState::Affiliated(ref current_root) if current_root == &root
-        ) {
+        if still_paying(&next_state, &root, &mut unexplored) {
             let child = WitnessNode {
                 root_index: node.root_index,
                 root_action: node.root_action,
@@ -1031,6 +1045,34 @@ fn witness_payment_continuations_inner(
         PaymentContinuationBatchStatus::Complete
     };
     (PaymentContinuationBatch { status, successors }, attempts)
+}
+
+/// Whether `state` is a later step of the payment of `root`.
+///
+/// CR 601.2h: once a spell's mana is spent, the prompts for its other costs
+/// belong to the same payment. They are followed only inside a search. As a
+/// decision of its own such a prompt keeps the ordinary choice policy, which
+/// judges every advertised selection instead of the bounded set searched here.
+/// For the same reason, passing through one leaves a negative claim open.
+fn still_paying(state: &GameState, root: &PaymentContinuationRoot, unexplored: &mut bool) -> bool {
+    if matches!(
+        classify_payment_continuation(state),
+        PaymentContinuationState::Affiliated(ref current_root) if current_root == root
+    ) {
+        return true;
+    }
+    let settling = settling_spell_costs(state, root);
+    *unexplored |= settling;
+    settling
+}
+
+/// CR 601.2h + CR 616.1: a replacement choice can belong to someone other
+/// than the payer. The announcement retains the mana receipt across that pause.
+pub fn settling_spell_costs(state: &GameState, root: &PaymentContinuationRoot) -> bool {
+    matches!(root, PaymentContinuationRoot::Spell { .. })
+        && state.active_cast_announcement().is_some_and(|pending| {
+            pending.prepaid_actual_mana_spent.is_some() && pending_matches_root(pending, root)
+        })
 }
 
 fn indeterminate_batch(
@@ -1335,11 +1377,14 @@ fn classify_parked_cost_move_root(state: &GameState) -> PaymentContinuationState
             destination: Zone::Exile, chosen, ..
         } if chosen.as_slice() == [pending.object_id] && pending_suspend(pending, *player).is_some() =>
             PaymentContinuationState::Affiliated(root_from_pending_cast(pending, *player)),
-        // CR 601.2h: a Delve commit parked mid-exile still owns the cast's payment root.
+        // CR 601.2h: a Delve or deferred exile-cost commit parked mid-exile still
+        // owns the cast's payment root.
         PendingCostMoveResume::Cast {
             pending: Some(pending),
             player,
-            completion: PendingCostMoveCompletion::FinalizeDelvedCast { .. },
+            completion:
+                PendingCostMoveCompletion::FinalizeDelvedCast { .. }
+                | PendingCostMoveCompletion::FinalizeDeferredExileCast { .. },
             ..
         } => PaymentContinuationState::Affiliated(root_from_pending_cast(pending, *player)),
         // CR 602.2b: The parked mill leg retains the announced activation's
@@ -1576,197 +1621,12 @@ fn merge_root(
 
 fn root_present(state: &GameState, root: &PaymentContinuationRoot) -> bool {
     state
-        .pending_cast
-        .as_deref()
+        .active_cast_announcement()
         .is_some_and(|pending| pending_matches_root(pending, root))
-        || state
-            .waiting_for
-            .pending_cast_ref()
-            .is_some_and(|pending| pending_matches_root(pending, root))
-        || waiting_for_contains_root(&state.waiting_for, root)
-        || pending_cost_move_contains_root(state.pending_cost_move_resume.as_ref(), root)
-        || deferred_life_contains_root(state.pending_deferred_life_cost_resume.as_ref(), root)
-}
-
-fn waiting_for_contains_root(waiting_for: &WaitingFor, root: &PaymentContinuationRoot) -> bool {
-    match waiting_for {
-        WaitingFor::NamedChoice {
-            source:
-                Some(NamedChoiceSource {
-                    pending_mana_ability: Some(mana_ability),
-                    ..
-                }),
-            ..
-        }
-        | WaitingFor::PayCost {
-            resume: CostResume::ManaAbility { mana_ability },
-            ..
-        }
-        | WaitingFor::PayManaAbilityMana {
-            pending_mana_ability: mana_ability,
-            ..
-        }
-        | WaitingFor::ManaAbilityManaPayment {
-            pending_mana_ability: mana_ability,
-            ..
-        }
-        | WaitingFor::PayAmountChoice {
-            pending_mana_ability: Some(mana_ability),
-            ..
-        }
-        | WaitingFor::RevealChoice {
-            pending_mana_ability: Some(mana_ability),
-            ..
-        } => pending_mana_contains_root(mana_ability, root),
-        WaitingFor::ChooseManaColor {
-            context: ManaChoiceContext::ManaAbility(mana_ability),
-            ..
-        } => pending_mana_contains_root(mana_ability, root),
-        WaitingFor::CollectEvidenceChoice { resume, .. } => match resume.as_ref() {
-            CollectEvidenceResume::Casting { pending_cast, .. } => {
-                pending_matches_root(pending_cast, root)
-            }
-            CollectEvidenceResume::ManaAbility {
-                pending_mana_ability,
-            } => pending_mana_contains_root(pending_mana_ability, root),
-            CollectEvidenceResume::Effect { .. } | CollectEvidenceResume::Resolution { .. } => {
-                false
-            }
-        },
-        _ => false,
-    }
-}
-
-fn pending_cost_move_contains_root(
-    resume: Option<&PendingCostMoveResume>,
-    root: &PaymentContinuationRoot,
-) -> bool {
-    match resume {
-        Some(PendingCostMoveResume::Cast {
-            pending: Some(pending),
-            ..
-        }) => pending_matches_root(pending, root),
-        Some(PendingCostMoveResume::SacrificeForCost { pending: Some(pending), .. }) => {
-            pending_matches_root(pending, root)
-        }
-        Some(PendingCostMoveResume::ManaAbilityPayment { pending, cursor }) => {
-            pending_mana_contains_root(pending, root) || cursor_contains_root(cursor, root)
-        }
-        Some(PendingCostMoveResume::ActivationMillPayment { pending, .. }) => {
-            pending_matches_root(pending, root)
-        }
-        Some(PendingCostMoveResume::CounterCostRemovalPayment {
-            pending: Some(pending),
-            ..
-        }) => pending_matches_root(pending, root),
-        Some(PendingCostMoveResume::CollectEvidencePayment { resume, .. }) => match resume.as_ref()
-        {
-            CollectEvidenceResume::Casting { pending_cast, .. } => {
-                pending_matches_root(pending_cast, root)
-            }
-            CollectEvidenceResume::ManaAbility {
-                pending_mana_ability,
-            } => pending_mana_contains_root(pending_mana_ability, root),
-            CollectEvidenceResume::Effect { .. } | CollectEvidenceResume::Resolution { .. } => false,
-        },
-        Some(PendingCostMoveResume::Cast { pending: None, .. })
-        | Some(PendingCostMoveResume::SacrificeForCost { pending: None, .. })
-        | Some(PendingCostMoveResume::CounterCostRemovalPayment { pending: None, .. })
-        | Some(PendingCostMoveResume::WardSacrificePayment { .. })
-        | Some(PendingCostMoveResume::ReplacementMayCost { .. })
-        | Some(PendingCostMoveResume::ReplacementMayCostInnerChoice { .. })
-        | Some(PendingCostMoveResume::Foretell { .. })
-        | Some(PendingCostMoveResume::UnlessBouncePayment { .. })
-        | Some(PendingCostMoveResume::CounterAdditionUnlessPayment { .. })
-        // CR 701.9b: holds no pending cast, so it can contain no root.
-        | Some(PendingCostMoveResume::ChosenDiscardUnlessPayment(..))
-        | Some(PendingCostMoveResume::RandomDiscardUnlessPayment(..))
-        | Some(PendingCostMoveResume::PlayerScopeUnlessSettlement(..))
-        | Some(PendingCostMoveResume::LoyaltyActivation { .. })
-        | Some(PendingCostMoveResume::TurnFaceUpCostMove { .. })
-        | None => false,
-    }
-}
-
-fn deferred_life_contains_root(
-    deferred: Option<&DeferredLifeCostResume>,
-    root: &PaymentContinuationRoot,
-) -> bool {
-    matches!(
-        deferred,
-        Some(DeferredLifeCostResume::Cast {
-            pending: Some(pending),
-            ..
-        }) if pending_matches_root(pending, root)
-    )
-}
-
-fn pending_mana_contains_root(
-    pending: &PendingManaAbility,
-    root: &PaymentContinuationRoot,
-) -> bool {
-    mana_resume_matches_root(&pending.resume, root)
-        || pending
-            .cost_move_resume
-            .as_ref()
-            .is_some_and(|resume| mana_resume_matches_root(resume, root))
-}
-
-fn cursor_contains_root(cursor: &ManaAbilityCostCursor, root: &PaymentContinuationRoot) -> bool {
-    cursor.parent.as_deref().is_some_and(|parent| {
-        pending_mana_contains_root(&parent.pending, root)
-            || cursor_contains_root(&parent.cursor, root)
-    })
-}
-
-fn mana_resume_matches_root(resume: &ManaAbilityResume, root: &PaymentContinuationRoot) -> bool {
-    match (resume, root) {
-        (
-            ManaAbilityResume::ManaPayment {
-                outer_player: Some(player),
-                ..
-            },
-            PaymentContinuationRoot::Spell { payer, .. }
-            | PaymentContinuationRoot::Activation { payer, .. },
-        ) => player == payer,
-        (
-            ManaAbilityResume::PhyrexianCastPayment { caster, .. },
-            PaymentContinuationRoot::Spell { payer, .. }
-            | PaymentContinuationRoot::Activation { payer, .. },
-        ) => caster == payer,
-        (
-            ManaAbilityResume::FinalizePendingManaPayment { player },
-            PaymentContinuationRoot::Spell { payer, .. }
-            | PaymentContinuationRoot::Activation { payer, .. },
-        ) => player == payer,
-        (
-            ManaAbilityResume::ManaAbilityManaPayment {
-                pending_mana_ability,
-            },
-            root,
-        ) => pending_mana_contains_root(pending_mana_ability, root),
-        _ => false,
-    }
 }
 
 fn pending_matches_root(pending: &PendingCast, root: &PaymentContinuationRoot) -> bool {
-    match root {
-        PaymentContinuationRoot::Spell {
-            object_id, card_id, ..
-        } => {
-            pending.activation_ability_index.is_none()
-                && pending.object_id == *object_id
-                && pending.card_id == *card_id
-        }
-        PaymentContinuationRoot::Activation {
-            source_id,
-            ability_index,
-            ..
-        } => {
-            pending.object_id == *source_id
-                && pending.activation_ability_index == Some(*ability_index)
-        }
-    }
+    root_from_pending_cast(pending, pending.ability.controller) == *root
 }
 
 impl PaymentContinuationRoot {
@@ -1947,6 +1807,7 @@ mod tests {
             },
             deferred_cost_events: Vec::new(),
             departure_record_indices: Vec::new(),
+            completed_action: None,
             departure_snapshots: Vec::new(),
         });
 

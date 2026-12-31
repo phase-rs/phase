@@ -5,6 +5,14 @@ import { expect, test, type Page } from "@playwright/test";
 
 /** Room between an arrow's tip and the plate it points at, at size 1: PLATE_GAP in arrowGeometry.ts. */
 const PLATE_GAP = 4;
+/** Yargle's 9 power picks the colossal strike band: ms from the start of the swing to contact at pace 1
+ *  (COMBAT_STRIKE_BANDS in client/src/animation/combatStrike.ts). */
+const SWING_FLIGHT_MS = 700;
+/** An arrow fades over 150 ms and advances at most 50 ms in one painted frame (FADE_MS and LONGEST_FRAME_MS in
+ *  ArrowStage.ts). With this much of that in the frames of a swing, it has had all it needs to be gone, in ms. */
+const FADE_ROOM_MS = 200;
+/** How far from a place the card must be to count as somewhere else, in px. */
+const MOVED_PX = 8;
 
 // An attack that connects swings the attacking card at the player it attacked. The board is restored through the shipped Load Game
 // State UI into the real WASM engine, blocks already declared; one pass reaches combat damage, and the swing the engine's own
@@ -113,30 +121,53 @@ async function load(page: Page, layout: "focused" | "split", log: "open" | "clos
 }
 
 interface Box { left: number; top: number; right: number; bottom: number }
-interface Frame extends Box { x: number; y: number; out: number }
+interface Frame extends Box { t: number; x: number; y: number; out: number }
 /** One frame: whether a card swings in it, and how strong the strongest attack arrow is. */
 interface ArrowFrame { swings: boolean; arrow: number }
 
 /** Records the card that swings, frame by frame: its middle, and how much of its width or height is off the window. */
 async function followSwing(page: Page) {
-  await page.evaluate(() => {
+  await page.evaluate((FADE_ROOM_MS) => {
     const path: Frame[] = [];
     const arrows: ArrowFrame[] = [];
-    Object.assign(window, { swing: path, arrowsSeen: arrows });
+    const painted: number[] = [];
+    const ends: boolean[] = [];
+    Object.assign(window, { swing: path, arrowsSeen: arrows, swingStarted: 0, swingEnds: ends });
+    const strongest = () => Math.max(0, ...Array.from(document.querySelectorAll("[data-arrow-key*='->']"), (arrow) => {
+      const { opacity, visibility } = getComputedStyle(arrow);
+      return visibility === "visible" ? Number(opacity) : 0;
+    }));
+    // When a swing begins and ends, told by the mark it puts on the card and takes off again: no frame has to run for it.
+    let swinging = false;
+    let since = 0;
+    new MutationObserver(() => {
+      const now = Boolean(document.querySelector("[data-slamming]"));
+      if (now && !swinging) (window as unknown as { swingStarted: number }).swingStarted ||= performance.now();
+      if (now && !swinging) since = performance.now();
+      // The arrow has made way by now. It fades at most a third in one painted frame, so only a host that painted
+      // few frames during this swing may still show that last third. The first gap, the swing setting up, is left out.
+      if (swinging && !now) {
+        const times = [since, ...painted.filter((time) => time > since), performance.now()];
+        const room = times.slice(2).reduce((sum, time, index) => sum + Math.min(50, time - times[index + 1]), 0);
+        const limit = room >= FADE_ROOM_MS ? 0.01 : 0.34;
+        const strength = strongest();
+        console.log(`arrow limit ${limit} as a swing ended: ${Math.round(room)} ms of fading in its frames, arrow at ${strength.toFixed(2)}`);
+        ends.push(strength > limit);
+      }
+      swinging = now;
+    }).observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ["data-slamming"] });
     const started = performance.now();
     const look = () => {
+      painted.push(performance.now());
       // Either form marks the moving surface: an in-place card and a lifted copy both carry data-slamming.
       const moving = document.querySelector<HTMLElement>("[data-slamming]");
 
-      const strengths = Array.from(document.querySelectorAll("[data-arrow-key*='->']"), (arrow) => {
-        const { opacity, visibility } = getComputedStyle(arrow);
-        return visibility === "visible" ? Number(opacity) : 0;
-      });
       const box = moving?.getBoundingClientRect();
-      arrows.push({ swings: Boolean(box?.width), arrow: Math.max(0, ...strengths) });
+      arrows.push({ swings: Boolean(box?.width), arrow: strongest() });
       if (box?.width) {
         const parts = [box, ...Array.from(moving!.querySelectorAll("svg"), (part) => part.getBoundingClientRect()).filter((part) => part.width > 0)];
         path.push({
+          t: performance.now(),
           x: box.x + box.width / 2, y: box.y + box.height / 2,
           // With the arrow on its leading edge.
           left: Math.min(...parts.map((part) => part.left)), top: Math.min(...parts.map((part) => part.top)),
@@ -147,16 +178,18 @@ async function followSwing(page: Page) {
       if (performance.now() - started < 15_000) requestAnimationFrame(look);
     };
     requestAnimationFrame(look);
-  });
+  }, FADE_ROOM_MS);
+  // The recorder has seen the board at rest before anything is pressed: a slow host may be late with its first frame.
+  await page.waitForFunction(() => (window as unknown as { arrowsSeen: unknown[] }).arrowsSeen.length > 0);
 }
 
-/** Where the swing lands (its farthest point from home), and the most of the card that was off the window on the way there. */
+/** Where the swing lands (its farthest point from home), the frames on the way there, and the most of the card that was off the window on the way there. */
 function readSwing(path: Frame[]) {
   const home = path[0];
   const far = (frame: Frame) => Math.hypot(frame.x - home.x, frame.y - home.y);
   const contact = path.reduce((best, frame) => (far(frame) > far(best) ? frame : best));
   const way = path.slice(0, path.indexOf(contact) + 1);
-  return { contact, frames: way.length, out: Math.max(...way.map((frame) => frame.out)) };
+  return { home, contact, way, frames: way.length, out: Math.max(...way.map((frame) => frame.out)) };
 }
 
 const arrowsSeen = (page: Page) => page.evaluate(() => (window as unknown as { arrowsSeen: ArrowFrame[] }).arrowsSeen);
@@ -349,13 +382,33 @@ for (const { seats, layout, width, height, log, ...rest } of cases) {
         });
         await expect.poll(() => shownLife(page, defending)).toEqual(life);
       }
+      const resting = await page.evaluate((id) => {
+        // As permanentSurface resolves it: the card's own laid-out surface, else its group's representative.
+        const card = [
+          ...Array.from(document.querySelectorAll<HTMLElement>(`[data-permanent-card="${id}"]`)),
+          ...Array.from(document.querySelectorAll<HTMLElement>(`[data-permanent-card][data-grouped-ids~="${id}"]`)),
+        ].find((element) => element.offsetWidth > 0);
+        if (!card) return null;
+        const box = card.getBoundingClientRect();
+        return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+      }, attackerOf(attacking));
+      expect(resting, "the attacker's resting card is laid out").not.toBeNull();
       await followSwing(page);
       await page.keyboard.press("Space");
       await expect.poll(() => page.evaluate(() => (window as unknown as { swing: Frame[] }).swing.length), { timeout: 12_000 }).toBeGreaterThan(0);
       await page.waitForTimeout(2600);
       const swing = readSwing(await page.evaluate(() => (window as unknown as { swing: Frame[] }).swing));
       const landed = gap(swing.contact, life);
-      expect(swing.frames, "frames of the swing before contact").toBeGreaterThan(5);
+      const started = await page.evaluate(() => (window as unknown as { swingStarted: number }).swingStarted);
+      // By time and path, not by the number of frames, which a busy host makes few: the card leaves from the
+      // attacker, is seen somewhere on the way, and is not against the target before its flight is over.
+      const from = (frame: Frame, point: { x: number; y: number }) => Math.hypot(frame.x - point.x, frame.y - point.y);
+      const travel = from(swing.contact, resting!);
+      expect(from(swing.home, resting!), "px from the first swing frame to the attacker's resting card").toBeLessThanOrEqual(0.3 * travel);
+      expect(swing.way.some((frame) => from(frame, resting!) > MOVED_PX && from(frame, swing.contact) > MOVED_PX),
+        "a frame between the resting card and contact").toBe(true);
+      const arrived = swing.way.find((frame) => from(frame, swing.contact) <= MOVED_PX)!;
+      expect(arrived.t - started, "ms from the start of the swing to contact").toBeGreaterThanOrEqual(0.9 * SWING_FLIGHT_MS);
       // The raised card is an eighth larger than the one at rest, which may itself stand against the edge.
       expect.soft(swing.out, "share of the card off the window").toBeLessThanOrEqual(0.12);
       // Against the life total, without covering the number as it changes.
@@ -410,13 +463,21 @@ test("an attack arrow makes way for both hits of a double striker and shows whil
   /** How often a card has swung, whether an arrow showed as the last one came back, and whether one shows now. */
   const story = async () => {
     const seen = await arrowsSeen(page);
-    const ends = seen.flatMap((frame, index) => (frame.swings && seen[index + 1]?.swings === false ? [frame] : []));
-    return { swings: ends.length, arrowAsTheyEnd: ends.map((frame) => frame.arrow > 0), arrowNow: seen[seen.length - 1]?.arrow };
+    const ends = await page.evaluate(() => (window as unknown as { swingEnds: boolean[] }).swingEnds);
+    return { swings: ends.length, arrowAsTheyEnd: [...ends], arrowNow: seen[seen.length - 1]?.arrow };
   };
+  // Says in the run's output which of the two limits judged each swing, so that a host that always gets the loose
+  // one is noticed.
+  page.on("console", (message) => {
+    if (!message.text().startsWith("arrow limit")) return;
+    test.info().annotations.push({ type: "arrow limit", description: message.text() });
+    console.log(message.text());
+  });
   await followSwing(page);
   await page.keyboard.press("Space");
   // First-strike damage, then every player gets priority: the attack goes on, and so does its arrow.
   await expect.poll(story).toEqual({ swings: 1, arrowAsTheyEnd: [false], arrowNow: 1 });
+  expect((await arrowsSeen(page)).some(({ arrow }) => arrow < 0.01), "the arrow is gone altogether while the damage shows").toBe(true);
   await expect(life).toHaveText("19");
   await page.keyboard.press("Space");
   await expect(life).toHaveText("18");

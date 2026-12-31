@@ -1029,7 +1029,7 @@ describe("LAN default transport", () => {
     expect(MockWebSocket.instances).toHaveLength(0);
   });
 
-  it("selects native IPC after its capability probe and negotiates text only", async () => {
+  it("selects native IPC after its capability probe and negotiates chunked text only", async () => {
     lanSupported.mockReturnValue(true); probeLan.mockResolvedValue(true);
     const pending = openPhaseSocket("ws://192.168.1.2:9374/ws");
     await vi.waitFor(() => expect(channelListener.current).not.toBeNull());
@@ -1038,7 +1038,7 @@ describe("LAN default transport", () => {
     expect(MockWebSocket.instances).toHaveLength(0);
     expect(invokeLan).toHaveBeenCalledWith("connect_lan_server", expect.objectContaining({ url: "ws://192.168.1.2:9374/ws" }));
     expect(invokeLan).toHaveBeenCalledWith("lan_bridge_send", {
-      id: 41, text: expect.stringContaining('"wire_formats":[]'),
+      id: 41, text: expect.stringContaining('"wire_formats":["ChunkedTextV1"]'),
     });
     socket.close();
   });
@@ -1055,7 +1055,7 @@ describe("LAN default transport", () => {
     const socket = await pending;
     const hello = invokeLan.mock.calls.find(([command]) => command === "lan_bridge_send")?.[1] as { text: string };
     expect(JSON.parse(hello.text).data).not.toHaveProperty("state_codecs");
-    expect(JSON.parse(hello.text).data.wire_formats).toEqual([]);
+    expect(JSON.parse(hello.text).data.wire_formats).toEqual(["ChunkedTextV1"]);
     expect(fake.close).toHaveBeenCalledOnce();
     socket.close();
   });

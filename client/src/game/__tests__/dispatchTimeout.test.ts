@@ -110,7 +110,7 @@ describe("dispatchAction recovery on ENGINE_UNRESPONSIVE", () => {
     // `finally` and the module-level mutex stayed held — every later click was
     // silently queued and the client sat frozen on a stale board.
     const timeout = new AdapterError(
-      "P2P_ERROR",
+      "ACTION_OUTCOME_UNKNOWN",
       "The host did not answer this action in time",
       true,
     );
@@ -127,7 +127,7 @@ describe("dispatchAction recovery on ENGINE_UNRESPONSIVE", () => {
     );
 
     expect(isDispatchIdle()).toBe(true);
-    // `P2P_ERROR`, not `ENGINE_UNRESPONSIVE`: the timeout must surface as a
+    // `ACTION_OUTCOME_UNKNOWN`, not `ENGINE_UNRESPONSIVE`: the timeout must surface as a
     // normal action error, never route to the engine-lost recovery prompt —
     // the host may simply be gone, and the local engine is fine.
     expect(notifyEngineLost).not.toHaveBeenCalled();

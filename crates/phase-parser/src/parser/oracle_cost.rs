@@ -1038,6 +1038,19 @@ fn tap_x_head(input: &str) -> OracleResult<'_, (TapStateChange, bool)> {
     .parse(input)
 }
 
+/// CR 107.1c + CR 118.3: "tap any number of untapped" / "untap any number of
+/// tapped". The state word is required and must be the one the verb changes.
+fn tap_any_number_head(input: &str) -> OracleResult<'_, TapStateChange> {
+    let (rest, direction) =
+        terminated(tap_state_cost_direction, tag("any number of ")).parse(input)?;
+    let required_state = if direction.is_tap() {
+        "untapped "
+    } else {
+        "tapped "
+    };
+    value(direction, tag(required_state)).parse(rest)
+}
+
 fn tap_cost_filter(text: &str, count_word: CountWord) -> Option<TargetFilter> {
     let target_text = format!("target {text}");
     let (filter, remainder) = parse_synthetic_target(&target_text);
@@ -1457,9 +1470,8 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
         // CR 107.3a + CR 118.8: "Exile X card(s) from your graveyard" — variable
         // count announced during casting (Harvest Pyre). One "x " head feeds two
         // forms: the unconditional bare-zone form, which has no filter to carry,
-        // and the typed form below, which is scoped to a spell's additional cost
-        // because the engine's activation path (`cost_needs_activation_x_announcement`)
-        // does not yet announce X for an activation's exile cost (CR 602.1a).
+        // and the typed form below, which is scoped to the costs that announce
+        // this X: a spell's additional cost and an activation cost (CR 602.1a).
         if let Some(((), rest_after_x)) =
             nom_on_lower(rest, &rest_lower, |i| value((), tag("x ")).parse(i))
         {
@@ -1482,11 +1494,14 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
                     filter: None,
                 };
             }
-            // CR 118.8 + CR 107.3a + CR 601.2b: only a spell's additional cost
-            // announces this graveyard-exile X. An activation's pre-colon cost
-            // (CR 602.1a) keeps the numeric fallback's 0 until the engine models
-            // X announcement for this cost class.
-            if channel == CostChannel::SpellAdditionalCost {
+            // CR 118.8 + CR 602.1a + CR 107.3a + CR 601.2b: a spell's additional
+            // cost and an activation's pre-colon cost announce this
+            // graveyard-exile X. The remaining channels keep the numeric
+            // fallback's 0.
+            if matches!(
+                channel,
+                CostChannel::SpellAdditionalCost | CostChannel::ActivatedAbility
+            ) {
                 // CR 107.3a + CR 601.2b: "Exile X <type> cards from your graveyard"
                 // (Haunting Misery, Chill Haunting) carries the same announced
                 // count with the printed type restriction. Gated on the filter's
@@ -1683,6 +1698,27 @@ pub(crate) fn parse_single_cost_in(text: &str, channel: CostChannel) -> AbilityC
         return AbilityCost::Unimplemented {
             description: text.to_string(),
         };
+    }
+
+    // CR 107.1c + CR 118.8 + CR 601.2b: a spell's "tap any number of untapped
+    // creatures you control" (Burn at the Stake, Explosive Singularity). A tail
+    // the filter can't read ("... with total power 10 or greater", Mossbridge
+    // Troll) restricts the payment, so it fails instead of being dropped.
+    if channel == CostChannel::SpellAdditionalCost {
+        if let Some((direction, filter_text)) = nom_on_lower(text, &lower, tap_any_number_head) {
+            return match tap_cost_filter(&filter_text.to_lowercase(), CountWord::Plain)
+                .filter(is_meaningful_tap_x_filter)
+            {
+                Some(filter) => AbilityCost::TapCreatures {
+                    requirement: TapCreaturesRequirement::AnyNumber,
+                    filter,
+                    direction,
+                },
+                None => AbilityCost::Unimplemented {
+                    description: text.to_string(),
+                },
+            };
+        }
     }
 
     // CR 701.26a (tap: "Tap an untapped creature you control" / "Tap two
@@ -5220,35 +5256,46 @@ mod tests {
         );
     }
 
-    /// CR 602.1a + CR 107.3a: an activated ability's pre-colon cost keeps the
-    /// base numeric fallback for "Exile X <type> cards from your graveyard"
-    /// (Winter, Cursed Rider's Exhaust). The announced-X marker is scoped to a
-    /// spell's additional cost (`CostChannel::SpellAdditionalCost`).
+    /// CR 602.1a + CR 107.3a: an activated ability's pre-colon "Exile X <type>
+    /// cards from your graveyard" carries the announced-X marker and keeps its
+    /// type restriction (Winter, Cursed Rider's Exhaust; Ludevic, Necrogenius).
     #[test]
-    fn cost_activation_exile_x_artifact_cards_from_graveyard_keeps_base_zero() {
-        match parse_oracle_cost("{2}{U}{B}, {T}, Exile X artifact cards from your graveyard") {
-            AbilityCost::Composite { costs } => {
-                let Some(AbilityCost::Exile {
-                    count,
-                    zone,
-                    filter,
-                }) = costs
-                    .iter()
-                    .find(|cost| matches!(cost, AbilityCost::Exile { .. }))
-                else {
-                    panic!("expected the exile leg: {costs:?}")
-                };
-                assert_eq!(*count, 0, "activation keeps the base numeric fallback");
-                assert_eq!(*zone, Some(Zone::Graveyard));
-                let Some(TargetFilter::Typed(tf)) = filter else {
-                    panic!("the artifact restriction must survive as a typed filter");
-                };
-                assert!(tf.type_filters.contains(&TypeFilter::Artifact));
-                assert!(tf.properties.contains(&FilterProp::InZone {
+    fn cost_activation_exile_x_artifact_cards_from_graveyard_announces_x() {
+        for (text, card_type) in [
+            (
+                "{2}{U}{B}, {T}, Exile X artifact cards from your graveyard",
+                TypeFilter::Artifact,
+            ),
+            (
+                "{X}{U}{U}{B}{B}, Exile X creature cards from your graveyard",
+                TypeFilter::Creature,
+            ),
+        ] {
+            let AbilityCost::Composite { costs } = parse_activation_cost(text) else {
+                panic!("expected a composite cost: {text}")
+            };
+            let Some(AbilityCost::Exile {
+                count,
+                zone,
+                filter,
+            }) = costs
+                .iter()
+                .find(|cost| matches!(cost, AbilityCost::Exile { .. }))
+            else {
+                panic!("expected the exile leg: {costs:?}")
+            };
+            assert_eq!(*count, EXILE_COST_X, "{text}");
+            assert_eq!(*zone, Some(Zone::Graveyard), "{text}");
+            let Some(TargetFilter::Typed(tf)) = filter else {
+                panic!("the type restriction must survive as a typed filter: {text}");
+            };
+            assert!(tf.type_filters.contains(&card_type), "{text}");
+            assert!(
+                tf.properties.contains(&FilterProp::InZone {
                     zone: Zone::Graveyard
-                }));
-            }
-            other => panic!("Expected Composite exhaust cost, got {other:?}"),
+                }),
+                "{text}"
+            );
         }
     }
 
@@ -8005,6 +8052,61 @@ mod untap_cost_class_tests {
         };
         assert!(typed.type_filters.contains(&TypeFilter::Land));
         assert_eq!(typed.controller, Some(ControllerRef::Opponent));
+    }
+
+    /// CR 107.1c + CR 118.8: "any number" survives into the typed cost on the
+    /// additional-cost channel (Burn at the Stake). A restriction the filter can't
+    /// carry fails the parse instead of being dropped: no additional cost prints
+    /// one; the nearest printed card is Mossbridge Troll, an activated ability,
+    /// whose "with total power 10 or greater" the second phrase borrows.
+    #[test]
+    fn tap_any_number_additional_cost_keeps_its_quantity() {
+        let creatures_you_control = TargetFilter::Typed(
+            TypedFilter::new(TypeFilter::Creature).controller(ControllerRef::You),
+        );
+        for (text, direction) in [
+            (
+                "tap any number of untapped creatures you control",
+                TapStateChange::Tap,
+            ),
+            // Not printed as a cost; the head reads both CR 701.26 verbs.
+            (
+                "untap any number of tapped creatures you control",
+                TapStateChange::Untap,
+            ),
+        ] {
+            assert_eq!(
+                parse_single_cost_in(text, CostChannel::SpellAdditionalCost),
+                AbilityCost::TapCreatures {
+                    requirement: TapCreaturesRequirement::AnyNumber,
+                    filter: creatures_you_control.clone(),
+                    direction,
+                },
+                "{text}"
+            );
+        }
+        for text in [
+            "tap any number of untapped creatures you control with total power 10 or greater",
+            "tap any number of untapped creatures you control other than this creature with total power 10 or greater",
+        ] {
+            let cost = parse_single_cost_in(text, CostChannel::SpellAdditionalCost);
+            assert!(
+                matches!(cost, AbilityCost::Unimplemented { .. }),
+                "{text}: {cost:?}"
+            );
+        }
+        // The state word must be the one the verb changes.
+        let cost = parse_single_cost_in(
+            "tap any number of tapped creatures you control",
+            CostChannel::SpellAdditionalCost,
+        );
+        assert!(!matches!(
+            cost,
+            AbilityCost::TapCreatures {
+                requirement: TapCreaturesRequirement::AnyNumber,
+                ..
+            }
+        ));
     }
 
     #[test]

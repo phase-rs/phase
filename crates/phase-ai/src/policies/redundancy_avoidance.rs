@@ -38,7 +38,8 @@
 //! - `Adapt` — the source already carries a +1/+1 counter (CR 701.46a's
 //!   built-in guard makes every further adapt a strict no-op).
 //! - `Regenerate` — every candidate target already carries an unconsumed
-//!   regeneration shield.
+//!   regeneration shield, or a mass regeneration that is the candidate's only
+//!   effect has an empty population.
 //!
 //! Rejected outright (see `held_characteristic_reject`), when an ability's whole
 //! effect is `GenericEffect` grants of colors and card types:
@@ -71,8 +72,9 @@
 //!   the AI choose correctly at resolution time without needing this policy
 //!   to short-circuit casts. Tracked separately as an oracle-parser issue.
 
+use engine::game::effects::effect::bind_block_restriction_source;
 use engine::game::filter::{matches_target_filter, FilterContext};
-use engine::game::game_object::GameObject;
+use engine::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use engine::game::keywords::{has_flash, has_keyword};
 use engine::game::object_reads::Reader;
 use engine::game::quantity::resolve_quantity;
@@ -84,7 +86,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{GameState, TransientContinuousEffect};
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
 use engine::types::player::PlayerId;
 use engine::types::statics::StaticMode;
@@ -188,6 +190,9 @@ const KIND_REGENERATE_ALREADY_SHIELDED: i64 = 13;
 /// separate so traces distinguish a redundant keyword from a redundant
 /// rule-modifying mode.
 const KIND_GENERIC_STATIC_MODE: i64 = 14;
+/// CR 609.3: a mass regeneration with no permanent in its population does
+/// nothing.
+const KIND_REGENERATE_NO_POPULATION: i64 = 15;
 
 pub struct RedundancyAvoidancePolicy;
 
@@ -243,7 +248,8 @@ impl TacticalPolicy for RedundancyAvoidancePolicy {
         // `Token { enter_with_counters }`.
         let mut total = 0.0;
         let mut last_fact: Option<(i64, i64)> = None;
-        for effect in ctx.effects_without_created_token_placements() {
+        let effects = ctx.effects_without_created_token_placements();
+        for &effect in &effects {
             if let Some((delta, kind_tag, extra)) = redundancy_delta(
                 ctx.state,
                 effect,
@@ -253,6 +259,21 @@ impl TacticalPolicy for RedundancyAvoidancePolicy {
             ) {
                 total += delta;
                 last_fact = Some((kind_tag, extra));
+            }
+        }
+
+        // CR 115.10a + CR 609.3: a mass regeneration needs no target, so it can
+        // be cast or activated with nothing to shield. Penalised only when it is
+        // all the candidate does: the walk reads every printed mode, and another
+        // mode or instruction may be the reason to cast it.
+        if let [Effect::Regenerate {
+            target,
+            scope: EffectScope::All,
+        }] = effects.as_slice()
+        {
+            if resolved_candidate_targets(ctx.state, source_id, target).is_empty() {
+                total += -3.0;
+                last_fact = Some((KIND_REGENERATE_NO_POPULATION, 0));
             }
         }
 
@@ -408,7 +429,9 @@ fn redundancy_delta(
         // CR 701.19a: a regeneration shield protects against the NEXT destruction
         // this turn; stacking a second one on a creature that already holds an
         // unconsumed shield buys only a second destruction in the same turn.
-        Effect::Regenerate { target } => regenerate_redundancy(state, source_id, target),
+        Effect::Regenerate { target, scope: _ } => {
+            regenerate_redundancy(state, source_id, target)
+        }
         Effect::Animate {
             keywords, target, ..
         } => animate_keyword_redundancy(state, source_id, keywords, target),
@@ -1196,7 +1219,11 @@ fn generic_effect_grant_redundancy(
     static_abilities: &[StaticDefinition],
     target: Option<&TargetFilter>,
 ) -> Option<(f64, i64, i64)> {
-    let granted = collect_grants(static_abilities);
+    let source = state
+        .objects
+        .get(&source_id)
+        .map(ObjectIncarnationRef::from_object);
+    let granted = collect_grants(static_abilities, source);
     if granted.is_empty() {
         return None;
     }
@@ -1382,6 +1409,7 @@ fn redundancy_static_mode(modification: &ContinuousModification) -> Option<&Stat
         | ContinuousModification::GrantTrigger { .. }
         | ContinuousModification::GrantReplacement { .. }
         | ContinuousModification::RemoveAllAbilities
+        | ContinuousModification::RemoveSourceAbility { .. }
         | ContinuousModification::AddType { .. }
         | ContinuousModification::RemoveType { .. }
         | ContinuousModification::AddSubtype { .. }
@@ -1555,6 +1583,7 @@ fn quoted_static_mode_supports_redundancy(mode: &StaticMode) -> bool {
         | StaticMode::IgnoreLandwalkForBlocking { .. }
         | StaticMode::CanActivateAbilitiesAsThoughHaste
         | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
         | StaticMode::AssignNoCombatDamage
         | StaticMode::UntapsDuringEachOtherPlayersUntapStep
         | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -1571,21 +1600,35 @@ fn quoted_static_mode_supports_redundancy(mode: &StaticMode) -> bool {
 /// Other modification kinds (AddPower, GrantAbility, etc.) are ignored here:
 /// this predicate is specifically about "the recipient already has it" grants,
 /// and a stat/P-T modification stacks rather than being redundant.
-fn collect_grants(static_abilities: &[StaticDefinition]) -> Vec<Grant> {
+///
+/// A directly granted mode that names its ability's source ("can't block this
+/// creature") is read in the form resolution installs, bound to `source`, so it
+/// compares equal to a restriction this source already placed and unequal to
+/// one another source placed. Quoted statics keep their own `SelfRef`.
+fn collect_grants(
+    static_abilities: &[StaticDefinition],
+    source: Option<ObjectIncarnationRef>,
+) -> Vec<Grant> {
     let mut out = Vec::new();
     for stat in static_abilities {
         for modification in &stat.modifications {
             if let ContinuousModification::AddKeyword { keyword } = modification {
                 out.push(Grant::Keyword(keyword.clone()));
             } else if let Some(mode) = redundancy_static_mode(modification) {
-                out.push(Grant::StaticMode(mode.clone()));
+                let bound = match modification {
+                    ContinuousModification::AddStaticMode { mode } => {
+                        source.and_then(|source| bind_block_restriction_source(mode, source))
+                    }
+                    _ => None,
+                };
+                out.push(Grant::StaticMode(bound.unwrap_or_else(|| mode.clone())));
             }
         }
     }
     out
 }
 
-/// CR 105.3 + CR 205.1b: whether giving `object` this color or card type leaves it
+/// CR 105.3 + CR 205.1: whether giving `object` this color or card type leaves it
 /// as it is.
 fn characteristic_already_held(object: &GameObject, modification: &ContinuousModification) -> bool {
     match modification {
@@ -1595,6 +1638,12 @@ fn characteristic_already_held(object: &GameObject, modification: &ContinuousMod
         }
         ContinuousModification::AddType { core_type } => {
             object.card_types.core_types.contains(core_type)
+        }
+        // CR 205.1a: setting the card types changes nothing when they are
+        // already exactly those.
+        ContinuousModification::SetCardTypes { core_types } => {
+            let held = &object.card_types.core_types;
+            held.len() == core_types.len() && core_types.iter().all(|t| held.contains(t))
         }
         _ => false,
     }
@@ -2554,6 +2603,7 @@ mod tests {
             "Drudge Skeletons",
             Effect::Regenerate {
                 target: TargetFilter::SelfRef,
+                scope: EffectScope::Single,
             },
         )
     }
@@ -2761,6 +2811,52 @@ mod tests {
         assert_eq!(activation_delta(different_source.state(), source), -2.0);
     }
 
+    /// Spin Engine's restriction names its own source: a repeat activation adds
+    /// nothing, but another Spin Engine's activation is a different restriction.
+    #[test]
+    fn repeated_spin_engine_activation_is_redundant_only_for_the_same_source() {
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::types::mana::ManaColor;
+        use engine::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        // Two setup activations, and one Mountain left for the repeat.
+        for _ in 0..3 {
+            scenario.add_basic_land(P0, ManaColor::Red);
+        }
+        let add_spin = |scenario: &mut GameScenario| {
+            scenario
+                .add_creature_from_oracle(
+                    P0,
+                    "Spin Engine",
+                    3,
+                    1,
+                    "{R}: Target creature can't block this creature this turn.",
+                )
+                .as_artifact_creature()
+                .id()
+        };
+        let spin_a = add_spin(&mut scenario);
+        let spin_b = add_spin(&mut scenario);
+        let mut runner = scenario.build();
+        assert_eq!(activation_delta(runner.state(), spin_a), 0.0);
+
+        // The two Spin Engines are the only legal targets.
+        for target in [spin_a, spin_b] {
+            runner.activate(spin_a, 0).target_object(target).resolve();
+        }
+        let legal = engine::ai_support::legal_actions(runner.state());
+        for spin in [spin_a, spin_b] {
+            assert!(legal.iter().any(|action| matches!(
+                action,
+                GameAction::ActivateAbility { source_id, ability_index: 0, .. } if *source_id == spin
+            )));
+        }
+        assert_eq!(activation_delta(runner.state(), spin_a), -2.0);
+        assert_eq!(activation_delta(runner.state(), spin_b), 0.0);
+    }
+
     #[test]
     fn full_steam_ahead_redundancy_resets_at_cleanup() {
         use engine::game::scenario::{GameScenario, P0, P1};
@@ -2904,7 +3000,7 @@ Red-Eye — Whenever chaos ensues, for each opponent, goad up to one target crea
             } else {
                 assert!(matches!(duration, Some(Duration::ForAsLongAs { .. })));
             }
-            assert!(collect_grants(static_abilities).is_empty());
+            assert!(collect_grants(static_abilities, None).is_empty());
         }
     }
 
@@ -3271,6 +3367,44 @@ Red-Eye — Whenever chaos ensues, for each opponent, goad up to one target crea
         );
     }
 
+    /// CR 205.1a: setting the card types a permanent already has is waste.
+    #[test]
+    fn setting_held_card_types_is_rejected_only_while_they_are_held() {
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::types::phase::Phase;
+
+        let acrolith = "Whenever an opponent casts a creature spell, if this permanent is an enchantment, it becomes a 2/4 Soldier creature.\n{0}: This permanent becomes an enchantment.";
+        for animated in [false, true] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let source = scenario
+                .add_enchantment_from_oracle(P0, "Opal Acrolith", acrolith)
+                .id();
+            let mut runner = scenario.build();
+            if animated {
+                let object = runner.state_mut().objects.get_mut(&source).unwrap();
+                object.card_types.core_types = vec![CoreType::Creature];
+                object.base_card_types = object.card_types.clone();
+            }
+            let state = runner.state();
+
+            let config = AiConfig::default();
+            let ai_ctx = AiContext::empty(&config.weights);
+            let decision = priority_decision();
+            let candidate = activate_candidate(source);
+            let ctx = mk_ctx(state, &decision, &candidate, &config, &ai_ctx);
+            let verdicts = PolicyRegistry::default().verdicts(&ctx);
+            assert_eq!(
+                verdicts.iter().any(|(id, verdict)| {
+                    matches!(id, PolicyId::RedundancyAvoidance)
+                        && matches!(verdict, PolicyVerdict::Reject { .. })
+                }),
+                !animated,
+                "animated={animated}"
+            );
+        }
+    }
+
     /// CR 105.3 + CR 205.1b: aiming a grant at a creature that has it all is waste,
     /// unless being targeted is what the creature wants.
     #[test]
@@ -3370,6 +3504,51 @@ Red-Eye — Whenever chaos ensues, for each opponent, goad up to one target crea
             .find(|(key, _)| *key == "effect_kind")
             .map(|(_, value)| *value);
         (delta, kind)
+    }
+
+    /// CR 609.3: a mass regeneration with nothing to shield does nothing, but
+    /// only a candidate that does nothing else is penalised for it.
+    #[test]
+    fn empty_mass_regeneration_is_penalised_only_when_it_is_the_whole_cast() {
+        for (name, oracle, want) in [
+            (
+                "Wrap in Vigor",
+                "Regenerate each creature you control.",
+                (-3.0, Some(KIND_REGENERATE_NO_POPULATION)),
+            ),
+            (
+                "Golgari Charm",
+                "Choose one \u{2014}\n\u{2022} All creatures get -1/-1 until end of turn.\n\u{2022} Destroy target enchantment.\n\u{2022} Regenerate each creature you control.",
+                (0.0, None),
+            ),
+            (
+                "Wail of the Nim",
+                "Choose one \u{2014}\n\u{2022} Regenerate each creature you control.\n\u{2022} Wail of the Nim deals 1 damage to each creature and each player.\nEntwine {B} (Choose both if you pay the entwine cost.)",
+                (0.0, None),
+            ),
+            (
+                "Dark Dabbling",
+                "Regenerate target creature. Draw a card. (The next time the creature would be destroyed this turn, instead tap it, remove it from combat, and heal all damage on it.)\nSpell mastery \u{2014} If there are two or more instant and/or sorcery cards in your graveyard, also regenerate each other creature you control.",
+                (0.0, None),
+            ),
+        ] {
+            let abilities = engine::parser::oracle::parse_oracle_text(
+                oracle,
+                name,
+                &[],
+                &["Instant".to_string()],
+                &[],
+            )
+            .abilities;
+            let mut state = GameState::new_two_player(0);
+            let (spell, card_id) =
+                put_object(&mut state, Zone::Hand, CoreType::Instant, abilities);
+            assert_eq!(
+                redundancy(&state, &cast_candidate(spell, card_id)),
+                want,
+                "{name}"
+            );
+        }
     }
 
     /// The created token's counter count is read when the placement resolves

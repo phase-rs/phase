@@ -29,6 +29,7 @@
 //! makes it act promptly instead.
 
 use engine::game::filter::{matches_target_filter, FilterContext};
+use engine::game::players;
 use engine::types::ability::{AbilityCost, AbilityDefinition, Effect, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -133,7 +134,7 @@ impl TacticalPolicy for FetchLandPatiencePolicy {
             return na();
         };
 
-        let own_turn = ctx.state.active_player == ctx.ai_player;
+        let own_turn = players::is_turn_player(ctx.state, ctx.ai_player);
 
         match fetch.kind {
             LandFetchKind::EntersTapped => {
@@ -285,6 +286,7 @@ mod tests {
     use engine::types::ability::{
         AbilityDefinition, AbilityKind, ControllerRef, QuantityExpr, SacrificeCost, TypedFilter,
     };
+    use engine::types::format::FormatConfig;
     use engine::types::game_state::WaitingFor;
     use engine::types::identifiers::CardId;
     use std::sync::Arc;
@@ -303,6 +305,7 @@ mod tests {
                 target_player: None,
                 selection_constraint: engine::types::ability::SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Library],
             },
         );
@@ -419,6 +422,25 @@ mod tests {
             }
             PolicyVerdict::Reject { .. } => panic!("expected nudge at end step"),
         }
+    }
+
+    /// CR 805.4a: the end step of a teammate's turn is the AI's own end step
+    /// too, so the fetch cracks there. An opposing team's end step still holds.
+    #[test]
+    fn evolving_wilds_team_end_step_nudged() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 42);
+        state.phase = Phase::End;
+        let id = ai_land_with_ability(&mut state, fetch_land_ability(EtbTapState::Tapped));
+        state.active_player = PlayerId(1);
+        assert!(
+            matches!(verdict_for(&state, id), PolicyVerdict::Score { delta, reason }
+                if delta > 0.0 && reason.kind == "fetch_patience_end_step")
+        );
+        state.active_player = PlayerId(2);
+        assert!(matches!(
+            verdict_for(&state, id),
+            PolicyVerdict::Reject { .. }
+        ));
     }
 
     /// Put a land into the AI's library so an untapped fetch has something to

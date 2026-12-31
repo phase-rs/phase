@@ -39,7 +39,6 @@ use engine::game::combat::{
 use engine::game::engine::apply;
 use engine::game::perf_counters;
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
 use engine::types::phase::Phase;
 use phase_ai::config::{create_config_for_players, AiDifficulty, Platform};
 use phase_ai::saved_state::load_saved_game_state;
@@ -109,13 +108,7 @@ fn main() {
     counters_line("read");
     println!();
 
-    state.waiting_for = WaitingFor::DeclareAttackers {
-        player: active,
-        valid_attacker_ids: valid_attacker_ids.clone(),
-        valid_attack_targets: valid_attack_targets.clone(),
-        valid_attack_targets_by_attacker: None,
-        attacker_constraints: Default::default(),
-    };
+    state.waiting_for = engine::game::combat::build_declare_attackers_waiting_for(&state, active);
 
     // ── 2. Generic candidate path (frontend legal-actions / SimulationFilter) ─
     perf_counters::reset();

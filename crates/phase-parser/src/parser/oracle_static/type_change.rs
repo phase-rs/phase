@@ -5,6 +5,7 @@ use super::prelude::*;
 #[allow(unused_imports)]
 use super::support::*;
 use nom::character::complete::multispace0;
+use nom::combinator::not;
 use nom::sequence::delimited;
 
 /// CR 611.3a + CR 613.1d/f + CR 613.4b: an inverted conditional type change
@@ -1721,6 +1722,23 @@ pub(crate) fn parse_becomes_type_addition_modifications(
     super::oracle_effect::animation::parse_becomes_type_modifications(descriptor_original)
 }
 
+/// The verb of a replacement-form type change: "becomes a Dinosaur", or the last
+/// conjunct of a grant list, "has intimidate, and is a black Zombie" (Nim
+/// Deathmantle). A conjunct that goes on to count its power and toughness off
+/// each affected object (Spark Rupture) is left alone: that count would be read
+/// from the source.
+fn parse_type_replacement_verb(input: &str) -> OracleResult<'_, &str> {
+    alt((
+        preceded(tag("becomes "), alt((tag("a "), tag("an ")))),
+        delimited(
+            tag("and is "),
+            alt((tag("a "), tag("an "))),
+            not(take_until("power and toughness")),
+        ),
+    ))
+    .parse(input)
+}
+
 /// CR 205.1a-b + CR 613.1d: bare "becomes a/an <descriptor>" type-changing
 /// effects are replacement-form changes. Setting core card types replaces the
 /// previous card-type set except for CR 205.1b's artifact-creature exception;
@@ -1730,18 +1748,12 @@ pub(crate) fn parse_bare_becomes_type_replacement_modifications(
 ) -> Vec<ContinuousModification> {
     type VE<'a> = OracleError<'a>;
 
-    let Some((_, tail_lower)) = nom_primitives::scan_split_at_phrase(tp.lower, |i| {
-        alt((
-            tag::<_, _, VE>("becomes a "),
-            tag::<_, _, VE>("becomes an "),
-        ))
-        .parse(i)
-    }) else {
+    let Some((_, tail_lower)) =
+        nom_primitives::scan_split_at_phrase(tp.lower, |i| parse_type_replacement_verb(i))
+    else {
         return Vec::new();
     };
-    let Ok::<_, nom::Err<VE<'_>>>((after_article_lower, _)) =
-        alt((tag("becomes a "), tag("becomes an "))).parse(tail_lower)
-    else {
+    let Ok((after_article_lower, _)) = parse_type_replacement_verb(tail_lower) else {
         return Vec::new();
     };
     let (descriptor_lower, retained_core_type) =
@@ -2036,7 +2048,7 @@ pub(super) fn maybe_replace_card_types(
     body_lower: &str,
 ) -> Vec<ContinuousModification> {
     if nom_primitives::scan_contains(body_lower, "in addition to")
-        || nom_primitives::scan_contains(body_lower, "still a")
+        || super::grammar::split_type_retention_clause(body_lower).is_some()
     {
         return modifications;
     }
@@ -3091,16 +3103,14 @@ pub(crate) fn parse_compound_all_subjects_type_replacement(
     )?;
     let modifications =
         super::oracle_effect::animation::animation_modifications_with_replacement(&spec, false);
-    if modifications.is_empty()
-        || !modifications.iter().any(|modification| {
-            matches!(
-                modification,
-                ContinuousModification::AddType {
-                    core_type: CoreType::Creature
-                }
-            )
-        })
-    {
+    let grants_creature = modifications.iter().any(|modification| match modification {
+        ContinuousModification::AddType { core_type } => *core_type == CoreType::Creature,
+        ContinuousModification::SetCardTypes { core_types } => {
+            core_types.contains(&CoreType::Creature)
+        }
+        _ => false,
+    });
+    if !grants_creature {
         return None;
     }
 

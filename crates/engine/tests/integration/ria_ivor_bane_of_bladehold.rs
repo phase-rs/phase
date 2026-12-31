@@ -644,6 +644,7 @@ fn source_scoped_player_prevention_cast_captures_only_the_creature_source() {
                 ],
             }),
             prevention_duration: Some(Duration::UntilEndOfCombat),
+            lifetime: engine::types::ability::RedirectionLifetime::Continuous,
         })
         .id();
     let mut runner = scenario.build();

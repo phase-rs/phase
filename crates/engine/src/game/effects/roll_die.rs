@@ -604,6 +604,17 @@ fn execute_roll(
         picks > 0 && outcome.tied.len() > picks,
         "CR 706.6: a prompt is only correct when the roller has a real choice",
     );
+    let tied_rolls_are_equal = outcome
+        .tied
+        .windows(2)
+        .all(|pair| pending.results[pair[0]] == pending.results[pair[1]]);
+    if state.unasked_mana_tail.is_some() && tied_rolls_are_equal {
+        // CR 706.6: the tied rolls are equal, so ignoring any of them leaves the same
+        // results. No player is asked here, so the engine picks.
+        let mut ignored = outcome.forced;
+        ignored.extend(outcome.tied.into_iter().take(picks));
+        return resume_after_ignore(state, pending, ignored, events, ability);
+    }
     let waiting = WaitingFor::DieKeepChoice {
         player: pending.roller,
         results: pending.results.clone(),
@@ -695,7 +706,14 @@ pub(crate) fn resume_roll_dice_after_replacement(
 
 /// CR 706.4 + CR 608.2c: the immediate parent resumes with the completed
 /// aggregate, replacing the partial per-survivor value captured at suspension.
+///
+/// CR 605.3b + CR 608.2c: when the roll was a mana ability's last instruction and that
+/// ability was used while something else resolves, the active continuation belongs to that
+/// outer resolution. It has no part in this roll.
 pub(crate) fn publish_completed_result_to_parent(state: &mut GameState) {
+    if state.counter_cost_root_is_due() {
+        return;
+    }
     let result = state.die_result_this_resolution;
     if let Some(context) = state
         .active_ability_continuation_frame_mut()
@@ -1260,6 +1278,7 @@ mod tests {
         state.liminal_entries.insert(
             roller,
             crate::types::game_state::LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
@@ -1386,7 +1405,7 @@ mod tests {
         );
         assert!(without_the_handover(&state, &before) == before);
 
-        // CR 104.4b + CR 732: no saved order can answer a die roll's prompt (its
+        // CR 104.4b + CR 733: no saved order can answer a die roll's prompt (its
         // replacements' branches can prompt, so the auto-choice key refuses them),
         // so the pipeline records no loop decision here; the handover of the tally
         // is tested on `PreEntryRulesView::replace` itself.
@@ -1976,6 +1995,7 @@ mod tests {
         // The triggering event carries amount 6 (combat damage). If the cascade
         // is wrong, the sub_ability would draw 6 instead of the rolled result.
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(1)),
             amount: 6,
@@ -2044,6 +2064,7 @@ mod tests {
             );
         }
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(1)),
             amount: 20,

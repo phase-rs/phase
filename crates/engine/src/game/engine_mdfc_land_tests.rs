@@ -93,7 +93,7 @@ fn create_mdfc_in_hand(
     (obj_id, CardId(100))
 }
 
-// CR 712.12: MDFC Land/Land should return ModalFaceChoice
+// CR 712.9: MDFC Land/Land should return ModalFaceChoice
 #[test]
 fn mdfc_land_land_returns_modal_face_choice() {
     let mut state = setup_game_at_main_phase();
@@ -127,7 +127,7 @@ fn mdfc_land_land_returns_modal_face_choice() {
     );
 }
 
-// CR 712.12: Choosing back face enters with back-face characteristics
+// CR 712.9: Choosing back face enters with back-face characteristics
 #[test]
 fn mdfc_choose_back_face_enters_with_back_characteristics() {
     let mut state = setup_game_at_main_phase();
@@ -174,7 +174,7 @@ fn mdfc_choose_back_face_enters_with_back_characteristics() {
     );
 }
 
-// CR 712.12: Choosing front face enters normally
+// CR 712.9: Choosing front face enters normally
 #[test]
 fn mdfc_choose_front_face_enters_normally() {
     let mut state = setup_game_at_main_phase();
@@ -204,7 +204,7 @@ fn mdfc_choose_front_face_enters_normally() {
     assert_eq!(obj.name, "Branchloft Pathway");
 }
 
-// CR 712.12: MDFC Creature/Land auto-swaps to land face without choice dialog
+// CR 712.9: MDFC Creature/Land auto-swaps to land face without choice dialog
 #[test]
 fn mdfc_creature_land_auto_swaps_to_land_face() {
     let mut state = setup_game_at_main_phase();
@@ -239,7 +239,7 @@ fn mdfc_creature_land_auto_swaps_to_land_face() {
     assert!(!obj.transformed);
 }
 
-// CR 712.12: MDFC Land/Creature plays front face normally, no choice needed
+// CR 712.9: MDFC Land/Creature plays front face normally, no choice needed
 #[test]
 fn mdfc_land_creature_plays_front_face_normally() {
     let mut state = setup_game_at_main_phase();
@@ -351,7 +351,7 @@ fn ai_generates_both_modal_face_candidates() {
     );
 }
 
-// CR 712.11b + CR 903.8: A spell//spell Modal DFC commander (Esika, God of
+// CR 712.8b + CR 903.8: A spell//spell Modal DFC commander (Esika, God of
 // the Tree // The Prismatic Bridge) cast from the command zone must offer the
 // face choice so the player can put either face on the stack (#1548). The
 // choice was previously gated to the hand, so only the front face was
@@ -423,7 +423,7 @@ fn mdfc_commander_cast_from_command_zone_offers_face_choice() {
     );
 }
 
-// CR 712.8a: MDFC Creature/Land in graveyard — front face only, NOT a land
+// CR 712.6a: MDFC Creature/Land in graveyard — front face only, NOT a land
 #[test]
 fn mdfc_creature_land_in_graveyard_not_offered_as_land() {
     let mut state = setup_game_at_main_phase();
@@ -450,7 +450,7 @@ fn mdfc_creature_land_in_graveyard_not_offered_as_land() {
 
     assert!(
         land_actions.is_empty(),
-        "CR 712.8a: MDFC Creature/Land in graveyard should not be offered as PlayLand"
+        "CR 712.6a: MDFC Creature/Land in graveyard should not be offered as PlayLand"
     );
 }
 
@@ -514,7 +514,7 @@ fn add_pool_mana(state: &mut GameState, player: PlayerId, colors: &[crate::types
     }
 }
 
-// CR 712.11c: A spell//spell MDFC is castable when only the *back* face is
+// CR 712.8c: A spell//spell MDFC is castable when only the *back* face is
 // affordable — only the face that will be on the stack is evaluated for
 // castability (front Esika needs {1}{G}{G}; back Prismatic Bridge needs
 // {W}{U}{B}{R}{G}). The user's bug: with W/U/B/R/G in pool the front is
@@ -625,7 +625,7 @@ fn spell_mdfc_does_not_offer_unaffordable_back_face_after_cast_choice() {
     );
 }
 
-// CR 712.11b: Casting a spell//spell MDFC prompts a face choice, and choosing
+// CR 712.8b: Casting a spell//spell MDFC prompts a face choice, and choosing
 // the back face puts the back-face spell on the stack.
 #[test]
 fn spell_mdfc_cast_back_face_goes_on_stack() {

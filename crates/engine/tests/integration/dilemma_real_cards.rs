@@ -402,7 +402,7 @@ fn jett_reno_leaving_after_a_pump_resolves_to_one_outcome() {
 /// observers miss the dilemma when a fresh modal card copy is cast without
 /// announcing modes (CR 707.12 + CR 601.2b). Captain Benjamin Sisko's activated
 /// ability and The Caretaker's resolution cast miss the prototype option
-/// (CR 718.3a + CR 702.160a). Jett Reno, Problem Solver reads trigger-time
+/// (CR 719.3a + CR 702.160a). Jett Reno, Problem Solver reads trigger-time
 /// power instead of last-known power after she leaves (CR 608.2h). Palantír
 /// of Orthanc (`wrong_object`) is the reach-guard marked face and Grizzly Bears
 /// the unmarked control.
@@ -443,7 +443,7 @@ fn all_nine_dilemma_class_cards_report_a_gap() {
 }
 
 /// Open-defect witness for `captain benjamin sisko` (`Misparse:other`):
-/// CR 718.3a + CR 702.160a require a free-cast window to evaluate a prototype
+/// CR 719.3a + CR 702.160a require a free-cast window to evaluate a prototype
 /// card with its alternative mana cost. P0 controls Sisko and two other
 /// Officers (three total), so the window admits spells with mana value 3 or
 /// less. The top five include Combat Thresher (normal mana value 7; prototype
@@ -525,7 +525,7 @@ fn sisko_free_cast_window_offers_the_non_prototype_spell() {
         offered.iter().any(|name| name == "Grizzly Bears"),
         "REACH: a legal non-prototype spell is offered: {offered:?}"
     );
-    // CR 718.3a: Combat Thresher's prototype {2}{W} form (mana value 3) is a
+    // CR 719.3a: Combat Thresher's prototype {2}{W} form (mana value 3) is a
     // legal offer, but the engine does not yet project it (the typed `other`
     // gap row records that), so its presence or absence is deliberately not
     // asserted: fixing the projection must not break this row.

@@ -3473,6 +3473,7 @@ mod tests {
                         colors: Vec::new(),
                         cmc: 0,
                         type_line: String::new(),
+                        land_kind: None,
                         draft_effect: None,
                     })
                     .collect(),
@@ -4186,6 +4187,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -4226,6 +4228,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -4289,6 +4292,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -4332,6 +4336,7 @@ mod tests {
                     colors: Vec::new(),
                     cmc: 0,
                     type_line: String::new(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect();
@@ -4421,6 +4426,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -4529,6 +4535,7 @@ mod tests {
                     colors: Vec::new(),
                     cmc: 0,
                     type_line: String::new(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect();
@@ -4629,6 +4636,7 @@ mod tests {
                     colors: Vec::new(),
                     cmc: 0,
                     type_line: String::new(),
+                    land_kind: None,
                     draft_effect: None,
                 })
                 .collect();
@@ -6425,6 +6433,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -6755,6 +6764,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -6853,7 +6863,7 @@ mod tests {
         );
     }
 
-    /// CR 712.8a + CR 702.139a: Bala Ged Recovery // Bala Ged Sanctuary (front
+    /// CR 712.6a + CR 702.139a: Bala Ged Recovery // Bala Ged Sanctuary (front
     /// a {2}{G} Sorcery, "Return target card from your graveyard to your
     /// hand."; back a Land) has only its front face's characteristics in a
     /// starting deck, whichever face's name a Cube recorded. The builder's
