@@ -1649,7 +1649,8 @@
     "title": "分配{{total}}{{unit}}",
     "unitCounter": "个{{counter}}指示物",
     "unitDamage": "点伤害",
-    "unitLife": "点生命"
+    "unitLife": "点生命",
+    "unitPrevention": "点伤害防止"
   },
   "dungeonChoice": {
     "roomSubtitle": "在{{name}}中前进",
@@ -2684,6 +2685,13 @@
       "lookAtTopPlayer_many": "检视{{player}}牌库顶的{{count}}张牌",
       "lookAtTopPlayer_other": "检视{{player}}牌库顶的{{count}}张牌"
     },
+    "searchQuestion": "搜寻你的牌库吗？",
+    "searchPlayerQuestion": "搜寻{{player}}的牌库吗？",
+    "searchBasicQuestion": "从你的牌库中搜寻一张基本地吗？",
+    "searchBasicPlayerQuestion": "从{{player}}的牌库中搜寻一张基本地吗？",
+    "search": "搜寻你的牌库",
+    "searchPlayer": "搜寻{{player}}的牌库",
+    "dontSearch": "不搜寻",
     "shuffleQuestion": "洗你的牌库吗？",
     "shufflePlayerQuestion": "洗{{player}}的牌库吗？",
     "keepOrder": "保留此顺序",

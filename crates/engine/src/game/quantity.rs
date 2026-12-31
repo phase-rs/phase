@@ -2658,7 +2658,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::CountersOn { .. }
         | QuantityRef::CountersOnObjects { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -3030,7 +3030,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::EventContextPlayerCount { .. }
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -3347,8 +3347,10 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         QuantityRef::ObjectNameWordCount { .. } => CharacteristicKinds::NAME_TEXT,
         // CR 205.4a + CR 205.2a + CR 205.3: supertypes + card types + subtypes.
         QuantityRef::ObjectTypelineComponentCount { .. } => CharacteristicKinds::CARD_TYPES,
-        // CR 122.1f + CR 109.4: reads the controller of the parent target.
-        QuantityRef::TargetControllerCounter { .. } => CharacteristicKinds::CONTROLLER,
+        // CR 122.1 + CR 109.4: reads the controller of the object the player
+        // scope names (parent target or recipient); a conservative superset
+        // for the other scopes.
+        QuantityRef::SinglePlayerCounter { .. } => CharacteristicKinds::CONTROLLER,
         // CR 400.7 + CR 613.1b: look-back attachment snapshot, optionally scoped
         // by a `ControllerRef` (payload rule 2).
         QuantityRef::AttachmentsOnLeavingObject { .. } => CharacteristicKinds::CONTROLLER,
@@ -3681,7 +3683,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::EventContextPlayerCount { .. }
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -6031,13 +6033,15 @@ fn resolve_ref_exact(
                 .sum();
             i32::try_from(total).unwrap_or(i32::MAX)
         }
-        // CR 122.1f + CR 109.4 + CR 115.1 + CR 608.2c: the `kind` player-counter
-        // total on the controller of the first object target — "its controller
-        // is poisoned" (Corrupted Resolve). Needs the resolving `ability` to
-        // reach `ability.targets`, so it lives here rather than in the
-        // player-iteration helpers. Missing target / controller reads as 0.
-        QuantityRef::TargetControllerCounter { kind } => ability
-            .and_then(|a| crate::game::ability_utils::parent_target_controller(a, state))
+        // CR 122.1 + CR 109.4: the `kind` player-counter total on one player
+        // reached through a single-player scope — the parent target's
+        // controller ("its controller is poisoned", Corrupted Resolve), the
+        // receiving object's controller, or the defending player. An
+        // unresolvable player reads as 0.
+        QuantityRef::SinglePlayerCounter {
+            kind,
+            player: scope,
+        } => resolve_single_player_scope(state, scope, controller, ctx.clone(), targets, ability)
             .map_or(0, |pid| match kind {
                 // CR 810.10a + CR 810.10d: in Two-Headed Giant a player is
                 // "poisoned" through their team's shared poison total, so poison
