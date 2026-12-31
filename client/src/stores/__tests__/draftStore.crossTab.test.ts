@@ -355,6 +355,7 @@ describe("two tabs on one local draft", () => {
     expect(submitted.session).toEqual({ deck: DECK_B, revision: 1 });
 
     // Neither its autosave nor its own submission replaces the accepted deck.
+    const autosave = vi.spyOn(tabs.A.persistence, "persistQuickDraftSnapshot");
     const { setWorkspacePlacement, setPoolSortMode } = tabs.A.store.getState();
     engine.active = "A";
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -362,14 +363,77 @@ describe("two tabs on one local draft", () => {
     setPoolSortMode("cmc");
     vi.runAllTimers();
     vi.useRealTimers();
-    await vi.waitFor(() => expect(wasm.export_draft_session).toHaveBeenCalled());
-    await tabs.A.persistence.drainQuickDraftPersistence();
+    // Tab A's own attempt, run to its end: only then can storage show its write.
+    await vi.waitFor(() => expect(autosave).toHaveBeenCalledOnce());
+    await autosave.mock.results[0]!.value;
     expect(await stored()).toEqual(submitted);
 
     await expect(submit("A", DECK_A)).rejects.toThrow();
     expect(await stored()).toEqual(submitted);
     expect(tabs.A.store.getState()).toMatchObject({ phase: "launching", view: { submitted_main_deck: DECK_B } });
     expect(publishedDeck(await launch("A"))).toEqual(DECK_B);
+  });
+
+  describe("when the session another tab saved cannot be restored", () => {
+    /** Ways tab A can fail to read back the session tab B saved. */
+    const failures = [
+      {
+        failure: "the engine refuses it",
+        fail: () => { engine.importError = new Error("unreadable session"); },
+      },
+      {
+        failure: "storage cannot read it",
+        fail: () => {
+          vi.spyOn(tabs.A.persistence, "loadQuickDraftSession").mockRejectedValue(new Error("read failed"));
+        },
+      },
+    ];
+
+    beforeEach(() => {
+      vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    });
+
+    /** The next click plays deck B on the run tab B left, and leaves tab B's session alone. */
+    async function playsTheirDeckOnTheNextClick(theirs: Awaited<ReturnType<typeof stored>>): Promise<void> {
+      expect(await stored()).toEqual(theirs);
+      const recovered = tabs.A.store.getState();
+      const gameId = await launch("A");
+      expect(recovered).toMatchObject({ phase: "playing", adapter: null, view: null, runState: theirs.run });
+      const after = await stored();
+      expect(after.session).toEqual(theirs.session);
+      expect(after.run).toMatchObject({ playerDeck: DECK_B, activeMatch: { gameId } });
+      expect(publishedDeck(gameId)).toEqual(DECK_B);
+    }
+
+    it.each(failures)("Next Match goes on with the run alone when $failure", async ({ fail }) => {
+      await bothTabs("next");
+      await submit("B", DECK_B);
+      const revised = await stored();
+      fail();
+      await expect(launch("A")).rejects.toThrow();
+      await playsTheirDeckOnTheNextClick(revised);
+    });
+
+    it.each(failures)("Start Match opens the run the other tab started when $failure", async ({ fail }) => {
+      await bothTabs("first");
+      await submit("B", DECK_B);
+      const theirs = await launch("B");
+      const launched = await stored();
+      fail();
+      await expect(launch("A")).rejects.toThrow();
+      await playsTheirDeckOnTheNextClick(launched);
+      expect((await stored()).run?.activeMatch?.gameId).toBe(theirs);
+    });
+
+    it.each(failures)("a refused deck edit goes on with the run alone when $failure", async ({ fail }) => {
+      await bothTabs("next");
+      tabs.A.store.getState().editSubmittedDeck();
+      await submit("B", DECK_B);
+      const revised = await stored();
+      fail();
+      await expect(submit("A", ["Elf"])).rejects.toThrow();
+      await playsTheirDeckOnTheNextClick(revised);
+    });
   });
 
   describe("a run-only resume", () => {

@@ -509,11 +509,31 @@ async function persistDraft(
 }
 
 /**
+ * What a draft holds when only its run can be used: no engine session, view or
+ * workspace, and nothing left of an edit or a revision made in one. The run
+ * carries its own decks, so its matches can still be launched.
+ */
+function runOnlyState(run: DraftRunState) {
+  return {
+    adapter: null,
+    runtime: null,
+    view: null,
+    workspaceState: null,
+    submittedDeckEdit: null,
+    pendingDeckRevision: null,
+    phase: draftRunPhase(run),
+    runFormat: run.format,
+    runState: run,
+  } satisfies Partial<DraftStoreState>;
+}
+
+/**
  * Bring the local engine runtime, player view, and workspace back to the saved
  * revision after storage refused a write from this tab as stale. Every refused
  * submission and launch ends here, so a superseded deck never remains in local
  * state where a retry could publish it, and the next launch opens what storage
- * holds.
+ * holds. When the saved session cannot be restored, a sound saved run goes on
+ * alone, as it does on resume: this tab's own sessions predate what was saved.
  */
 async function reconcileWithSavedRevision(params: {
   draftId: string;
@@ -549,9 +569,12 @@ async function reconcileWithSavedRevision(params: {
   }
   if (!isOwned()) return;
 
+  const { selectedSet } = useDraftStore.getState();
+  const soundRun = currentRun !== null && selectedSet !== null && validDifficulty(difficulty)
+    && validRun(currentRun, draftId, selectedSet) ? currentRun : null;
   const restoreCandidates: string[] = [];
   if (savedSnapshot?.sessionJson) restoreCandidates.push(savedSnapshot.sessionJson);
-  if (fallbackSessionJson && fallbackSessionJson !== savedSnapshot?.sessionJson) {
+  if (soundRun === null && fallbackSessionJson && fallbackSessionJson !== savedSnapshot?.sessionJson) {
     restoreCandidates.push(fallbackSessionJson);
   }
 
@@ -584,6 +607,13 @@ async function reconcileWithSavedRevision(params: {
     }
   }
   if (!isOwned()) return;
+
+  if (soundRun !== null && restoredSnapshot === null) {
+    beforeInstall?.();
+    invalidateWorkspaceDependents();
+    useDraftStore.setState(runOnlyState(soundRun));
+    return;
+  }
 
   const resolvedPhase: DraftPhase = currentRun
     ? draftRunPhase(currentRun)
@@ -2120,11 +2150,12 @@ export const useDraftStore = create<DraftStoreState & DraftStoreActions>()((set,
         return unavailable(i18n.t("draft:run.resumeUnavailable"));
       }
       set({
-        draftId: meta.id, adapter: null, runtime: null, view: null, workspaceState: null,
+        ...runOnlyState(run),
+        draftId: meta.id,
         localFifoSessionId: meta.localFifoSessionId ?? null,
-        phase: draftRunPhase(run), difficulty: meta.difficulty,
+        difficulty: meta.difficulty,
         selectedSet: meta.setCode, selectedSetName: meta.setName ?? null,
-        kind: meta.kind ?? "Quick", runFormat: run.format, runState: run,
+        kind: meta.kind ?? "Quick",
       });
       return { status: "resumed", draftId: meta.id };
     };
