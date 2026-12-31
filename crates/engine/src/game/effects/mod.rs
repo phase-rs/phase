@@ -12432,6 +12432,7 @@ fn instruction_outlives_declined_gate(
         announced_x,
         distribute,
         distribution,
+        distribution_order: _,
         target_chooser,
         target_constraints,
         force_block_attacker,
@@ -17629,6 +17630,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         multi_target: _,  // announce-time target-count bounds
         target_constraints: _, // announce-time cross-target legality
         distribution: _,  // announce-time portions
+        distribution_order: _, // announce-time portions
         distribute: _,    // announce-time division
         targets: _,       // announced targets, already resolved
         declares_chosen_group: _, // announce-time identity
@@ -19864,6 +19866,38 @@ pub(crate) fn rebind_open_resolution_object_choice_to_live_controller(
     // CR 608.2c: a scoped placement asks that seat, even when another player
     // controls the resolving ability.
     if matches!(chain.effect, Effect::PutCounter { .. }) && chain.scoped_player.is_some() {
+        return None;
+    }
+    rebind_parked_ability_to_live_controller(state, |state| {
+        Some(
+            state
+                .active_ability_continuation_frame_mut()?
+                .pending
+                .chain
+                .as_mut(),
+        )
+    })
+}
+
+/// CR 109.5 + CR 608.2c + CR 800.4a: the remaining instructions of a spell whose
+/// recorded controller has left the game belong to the player who controls it now
+/// (a Commandeered Blackmail is its caster's again when the thief leaves). Rebinds
+/// the parked chain to that player and returns them. `None` when the recorded
+/// controller is still in the game, when the spell has no other controller still
+/// in it, for an ability (its controller is fixed), and for an instruction bound
+/// to one player of a fan-out.
+pub(crate) fn rebind_departed_controllers_instructions(state: &mut GameState) -> Option<PlayerId> {
+    let entry = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }))?;
+    let live = crate::game::stack::resolving_object_controller(state, entry);
+    let chain = &state.active_ability_continuation_frame()?.pending.chain;
+    if chain.source_id != entry.source_id
+        || chain.scoped_player.is_some()
+        || crate::game::players::is_alive(state, chain.controller)
+        || !crate::game::players::is_alive(state, live)
+    {
         return None;
     }
     rebind_parked_ability_to_live_controller(state, |state| {
@@ -29776,15 +29810,24 @@ fn player_scope_sacrifice_step(
     })
 }
 
+/// CR 101.4b: open the prompt of the parked player-scope sacrifice, showing the
+/// chooser what the players before them chose, forced picks included. Every caller
+/// parks the carrier first; its selections are the only record of those choices.
 pub(crate) fn set_player_scope_sacrifice_waiting_for(
     state: &mut GameState,
     prompt: PlayerScopeSacrificePrompt,
     source_id: ObjectId,
 ) {
+    let mut prior_choices = crate::types::resolution::PublicZoneChoices::default();
+    if let Some(pending) = &state.pending_player_scope_sacrifice_choice {
+        for (player, cards) in &pending.selections {
+            prior_choices.extend(public_zone_choices_for_selection(state, *player, cards));
+        }
+    }
     state.set_waiting_for(player_scope_sacrifice_waiting_for(
         prompt,
         source_id,
-        Default::default(),
+        prior_choices,
     ));
 }
 
@@ -32019,7 +32062,10 @@ fn resolve_announced_damage_preview(
     let _lifecycle = super::lifecycle::enter_action_frame();
     let _capture = DamageDeliveryScope::enter(None);
     let activation = if let Some(mut cast) = board.pending_cast.take() {
-        cast.ability.distribution = Some(distribution.to_vec());
+        crate::game::ability_utils::record_announced_division(
+            &mut cast.ability,
+            distribution.to_vec(),
+        );
         if cast.activation_ability_index.is_some() {
             // CR 602.2b: the source of an activation isn't a spell and
             // doesn't change zones when the ability finishes resolving.
@@ -32050,7 +32096,10 @@ fn resolve_announced_damage_preview(
         {
             return None;
         }
-        trigger.ability.distribution = Some(distribution.to_vec());
+        crate::game::ability_utils::record_announced_division(
+            &mut trigger.ability,
+            distribution.to_vec(),
+        );
         if !super::triggers::finalize_pending_trigger_entry(&mut board, &trigger.ability) {
             return None;
         }
@@ -39953,7 +40002,11 @@ fn resolve_chain_body(
             // `effect_references_tracked_set` discriminates the two: it is true
             // exactly for consumer riders (any `TrackedSet` quantity/filter
             // position or continuous-modification value, incl.
-            // `CopyTokenOf { target }`), false for producers.
+            // `CopyTokenOf { target }`), false for producers. A
+            // `ChooseFromZone` over the tracked pool is a consumer too (Hollow
+            // Specter's "If you do, that player reveals X cards ... and you
+            // choose one of them"), counted here and not in that predicate,
+            // whose other callers decide what a producer publishes.
             // A `ParentTarget`-affected grant is deliberately NOT counted as a
             // consumer rider here: `grant_affects_parent_target` is applied only
             // inside `node_or_branch_references_tracked_set`. Phase 4 did not
@@ -39965,6 +40018,13 @@ fn resolve_chain_body(
                     signal: EffectOutcomeSignal::OptionalEffectPerformed,
                 }
             ) && !effect_references_tracked_set(&sub.effect)
+                && !matches!(
+                    sub.effect,
+                    Effect::ChooseFromZone {
+                        candidate_source: ZoneChoiceCandidateSource::Tracked,
+                        ..
+                    }
+                )
             {
                 state.chain_tracked_set_id = None;
             }
