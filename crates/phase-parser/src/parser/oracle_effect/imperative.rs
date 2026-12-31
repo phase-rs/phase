@@ -36214,22 +36214,37 @@ mod tests {
     #[test]
     fn prevent_damage_it_would_deal_needs_something_to_name() {
         let text = "Prevent all combat damage it would deal this turn.";
-        let source = |named: Option<TargetFilter>, parent_target_available| {
-            match parse_prevent_effect_with_context(text, parent_target_available, None, named) {
-                Effect::PreventDamage {
-                    damage_source_filter,
-                    ..
-                } => damage_source_filter,
-                Effect::Unimplemented { .. } => None,
-                other => panic!("expected PreventDamage or a gap, got {other:?}"),
+        for (subject, parent_target_available, expected) in [
+            (None, false, Some(TargetFilter::SelfRef)),
+            (None, true, Some(TargetFilter::ParentTarget)),
+            (
+                Some(TargetFilter::Typed(TypedFilter::creature())),
+                false,
+                None,
+            ),
+        ] {
+            let mut ctx = ParseContext {
+                subject,
+                parent_target_available,
+                ..Default::default()
+            };
+            let clause = text.trim_end_matches('.');
+            let lower = clause.to_lowercase();
+            let named = bind_context_source(TextPair::new(clause, &lower), &mut ctx);
+            let effect =
+                parse_prevent_effect_with_context(text, parent_target_available, None, named);
+            match (expected, &effect) {
+                (
+                    Some(expected),
+                    Effect::PreventDamage {
+                        damage_source_filter,
+                        ..
+                    },
+                ) => assert_eq!(damage_source_filter.as_ref(), Some(&expected)),
+                (None, Effect::Unimplemented { .. }) => {}
+                (expected, _) => panic!("expected source {expected:?}, got {effect:?}"),
             }
-        };
-        assert_eq!(
-            source(Some(TargetFilter::SelfRef), false),
-            Some(TargetFilter::SelfRef)
-        );
-        assert_eq!(source(None, true), Some(TargetFilter::ParentTarget));
-        assert_eq!(source(None, false), None);
+        }
     }
 
     /// CR 609.7b: "by sources you don't control" lowers to a

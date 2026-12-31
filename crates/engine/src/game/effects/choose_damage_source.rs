@@ -11,7 +11,7 @@ use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use crate::types::zones::Zone;
 
 /// CR 609.7a: Choose a source of damage. The engine offers permanents, stack
-/// objects, command-zone objects, and the departed source of an ability on the
+/// objects, command-zone objects, and the source of an ability on the
 /// stack. Objects referred to only by delayed triggers or by effects waiting to
 /// apply are future work.
 pub fn resolve(
