@@ -12786,6 +12786,10 @@ impl DelayedTriggerEventScope {
 /// otherwise two outcome-identical triggers off different cards would ride in the
 /// derived `==` as distinguishable and lose their CR 603.3b auto-ordering.
 ///
+/// One identity stays: the creator a delayed ability latched (CR 603.7e), when its
+/// text reads that creator's linked objects (CR 607.2c). See
+/// `ResolvedAbility::clear_trigger_identity_recursive`.
+///
 /// `pub(crate)` so `analysis::resource`'s coverability stack-normalizer shares this
 /// exact identity-stripping rather than keeping a drift-prone parallel copy.
 pub(crate) fn normalize_ability_identity(ability: &mut ResolvedAbility) {

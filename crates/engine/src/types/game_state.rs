@@ -78196,6 +78196,8 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
         DiscardResultLki,
         /// CR 603.7c: the event a delayed trigger keeps from its creation.
         CreationLookbackEvent,
+        /// CR 603.7e + CR 607.2c: the creator a delayed trigger's linked tokens name.
+        DelayedLinkedSource,
     }
 
     /// Which ability carrier holds the ability.
@@ -78322,6 +78324,13 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                     lki: snapshot(true).lki,
                     final_zone: Zone::Graveyard,
                 }))
+            }
+            AbilityPinSlot::DelayedLinkedSource => {
+                ability.context.delayed_linked_source =
+                    Some(crate::game::game_object::LinkedAbilitySource {
+                        creator: reference,
+                        characteristic_set: crate::types::ability::CharacteristicSetRef::Own,
+                    })
             }
             AbilityPinSlot::CreationLookbackEvent => {
                 ability.context.creation_lookback_event = Some(Box::new(GameEvent::DamageDealt {
@@ -79017,6 +79026,16 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             "pending_trigger creation_lookback_event",
             CreationLookbackEvent,
             Pending
+        ),
+        ability_pin_case!(
+            "delayed_triggers delayed_linked_source",
+            DelayedLinkedSource,
+            Delayed
+        ),
+        ability_pin_case!(
+            "stack trigger delayed_linked_source",
+            DelayedLinkedSource,
+            StackTrigger
         ),
     ];
 

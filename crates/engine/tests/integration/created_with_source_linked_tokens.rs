@@ -10,7 +10,7 @@ use engine::game::game_object::{GameObject, ObjectIncarnationRefExt};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
-use engine::types::actions::GameAction;
+use engine::types::actions::{GameAction, ResolveAllScope};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
@@ -644,12 +644,29 @@ fn arcane_artisan_activated() -> ArtisanBoard {
     let bears = creature_card(&mut scenario, P0, BEARS, 2, 2);
     let mut runner = scenario.build();
     let soldiers = cast_bystanders(&mut runner, alarm);
-    fund(&mut runner, P0);
-    let index = runner.state().objects[&artisan]
+    activate_artisan(&mut runner, artisan);
+    ArtisanBoard {
+        runner,
+        artisan,
+        bears,
+        murder,
+        soldiers,
+    }
+}
+
+/// The index of `source`'s one activated ability.
+fn activated_ability(runner: &GameRunner, source: ObjectId) -> usize {
+    runner.state().objects[&source]
         .abilities
         .iter()
         .position(|ability| ability.cost.is_some())
-        .expect("an activated ability");
+        .expect("an activated ability")
+}
+
+/// P0 activates `artisan`, targeting P0.
+fn activate_artisan(runner: &mut GameRunner, artisan: ObjectId) {
+    fund(runner, P0);
+    let index = activated_ability(runner, artisan);
     runner
         .act(GameAction::ActivateAbility {
             source_id: artisan,
@@ -663,28 +680,24 @@ fn arcane_artisan_activated() -> ArtisanBoard {
         })
         .expect("target P0");
     assert_eq!(runner.state().stack.len(), 1);
-    ArtisanBoard {
-        runner,
-        artisan,
-        bears,
-        murder,
-        soldiers,
-    }
 }
 
 /// Resolves the activated ability, exiling Grizzly Bears, and returns the token copy.
 fn resolve_artisan(board: &mut ArtisanBoard) -> ObjectId {
-    let runner = &mut board.runner;
+    exile_from_hand(&mut board.runner, board.bears, BEARS)
+}
+
+/// Resolves the activated ability, exiling the creature card `card` named `name`, and returns the
+/// token copy.
+fn exile_from_hand(runner: &mut GameRunner, card: ObjectId, name: &str) -> ObjectId {
     for _ in 0..20 {
         if matches!(
             runner.state().waiting_for,
             WaitingFor::EffectZoneChoice { .. }
         ) {
             runner
-                .act(GameAction::SelectCards {
-                    cards: vec![board.bears],
-                })
-                .expect("exile Grizzly Bears");
+                .act(GameAction::SelectCards { cards: vec![card] })
+                .expect("exile the creature card");
             continue;
         }
         if runner.state().stack.is_empty() {
@@ -692,8 +705,8 @@ fn resolve_artisan(board: &mut ArtisanBoard) -> ObjectId {
         }
         runner.act(GameAction::PassPriority).expect("pass");
     }
-    assert_eq!(runner.state().objects[&board.bears].zone, Zone::Exile);
-    only_token(runner, P0, BEARS)
+    assert_eq!(runner.state().objects[&card].zone, Zone::Exile);
+    only_token(runner, P0, name)
 }
 
 /// CR 603.7e + CR 607.2c: the delayed trigger the leaves ability creates still names the tokens
@@ -738,6 +751,177 @@ fn arcane_artisan_token_made_after_it_left_is_exiled_too() {
     play_until(&mut runner, |state| at(state, P0, Phase::End));
     assert!(!on_battlefield(&runner, token), "the Artisan's token");
     assert_all_on_battlefield(&runner, &soldiers, "bystander");
+}
+
+/// CR 603.7e + CR 607.2c + CR 603.3b: two Arcane Artisans leave in one turn. Each delayed trigger
+/// names its own Artisan's token, so P0 orders the two, and the first to resolve exiles only that
+/// one.
+#[test]
+fn two_arcane_artisans_delayed_triggers_each_exile_their_own_token() {
+    let mut scenario = scenario();
+    let artisans = [(); 2].map(|()| {
+        scenario
+            .add_creature_from_oracle(P0, "Arcane Artisan", 0, 3, ARCANE_ARTISAN)
+            .id()
+    });
+    let murders = [(); 2].map(|()| scenario.add_real_card(P0, "Murder", Zone::Hand, db()));
+    let bears = creature_card(&mut scenario, P0, BEARS, 2, 2);
+    let giant = creature_card(&mut scenario, P0, GIANT, 3, 3);
+    let mut runner = scenario.build();
+    activate_artisan(&mut runner, artisans[0]);
+    let bears_token = exile_from_hand(&mut runner, bears, BEARS);
+    activate_artisan(&mut runner, artisans[1]);
+    let giant_token = exile_from_hand(&mut runner, giant, GIANT);
+    for (murder, artisan) in murders.into_iter().zip(artisans) {
+        cast(&mut runner, P0, murder, Some(artisan));
+        assert_eq!(runner.state().objects[&artisan].zone, Zone::Graveyard);
+    }
+    assert_all_on_battlefield(&runner, &[bears_token, giant_token], "until the end step");
+
+    play_until(&mut runner, |state| {
+        state.phase == Phase::End
+            && (!state.stack.is_empty()
+                || matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }))
+    });
+    let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for else {
+        panic!("P0 orders the two: {:?}", runner.state().waiting_for);
+    };
+    assert_eq!((*player, triggers.len()), (P0, 2));
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("order the two");
+    assert_eq!(runner.state().stack.len(), 2);
+
+    let creator = runner
+        .state()
+        .stack
+        .back()
+        .and_then(|entry| entry.ability())
+        .and_then(|ability| ability.context.delayed_linked_source)
+        .expect("a delayed trigger names its creator")
+        .creator
+        .object_id;
+    let (own, other) = if creator == artisans[0] {
+        (bears_token, giant_token)
+    } else {
+        assert_eq!(creator, artisans[1]);
+        (giant_token, bears_token)
+    };
+    runner.pass_both_players();
+    assert_eq!(runner.state().stack.len(), 1, "reach: the first resolved");
+    assert!(!on_battlefield(&runner, own), "its own Artisan's token");
+    assert!(on_battlefield(&runner, other), "the other Artisan's token");
+    settle(&mut runner);
+    assert!(!on_battlefield(&runner, other), "exiled by its own trigger");
+}
+
+/// CR 603.3b + CR 603.7e: Mishra's Bauble, "{T}, Sacrifice this artifact: Look at the top card of
+/// target player's library. Draw a card at the beginning of the next turn's upkeep." Two Baubles'
+/// draws are the same ability, so there is nothing to order.
+#[test]
+fn two_mishras_baubles_draws_need_no_ordering() {
+    let mut scenario = scenario();
+    let baubles =
+        [(); 2].map(|()| scenario.add_real_card(P0, "Mishra's Bauble", Zone::Battlefield, db()));
+    let mut runner = scenario.build();
+    for bauble in baubles {
+        let ability = activated_ability(&runner, bauble);
+        runner.activate(bauble, ability).target_player(P1).resolve();
+        settle(&mut runner);
+        assert_eq!(runner.state().objects[&bauble].zone, Zone::Graveyard);
+    }
+    assert_eq!(delayed_creators(&runner).len(), 2, "reach: two creators");
+
+    play_until(&mut runner, |state| {
+        state.active_player == P1
+            && state.phase == Phase::Upkeep
+            && (!state.stack.is_empty()
+                || matches!(state.waiting_for, WaitingFor::OrderTriggers { .. }))
+    });
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "nothing to order: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().stack.len(), 2, "both draws triggered");
+    let hand = |runner: &GameRunner| {
+        runner
+            .state()
+            .players
+            .iter()
+            .find(|player| player.id == P0)
+            .expect("P0")
+            .hand
+            .len()
+    };
+    let before = hand(&runner);
+    settle(&mut runner);
+    assert_eq!(hand(&runner), before + 2);
+}
+
+/// The different objects the waiting delayed triggers were created by.
+fn delayed_creators(runner: &GameRunner) -> Vec<ObjectIncarnationRef> {
+    let mut creators: Vec<ObjectIncarnationRef> = Vec::new();
+    for trigger in &runner.state().delayed_triggers {
+        let link = trigger.ability.context.delayed_linked_source;
+        let creator = link.expect("a delayed trigger names its creator").creator;
+        if !creators.contains(&creator) {
+            creators.push(creator);
+        }
+    }
+    creators
+}
+
+/// CR 608.2 + CR 603.7e: Kiki-Jiki, Mirror Breaker, "{T}: Create a token that's a copy of target
+/// nonlegendary creature you control, except it has haste. Sacrifice it at the beginning of the
+/// next end step.", is blinked between two activations, so two objects made the tokens. Resolve
+/// All still takes both sacrifices as one run.
+#[test]
+fn two_makers_delayed_sacrifices_resolve_as_one_run() {
+    let mut scenario = scenario();
+    let kiki = scenario.add_real_card(P0, "Kiki-Jiki, Mirror Breaker", Zone::Battlefield, db());
+    let bears = scenario.add_creature(P0, BEARS, 2, 2).id();
+    let cloudshift = scenario.add_real_card(P0, "Cloudshift", Zone::Hand, db());
+    let mut runner = scenario.build();
+    let copy_bears = |runner: &mut GameRunner| {
+        let ability = activated_ability(runner, kiki);
+        runner
+            .activate(kiki, ability)
+            .target_object(bears)
+            .resolve();
+        settle(runner);
+    };
+    copy_bears(&mut runner);
+    cast(&mut runner, P0, cloudshift, Some(kiki));
+    copy_bears(&mut runner);
+    assert_eq!(tokens(&runner, P0, BEARS).len(), 2);
+    let creators = delayed_creators(&runner);
+    assert_eq!(creators.len(), 2, "reach: two creators: {creators:?}");
+
+    play_until(&mut runner, |state| {
+        state.phase == Phase::End
+            && state.stack.len() == 2
+            && matches!(state.waiting_for, WaitingFor::Priority { player: P0 })
+    });
+    engine::game::perf_counters::reset();
+    runner
+        .act(GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Own,
+        })
+        .expect("P0 presses Resolve All");
+    let counters = engine::game::perf_counters::snapshot();
+    assert_eq!(
+        (
+            counters.stack_batch_plans,
+            counters.stack_batched_entries,
+            runner.state().stack.len()
+        ),
+        (1, 2, 0),
+        "one run takes both sacrifices"
+    );
+    assert_eq!(tokens(&runner, P0, BEARS), vec![]);
+    assert!(on_battlefield(&runner, bears), "the copied creature stays");
 }
 
 /// CR 607.2c, Dual Nature's third ability only. This test does not release the card: its second
@@ -855,26 +1039,10 @@ fn tetravus_exiles_its_own_tetravites_for_that_many_counters() {
 }
 
 fn assert_tetravus_exiles(exiled: usize) {
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::Untap);
-    for player in [P0, P1] {
-        scenario.with_library_top(player, &["Plains"; 12]);
-    }
-    let tetravus = scenario
-        .add_creature(P0, "Tetravus", 1, 1)
-        .as_artifact_creature()
-        .from_oracle_text_with_keywords(&["Flying"], TETRAVUS)
-        .with_plus_counters(3)
-        .id();
+    let mut scenario = tetravus_scenario();
+    let tetravus = add_tetravus(&mut scenario);
     let alarm = scenario.add_real_card(P0, "Raise the Alarm", Zone::Hand, db());
     let mut runner = scenario.build();
-    let counters = |runner: &GameRunner| {
-        runner.state().objects[&tetravus]
-            .counters(engine::game::object_reads::Reader::Outside)
-            .get(&CounterType::Plus1Plus1)
-            .copied()
-            .unwrap_or(0)
-    };
 
     // First upkeep: remove two counters for two Tetravites; decline the exile.
     runner.advance_to_phase(Phase::Upkeep);
@@ -882,33 +1050,16 @@ fn assert_tetravus_exiles(exiled: usize) {
         let WaitingFor::RemoveCountersChoice { .. } = runner.state().waiting_for else {
             return false;
         };
-        runner
-            .act(GameAction::ChooseCountersToRemove {
-                response: engine::types::game_state::CounterRemovalResponse::Remove(vec![
-                    engine::types::game_state::CounterCostChoice {
-                        object_id: tetravus,
-                        counter_type: CounterType::Plus1Plus1,
-                        count: 2,
-                    },
-                ]),
-            })
-            .expect("remove two counters");
+        remove_two_counters(runner, tetravus);
         true
     });
     let tetravites = tokens(&runner, P0, "Tetravite");
     assert_eq!(tetravites.len(), 2);
-    assert_eq!(counters(&runner), 1);
+    assert_eq!(plus_counters(&runner, tetravus), 1);
     let soldiers = cast_bystanders(&mut runner, alarm);
 
     // P0's next upkeep: exile the chosen Tetravites; decline the removal.
-    play_until(&mut runner, |state| at(state, P1, Phase::PreCombatMain));
-    play_until(&mut runner, |state| {
-        state.active_player == P0
-            && matches!(
-                state.waiting_for,
-                WaitingFor::OrderTriggers { .. } | WaitingFor::OptionalEffectChoice { .. }
-            )
-    });
+    play_to_next_upkeep(&mut runner);
     let mut offered = Vec::new();
     upkeep(&mut runner, "exile", |runner| {
         let WaitingFor::EffectZoneChoice { cards, .. } = &runner.state().waiting_for else {
@@ -927,10 +1078,116 @@ fn assert_tetravus_exiles(exiled: usize) {
     assert_eq!(tokens(&runner, P0, "Tetravite"), tetravites[exiled..]);
     assert_all_on_battlefield(&runner, &soldiers, "bystander");
     assert_eq!(
-        counters(&runner),
+        plus_counters(&runner, tetravus),
         1 + exiled as u32,
         "one counter for each token exiled"
     );
+}
+
+/// A game before P0's first upkeep whose libraries outlast every turn a row takes.
+fn tetravus_scenario() -> GameScenario {
+    let mut scenario = scenario();
+    scenario.at_phase(Phase::Untap);
+    scenario
+}
+
+/// P0's Tetravus with its three +1/+1 counters.
+fn add_tetravus(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_creature(P0, "Tetravus", 1, 1)
+        .as_artifact_creature()
+        .from_oracle_text_with_keywords(&["Flying"], TETRAVUS)
+        .with_plus_counters(3)
+        .id()
+}
+
+fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
+    runner.state().objects[&id]
+        .counters(engine::game::object_reads::Reader::Outside)
+        .get(&CounterType::Plus1Plus1)
+        .copied()
+        .unwrap_or(0)
+}
+
+/// Answers `tetravus`'s removal prompt with two counters.
+fn remove_two_counters(runner: &mut GameRunner, tetravus: ObjectId) {
+    runner
+        .act(GameAction::ChooseCountersToRemove {
+            response: engine::types::game_state::CounterRemovalResponse::Remove(vec![
+                engine::types::game_state::CounterCostChoice {
+                    object_id: tetravus,
+                    counter_type: CounterType::Plus1Plus1,
+                    count: 2,
+                },
+            ]),
+        })
+        .expect("remove two counters");
+}
+
+/// Plays from P0's main phase to the first prompt of P0's next upkeep.
+fn play_to_next_upkeep(runner: &mut GameRunner) {
+    play_until(runner, |state| at(state, P1, Phase::PreCombatMain));
+    play_until(runner, |state| {
+        state.active_player == P0
+            && matches!(
+                state.waiting_for,
+                WaitingFor::OrderTriggers { .. } | WaitingFor::OptionalEffectChoice { .. }
+            )
+    });
+}
+
+/// Ruling: "Only Tetravites from this specific Tetravus may be used for the ability. Ones from a
+/// different Tetravus can't."
+#[test]
+fn two_tetravuses_are_each_offered_only_their_own_tetravites() {
+    let mut scenario = tetravus_scenario();
+    let pair = [(); 2].map(|()| add_tetravus(&mut scenario));
+    let mut runner = scenario.build();
+
+    // First upkeep: each removes two counters for two Tetravites; decline both exiles.
+    let mut made: Vec<(ObjectId, Vec<ObjectId>)> = Vec::new();
+    runner.advance_to_phase(Phase::Upkeep);
+    upkeep(&mut runner, "remove", |runner| {
+        let WaitingFor::RemoveCountersChoice { available, .. } = &runner.state().waiting_for else {
+            return false;
+        };
+        let [budget] = available.as_slice() else {
+            panic!("one Tetravus's own counters: {available:?}");
+        };
+        let tetravus = budget.object_id;
+        let before = tokens(runner, P0, "Tetravite");
+        remove_two_counters(runner, tetravus);
+        let mut new = tokens(runner, P0, "Tetravite");
+        new.retain(|id| !before.contains(id));
+        assert_eq!(new.len(), 2, "two Tetravites from {tetravus:?}");
+        made.push((tetravus, new));
+        true
+    });
+    made.sort();
+    assert_eq!(made.iter().map(|(id, _)| *id).collect::<Vec<_>>(), pair);
+
+    // P0's next upkeep: each exiles everything it is offered; decline both removals.
+    play_to_next_upkeep(&mut runner);
+    let mut offered: Vec<(ObjectId, Vec<ObjectId>)> = Vec::new();
+    upkeep(&mut runner, "exile", |runner| {
+        let WaitingFor::EffectZoneChoice {
+            cards, source_id, ..
+        } = &runner.state().waiting_for
+        else {
+            return false;
+        };
+        let (source, mut cards) = (*source_id, cards.clone());
+        cards.sort();
+        offered.push((source, cards.clone()));
+        runner
+            .act(GameAction::SelectCards { cards })
+            .expect("exile the offered Tetravites");
+        true
+    });
+    offered.sort();
+    assert_eq!(offered, made, "each is offered only its own");
+    assert_eq!(tokens(&runner, P0, "Tetravite"), vec![]);
+    assert_eq!(pair.map(|id| plus_counters(&runner, id)), [3, 3]);
 }
 
 /// Plays P0's upkeep to the main phase, accepting the optional instruction whose text has

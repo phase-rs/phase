@@ -5539,6 +5539,27 @@ pub(crate) enum OccurrenceTally {
     Spent,
 }
 
+/// CR 603.7e + CR 607.2c: how many of the top `run_len` entries, from the top,
+/// share the top entry's delayed creator. A token is stamped with that creator,
+/// so a tally, which writes members 3..m from member 2's part, may not cross it:
+/// two Rukh Eggs' delayed Birds are created with different Eggs.
+fn shared_creator_run_len(state: &GameState, run_len: u32) -> u32 {
+    let creator = |entry: &StackEntry| {
+        entry
+            .ability()
+            .and_then(|ability| ability.context.delayed_linked_source)
+    };
+    let top = state.stack.back().and_then(creator);
+    let shared = state
+        .stack
+        .iter()
+        .rev()
+        .take(run_len as usize)
+        .take_while(|entry| creator(entry) == top)
+        .count();
+    u32::try_from(shared).unwrap_or(run_len)
+}
+
 /// Under the take's tally guard, performs members 1 and 2 of an admitted run of three or
 /// more and applies members 3..m from member 2's live part; the consumed count, or `None` when
 /// the ordinary path resolves the top.
@@ -5552,7 +5573,10 @@ fn tally_occurrences(state: &mut GameState, events: &mut Vec<GameEvent>) -> Opti
     };
     let (next, consumed) = match tally {
         OccurrenceTally::Idle => {
-            match batch_run_len(state).filter(|&len| len >= 3 && admits_token_run(state, len)) {
+            match batch_run_len(state)
+                .map(|len| shared_creator_run_len(state, len))
+                .filter(|&len| len >= 3 && admits_token_run(state, len))
+            {
                 Some(len) => (
                     OccurrenceTally::Captured(capture_batch_members(state, len)),
                     None,
@@ -7003,7 +7027,9 @@ fn abilities_equal_ignoring_source(a: &ResolvedAbility, b: &ResolvedAbility) -> 
 /// comparison only. The speculative runner separately captures and resolves
 /// every original entry, so no canonicalized value is ever executed or
 /// committed. This permits independent Scute-style trigger sources to share
-/// the proof attempt without treating their facts as interchangeable.
+/// the proof attempt without treating their facts as interchangeable. The one
+/// caller that applies a member's result to other members (`tally_occurrences`)
+/// takes only members that share a creator (`shared_creator_run_len`).
 fn normalize_ability_source(ability: &ResolvedAbility) -> ResolvedAbility {
     let mut out = ability.clone();
     out.source_id = ObjectId(0);
@@ -7012,6 +7038,8 @@ fn normalize_ability_source(ability: &ResolvedAbility) -> ResolvedAbility {
     out.trigger_source = None;
     out.trigger_definition_ref = None;
     out.may_trigger_origin = None;
+    // CR 603.7e + CR 607.2c: a delayed ability's creator is source identity too.
+    out.context.delayed_linked_source = None;
     for (_, child) in out.child_links_mut() {
         *child = normalize_ability_source(child);
     }
@@ -7027,9 +7055,12 @@ enum TargetComparison {
 
 /// Non-allocating structural equality for `SourceIndependent` inert-trigger run
 /// identity (issue #5946). Ignores provenance stamps and `source_id` that vary
-/// across distinct ETB sources; recursively compares sub/else chains the same
-/// way. Exhaustive field disposition so new `ResolvedAbility` fields cannot
-/// silently drop out of run identity.
+/// across distinct ETB sources, and the creator a delayed ability is linked to
+/// (CR 603.7e + CR 607.2c), which varies across makers: every caller resolves
+/// each member from its own stack entry, so a member that reads its creator
+/// ("tokens created with it") still reads its own. Recursively compares sub/else
+/// chains the same way. Exhaustive field disposition so new `ResolvedAbility`
+/// fields cannot silently drop out of run identity.
 fn inert_trigger_abilities_eq_ignoring_provenance(
     a: &ResolvedAbility,
     b: &ResolvedAbility,
@@ -7313,7 +7344,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         }
         && a_duration == b_duration
         && a_condition == b_condition
-        && a_context == b_context
+        && a_context.eq_ignoring_delayed_linked_source(b_context)
         && a_optional_targeting == b_optional_targeting
         && a_optional == b_optional
         && a_optional_player == b_optional_player
@@ -8882,6 +8913,41 @@ mod tests {
             &second,
             TargetComparison::Exact
         ));
+    }
+
+    /// CR 603.7e + CR 607.2c: which object a delayed ability's tokens were created with doesn't
+    /// split a run, at any depth; any other context field still does.
+    #[test]
+    fn a_delayed_creator_does_not_split_an_inert_run() {
+        let made_by = |id: u64| {
+            let mut ability =
+                ResolvedAbility::new(Effect::NoOp, Vec::new(), ObjectId(id), PlayerId(0));
+            ability.sub_ability = Some(Box::new(ability.clone()));
+            ability.set_delayed_linked_source_recursive(Some(
+                crate::game::game_object::LinkedAbilitySource {
+                    creator: ObjectIncarnationRef::of(ObjectId(id), 1),
+                    characteristic_set: crate::types::ability::CharacteristicSetRef::Own,
+                },
+            ));
+            ability
+        };
+        let equal = |a: &ResolvedAbility, b: &ResolvedAbility| {
+            [
+                inert_trigger_abilities_eq_ignoring_provenance(a, b, TargetComparison::Exact),
+                abilities_equal_ignoring_source(a, b),
+            ]
+        };
+        let (first, mut second) = (made_by(10), made_by(11));
+        assert_ne!(first.context, second.context, "reach: the creators differ");
+        assert_eq!(equal(&first, &second), [true, true]);
+
+        second
+            .sub_ability
+            .as_mut()
+            .expect("a child")
+            .context
+            .additional_cost_paid = true;
+        assert_eq!(equal(&first, &second), [false, false]);
     }
 
     fn pending_spell_entry(id: ObjectId) -> StackEntry {
@@ -14610,6 +14676,35 @@ mod tests {
             assert_eq!(batch_run_len(&state), Some(5));
             let ability = state.stack.back().unwrap().ability().unwrap().clone();
             assert!(!admits(&state, &ability));
+        }
+
+        /// CR 603.7e + CR 607.2c: token triggers two objects made are one run, and a tally takes
+        /// only the members whose tokens share the top member's creator. Synthetic; Rukh Egg
+        /// ("create a 4/4 red Bird creature token with flying at the beginning of the next end
+        /// step") is the printed shape.
+        #[test]
+        fn a_tally_stops_where_the_delayed_creator_changes() {
+            use super::super::shared_creator_run_len;
+            let mut state = setup();
+            let src = add_scute_source(&mut state);
+            push_token_triggers(&mut state, src, insect_token_effect(), None, 5);
+            assert_eq!(shared_creator_run_len(&state, 5), 5, "no member names one");
+            for (index, entry) in state.stack.iter_mut().enumerate() {
+                let creator = ObjectId(if index < 3 { 801 } else { 802 });
+                entry
+                    .ability_mut()
+                    .expect("a token trigger")
+                    .set_delayed_linked_source_recursive(Some(
+                        crate::game::game_object::LinkedAbilitySource {
+                            creator: crate::types::identifiers::ObjectIncarnationRef::of(
+                                creator, 1,
+                            ),
+                            characteristic_set: crate::types::ability::CharacteristicSetRef::Own,
+                        },
+                    ));
+            }
+            assert_eq!(batch_run_len(&state), Some(5));
+            assert_eq!(shared_creator_run_len(&state, 5), 2);
         }
 
         #[test]
