@@ -880,19 +880,19 @@ describe("ArrowLayer", () => {
   });
 
   describe("a spell's arrow", () => {
-    const BOLT = 7;
-    const TARGET = SERRA_ANGEL;
+    const SPELL = 7;
+    const TARGET = 101;
 
     function spell() {
       const row = document.createElement("div");
-      row.dataset.stackEntry = String(BOLT);
+      row.dataset.stackEntry = String(SPELL);
       boxes.set(row, new DOMRect(500, 100, 160, 40));
       document.body.append(row);
       place("objectId", TARGET, 500, 500);
-      const relations = targetRelations([buildStackEntry({ id: BOLT, source_id: BOLT })], {
-        details: { [BOLT]: { source_name: "Lightning Bolt", kind_label: "Spell", targets: [{ target: { Object: TARGET }, label: "Serra Angel" }] } },
-        objects: buildObjectMap(buildGameObject({ name: "Serra Angel", id: TARGET, controller: 0, zone: "Battlefield" })),
-        activeEntryId: BOLT, held: new Set(), representatives: new Map(),
+      const relations = targetRelations([buildStackEntry({ id: SPELL, source_id: SPELL })], {
+        details: { [SPELL]: { source_name: "Test Spell", kind_label: "Spell", targets: [{ target: { Object: TARGET }, label: "Test Target" }] } },
+        objects: buildObjectMap(buildGameObject({ name: "Test Target", id: TARGET, controller: 0, zone: "Battlefield" })),
+        activeEntryId: SPELL, held: new Set(), representatives: new Map(),
       });
       render(<ArrowPlane level="z-10" cover="[data-stack-panel]" relations={relations} focus={null} striking={false} run={null} damageDone={false} />);
     }
