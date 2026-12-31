@@ -715,8 +715,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Regole del mazzo dell'Orda",
     "monarch": "Monarca",
+    "monarchAnnouncement": "{{name}} è ora il monarca.",
+    "monarchAnnouncementSelf": "Ora sei il monarca.",
     "monarchTooltip": "Il Monarca — pesca una carta extra a fine turno",
     "initiative": "Iniziativa",
+    "initiativeAnnouncement": "{{name}} ha l’iniziativa.",
+    "initiativeAnnouncementSelf": "Hai l’iniziativa.",
     "initiativeTooltip": "Ha l'Iniziativa — si avventura nella Città Bassa all'inizio del mantenimento",
     "cityBlessing": "Benedizione della Città",
     "cityBlessingTooltip": "Benedizione della Città — controlla dieci o più permanenti (Ascendere)",
@@ -1771,6 +1775,10 @@
       "subtitleReveal": "Scegli una carta da rivelare, o rifiuta",
       "subtitleChoose": "Scegli una carta",
       "subtitleRevealAnyNumber": "Scegli un numero qualsiasi di carte da rivelare",
+      "subtitleRevealCount_one": "Scegli {{count}} carta da rivelare",
+      "subtitleRevealCount_few": "Scegli {{count}} carte da rivelare",
+      "subtitleRevealCount_many": "Scegli {{count}} carte da rivelare",
+      "subtitleRevealCount_other": "Scegli {{count}} carte da rivelare",
       "subtitleChooseCount": "Scegli {{count}} carte"
     },
     "search": {
@@ -2745,6 +2753,7 @@
     "unitCounter": "segnalino {{counter}}",
     "unitDamage": "danno",
     "unitLife": "vita",
+    "unitPrevention": "danno da prevenire",
     "title": "Distribuisci {{total}} {{unit}}",
     "subtitle": "Assegna almeno 1 {{unit}} a ogni bersaglio. Rimanente: {{remaining}}",
     "subtitleAnyNumber": "Assegna almeno 1 {{unit}} a ciascuno di quelli che scegli, tra un numero qualsiasi di essi. Rimanente: {{remaining}}"
