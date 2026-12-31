@@ -91,8 +91,9 @@ fn is_tapped(runner: &GameRunner, id: ObjectId) -> bool {
 
 /// Passes priority until `done` holds, declaring no blockers and no attacks for
 /// the other players. Panics at a declaration prompt for P0 that `done` does not
-/// accept. The engine opens no such prompt when P0 has no creature able to
-/// attack, so callers also check `begin_combats`.
+/// accept. The engine skips that prompt when it lists no eligible attacker for
+/// P0 (for example, when every creature is tapped), so callers also check
+/// `begin_combats`.
 fn drive_until(runner: &mut GameRunner, done: impl Fn(&GameRunner) -> bool) {
     for _ in 0..300 {
         if done(runner) {
@@ -191,11 +192,11 @@ fn added_combat_offers_only_players_not_yet_attacked() {
     let bystander = scenario.add_vanilla(P0, 1, 1);
     let land = scenario.add_basic_land(P0, ManaColor::Red);
     let opposing = scenario.add_vanilla(P1, 1, 1);
-    let borrowed = scenario.add_vanilla(P1, 1, 1);
+    let borrowed = scenario
+        .add_creature(P1, "Borrowed", 1, 1)
+        .controlled_by(P0)
+        .id();
     let mut runner = scenario.build();
-    let object = runner.state_mut().objects.get_mut(&borrowed).unwrap();
-    object.base_controller = Some(P0);
-    object.controller = P0;
     tap_by_hand(&mut runner, &[bystander, land, opposing, borrowed]);
 
     drive_to_declaration(&mut runner);
