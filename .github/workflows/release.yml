@@ -685,6 +685,8 @@ jobs:
     # Same gate as build-web-image: the release environment admits tag refs
     # only, so a wrong-ref run publishes neither image rather than half a pair.
     environment: release
+    outputs:
+      image_digest: ${{ steps.build.outputs.digest }}
     env:
       RELEASE_TAG: ${{ needs.resolve-release-ref.outputs.release_tag }}
       RELEASE_SHA: ${{ needs.resolve-release-ref.outputs.release_sha }}
@@ -727,6 +729,9 @@ jobs:
         # BINARY_STAGE=prebuilt: copy the musl binaries from build-server-binary
         # instead of compiling in-container — the build is just apt + COPY.
         # One manifest list covers both platforms under the same tag/digest.
+        # Only the release tag: promote-server-image moves :latest once the
+        # data manifest is published (#13171).
+        id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         env:
           DOCKER_BUILD_RECORD_UPLOAD: false
@@ -738,7 +743,6 @@ jobs:
             BINARY_STAGE=prebuilt
           tags: |
             ${{ env.IMAGE_NAME }}:${{ env.RELEASE_TAG }}
-            ${{ env.IMAGE_NAME }}:latest
 
   build-web-image:
     name: Build Web Image
@@ -1329,3 +1333,42 @@ jobs:
           # The desktop release claims the badge instead (shell-release.yml).
           make_latest: "false"
           files: ${{ steps.release-assets.outputs.files }}
+
+  # :latest waits on `release`, whose "Publish the release data manifest" step
+  # uploads release-server-vX.Y.Z.json and its .minisig: a container pulling
+  # :latest any earlier cannot fetch its manifest and crash-loops (#13171).
+  # No `if:` — a failed, skipped or cancelled release skips this too, leaving
+  # :latest on the previous release, which is consistent with its own manifest.
+  # The digest names the exact bytes this run built, not whatever the tag
+  # resolves to now. deploy.yml's push-server-image (needs preview-server) is
+  # the preview-channel precedent.
+  promote-server-image:
+    name: Promote Server Image to :latest
+    needs: [build-server-image, release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      packages: write
+    environment: release
+    env:
+      IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/phase-server
+      IMAGE_DIGEST: ${{ needs.build-server-image.outputs.image_digest }}
+    steps:
+      - name: Login to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Point :latest at the released image
+        run: |
+          set -euo pipefail
+          if [[ ! "$IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::build-server-image reported no image digest ('$IMAGE_DIGEST')"
+            exit 1
+          fi
+          docker buildx imagetools create --tag "$IMAGE_NAME:latest" "$IMAGE_NAME@$IMAGE_DIGEST"
+          docker buildx imagetools inspect "$IMAGE_NAME:latest"
