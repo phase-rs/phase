@@ -241,6 +241,7 @@ mod brain_pry_named_discard;
 mod brainspoil;
 mod brainstealer_dragon_entrant_owner;
 mod bramble_elemental_aura_attach;
+mod bramblewood_paragon_entry_types;
 mod brass_knuckles_equipment_threshold;
 mod brawl_commander_damage_exclusion;
 mod bre_of_clan_stoutarm_endstep;

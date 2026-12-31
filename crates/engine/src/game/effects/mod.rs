@@ -19752,8 +19752,8 @@ fn bind_resolution_object_choice(
     bound.context.forwarded_result_context = Some(Box::new(result));
 }
 
-/// CR 608.2d: park `continuation` (the node the pick will be bound to) and
-/// prompt `ability`'s controller to choose exactly one of `cards`.
+/// CR 608.2d: Park the continuation and ask the ability's controller to choose
+/// one object. For a copy targeting a created object, the copy's controller chooses.
 fn park_resolution_object_choice(
     state: &mut GameState,
     ability: &ResolvedAbility,
