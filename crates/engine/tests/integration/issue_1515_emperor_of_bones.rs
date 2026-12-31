@@ -132,10 +132,8 @@ fn issue_1515_emperor_of_bones_binds_haste_and_delayed_sacrifice_to_returned_cre
     assert!(
         matches!(
             &state.delayed_triggers[0].ability.effect,
-            Effect::Sacrifice {
-                target: TargetFilter::ParentTarget,
-                ..
-            }
+            Effect::Sacrifice { target, .. }
+                if target.parent_object_reference() == Some(&TargetFilter::ParentTarget)
         ),
         "delayed trigger effect must sacrifice the snapshotted returned creature"
     );
