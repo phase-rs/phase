@@ -830,6 +830,7 @@ pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
         multi_target: _, // announce-time variable-count bounds (Resolution case caught by timing)
         target_constraints: _, // announce-time cross-target legality, no resolution prompt
         distribution: _, // CR 601.2d concrete pre-assigned portions (announce-time)
+        distribution_order: _, // order tag of those portions
         distribute: _, // CR 601.2d announce-time; CR 608.2d: resolution_time_division
         targets: _,   // concrete announced target refs (already resolved)
         declares_chosen_group: _, // announce-time identity, no resolution prompt

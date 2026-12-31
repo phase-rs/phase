@@ -180,6 +180,7 @@ mod tests {
             forward_result: false,
             unless_pay: None,
             distribution: None,
+            distribution_order: Default::default(),
             distribute: None,
             target_selection_mode: crate::types::ability::TargetSelectionMode::Chosen,
             chosen_players: Vec::new(),

@@ -89493,7 +89493,7 @@ fn prop_has_chosen_color(p: &FilterProp) -> bool {
 /// "no" for every filter boxed inside a player filter. `OpponentDealtDamage`
 /// boxes a source `TargetFilter` (CR 120.9), `ControlsCount` and
 /// `TrackedSetPossessor` each carry one outright, and `AllExcept`,
-/// `OpponentExcept` and `AnyOf` recurse into `PlayerFilter` itself. Every
+/// `OpponentExcept`, `AnyOf` and `AllOf` recurse into `PlayerFilter` itself. Every
 /// other variant carries no nested filter.
 ///
 /// The `..` on `ControlsCount` is the quantity-field boundary
@@ -89505,7 +89505,9 @@ fn player_filter_has_chosen_color(pf: &PlayerFilter) -> bool {
             source.as_deref().is_some_and(filter_has_chosen_color)
         }
         PlayerFilter::AllExcept { exclude, .. } => player_filter_has_chosen_color(exclude),
-        PlayerFilter::AnyOf { filters } => filters.iter().any(player_filter_has_chosen_color),
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
+            filters.iter().any(player_filter_has_chosen_color)
+        }
         PlayerFilter::ControlsCount { filter, .. } => filter_has_chosen_color(filter),
         PlayerFilter::TrackedSetPossessor { filter, .. } => filter_has_chosen_color(filter),
         PlayerFilter::Controller
@@ -89516,6 +89518,7 @@ fn player_filter_has_chosen_color(pf: &PlayerFilter) -> bool {
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -115432,17 +115435,147 @@ fn counted_hand_reveal_shapes() {
         matches!(&single[0], Effect::ChooseFromZone { count: 1, .. }),
         "{single:?}"
     );
+}
 
-    let chooser = count_slot_effects(
-        "Target player reveals three cards from their hand and you choose one of them.",
+/// Every effect of `face`'s abilities and triggers, each chain in order.
+fn face_effects(face: &ParsedAbilities) -> Vec<&Effect> {
+    face.abilities
+        .iter()
+        .chain(
+            face.triggers
+                .iter()
+                .filter_map(|trigger| trigger.execute.as_deref()),
+        )
+        .flat_map(chain_nodes)
+        .map(|node| &*node.effect)
+        .collect()
+}
+
+/// SHAPE: the count revealed and the count chosen of `face`'s "reveals N cards from
+/// their hand, you choose M of them, that player discards" chain.
+fn counted_reveal_chain(face: &ParsedAbilities) -> (QuantityExpr, u32) {
+    let effects = face_effects(face);
+    assert!(!effects.iter().any(|effect| is_gap(effect)), "{effects:?}");
+    effects
+        .windows(3)
+        .find_map(|window| match window {
+            [Effect::RevealHand {
+                count: Some(count),
+                selection: CardSelectionMode::Chosen,
+                card_filter: TargetFilter::Any,
+                choice_optional: false,
+                reveal: true,
+                ..
+            }, Effect::ChooseFromZone {
+                count: chosen,
+                zone: Zone::Hand,
+                candidate_source: ZoneChoiceCandidateSource::Tracked,
+                filter: None,
+                up_to: false,
+                ..
+            }, Effect::DiscardCard {
+                target: TargetFilter::ParentTarget,
+                ..
+            }] => Some((count.clone(), *chosen)),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no counted reveal, choice and discard in {effects:?}"))
+}
+
+/// CR 701.20a + CR 608.2c: "reveals N cards from their hand and you choose one
+/// of them. That player discards that card." is three instructions whether the
+/// choice is fused to the reveal, sits inside an "if you do", or is its own
+/// sentence, and the choice names the revealed cards still in the hand.
+#[test]
+fn counted_hand_reveal_choice_shapes() {
+    let blackmail = parse_named_face(
+        "Target player reveals three cards from their hand and you choose one of them. That player discards that card.",
+        "Blackmail",
+        &["Sorcery"],
     );
-    assert!(is_gap(&chooser[0]), "{chooser:?}");
-    assert!(
-        !chooser
-            .iter()
-            .any(|e| matches!(e, Effect::RevealHand { .. })),
-        "{chooser:?}"
+    assert_eq!(
+        counted_reveal_chain(&blackmail),
+        (QuantityExpr::Fixed { value: 3 }, 1)
     );
+
+    let hollow_specter = parse_oracle_text(
+        "Flying\nWhenever this creature deals combat damage to a player, you may pay {X}. If you do, that player reveals X cards from their hand and you choose one of them. That player discards that card.",
+        "Hollow Specter",
+        &["flying".to_string()],
+        &["Creature".to_string()],
+        &[],
+    );
+    assert_eq!(
+        counted_reveal_chain(&hollow_specter),
+        (
+            QuantityExpr::Ref {
+                qty: QuantityRef::Variable {
+                    name: "X".to_string()
+                }
+            },
+            1
+        )
+    );
+
+    let gated = hollow_specter.triggers[0]
+        .execute
+        .as_deref()
+        .into_iter()
+        .flat_map(chain_nodes)
+        .find(|node| matches!(&*node.effect, Effect::RevealHand { .. }))
+        .expect("Hollow Specter reveals");
+    assert_eq!(gated.condition, Some(AbilityCondition::effect_performed()));
+
+    let noggin_whack = parse_named_face(
+        "Prowl {1}{B} (You may cast this for its prowl cost if you dealt combat damage to a player this turn with a Rogue.)\nTarget player reveals three cards from their hand. You choose two of them. That player discards those cards.",
+        "Noggin Whack",
+        &["Kindred", "Sorcery"],
+    );
+    assert_eq!(
+        counted_reveal_chain(&noggin_whack),
+        (QuantityExpr::Fixed { value: 3 }, 2)
+    );
+}
+
+/// CR 608.2d: "You may choose one of those cards" is made by the reveal itself,
+/// which publishes no set, so the reading of these cards is unchanged.
+#[test]
+fn optional_choice_from_a_revealed_hand_does_not_read_a_revealed_set() {
+    for (name, ty, text) in [
+        (
+            "Thought Partition",
+            "Sorcery",
+            "Target opponent reveals all nonland cards in their hand. You may choose one of those cards. If you do, it perpetually becomes white and its mana cost perpetually becomes {5}.",
+        ),
+        (
+            "Juggernaut Peddler",
+            "Creature",
+            "Vigilance\nWhen this creature enters, target player reveals all nonland cards in their hand. You may choose one of those cards. If you do, that player exiles it and conjures a card named Juggernaut into their hand.",
+        ),
+    ] {
+        let face = parse_named_face(text, name, &[ty]);
+        let effects = face_effects(&face);
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::RevealHand {
+                    choice_optional: true,
+                    ..
+                }
+            )),
+            "{name}: {effects:?}"
+        );
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                Effect::ChooseFromZone {
+                    candidate_source: ZoneChoiceCandidateSource::Legacy,
+                    ..
+                }
+            )),
+            "{name}: {effects:?}"
+        );
+    }
 }
 
 /// CR 119.3: "lose N life for each <unread>" fails closed instead of losing N.
@@ -136037,6 +136170,65 @@ fn jhoira_weatherlight_corsair_reveals_historic_puts_it_and_loses_life() {
         ),
         "expected that permanent's mana value, got {amount:?}"
     );
+}
+
+// CR 707.10d: Both the suffix and the split sentence refer to the same population.
+#[test]
+fn precursor_copy_rider_before_and_after_sentence_splitting() {
+    let head = "that player copies that spell for each other Golem that spell could target";
+    let body = format!("{head}. Each copy targets a different one of those Golems.");
+    assert_eq!(
+        lower::strip_each_copy_targets_distinct_member_suffix(&body),
+        head
+    );
+    let mut ctx = ParseContext {
+        in_trigger: true,
+        ..Default::default()
+    };
+    let ir =
+        parse_effect_chain_ir_body(head, AbilityKind::Spell, &mut ctx, 0, None, None, |_, _| {
+            split_clause_sequence(&body)
+        });
+    assert_eq!(ir.clauses.len(), 1);
+    let clause = &ir.clauses[0];
+    assert!(matches!(
+        clause.parsed.effect,
+        Effect::CopySpell {
+            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+            ..
+        }
+    ));
+    assert!(matches!(&clause.repeat_for, Some(QuantityExpr::Ref {
+        qty: QuantityRef::ObjectCount { filter: TargetFilter::Typed(tf) }
+    }) if tf.type_filters == [TypeFilter::Subtype("Golem".into())]));
+}
+
+#[test]
+fn mixed_and_pronoun_copy_riders_remain_visible() {
+    for (name, kind, text) in [
+        ("Radiate", "Instant",
+         "Choose target instant or sorcery spell that targets only a single permanent or player. \
+          Copy that spell for each other permanent or player the spell could target. \
+          Each copy targets a different one of those permanents and players."),
+        ("Glimmervoid Basin", "Plane",
+         "Whenever a player casts an instant or sorcery spell with a single target, \
+          that player copies that spell for each other spell, permanent, card not on the \
+          battlefield, and/or player the spell could target. \
+          Each copy targets a different one of them.\n\
+          Whenever chaos ensues, choose target creature. Each player except that creature's \
+          controller creates a token that's a copy of that creature."),
+    ] {
+        let parsed = parse_oracle_text(text, name, &[], &[kind.into()], &[]);
+        let mut defs = Vec::new();
+        collect_parsed_roots(&parsed, false, &mut defs);
+        let copy = defs
+            .into_iter()
+            .find(|def| matches!(*def.effect, Effect::CopySpell { .. }))
+            .unwrap();
+        assert!(copy.repeat_for.is_none());
+        let rider = copy.sub_ability.as_deref().unwrap();
+        assert_eq!(unimplemented_name(rider), Some("unbound_subject"));
+    }
 }
 
 /// "for each {E} paid this way" (Die Young, Aether Spike).
