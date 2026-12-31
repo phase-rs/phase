@@ -245,8 +245,8 @@ mod tests {
 
     /// CR 611.2e + CR 613.1: parity — `resolve` installs exactly the shared
     /// `animate_modifications` list, the list the with-entry carrier carries.
-    /// The Enduring cycle's "It's an enchantment. (It's not a creature.)" (CR
-    /// 205.1a), and a P/T + subtype + keyword animation.
+    /// A type swap that adds Enchantment and removes Creature, and a P/T + subtype +
+    /// keyword animation.
     #[test]
     fn resolve_installs_exactly_the_shared_animate_modifications() {
         let enduring = Effect::Animate {

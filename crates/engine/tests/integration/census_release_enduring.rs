@@ -10,7 +10,7 @@
 
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::TargetFilter;
+use engine::types::ability::{TargetFilter, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::WaitingFor;
@@ -27,6 +27,9 @@ const DEMYSTIFY: &str = "Destroy target enchantment.";
 const BOOMERANG: &str = "Return target permanent to its owner's hand.";
 const CREMATE: &str = "Exile target card from a graveyard.\nDraw a card.";
 const ACT_OF_TREASON: &str = "Gain control of target creature until end of turn. Untap that creature. It gains haste until end of turn. (It can attack and {T} this turn.)";
+const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
+const PHYREXIAN_METAMORPH: &str = "({U/P} can be paid with either {U} or 2 life.)\nYou may have this creature enter as a copy of any artifact or creature on the battlefield, except it's an artifact in addition to its other types.";
+const HONOR_THE_PAST: &str = "Return target creature card with mana value 6 or less from your graveyard to the battlefield. It's an artifact. (It's no longer a creature.)";
 const CACKLING_COUNTERPART: &str = "Create a token that's a copy of target creature you control.\nFlashback {5}{U}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 
 #[derive(Clone, Copy)]
@@ -116,6 +119,20 @@ fn give_turn(runner: &mut GameRunner, seat: PlayerId) {
     state.waiting_for = WaitingFor::Priority { player: seat };
 }
 
+/// Hand `seat` priority without changing whose turn it is.
+fn give_priority(runner: &mut GameRunner, seat: PlayerId) {
+    let state = runner.state_mut();
+    state.priority_player = seat;
+    state.waiting_for = WaitingFor::Priority { player: seat };
+}
+
+fn resolve_instant(runner: &mut GameRunner, spell: ObjectId) {
+    let _ = runner.cast(spell).resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(zone(runner, spell), Zone::Graveyard);
+    assert!(runner.state().stack.is_empty());
+}
+
 /// Play the turn structure forward to P0's next precombat main phase.
 fn next_p0_turn(runner: &mut GameRunner) {
     let start = runner.state().turn_number;
@@ -175,8 +192,8 @@ fn has_effect_on(runner: &GameRunner, id: ObjectId) -> bool {
 fn assert_returned_enchantment(runner: &GameRunner, id: ObjectId) {
     let obj = &runner.state().objects[&id];
     assert_eq!(obj.zone, Zone::Battlefield);
-    assert!(obj.card_types.core_types.contains(&CoreType::Enchantment));
-    assert!(!is_creature(runner, id), "{:?}", obj.card_types);
+    // CR 205.1a: the new card type replaces every existing card type.
+    assert_eq!(obj.card_types.core_types, [CoreType::Enchantment]);
     assert!(
         obj.card_types.subtypes.is_empty(),
         "no creature types after returning: {:?}",
@@ -217,9 +234,14 @@ fn returns_once_as_enchantment(card: Card) {
     assert!(!has_effect_on(&runner, bystander));
 
     // CR 603.4: it was not a creature this time, so it stays dead.
-    cast_and_settle(&mut runner, demystify, enduring);
+    // Only Demystify resolves, so a wrongly queued return trigger would still be on the stack.
+    cast_at(&mut runner, demystify, enduring);
+    assert!(runner.state().stack.is_empty(), "no return trigger");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
     assert_eq!(zone(&runner, enduring), Zone::Graveyard);
-    assert!(runner.state().stack.is_empty());
 }
 
 #[test]
@@ -485,23 +507,28 @@ fn stolen_innocence_draws_for_its_controller_then_for_its_owner_after_returning(
     let innocence = Card::Innocence.on_battlefield(&mut scenario);
     let treason = spell(&mut scenario, P1, "Act of Treason", ACT_OF_TREASON);
     let murder = spell(&mut scenario, P1, "Murder", MURDER);
-    let theirs = creature(&mut scenario, P1, 2);
-    let mine = creature(&mut scenario, P0, 2);
+    let their_alarm = spell(&mut scenario, P1, "Raise the Alarm", RAISE_THE_ALARM);
+    let my_alarm = spell(&mut scenario, P0, "Raise the Alarm", RAISE_THE_ALARM);
     let mut runner = scenario.build();
 
     give_turn(&mut runner, P1);
     cast_and_settle(&mut runner, treason, innocence);
+    // CR 109.5: the drawer is the trigger's controller, not the active player.
+    give_turn(&mut runner, P0);
+    give_priority(&mut runner, P1);
     let (p0, p1) = (hand(&runner, P0), hand(&runner, P1));
-    enter(&mut runner, theirs);
+    resolve_instant(&mut runner, their_alarm);
     assert_eq!(hand(&runner, P1), p1, "one out, one drawn");
     assert_eq!(hand(&runner, P0), p0);
 
+    give_turn(&mut runner, P1);
     die(&mut runner, murder, innocence);
     assert_eq!(runner.state().objects[&innocence].controller, P0);
 
-    give_turn(&mut runner, P0);
+    give_priority(&mut runner, P0);
+    assert_eq!(runner.state().active_player, P1);
     let (p0, p1) = (hand(&runner, P0), hand(&runner, P1));
-    enter(&mut runner, mine);
+    resolve_instant(&mut runner, my_alarm);
     assert_eq!(hand(&runner, P0), p0, "one out, one drawn");
     assert_eq!(hand(&runner, P1), p1);
 }
@@ -543,4 +570,85 @@ fn innocence_ignores_another_innocence_returning_as_an_enchantment() {
 
     enter(&mut runner, later);
     assert_eq!(hand(&runner, P0), start, "one out, one drawn by each");
+}
+
+/// Cast Phyrexian Metamorph and have it enter as a copy of `donor`.
+fn enter_as_copy(runner: &mut GameRunner, metamorph: ObjectId, donor: ObjectId) {
+    runner.cast(metamorph).commit();
+    runner.advance_until_stack_empty();
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("accept the copy replacement");
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(donor)),
+        })
+        .expect("choose the copy source");
+    runner.advance_until_stack_empty();
+}
+
+// CR 205.1a: a copy carries a second card type, which the returned enchantment loses.
+fn metamorph_copy_returns_as_only_an_enchantment(card: Card) {
+    let mut scenario = board();
+    let enduring = card.on_battlefield(&mut scenario);
+    let metamorph = scenario
+        .add_creature_to_hand_from_oracle(P0, "Phyrexian Metamorph", 0, 0, PHYREXIAN_METAMORPH)
+        .as_artifact_creature()
+        .with_subtypes(vec!["Phyrexian", "Shapeshifter"])
+        .id();
+    let murder = spell(&mut scenario, P0, "Murder", MURDER);
+    let mut runner = scenario.build();
+
+    enter_as_copy(&mut runner, metamorph, enduring);
+    let copy = &runner.state().objects[&metamorph];
+    assert_eq!(copy.name, card.spec().0);
+    assert!(copy.card_types.core_types.contains(&CoreType::Artifact));
+    assert!(is_creature(&runner, metamorph));
+
+    cast_at(&mut runner, murder, metamorph);
+    assert_eq!(runner.state().stack.len(), 1, "the copy's dies trigger");
+    runner.advance_until_stack_empty();
+    // The returning Metamorph offers its copy replacement again; decline it.
+    runner
+        .act(GameAction::ChooseReplacement { index: 1 })
+        .expect("decline the copy replacement");
+    runner.advance_until_stack_empty();
+
+    assert_eq!(
+        runner.state().objects[&metamorph].name,
+        "Phyrexian Metamorph"
+    );
+    assert_returned_enchantment(&runner, metamorph);
+    assert!(is_creature(&runner, enduring));
+}
+
+#[test]
+fn metamorph_copy_of_courage_returns_as_only_an_enchantment() {
+    metamorph_copy_returns_as_only_an_enchantment(Card::Courage);
+}
+
+#[test]
+fn metamorph_copy_of_innocence_returns_as_only_an_enchantment() {
+    metamorph_copy_returns_as_only_an_enchantment(Card::Innocence);
+}
+
+// CR 205.1a + CR 611.2e: Honor the Past's returned card becomes an artifact and nothing else.
+#[test]
+fn honor_the_past_returns_the_creature_card_as_only_an_artifact() {
+    let mut scenario = board();
+    let bears = scenario
+        .add_creature_to_graveyard(P0, "Grizzly Bears", 2, 2)
+        .with_subtypes(vec!["Bear"])
+        .id();
+    let honor = scenario
+        .add_spell_to_hand_from_oracle(P0, "Honor the Past", false, HONOR_THE_PAST)
+        .id();
+    let mut runner = scenario.build();
+
+    cast_and_settle(&mut runner, honor, bears);
+
+    let obj = &runner.state().objects[&bears];
+    assert_eq!(obj.zone, Zone::Battlefield);
+    assert_eq!(obj.card_types.core_types, [CoreType::Artifact]);
+    assert!(obj.card_types.subtypes.is_empty(), "{:?}", obj.card_types);
 }
