@@ -30,7 +30,7 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 use std::time::{Duration, Instant};
 
 use engine::game::combat::{
-    get_valid_attack_targets, get_valid_attacker_ids, AttackTarget, CombatState,
+    build_declare_attackers_waiting_for, get_valid_attacker_ids, AttackTarget, CombatState,
 };
 use engine::game::perf_counters;
 use engine::game::scenario::GameScenario;
@@ -60,15 +60,7 @@ fn bench_n(n: usize) {
         s.priority_player = P0;
         s.combat = Some(CombatState::default());
     }
-    let valid_attacker_ids = get_valid_attacker_ids(runner.state());
-    let valid_attack_targets = get_valid_attack_targets(runner.state());
-    runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
-        player: P0,
-        valid_attacker_ids,
-        valid_attack_targets,
-        valid_attack_targets_by_attacker: None,
-        attacker_constraints: Default::default(),
-    };
+    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state(), P0);
 
     let at_declare = matches!(
         runner.state().waiting_for,

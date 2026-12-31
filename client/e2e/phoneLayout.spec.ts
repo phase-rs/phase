@@ -355,6 +355,51 @@ for (const { width, height } of PHONES) {
       const [mainHeight, cardHeight] = [parseFloat(cards.main[1]), parseFloat(cards.card[1])];
       if (height === 320) expect(cardHeight).toBeLessThan(mainHeight);
       else expect(Math.abs(cardHeight - mainHeight)).toBeLessThanOrEqual(1);
+      if (width === 390 && height === 844) {
+        const row = page.locator("[data-draw-review-hand]");
+        const strip = row.locator("xpath=..");
+        const rightHint = page.locator('[data-card-row-edge="right"]');
+        const leftHint = page.locator('[data-card-row-edge="left"]');
+        // Seven cards overflow to the right: only the right edge shows the hint.
+        await expect(row.locator("[data-draw-hand-card]")).toHaveCount(7);
+        await expect(rightHint).toBeVisible();
+        await expect(leftHint).toHaveCount(0);
+        expect(await rightHint.getAttribute("aria-hidden")).toBe("true");
+        expect(await rightHint.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("none");
+        // A tap at the hint's place reaches the card under it.
+        const hintBox = (await rightHint.boundingBox())!;
+        expect(await page.evaluate(({ x, y }) => {
+          const hit = document.elementFromPoint(x, y);
+          return !!hit?.closest("[data-draw-hand-card]");
+        }, { x: hintBox.x + hintBox.width / 2, y: hintBox.y + hintBox.height / 2 })).toBe(true);
+        // The sign doesn't take the swipe that scrolls the row.
+        const cdp = await page.context().newCDPSession(page);
+        const start = { x: Math.round(hintBox.x + hintBox.width / 2), y: Math.round(hintBox.y + hintBox.height / 2) };
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [start] });
+        for (let step = 1; step <= 10; step++) {
+          await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: start.x - step * 10, y: start.y }] });
+        }
+        await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+        await cdp.detach();
+        await expect.poll(() => strip.evaluate((el) => el.scrollLeft)).toBeGreaterThan(20);
+        await expect(leftHint).toBeVisible();
+        // Four pixels before the end only the row's padding is left: the seventh card is whole and the right sign gone.
+        await strip.evaluate((el) => { el.scrollLeft = el.scrollWidth - el.clientWidth - 4; });
+        await expect(rightHint).toHaveCount(0);
+        // At the end of the row the hint is on the left, and the seventh card is inside the strip's own clip.
+        await row.evaluate((el) => {
+          const scroller = el.parentElement!;
+          scroller.scrollLeft = scroller.scrollWidth;
+        });
+        await expect(leftHint).toBeVisible();
+        await expect(rightHint).toHaveCount(0);
+        await expect.poll(async () => {
+          const [card, bounds] = [await row.locator("[data-draw-hand-card]").last().boundingBox(), await strip.boundingBox()];
+          return !!card && !!bounds &&
+            card.x >= bounds.x - 1 && card.x + card.width <= bounds.x + bounds.width + 1 &&
+            card.y >= bounds.y - 1 && card.y + card.height <= bounds.y + bounds.height + 1;
+        }, { message: "the seventh card is inside the strip's clip" }).toBe(true);
+      }
     });
 
     for (const seats of SEATS) test(`${seats} seats: the bottom-cards prompt keeps its confirm button on screen, and a card can be bottomed`, async ({ page }) => {
@@ -362,6 +407,7 @@ for (const { width, height } of PHONES) {
       await expect(page.locator(".mulligan-turn-position")).toBeVisible();
       const confirm = page.getByRole("button", { name: "Confirm Selection", exact: true });
       await expectOnScreen(page, confirm, "Confirm Selection");
+      if (width === 390 && height === 844) await expect(page.locator('[data-card-row-edge="right"]')).toBeVisible();
       // At 812x375 main's cards already leave room, and keep their size.
       if (width === 812) expect((await mulliganCardAgainstMain(page)).same).toBe(true);
       // By touch: the card tapped is the one picked (the small cards overlap), then confirm.
@@ -824,6 +870,154 @@ test.describe("not a phone: 812x375 mouse window", () => {
   });
 });
 
+test.describe("phone 1024x600", () => {
+  test.use({ viewport: { width: 1024, height: 600 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test("the opening-hand fade lines up with the scrolling viewport, not the padded panel", async ({ page }) => {
+    await openScene(page, "mulligan", 2);
+    await expect(page.getByRole("button", { name: "Keep Hand", exact: true })).toBeVisible();
+    const row = page.locator("[data-draw-review-hand]");
+    await expect(row.locator("[data-draw-hand-card]")).toHaveCount(7);
+    const strip = row.locator("xpath=..");
+    expect(await strip.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeGreaterThan(0);
+
+    const hint = page.locator('[data-card-row-edge="right"]');
+    await expect(hint).toBeVisible();
+    const [fade, clip] = [(await hint.boundingBox())!, (await strip.boundingBox())!];
+    expect({
+      right: fade.x + fade.width - (clip.x + clip.width),
+      top: fade.y - clip.y,
+      bottom: fade.y + fade.height - (clip.y + clip.height),
+    }).toEqual({
+      right: expect.closeTo(0, 0),
+      top: expect.closeTo(0, 0),
+      bottom: expect.closeTo(0, 0),
+    });
+
+    // A wide, short touch viewport keeps the touch-phone rule and leaves the real seven-card row room to fit.
+    await page.setViewportSize({ width: 1840, height: 560 });
+    await expect.poll(() => strip.evaluate((el) => el.scrollWidth - el.clientWidth)).toBe(0);
+    await expect(page.locator('[data-card-row-edge="right"]')).toHaveCount(0);
+    await expect(page.locator('[data-card-row-edge="left"]')).toHaveCount(0);
+    expect(await page.evaluate(() => [
+      matchMedia("(pointer: coarse) and (max-width: 699px)").matches,
+      matchMedia("(pointer: coarse) and (max-height: 699px)").matches,
+    ])).toEqual([false, true]);
+    await expect(row.locator("[data-draw-hand-card]")).toHaveCount(7);
+  });
+
+  test("the selected bottom card's order badge stays above the active left edge cue", async ({ page }) => {
+    await openScene(page, "bottom", 2);
+    const picked = page.locator("button:has(.mulligan-card-bottom)").first();
+    await picked.tap();
+    await expect(picked).toHaveClass(/ring-cyan-300/);
+    const selected = page.locator("button.ring-cyan-300:has(.mulligan-card-bottom)");
+    await expect(selected).toHaveCount(1);
+    // One selected card has no separate order strip, so the card badge is the selection indicator.
+    await expect(page.getByRole("region", { name: "Placement order" })).toHaveCount(0);
+    const badge = selected.locator("span").filter({ hasText: /^\s*1\s*$/ });
+    await expect(badge).toHaveCount(1);
+    await expect(badge).toBeVisible();
+    await expect(badge).toHaveText("1");
+
+    const selectedHandle = await selected.elementHandle();
+    const badgeHandle = await badge.elementHandle();
+    if (!selectedHandle || !badgeHandle) throw new Error("the selected card and its 1 badge are not in the DOM");
+    try {
+      const scrollerHandle = await selectedHandle.evaluateHandle((button) => {
+        if (!(button instanceof HTMLElement)) throw new Error("the selected card must be an HTML element");
+        for (let node = button.parentElement; node; ) {
+          if (["auto", "scroll"].includes(getComputedStyle(node).overflowX)) return node;
+          node = node.parentElement;
+        }
+        throw new Error("the selected card has no horizontal scroll viewport");
+      });
+      try {
+        const scrolled = await page.evaluate((elements: unknown[]) => {
+          const [button, badge, scroller] = elements;
+          if (!(button instanceof HTMLButtonElement) || !(badge instanceof HTMLSpanElement) || !(scroller instanceof HTMLElement)) {
+            throw new Error("the selected card, its badge and scroller must be HTML elements");
+          }
+          if (!button.contains(badge) || !scroller.contains(button)
+            || !["auto", "scroll"].includes(getComputedStyle(scroller).overflowX)) {
+            throw new Error("the badge and card must be inside the row's horizontal scroll viewport");
+          }
+          const strip = scroller.getBoundingClientRect();
+          // Put the badge wholly inside the scroll viewport, in the left cue's 40px strip.
+          scroller.scrollLeft += badge.getBoundingClientRect().left - (strip.left + 4);
+          return { overflow: scroller.scrollWidth - scroller.clientWidth, scrollLeft: scroller.scrollLeft };
+        }, [selectedHandle, badgeHandle, scrollerHandle]);
+        expect(scrolled.overflow).toBeGreaterThan(0);
+        expect(scrolled.scrollLeft).toBeGreaterThan(0);
+
+        const leftHint = page.locator('[data-card-row-edge="left"]');
+        await expect(leftHint).toBeVisible();
+        const hintHandle = await leftHint.elementHandle();
+        if (!hintHandle) throw new Error("the active left cue is not in the DOM");
+        try {
+          const reading = await page.evaluate((elements: unknown[]) => {
+            const [button, badge, scroller, hint] = elements;
+            if (!(button instanceof HTMLButtonElement) || !(badge instanceof HTMLSpanElement)
+              || !(scroller instanceof HTMLElement) || !(hint instanceof HTMLElement)) {
+              throw new Error("the selected card, its badge, scroller and the left cue must be HTML elements");
+            }
+            if (!button.contains(badge) || !scroller.contains(button)
+              || !["auto", "scroll"].includes(getComputedStyle(scroller).overflowX)) {
+              throw new Error("the badge and card must be inside the row's horizontal scroll viewport");
+            }
+            const badgeBox = badge.getBoundingClientRect();
+            const hintBox = hint.getBoundingClientRect();
+            const viewport = scroller.getBoundingClientRect();
+            // Both decorations ignore the pointer; make them hit-testable so elementFromPoint reports which paints on top.
+            const [badgePointer, hintPointer] = [badge.style.pointerEvents, hint.style.pointerEvents];
+            try {
+              badge.style.pointerEvents = "auto";
+              hint.style.pointerEvents = "auto";
+              const hit = document.elementFromPoint(badgeBox.left + badgeBox.width / 2, badgeBox.top + badgeBox.height / 2);
+              return {
+                badgeInsideViewport: badgeBox.left >= viewport.left && badgeBox.right <= viewport.right
+                  && badgeBox.top >= viewport.top && badgeBox.bottom <= viewport.bottom,
+                badgeInsideCue: badgeBox.left >= hintBox.left && badgeBox.right <= hintBox.right
+                  && badgeBox.top >= hintBox.top && badgeBox.bottom <= hintBox.bottom,
+                badgeOnTop: hit === badge || badge.contains(hit),
+              };
+            } finally {
+              badge.style.pointerEvents = badgePointer;
+              hint.style.pointerEvents = hintPointer;
+            }
+          }, [selectedHandle, badgeHandle, scrollerHandle, hintHandle]);
+          expect(reading).toEqual({ badgeInsideViewport: true, badgeInsideCue: true, badgeOnTop: true });
+        } finally {
+          await hintHandle.dispose();
+        }
+      } finally {
+        await scrollerHandle.dispose();
+      }
+    } finally {
+      await selectedHandle.dispose();
+      await badgeHandle.dispose();
+    }
+  });
+});
+
+test.describe("not a phone: mouse 1024x600", () => {
+  test.use({ viewport: { width: 1024, height: 600 }, hasTouch: false, isMobile: false, deviceScaleFactor: 1 });
+
+  test("the bottom-card row overflows without a phone edge cue", async ({ page }) => {
+    await openScene(page, "bottom", 2);
+    const cards = page.locator("button:has(.mulligan-card-bottom)");
+    await expect(cards).toHaveCount(7);
+    const overflow = await cards.first().evaluate((button) => {
+      const scroller = button.parentElement!.parentElement!;
+      return scroller.scrollWidth - scroller.clientWidth;
+    });
+    expect(overflow).toBeGreaterThan(0);
+    // The overflow is seen, but the cue stays hidden without a coarse pointer.
+    await expect(page.locator('[data-card-row-edge="right"]')).toHaveCount(1);
+    await expect(page.locator("[data-card-row-edge]:visible")).toHaveCount(0);
+  });
+});
+
 // Tablets and desktops keep what they have: the phone-only rules never apply to a screen over 700px each way.
 const LARGER = [
   { name: "iPad landscape, touch", width: 1024, height: 768, touch: true },
@@ -870,6 +1064,7 @@ for (const { name, width, height, touch } of LARGER) {
       expect(await position(page.getByRole("button", { name: "Cancel", exact: true }))).toBe("static");
       await openScene(page, "mulligan", 2);
       await expect(page.getByRole("button", { name: "Keep Hand", exact: true })).toBeVisible();
+      await expect(page.locator("[data-card-row-edge]:visible")).toHaveCount(0);
       expect((await mulliganCardAgainstMain(page)).same).toBe(true);
     });
   });

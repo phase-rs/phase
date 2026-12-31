@@ -119,6 +119,7 @@ describe("getKeywordDetail", () => {
     expect(getKeywordDetail({ Protection: "Multicolored" })).toBe("from multicolored");
     expect(getKeywordDetail({ Protection: "ChosenColor" })).toBe("from chosen color");
     expect(getKeywordDetail({ Protection: "RingBearers" })).toBe("from Ring-bearers");
+    expect(getKeywordDetail({ Protection: "ChosenPlayer" })).toBe("from chosen player");
     expect(getKeywordDetail({ Protection: { CardType: "Instant" } })).toBe("from instants");
     expect(getKeywordDetail({ Protection: { Quality: "Dragons" } })).toBe("from Dragons");
     // A typed quality prints as the noun phrase it was lowered from.
@@ -461,6 +462,14 @@ describe("getKeywordReminderText", () => {
         Crew: { power: 3, once_per_turn: { type: "Unlimited" } },
       } as unknown as Keyword),
     ).toContain("crew value");
+    // CR 702.82a: the counters go by the number sacrificed, not by their power.
+    for (const devour of [{ n: 2, quality: "Creature" }, { n: 3, quality: { Subtype: "Food" } }]) {
+      const reminder = getKeywordReminderText({ Devour: devour });
+      // CR 702.82c: a stated quality replaces creatures as what may be sacrificed.
+      expect(reminder).toContain("permanents with the stated quality (creatures if no quality is stated)");
+      expect(reminder).toContain("stated number of +1/+1 counters for each one sacrificed");
+      expect(reminder).not.toContain("power");
+    }
   });
 
   it("returns null when no reminder text is defined", () => {

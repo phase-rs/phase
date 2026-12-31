@@ -16,6 +16,7 @@ use crate::support::shared_card_db;
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::layers::flush_layers;
 use engine::game::object_reads::Reader;
+use engine::game::perf_counters;
 use engine::game::printed_cards::{
     rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
 };
@@ -36,7 +37,7 @@ use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     CastPaymentMode, CastingVariant, GameState, LayersDirty, ManaChoice, ManaChoicePrompt,
-    PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
+    PayCostKind, PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
 };
 use engine::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef};
 use engine::types::keywords::Keyword;
@@ -50,7 +51,7 @@ use engine::types::player::{PlayerCounterKind, PlayerId};
 use engine::types::resolved_commands::{ResolvedRulesCommand, ResolvedZoneChangeCommand};
 use engine::types::statics::StaticMode;
 use engine::types::stickers::{AppliedSticker, StickerKind};
-use engine::types::zones::Zone;
+use engine::types::zones::{ExileCostSourceZone, Zone};
 use std::sync::Arc;
 
 const GRIST_ORACLE: &str = "As long as Grist isn't on the battlefield, it's a 1/1 Insect creature in addition to its other types.\n+1: Create a 1/1 black and green Insect creature token, then mill a card. If an Insect card was milled this way, put a loyalty counter on Grist and repeat this process.\n\u{2212}2: You may sacrifice a creature. When you do, destroy target creature or planeswalker.\n\u{2212}5: Each opponent loses life equal to the number of creature cards in your graveyard.";
@@ -64,6 +65,7 @@ const MIND_SCULPT: &str = "Target opponent mills seven cards.";
 const PAINTER_ORACLE: &str = "As this creature enters, choose a color.\nAll cards that aren't on the battlefield, spells, and permanents are the chosen color in addition to their other colors.";
 const ARCANE_PROXY: &str = "Prototype {1}{U}{U} — 2/1 (You may cast this spell with different mana cost, color, and size. It keeps its abilities and types.)\nWhen this creature enters, if you cast it, exile target instant or sorcery card with mana value less than or equal to this creature's power from your graveyard. Copy that card. You may cast the copy without paying its mana cost.";
 const TESTCARD_ORACLE: &str = "As long as Testcard is in your graveyard and you control a Forest, it's a 1/1 Insect creature in addition to its other types.";
+const MISCALCULATION_ORACLE: &str = "Counter target spell unless its controller pays {2}.\nCycling {2} ({2}, Discard this card: Draw a card.)";
 
 fn grist_cost() -> ManaCost {
     ManaCost::Cost {
@@ -77,13 +79,17 @@ fn cast_prohibition_count(state: &GameState, id: ObjectId) -> usize {
     state.objects[&id]
         .static_definitions
         .iter_unchecked()
-        .filter(|definition| **definition == canonical)
+        .filter(|definition| {
+            let mut normalized = (*definition).clone();
+            normalized.origin = engine::types::ability::DefinitionOrigin::Characteristic;
+            normalized == canonical
+        })
         .count()
 }
 
 fn cast_prohibition_assert_proxy(state: &GameState, id: ObjectId, prototype: bool) {
     let object = &state.objects[&id];
-    // CR 718.3b + CR 718.4: the chosen form changes live characteristics,
+    // CR 719.3b + CR 719.4: the chosen form changes live characteristics,
     // while the printed baseline remains the normal form.
     assert_eq!(object.prototype_form.is_some(), prototype);
     assert_eq!(
@@ -646,7 +652,7 @@ fn cast_prohibition_restore_replayed_prototype_departure_has_printed_characteris
             .casting_variant(CastingVariant::Prototype)
             .resolve()
             .assert_zone(&[proxy], Zone::Battlefield);
-        // CR 718.3b reach guard: the resolved permanent really carries the form.
+        // CR 719.3b reach guard: the resolved permanent really carries the form.
         cast_prohibition_assert_proxy(runner.state(), proxy, true);
         let permanent = ObjectIncarnationRef::from_object(&runner.state().objects[&proxy]);
         let pre_state = runner.state().clone();
@@ -672,7 +678,7 @@ fn cast_prohibition_restore_replayed_prototype_departure_has_printed_characteris
         } else {
             assert!(replay.players[0].graveyard.contains(&proxy));
         }
-        // CR 718.4 + CR 400.7: the replayed departure ends the form exactly
+        // CR 719.4 + CR 400.7: the replayed departure ends the form exactly
         // as the live one did; the new object has only printed values.
         cast_prohibition_assert_proxy(&replay, proxy, false);
         assert_eq!(object.prototype_form, live.objects[&proxy].prototype_form);
@@ -698,7 +704,7 @@ fn cast_prohibition_restore_replayed_prototype_departure_has_printed_characteris
             // Bounded legacy-state supplement: a state saved after the
             // predecessor's replay applier still carries the expired form and
             // its live values on the departed card. Restoring it must yield
-            // the card's normal characteristics (CR 718.4).
+            // the card's normal characteristics (CR 719.4).
             let mut legacy = replay.clone();
             {
                 let departed = legacy.objects.get_mut(&proxy).unwrap();
@@ -718,7 +724,7 @@ fn cast_prohibition_restore_replayed_prototype_departure_has_printed_characteris
             cast_prohibition_assert_proxy(&restored_legacy, proxy, false);
 
             if to == Zone::Hand {
-                // CR 718.4: a later normal cast of that card is a normal
+                // CR 719.4: a later normal cast of that card is a normal
                 // spell and permanent; the expired form cannot resurface.
                 let mut later = GameRunner::from_state(restored_legacy);
                 cast_prohibition_priority(&mut later, P0);
@@ -785,7 +791,7 @@ fn cast_prohibition_restore_paused_prototype_cast_keeps_its_form() {
             )));
         cast_prohibition_assert_proxy(runner.state(), proxy, true);
 
-        // CR 718.3a + CR 718.3b: the restored paused cast keeps the form.
+        // CR 719.3a + CR 719.3b: the restored paused cast keeps the form.
         let restored = cast_prohibition_restore(runner.state(), trusted);
         assert_eq!(restored.objects[&proxy].zone, Zone::Hand);
         cast_prohibition_assert_proxy(&restored, proxy, true);
@@ -877,7 +883,7 @@ fn put_sticker_through_resolver(
     );
 }
 
-/// CR 702.33h + CR 123.6b + CR 123.7 + CR 718.3b: a sticker put on a spell
+/// CR 702.33h + CR 123.6b + CR 123.7 + CR 719.3b: a sticker put on a spell
 /// (sticker kicker's "put a sticker on this spell") modifies the spell as it
 /// is. Arcane Proxy, cast prototyped with Cavern of Souls mana, keeps its
 /// prototype mana cost, colour and P/T and the cast-bound effect of Cavern's
@@ -988,6 +994,1339 @@ fn ability_sticker_retained_from_the_graveyard_keeps_its_keyword_on_the_stack() 
     assert_eq!(permanent.zone, Zone::Battlefield);
     assert_eq!(permanent.stickers.len(), 1);
     assert!(permanent.keywords.contains(&Keyword::Flying));
+}
+
+/// CR 123.5 + CR 123.7 + CR 613.1f: retained ability stickers on a graveyard
+/// card keep their keyword and activated ability through Underworld Breach's
+/// Layer-6 graveyard grant and are restored after Yixlid Jailer leaves.
+#[test]
+fn graveyard_ability_sticker_survives_underworld_breach_and_yixlid_jailer() {
+    let db = shared_card_db().expect("sticker fixture requires the CardDB");
+    let mut scenario = main_phase();
+    let prowler = scenario.add_real_card(P0, "Marang River Prowler", Zone::Graveyard, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let jailer = scenario.add_real_card(P0, "Yixlid Jailer", Zone::Hand, db);
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Black, ManaType::Colorless, ManaType::Red]),
+    );
+    let mut runner = scenario.build();
+    set_player_sticker_sheets(
+        runner.state_mut(),
+        P0,
+        &[
+            "Ancestral Hot Dog Minotaur".to_string(),
+            "Playable Delusionary Hydra".to_string(),
+        ],
+    );
+    runner.state_mut().players[0].add_player_counters(&PlayerCounterKind::Ticket, 10);
+    let printed_abilities = runner.state().objects[&prowler].base_abilities.len();
+    let printed_triggers = runner.state().objects[&prowler]
+        .base_trigger_definitions
+        .len();
+    put_sticker_through_resolver(
+        &mut runner,
+        bears,
+        prowler,
+        StickerKind::Ability,
+        &pick_flying,
+    );
+    put_sticker_through_resolver(
+        &mut runner,
+        bears,
+        prowler,
+        StickerKind::Ability,
+        &pick_looting,
+    );
+    flush_layers_full(&mut runner);
+    assert!(
+        runner.state().objects[&prowler]
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+        "reach guard: Underworld Breach's Layer-6 graveyard grant applied"
+    );
+    let assert_sticker_grants = |state: &GameState, context: &str| {
+        let card = &state.objects[&prowler];
+        assert_eq!(card.zone, Zone::Graveyard, "{context}");
+        assert_eq!(card.stickers.len(), 2, "{context}");
+        assert!(card.has_keyword(&Keyword::Flying), "{context}");
+        assert_eq!(card.abilities.len(), printed_abilities + 1, "{context}");
+        assert_eq!(
+            card.trigger_definitions.len(),
+            printed_triggers,
+            "{context}"
+        );
+    };
+    assert_sticker_grants(runner.state(), "after Underworld Breach's pass");
+
+    runner.cast(jailer).resolve();
+    assert_eq!(runner.state().objects[&jailer].zone, Zone::Battlefield);
+    flush_layers_full(&mut runner);
+    assert!(runner.state().objects[&prowler].abilities.is_empty());
+    assert!(!runner.state().objects[&prowler].has_keyword(&Keyword::Flying));
+
+    runner.cast(shock).target_object(jailer).resolve();
+    assert_eq!(runner.state().objects[&jailer].zone, Zone::Graveyard);
+    flush_layers_full(&mut runner);
+    assert_sticker_grants(runner.state(), "after Yixlid Jailer leaves");
+}
+
+/// CR 400.7 + CR 123.5 + CR 123.7 + CR 613.1f: when a graveyard card that
+/// received Underworld Breach's Layer-6 grant moves to the stack, the retained
+/// ability stickers are re-applied after the zone-exit baseline reset and keep
+/// granting their keyword and activated ability on the stack.
+#[test]
+fn graveyard_ability_sticker_survives_remote_layer_six_zone_exit_to_stack() {
+    let db = shared_card_db().expect("zone-exit sticker test requires the CardDB");
+    let mut scenario = main_phase();
+    let breach = scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let prowler = scenario.add_real_card(P0, "Marang River Prowler", Zone::Graveyard, db);
+    let fodder = [
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+    ];
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Blue, ManaType::Colorless, ManaType::Colorless]),
+    );
+    let mut runner = scenario.build();
+    set_player_sticker_sheets(
+        runner.state_mut(),
+        P0,
+        &[
+            "Ancestral Hot Dog Minotaur".to_string(),
+            "Playable Delusionary Hydra".to_string(),
+        ],
+    );
+    runner.state_mut().players[0].add_player_counters(&PlayerCounterKind::Ticket, 10);
+    let printed_abilities = runner.state().objects[&prowler].base_abilities.len();
+    put_sticker_through_resolver(
+        &mut runner,
+        breach,
+        prowler,
+        StickerKind::Ability,
+        &pick_flying,
+    );
+    put_sticker_through_resolver(
+        &mut runner,
+        breach,
+        prowler,
+        StickerKind::Ability,
+        &pick_looting,
+    );
+    flush_layers_full(&mut runner);
+    assert!(
+        runner.state().objects[&prowler]
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+        "reach guard: Underworld Breach's Layer-6 graveyard grant applied and cached the card"
+    );
+
+    let pre_incarnation = runner.state().objects[&prowler].incarnation;
+    runner
+        .cast(prowler)
+        .casting_variant(CastingVariant::Escape)
+        .pay_cost_with(&fodder)
+        .commit();
+    let graveyard_lki = runner
+        .state()
+        .lki_by_incarnation
+        .get(&prowler)
+        .and_then(|history| history.get(&pre_incarnation))
+        .expect("Graveyard -> Stack records the departing graveyard incarnation's LKI");
+    assert!(
+        graveyard_lki.keywords.contains(&Keyword::Flying),
+        "CR 608.2h: LKI must retain the ability sticker's keyword in the public origin zone"
+    );
+    assert!(
+        graveyard_lki
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+        "CR 608.2h: LKI must retain Underworld Breach's live Layer-6 keyword"
+    );
+    let assert_stack_sticker_grants = |state: &GameState, context: &str| {
+        let spell = &state.objects[&prowler];
+        assert_eq!(spell.zone, Zone::Stack, "{context}");
+        assert_eq!(spell.stickers.len(), 2, "{context}");
+        assert!(spell.has_keyword(&Keyword::Flying), "{context}");
+        assert_eq!(
+            spell.abilities.len(),
+            printed_abilities + 1,
+            "{context}: the retained ability sticker's activated ability must survive the zone exit"
+        );
+    };
+    assert_stack_sticker_grants(
+        runner.state(),
+        "immediately after the Graveyard -> Stack move",
+    );
+    flush_layers_full(&mut runner);
+    assert_stack_sticker_grants(runner.state(), "after the stack layer pass");
+}
+
+/// CR 400.7 + CR 123.5 + CR 613.1f: a creature that received Levitation's
+/// battlefield Layer-6 grant and dies with a retained ability sticker does
+/// not become a remote ability recipient; its sticker still grants Flying in
+/// the graveyard, including after a save and restore right after the death.
+#[test]
+fn battlefield_levitation_attribution_does_not_reset_dead_stickered_creature() {
+    let db = shared_card_db().expect("sticker fixture requires the CardDB");
+    let mut scenario = main_phase();
+    let prowler = scenario.add_real_card(P0, "Marang River Prowler", Zone::Battlefield, db);
+    let source = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.add_enchantment_from_oracle(P0, "Levitation", "Creatures you control have flying.");
+    let shock = scenario.add_real_card(P0, "Shock", Zone::Hand, db);
+    scenario.with_mana_pool(P0, mana(&[ManaType::Red]));
+    let mut runner = scenario.build();
+    set_player_sticker_sheets(
+        runner.state_mut(),
+        P0,
+        &["Ancestral Hot Dog Minotaur".to_string()],
+    );
+    runner.state_mut().players[0].add_player_counters(&PlayerCounterKind::Ticket, 5);
+    put_sticker_through_resolver(
+        &mut runner,
+        source,
+        prowler,
+        StickerKind::Ability,
+        &pick_flying,
+    );
+    flush_layers_full(&mut runner);
+    assert!(runner.state().objects[&prowler].has_keyword(&Keyword::Flying));
+    assert!(
+        runner.state().attribution[&prowler]
+            .by_layer
+            .contains_key(&Layer::Ability),
+        "reach guard: Levitation's Layer-6 grant is attributed on the battlefield"
+    );
+
+    runner.cast(shock).target_object(prowler).resolve();
+    assert_eq!(runner.state().objects[&prowler].zone, Zone::Graveyard);
+    let moved = runner.state().clone();
+    assert!(moved.objects[&prowler].has_keyword(&Keyword::Flying));
+    assert!(!moved.attribution.contains_key(&prowler));
+
+    flush_layers_full(&mut runner);
+    assert!(runner.state().objects[&prowler].has_keyword(&Keyword::Flying));
+    assert!(!runner.state().attribution.contains_key(&prowler));
+
+    for trusted in [false, true] {
+        let restored = cast_prohibition_restore(&moved, trusted);
+        assert!(restored.objects[&prowler].has_keyword(&Keyword::Flying));
+        assert!(!restored.attribution.contains_key(&prowler));
+        let mut restored = GameRunner::from_state(restored);
+        flush_layers_full(&mut restored);
+        assert!(restored.state().objects[&prowler].has_keyword(&Keyword::Flying));
+        assert!(!restored.state().attribution.contains_key(&prowler));
+    }
+}
+
+/// CR 400.7 + CR 613.1f + CR 702.29a: a graveyard card stripped by Yixlid
+/// Jailer regains its printed hand ability when Regrowth returns it to hand,
+/// and its cycling ability can be activated from hand.
+#[test]
+fn yixlid_stripped_graveyard_card_regains_hand_cycling_after_regrowth() {
+    let db = shared_card_db().expect("sticker fixture requires the CardDB");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    let miscalculation = scenario
+        .add_spell_to_graveyard(P0, "Miscalculation", true)
+        .from_oracle_text_with_keywords(&["Cycling"], MISCALCULATION_ORACLE)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Blue],
+            generic: 1,
+        })
+        .id();
+    let regrowth = scenario.add_real_card(P0, "Regrowth", Zone::Hand, db);
+    let drawn = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Green,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+    flush_layers_full(&mut runner);
+    assert!(
+        runner.state().objects[&miscalculation].abilities.is_empty(),
+        "reach guard: Yixlid Jailer stripped the graveyard card"
+    );
+
+    let outcome = runner
+        .cast(regrowth)
+        .target_object(miscalculation)
+        .resolve();
+    assert_eq!(outcome.zone_of(miscalculation), Zone::Hand);
+    {
+        let card = &runner.state().objects[&miscalculation];
+        assert!(card
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Cycling(_))));
+        assert_eq!(card.abilities, card.base_abilities);
+    }
+    let cycling = runner.state().objects[&miscalculation]
+        .abilities
+        .iter()
+        .position(|ability| {
+            ability.ability_tag == Some(engine::types::ability::AbilityTag::Cycling)
+        })
+        .expect("printed cycling ability is offered from hand");
+    runner.activate(miscalculation, cycling).resolve();
+    assert_eq!(
+        runner.state().objects[&miscalculation].zone,
+        Zone::Graveyard
+    );
+    assert!(
+        runner.state().players[0].hand.contains(&drawn),
+        "cycling from hand discarded Miscalculation and drew the library card"
+    );
+}
+
+/// CR 400.7 + CR 613.1f + CR 113.6g: a graveyard creature stripped by Yixlid
+/// Jailer while Underworld Breach grants escape regains its printed keywords
+/// and uncounterable static on the stack, so Counterspell fails.
+#[test]
+fn yixlid_stripped_graveyard_creature_restores_stack_baseline_and_is_uncounterable() {
+    let db = shared_card_db().expect("stack baseline fixture requires the CardDB");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let tyrant = scenario.add_real_card(P0, "Carnage Tyrant", Zone::Graveyard, db);
+    let fodder = [
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+    ];
+    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::Green,
+            ManaType::Green,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+    flush_layers_full(&mut runner);
+    {
+        let card = &runner.state().objects[&tyrant];
+        assert!(
+            !card
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Hexproof)),
+            "reach guard: Yixlid Jailer stripped the printed keyword"
+        );
+        assert!(
+            !card
+                .static_definitions
+                .iter_all()
+                .any(|definition| definition.mode == StaticMode::CantBeCountered),
+            "reach guard: Yixlid Jailer stripped the printed static"
+        );
+        assert!(
+            card.keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+            "reach guard: Underworld Breach's later Layer-6 grant supplies escape"
+        );
+    }
+
+    runner
+        .cast(tyrant)
+        .casting_variant(CastingVariant::Escape)
+        .pay_cost_with(&fodder)
+        .commit();
+    {
+        let spell = &runner.state().objects[&tyrant];
+        assert_eq!(spell.zone, Zone::Stack);
+        assert!(
+            spell
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Hexproof)),
+            "the stack object must restore printed keywords"
+        );
+        assert!(
+            spell
+                .static_definitions
+                .iter_all()
+                .any(|definition| definition.mode == StaticMode::CantBeCountered),
+            "the stack object must restore the printed uncounterable static"
+        );
+    }
+    let events = cast_prohibition_counter(&mut runner, tyrant, counterspell);
+    assert!(
+        !events.iter().any(
+            |event| matches!(event, GameEvent::SpellCountered { object_id, .. } if *object_id == tyrant)
+        ),
+        "Counterspell must fail against the restored printed prohibition"
+    );
+    for _ in 0..8 {
+        if runner.state().objects[&tyrant].zone != Zone::Stack {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve Carnage Tyrant");
+    }
+    assert_eq!(runner.state().objects[&tyrant].zone, Zone::Battlefield);
+}
+
+/// CR 101.2 + CR 106.6 + CR 400.7: Cavern of Souls mana spent on an escaped
+/// graveyard creature spell installs a cast-bound CantBeCountered static while
+/// the card is still in the tracked zone; the zone-exit baseline restore keeps
+/// that static on the stack, so Counterspell fails.
+#[test]
+fn cavern_granted_uncounterable_survives_stripped_graveyard_to_stack_move() {
+    let db = shared_card_db().expect("Cavern escape fixture requires the CardDB");
+    let mut scenario = main_phase();
+    let cavern = scenario.add_real_card(P0, "Cavern of Souls", Zone::Hand, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let snapcaster = scenario.add_real_card(P0, "Snapcaster Mage", Zone::Graveyard, db);
+    let fodder = [
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+    ];
+    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&cavern].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: cavern,
+            card_id,
+        })
+        .expect("play Cavern of Souls");
+    let WaitingFor::NamedChoice {
+        player, options, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Cavern must ask for its creature type: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(options.iter().any(|option| option == "Wizard"));
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Wizard".to_string(),
+        })
+        .expect("choose Wizard");
+    let (_, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
+    let cavern_action = grouped
+        .get(&cavern)
+        .into_iter()
+        .flatten()
+        .find(|action| matches!(action,
+            GameAction::TapLandForMana { selection, .. }
+                if selection.restrictions == vec![ManaRestriction::OnlyForCreatureType("Wizard".to_string())]
+                    && selection.mana_type == ManaType::Blue
+                    && selection.output == ManaSourceOutput::Concrete(ManaType::Blue)))
+        .expect("Cavern's blue Wizard-restricted mana operation")
+        .clone();
+    runner.act(cavern_action).expect("tap Cavern for blue");
+    add_mana(&mut runner, 0, &[ManaType::Colorless]);
+    flush_layers_full(&mut runner);
+
+    runner
+        .cast(snapcaster)
+        .casting_variant(CastingVariant::Escape)
+        .pay_cost_with(&fodder)
+        .commit();
+    {
+        let spell = &runner.state().objects[&snapcaster];
+        assert_eq!(spell.zone, Zone::Stack);
+        assert!(
+            spell
+                .static_definitions
+                .iter_all()
+                .any(|definition| definition.mode == StaticMode::CantBeCountered),
+            "Cavern's cast-bound prohibition must survive the zone-exit baseline reset"
+        );
+    }
+    let events = cast_prohibition_counter(&mut runner, snapcaster, counterspell);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, GameEvent::SpellCountered { object_id, .. } if *object_id == snapcaster)),
+        "Counterspell must fail against Cavern's cast-bound prohibition"
+    );
+    for _ in 0..8 {
+        if runner.state().objects[&snapcaster].zone != Zone::Stack {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve Snapcaster Mage");
+    }
+    assert_eq!(runner.state().objects[&snapcaster].zone, Zone::Battlefield);
+}
+
+/// CR 601.2a + CR 101.2 + CR 106.6 + CR 613.1f: Cavern of Souls' cast-bound
+/// "can't be countered" grant must survive a full layer pass forced while the
+/// announced spell still sits in a Yixlid-Jailer-stripped graveyard, before
+/// the cast finalizes onto the stack. No printed creature spell carries
+/// "discard your hand" as an additional cost: Kaervek's Spite has the exact
+/// clause on an instant, while Demon of Catastrophes and Dusk Mangler are the
+/// nearest printed creatures with additional costs. This synthetic creature
+/// supplies only the post-mana "discard your hand" pause (CR 601.2g-h).
+#[test]
+fn cavern_granted_uncounterable_survives_midcast_layer_pass_under_yixlid() {
+    let db = shared_card_db().expect("mid-cast Cavern fixture requires the CardDB");
+    let mut scenario = main_phase();
+    let cavern = scenario.add_real_card(P0, "Cavern of Souls", Zone::Hand, db);
+    scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let outrider = scenario
+        .add_creature_to_graveyard(P0, "Synthetic Outrider", 5, 3)
+        .with_subtypes(vec!["Warrior"])
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+            generic: 1,
+        })
+        // CR 601.2g-h: "discard your hand" is deferred until after mana is paid.
+        .from_oracle_text("As an additional cost to cast this spell, discard your hand.")
+        .id();
+    let fodder = [
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+    ];
+    let hand_choices = [
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+    ];
+    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&cavern].card_id;
+    runner
+        .act(GameAction::PlayLand {
+            object_id: cavern,
+            card_id,
+        })
+        .expect("play Cavern of Souls");
+    let WaitingFor::NamedChoice {
+        player, options, ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "Cavern must ask for its creature type: {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    assert!(options.iter().any(|option| option == "Warrior"));
+    runner
+        .act(GameAction::ChooseOption {
+            choice: "Warrior".to_string(),
+        })
+        .expect("choose Warrior");
+    let (_, _, grouped) = engine::ai_support::legal_actions_full(runner.state());
+    let cavern_action = grouped
+        .get(&cavern)
+        .into_iter()
+        .flatten()
+        .find(|action| matches!(action,
+            GameAction::TapLandForMana { selection, .. }
+                if selection.restrictions == vec![ManaRestriction::OnlyForCreatureType("Warrior".to_string())]
+                    && selection.mana_type == ManaType::Black
+                    && selection.output == ManaSourceOutput::Concrete(ManaType::Black)))
+        .expect("Cavern's black Warrior-restricted mana operation")
+        .clone();
+    runner.act(cavern_action).expect("tap Cavern for black");
+    add_mana(&mut runner, 0, &[ManaType::Black, ManaType::Colorless]);
+    flush_layers_full(&mut runner);
+    assert!(
+        runner.state().objects[&outrider]
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+        "reach guard: Underworld Breach's Layer-6 graveyard grant applied and cached the card"
+    );
+
+    let card_id = runner.state().objects[&outrider].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: outrider,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce the synthetic creature through Underworld Breach");
+    let mut midcast_flushed = false;
+    let mut midcast_flush_needed = false;
+    for _ in 0..12 {
+        if matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            break;
+        }
+        let action = match &runner.state().waiting_for {
+            WaitingFor::CastingVariantChoice { options, .. } => {
+                let index = options
+                    .iter()
+                    .position(|option| option.variant == CastingVariant::Escape)
+                    .expect("Underworld Breach offers escape");
+                GameAction::ChooseCastingVariant { index }
+            }
+            WaitingFor::PayCost {
+                kind:
+                    PayCostKind::ExileFromZone {
+                        zone: ExileCostSourceZone::Graveyard,
+                    },
+                ..
+            } => GameAction::SelectCards {
+                cards: fodder.to_vec(),
+            },
+            WaitingFor::PayCost {
+                kind: PayCostKind::Discard,
+                choices,
+                count,
+                ..
+            } => {
+                assert_eq!(*count, hand_choices.len());
+                assert!(hand_choices.iter().all(|id| choices.contains(id)));
+                midcast_flush_needed = !midcast_flushed;
+                GameAction::SelectCards {
+                    cards: hand_choices.to_vec(),
+                }
+            }
+            other => panic!("unexpected prompt while casting the synthetic spell: {other:?}"),
+        };
+        if midcast_flush_needed {
+            midcast_flush_needed = false;
+            let object = &runner.state().objects[&outrider];
+            assert_eq!(
+                object.zone,
+                Zone::Graveyard,
+                "the announced spell is still in its origin container"
+            );
+            assert!(object.spell_announcement.is_some());
+            assert_eq!(
+                runner.state().players[0].mana_pool.units().count(),
+                0,
+                "reach guard: Cavern's granted mana was already spent"
+            );
+            assert_eq!(
+                cast_prohibition_count(runner.state(), outrider),
+                1,
+                "reach guard: paying with Cavern installed the cast-bound prohibition"
+            );
+            flush_layers_full(&mut runner);
+            assert_eq!(
+                cast_prohibition_count(runner.state(), outrider),
+                1,
+                "the mid-cast layer pass under Yixlid Jailer must not erase Cavern's prohibition"
+            );
+            midcast_flushed = true;
+        }
+        runner
+            .act(action)
+            .expect("submit the next real cast-payment action");
+    }
+    assert!(
+        midcast_flushed,
+        "the deferred discard cost must open a pause after mana payment"
+    );
+    let spell = &runner.state().objects[&outrider];
+    assert_eq!(spell.zone, Zone::Stack);
+    assert_eq!(
+        cast_prohibition_count(runner.state(), outrider),
+        1,
+        "Cavern's cast-bound prohibition must reach the stack"
+    );
+    let events = cast_prohibition_counter(&mut runner, outrider, counterspell);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, GameEvent::SpellCountered { object_id, .. } if *object_id == outrider)),
+        "Counterspell must fail against Cavern's prohibition after the mid-cast pass"
+    );
+    for _ in 0..8 {
+        if runner.state().objects[&outrider].zone != Zone::Stack {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve the synthetic creature");
+    }
+    assert_eq!(runner.state().objects[&outrider].zone, Zone::Battlefield);
+}
+
+/// CR 601.2a + CR 101.2 + CR 106.6 + CR 611.2c + CR 601.2h: a real printed
+/// instant paid with Boseiju's granted mana pauses for Kaervek's Spite's
+/// deferred additional costs after mana is spent. Restoring/rehydrating at
+/// that WaitFor-held post-mana `PayCost` prompt must keep the cast-bound
+/// prohibition on the pending spell and on the stack.
+#[test]
+fn boseiju_granted_prohibition_survives_post_mana_pending_cast_rehydration() {
+    let db = shared_card_db().expect("Boseiju pending-cast fixture requires the CardDB");
+    let mut scenario = main_phase();
+    let boseiju = scenario.add_real_card(P0, "Boseiju, Who Shelters All", Zone::Battlefield, db);
+    let thorn = scenario.add_real_card(P0, "Thorn of Amethyst", Zone::Battlefield, db);
+    let spite = scenario.add_real_card(P0, "Kaervek's Spite", Zone::Hand, db);
+    let hand_choices = [
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+    ];
+    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Black, ManaType::Black, ManaType::Black]),
+    );
+    let mut runner = scenario.build();
+    // Thorn adds {1} to the instant's cost, so payment must spend the real
+    // Boseiju mana unit represented in the pool with its parsed spell grant.
+    let grants = runner.state().objects[&boseiju]
+        .base_abilities
+        .iter()
+        .find_map(|ability| match &*ability.effect {
+            Effect::Mana { grants, .. } if !grants.is_empty() => Some(grants.clone()),
+            _ => None,
+        })
+        .expect("Boseiju's parsed mana ability carries its spell grant");
+    let mut granted = ManaUnit::new(ManaType::Colorless, boseiju, false, vec![]);
+    granted.grants = grants;
+    runner.state_mut().players[0].mana_pool.add(granted);
+
+    let card_id = runner.state().objects[&spite].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spite,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Kaervek's Spite");
+    let paused_state = loop {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            },
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                ..
+            } => break runner.state().clone(),
+            other => panic!("unexpected prompt before post-mana pause: {other:?}"),
+        };
+        runner
+            .act(action)
+            .expect("submit the next real cast-payment action");
+    };
+
+    let WaitingFor::PayCost {
+        kind: PayCostKind::Sacrifice,
+        choices,
+        count,
+        ..
+    } = &paused_state.waiting_for
+    else {
+        panic!(
+            "Kaervek's Spite must pause for its deferred sacrifice arrangement, got {:?}",
+            paused_state.waiting_for
+        );
+    };
+    assert_eq!(*count, 2);
+    assert!(choices.contains(&boseiju) && choices.contains(&thorn));
+    assert_eq!(paused_state.objects[&spite].zone, Zone::Hand);
+    assert_eq!(
+        paused_state.players[0].mana_pool.units().count(),
+        0,
+        "reach guard: the Boseiju unit was spent paying for the spell"
+    );
+    assert_eq!(
+        cast_prohibition_count(&paused_state, spite),
+        1,
+        "reach guard: Boseiju's grant installed the cast-bound prohibition"
+    );
+
+    for trusted in [false, true] {
+        let restored = cast_prohibition_restore(&paused_state, trusted);
+        assert!(matches!(
+            &restored.waiting_for,
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                ..
+            }
+        ));
+        assert_eq!(restored.objects[&spite].zone, Zone::Hand);
+        assert_eq!(
+            cast_prohibition_count(&restored, spite),
+            1,
+            "card-DB rehydration at the post-mana PayCost prompt must preserve Boseiju's prohibition"
+        );
+        let mut branch = GameRunner::from_state(restored);
+        let WaitingFor::PayCost {
+            kind: PayCostKind::Sacrifice,
+            choices,
+            ..
+        } = &branch.state().waiting_for
+        else {
+            panic!("restored cast lost its sacrifice-arrangement pause");
+        };
+        let sacrifice_order = choices.clone();
+        branch
+            .act(GameAction::SelectCards {
+                cards: sacrifice_order,
+            })
+            .expect("arrange the sacrificed permanents");
+        let WaitingFor::PayCost {
+            kind: PayCostKind::Discard,
+            choices,
+            count,
+            ..
+        } = &branch.state().waiting_for
+        else {
+            panic!(
+                "the same post-mana cast should continue to its hand-discard pause, got {:?}",
+                branch.state().waiting_for
+            );
+        };
+        assert_eq!(*count, hand_choices.len());
+        assert!(hand_choices.iter().all(|id| choices.contains(id)));
+        let discard_order = choices.clone();
+        branch
+            .act(GameAction::SelectCards {
+                cards: discard_order,
+            })
+            .expect("discard the remaining hand");
+        assert_eq!(branch.state().objects[&spite].zone, Zone::Stack);
+        assert_eq!(
+            cast_prohibition_count(branch.state(), spite),
+            1,
+            "Boseiju's cast-bound prohibition must reach the stack"
+        );
+        let events = cast_prohibition_counter(&mut branch, spite, counterspell);
+        assert!(
+            !events.iter().any(
+                |event| matches!(event, GameEvent::SpellCountered { object_id, .. } if *object_id == spite)
+            ),
+            "Counterspell must fail against the restored Boseiju prohibition"
+        );
+    }
+}
+
+/// CR 101.2 + CR 106.6 + CR 611.2c + CR 613.1f: a released-writer mid-cast
+/// state stores a cast-bound prohibition with Characteristic origin. Restoring
+/// it under active Yixlid Jailer must normalize the rule effect to resolution
+/// origin so the first full layer pass retains it and Counterspell still fails.
+#[test]
+fn legacy_cast_bound_prohibition_normalizes_under_yixlid_layer_pass() {
+    let db = shared_card_db().expect("legacy cast prohibition fixture requires the CardDB");
+    let mut scenario = main_phase();
+    let boseiju = scenario.add_real_card(P0, "Boseiju, Who Shelters All", Zone::Battlefield, db);
+    let thorn = scenario.add_real_card(P0, "Thorn of Amethyst", Zone::Battlefield, db);
+    let jailer = scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let spite = scenario.add_real_card(P0, "Kaervek's Spite", Zone::Graveyard, db);
+    let escape_fodder = [
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+        scenario.add_real_card(P0, "Mountain", Zone::Graveyard, db),
+    ];
+    let hand_choices = [
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+        scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db),
+    ];
+    let counterspell = scenario.add_real_card(P1, "Counterspell", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[ManaType::Black, ManaType::Black, ManaType::Black]),
+    );
+    let mut runner = scenario.build();
+    let grants = runner.state().objects[&boseiju]
+        .base_abilities
+        .iter()
+        .find_map(|ability| match &*ability.effect {
+            Effect::Mana { grants, .. } if !grants.is_empty() => Some(grants.clone()),
+            _ => None,
+        })
+        .expect("Boseiju's parsed mana ability carries its spell grant");
+    let mut granted = ManaUnit::new(ManaType::Colorless, boseiju, false, vec![]);
+    granted.grants = grants;
+    runner.state_mut().players[0].mana_pool.add(granted);
+    flush_layers_full(&mut runner);
+    assert!(
+        runner.state().objects[&spite]
+            .keywords
+            .iter()
+            .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+        "reach guard: Underworld Breach's newer Layer-6 grant supplies escape"
+    );
+
+    let card_id = runner.state().objects[&spite].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: spite,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("announce Kaervek's Spite from the stripped graveyard");
+    let paused_state = loop {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::CastingVariantChoice { options, .. } => {
+                let index = options
+                    .iter()
+                    .position(|option| option.variant == CastingVariant::Escape)
+                    .expect("Underworld Breach offers escape");
+                GameAction::ChooseCastingVariant { index }
+            }
+            WaitingFor::PayCost {
+                kind:
+                    PayCostKind::ExileFromZone {
+                        zone: ExileCostSourceZone::Graveyard,
+                    },
+                ..
+            } => GameAction::SelectCards {
+                cards: escape_fodder.to_vec(),
+            },
+            WaitingFor::TargetSelection { .. } => GameAction::ChooseTarget {
+                target: Some(TargetRef::Player(P1)),
+            },
+            WaitingFor::PayCost {
+                kind: PayCostKind::Sacrifice,
+                ..
+            } => break runner.state().clone(),
+            other => panic!("unexpected prompt before post-mana pause: {other:?}"),
+        };
+        runner
+            .act(action)
+            .expect("submit the next real cast-payment action");
+    };
+
+    let WaitingFor::PayCost {
+        kind: PayCostKind::Sacrifice,
+        choices,
+        ..
+    } = &paused_state.waiting_for
+    else {
+        panic!(
+            "Kaervek's Spite must pause for its deferred sacrifice arrangement, got {:?}",
+            paused_state.waiting_for
+        );
+    };
+    assert!(choices.contains(&boseiju) && choices.contains(&thorn) && choices.contains(&jailer));
+    assert_eq!(paused_state.objects[&spite].zone, Zone::Graveyard);
+    assert_eq!(
+        paused_state.players[0].mana_pool.units().count(),
+        0,
+        "reach guard: the Boseiju mana unit was already spent"
+    );
+    assert_eq!(
+        cast_prohibition_count(&paused_state, spite),
+        1,
+        "reach guard: Boseiju's grant installed the cast-bound prohibition"
+    );
+
+    let mut legacy_state = paused_state;
+    legacy_state
+        .objects
+        .get_mut(&spite)
+        .unwrap()
+        .static_definitions = vec![StaticDefinition::new(StaticMode::CantBeCountered)].into();
+    assert_eq!(
+        cast_prohibition_count(&legacy_state, spite),
+        1,
+        "reach guard: the simulated released-writer state carries the bare prohibition"
+    );
+
+    for trusted in [false, true] {
+        let restored = cast_prohibition_restore(&legacy_state, trusted);
+        assert_eq!(restored.objects[&spite].zone, Zone::Graveyard);
+        assert_eq!(
+            cast_prohibition_count(&restored, spite),
+            1,
+            "legacy Characteristic-origin prohibition must survive card-DB rehydration"
+        );
+        let restored_definition = restored.objects[&spite]
+            .static_definitions
+            .iter_all()
+            .find(|definition| definition.mode == StaticMode::CantBeCountered)
+            .expect("rehydrated spell keeps its cast-bound prohibition");
+        assert!(
+            restored_definition.is_resolution_installed(),
+            "legacy prohibition is normalized to resolution origin on restore"
+        );
+
+        let mut branch = GameRunner::from_state(restored);
+        flush_layers_full(&mut branch);
+        let layered_definition = branch.state().objects[&spite]
+            .static_definitions
+            .iter_all()
+            .find(|definition| definition.mode == StaticMode::CantBeCountered)
+            .expect("Yixlid Jailer's Layer-6 pass must retain the normalized prohibition");
+        assert!(layered_definition.is_resolution_installed());
+        assert_eq!(cast_prohibition_count(branch.state(), spite), 1);
+
+        let WaitingFor::PayCost {
+            kind: PayCostKind::Sacrifice,
+            choices,
+            ..
+        } = &branch.state().waiting_for
+        else {
+            panic!("restored cast lost its sacrifice-arrangement pause");
+        };
+        let sacrifice_order = choices.clone();
+        branch
+            .act(GameAction::SelectCards {
+                cards: sacrifice_order,
+            })
+            .expect("arrange the sacrificed permanents");
+        let WaitingFor::PayCost {
+            kind: PayCostKind::Discard,
+            choices,
+            ..
+        } = &branch.state().waiting_for
+        else {
+            panic!(
+                "restored cast should continue to its hand-discard pause, got {:?}",
+                branch.state().waiting_for
+            );
+        };
+        assert!(hand_choices.iter().all(|id| choices.contains(id)));
+        let discard_order = choices.clone();
+        branch
+            .act(GameAction::SelectCards {
+                cards: discard_order,
+            })
+            .expect("discard the remaining hand");
+        assert_eq!(branch.state().objects[&spite].zone, Zone::Stack);
+        let stack_definition = branch.state().objects[&spite]
+            .static_definitions
+            .iter_all()
+            .find(|definition| definition.mode == StaticMode::CantBeCountered)
+            .expect("stack spell keeps the restored cast-bound prohibition");
+        assert!(stack_definition.is_resolution_installed());
+
+        let events = cast_prohibition_counter(&mut branch, spite, counterspell);
+        assert!(
+            !events.iter().any(
+                |event| matches!(event, GameEvent::SpellCountered { object_id, .. } if *object_id == spite)
+            ),
+            "Counterspell must fail after legacy normalization under Yixlid"
+        );
+    }
+}
+
+/// CR 122.2 + CR 113.6b + CR 400.7 + CR 613.1f: when Yixlid Jailer leaves and
+/// a stripped Skullbriar moves out of the graveyard in the same resolution,
+/// the remote ability baseline is restored before counter persistence and exit
+/// LKI reads it.
+#[test]
+fn yixlid_jailer_leaving_and_stripped_skullbriar_move_keep_counters_and_lki() {
+    let db = shared_card_db().expect("Skullbriar witness requires the CardDB");
+    let mut scenario = main_phase();
+    let skullbriar =
+        scenario.add_real_card(P0, "Skullbriar, the Walking Grave", Zone::Graveyard, db);
+    let jailer = scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    let farewell = scenario.add_real_card(P0, "Farewell", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::White,
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&skullbriar)
+        .unwrap()
+        .counters_mut(Reader::Bookkeeping)
+        .insert(CounterType::Plus1Plus1, 1);
+    flush_layers_full(&mut runner);
+    let pre_incarnation = runner.state().objects[&skullbriar].incarnation;
+    {
+        let object = &runner.state().objects[&skullbriar];
+        assert!(
+            !object
+                .static_definitions
+                .iter_all()
+                .any(|definition| matches!(
+                    definition.mode,
+                    StaticMode::CountersPersistAcrossZones { .. }
+                )),
+            "reach guard: Yixlid Jailer stripped Skullbriar's persistence static"
+        );
+        assert!(!object.has_keyword(&Keyword::Haste));
+        assert_eq!(
+            object
+                .counters(Reader::Bookkeeping)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(1)
+        );
+    }
+
+    let outcome = runner.cast(farewell).modes(&[1, 3]).resolve();
+    assert_eq!(runner.state().objects[&jailer].zone, Zone::Exile);
+    assert_eq!(runner.state().objects[&skullbriar].zone, Zone::Exile);
+    let exiled = &runner.state().objects[&skullbriar];
+    assert_eq!(
+        exiled
+            .counters(Reader::Bookkeeping)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        Some(1),
+        "CR 113.6b + CR 122.2: the restored CountersPersistAcrossZones static preserves the counter in exile"
+    );
+    let lki = runner
+        .state()
+        .lki_by_incarnation
+        .get(&skullbriar)
+        .and_then(|history| history.get(&pre_incarnation))
+        .expect("graveyard exit captures Skullbriar's look-back snapshot");
+    assert!(
+        lki.keywords.contains(&Keyword::Haste),
+        "CR 608.2h: LKI must capture the restored printed keyword after Jailer leaves"
+    );
+    let zone_record = outcome
+        .events()
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id, record, ..
+            } if *object_id == skullbriar => Some(record),
+            _ => None,
+        })
+        .expect("Farewell emits Skullbriar's ZoneChanged event");
+    assert_eq!(
+        zone_record.keywords, lki.keywords,
+        "CR 608.2h: the zone-change record and LKI must agree on the keywords seen at exit"
+    );
+}
+
+/// CR 122.2 + CR 113.6b + CR 608.2h + CR 613.1f: while Yixlid Jailer remains
+/// on the battlefield, a stripped Skullbriar leaving the graveyard still loses
+/// its counter and its graveyard-exit LKI does not regain stripped keywords.
+#[test]
+fn yixlid_jailer_active_stripped_skullbriar_move_loses_counters_and_lki_keyword() {
+    let db = shared_card_db().expect("Skullbriar witness requires the CardDB");
+    let mut scenario = main_phase();
+    let skullbriar =
+        scenario.add_real_card(P0, "Skullbriar, the Walking Grave", Zone::Graveyard, db);
+    let jailer = scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    let farewell = scenario.add_real_card(P0, "Farewell", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::White,
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&skullbriar)
+        .unwrap()
+        .counters_mut(Reader::Bookkeeping)
+        .insert(CounterType::Plus1Plus1, 1);
+    flush_layers_full(&mut runner);
+    let pre_incarnation = runner.state().objects[&skullbriar].incarnation;
+    {
+        let object = &runner.state().objects[&skullbriar];
+        assert!(
+            !object
+                .static_definitions
+                .iter_all()
+                .any(|definition| matches!(
+                    definition.mode,
+                    StaticMode::CountersPersistAcrossZones { .. }
+                )),
+            "reach guard: Yixlid Jailer stripped the persistence static"
+        );
+        assert!(!object.has_keyword(&Keyword::Haste));
+    }
+
+    let outcome = runner.cast(farewell).modes(&[3]).resolve();
+    assert_eq!(runner.state().objects[&jailer].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&skullbriar].zone, Zone::Exile);
+    let exiled = &runner.state().objects[&skullbriar];
+    assert_eq!(
+        exiled
+            .counters(Reader::Bookkeeping)
+            .get(&CounterType::Plus1Plus1)
+            .copied(),
+        None,
+        "CR 122.2 + CR 113.6b: the still-live Yixlid Jailer removal keeps the counter from persisting"
+    );
+    let lki = runner
+        .state()
+        .lki_by_incarnation
+        .get(&skullbriar)
+        .and_then(|history| history.get(&pre_incarnation))
+        .expect("graveyard exit captures Skullbriar's look-back snapshot");
+    assert!(
+        !lki.keywords.contains(&Keyword::Haste),
+        "CR 608.2h: LKI must record the stripped from-zone keywords while Jailer remains active"
+    );
+    let zone_record = outcome
+        .events()
+        .iter()
+        .find_map(|event| match event {
+            GameEvent::ZoneChanged {
+                object_id, record, ..
+            } if *object_id == skullbriar => Some(record),
+            _ => None,
+        })
+        .expect("Farewell emits Skullbriar's ZoneChanged event");
+    assert_eq!(
+        zone_record.keywords, lki.keywords,
+        "CR 608.2h: the zone-change record and LKI must agree on stripped keywords too"
+    );
+}
+
+/// CR 400.7 + CR 613.1f: one Farewell graveyard mode exiles every tracked
+/// graveyard card together. The live layers are flushed once for the group,
+/// not once per card, so the full-pass count is independent of N.
+fn farewell_graveyard_full_layer_passes(graveyard_cards: usize) -> u64 {
+    let db = shared_card_db().expect("layer-pass fixture requires the CardDB");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let graveyard: Vec<_> = (0..graveyard_cards)
+        .map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db))
+        .collect();
+    let farewell = scenario.add_real_card(P0, "Farewell", Zone::Hand, db);
+    scenario.with_mana_pool(
+        P0,
+        mana(&[
+            ManaType::White,
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]),
+    );
+    let mut runner = scenario.build();
+    flush_layers_full(&mut runner);
+    for card in &graveyard {
+        assert!(
+            runner.state().attribution[card]
+                .by_layer
+                .contains_key(&Layer::Ability),
+            "reach guard: a live Layer-6 effect reached the graveyard card"
+        );
+        assert!(
+            runner.state().objects[card]
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+            "reach guard: Underworld Breach granted escape before the mass exile"
+        );
+    }
+
+    let committed = runner.cast(farewell).modes(&[3]).commit();
+    perf_counters::reset();
+    let _outcome = committed.resolve();
+    for card in &graveyard {
+        assert_eq!(
+            runner.state().objects[card].zone,
+            Zone::Exile,
+            "Farewell's graveyard mode exiles every tracked card"
+        );
+    }
+    perf_counters::snapshot().layers_full_eval
+}
+
+/// CR 400.7 + CR 613.1f: exiling N tracked graveyard cards in one instruction
+/// costs a constant number of full layer passes, not two per card.
+#[test]
+fn exiling_many_tracked_graveyard_cards_uses_constant_full_layer_passes() {
+    let small = farewell_graveyard_full_layer_passes(2);
+    let large = farewell_graveyard_full_layer_passes(8);
+    assert_eq!(
+        small, large,
+        "one mass graveyard exile must use the same full-pass count for 2 and 8 tracked cards"
+    );
+    assert!(
+        small <= 4,
+        "the constant mass-exile cost should stay bounded, got {small} full passes"
+    );
+}
+
+/// CR 400.7 + CR 613.1f: Treasure Cruise's delve cost exiles `graveyard_cards`
+/// tracked graveyard cards in one cost group. Its {7}{U} cost caps one delve at
+/// seven generic mana, so 2 and 7 are the small and large tracked groups.
+fn delve_cost_full_layer_passes(graveyard_cards: usize) -> u64 {
+    let db = shared_card_db().expect("layer-pass fixture requires the CardDB");
+    let mut scenario = main_phase();
+    scenario.add_real_card(P0, "Yixlid Jailer", Zone::Battlefield, db);
+    scenario.add_real_card(P0, "Underworld Breach", Zone::Battlefield, db);
+    let graveyard: Vec<_> = (0..graveyard_cards)
+        .map(|_| scenario.add_real_card(P0, "Grizzly Bears", Zone::Graveyard, db))
+        .collect();
+    let cruise = scenario.add_real_card(P0, "Treasure Cruise", Zone::Hand, db);
+    scenario.with_mana_pool(P0, mana(&vec![ManaType::Blue; 8 - graveyard_cards]));
+    let mut runner = scenario.build();
+    flush_layers_full(&mut runner);
+    for card in &graveyard {
+        assert!(
+            runner.state().attribution[card]
+                .by_layer
+                .contains_key(&Layer::Ability),
+            "reach guard: a live Layer-6 effect reached the graveyard card"
+        );
+        assert!(
+            runner.state().objects[card]
+                .keywords
+                .iter()
+                .any(|keyword| matches!(keyword, Keyword::Escape(_))),
+            "reach guard: Underworld Breach granted escape before the delve payment"
+        );
+    }
+
+    perf_counters::reset();
+    let committed = runner.cast(cruise).delve_with(&graveyard).commit();
+    for card in &graveyard {
+        assert_eq!(
+            committed.state().objects[card].zone,
+            Zone::Exile,
+            "Treasure Cruise's delve cost exiles every selected tracked card"
+        );
+    }
+    assert_eq!(committed.state().objects[&cruise].zone, Zone::Stack);
+    let full_passes = perf_counters::snapshot().layers_full_eval;
+    drop(committed);
+    full_passes
+}
+
+#[test]
+fn paying_a_multi_card_delve_cost_uses_constant_full_layer_passes() {
+    let small = delve_cost_full_layer_passes(2);
+    let large = delve_cost_full_layer_passes(7);
+    assert_eq!(
+        small, large,
+        "one multi-card delve cost must use the same full-pass count for 2 and 7 tracked cards"
+    );
+    assert!(
+        small <= 4,
+        "the constant delve cost should stay bounded, got {small} full passes"
+    );
 }
 
 /// A real Marang River Prowler in P0's graveyard (Grizzly Bears on the
@@ -1451,7 +2790,7 @@ fn cast_copy_of_a_stickered_card_has_none_of_its_stickers() {
     assert_eq!(runner.state().objects[&divination].stickers.len(), 3);
 }
 
-/// CR 718.3b: the prototyped Arcane Proxy spell's alternative characteristics.
+/// CR 719.3b: the prototyped Arcane Proxy spell's alternative characteristics.
 fn cast_prohibition_assert_spell_form(state: &GameState, id: ObjectId) {
     let object = &state.objects[&id];
     assert!(object.prototype_form.is_some());
@@ -1606,7 +2945,7 @@ fn cast_prohibition_restore_actual_resolution_unsummon_normal_recast_countered()
         assert_eq!(runner.state().objects[&proxy].zone, Zone::Battlefield);
         assert!(runner.state().battlefield.contains(&proxy));
         // CR 112.1 + CR 400.7: resolution ends this spell's prohibition, while
-        // CR 718.3b retains the chosen prototype characteristics on its permanent.
+        // CR 719.3b retains the chosen prototype characteristics on its permanent.
         let permanent = ObjectIncarnationRef::from_object(&runner.state().objects[&proxy]);
         assert_ne!(permanent, spell);
         assert_eq!(cast_prohibition_count(runner.state(), proxy), 0);
@@ -1738,7 +3077,14 @@ fn cast_prohibition_restore_current_spell_authority_and_exact_definition_isolati
                             };
                             *card_id = CardId(card_id.0 + 1000);
                         }
-                        Some("zone") => state.objects.get_mut(&proxy).unwrap().zone = Zone::Hand,
+                        Some("zone") => {
+                            // A real zone change ends the cast announcement with the
+                            // old object; without that clear, an announced card in
+                            // its origin zone is still the spell being cast.
+                            let object = state.objects.get_mut(&proxy).unwrap();
+                            object.zone = Zone::Hand;
+                            object.spell_announcement = None;
+                        }
                         Some("phantom") => {
                             state.stack.clear();
                             state.resolving_stack_entry = None;
@@ -2471,7 +3817,7 @@ fn painters_servant_leaving_returns_a_hand_card_to_its_own_colour() {
     assert_eq!(runner.state().objects[&card].color, vec![ManaColor::Blue]);
 }
 
-/// I12 (CR 718.3b): a really prototype-cast creature spell keeps its prototype
+/// I12 (CR 719.3b): a really prototype-cast creature spell keeps its prototype
 /// colours and power/toughness across layer passes under Painter's Servant.
 #[test]
 fn prototype_cast_spell_keeps_its_prototype_characteristics_under_painters_servant() {
@@ -3246,7 +4592,7 @@ fn assert_same_stack_spell(state: &GameState, id: ObjectId, occurrence: ObjectIn
         && matches!(entry.kind, StackEntryKind::Spell { card_id, .. } if card_id == object.card_id)));
 }
 
-/// P9 - CR 718.3b + CR 123.8 + CR 112.1 + CR 611.2c + CR 701.6a: a prototype
+/// P9 - CR 719.3b + CR 123.8 + CR 112.1 + CR 611.2c + CR 701.6a: a prototype
 /// spell cast with Cavern's Wizard mana uses its prototype P/T as the baseline
 /// beneath a newer P/T sticker, keeps the cast-bound prohibition, and returns
 /// to the prototype 2/1 once it stops being a creature.
@@ -3262,7 +4608,7 @@ fn real_prototype_spell_uses_prototype_pt_baseline_under_newer_sticker() {
     );
     let (painter, normal) = (extra[0], extra[1]);
     let occurrence = ObjectIncarnationRef::from_object(&runner.state().objects[&proxy]);
-    // CR 718.4: the normal card elsewhere has its normal characteristics.
+    // CR 719.4: the normal card elsewhere has its normal characteristics.
     assert_eq!(pt(runner.state(), normal), (Some(4), Some(3)));
 
     // Fixture staging of Painter's chosen colour; Painter's own enters-choice

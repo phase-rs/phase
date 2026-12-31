@@ -10,6 +10,8 @@ import { dispatchAction, dispatchActionWithOutcome } from "../../../game/dispatc
 import type { GameAction } from "../../../adapter/types.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
+import { RETURN_SETTLE_FALLBACK_MS } from "../../../hooks/useCardGesture.ts";
+import { afterReorderFlight, forgetReorderFlights } from "../../../hooks/useRestingHover.ts";
 import { PlayerHand } from "../PlayerHand.tsx";
 
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -38,7 +40,7 @@ vi.mock("../../../game/dispatch.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../../game/dispatch.ts")>();
   return {
     ...actual,
-    dispatchAction: vi.fn(),
+    dispatchAction: vi.fn(async () => undefined),
     dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" as const })),
   };
 });
@@ -154,11 +156,16 @@ beforeEach(() => {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 900 });
   vi.mocked(dispatchAction).mockClear();
   vi.mocked(dispatchActionWithOutcome).mockClear();
+  // The test DOM's hit test always finds nothing, which a hover rest reads as a miss. Without one it
+  // takes the card to be there.
+  Object.defineProperty(document, "elementFromPoint", { configurable: true, writable: true, value: undefined });
 });
 
 afterEach(() => {
   vi.useRealTimers();
   cleanup();
+  forgetReorderFlights();
+  Reflect.deleteProperty(document, "elementFromPoint");
   useGameStore.setState({ gameMode: null, gameState: null, waitingFor: null, spellCosts: {}, legalActions: [], legalActionsByObject: {} });
   useUiStore.setState({ inspectedObjectId: null, previewSticky: false, touchHoldObjectId: null });
 });
@@ -206,6 +213,268 @@ describe("slim hand drag band", () => {
       { type: "ReorderHand", data: { order: [HAND[1], HAND[2], HAND[0]] } },
       0,
     );
+  });
+
+  describe("a dropped order the engine has not answered yet", () => {
+    const shown = (container: HTMLElement) =>
+      [...container.querySelectorAll("[data-hand-card]")].map((card) => Number(card.getAttribute("data-object-id")));
+    const dropped = [HAND[1], HAND[2], HAND[0]];
+    const commit = (order: number[]) => {
+      const state = useGameStore.getState().gameState!;
+      useGameStore.setState({
+        gameState: { ...state, players: state.players.map((p) => (p.id === 0 ? { ...p, hand: order } : p)) },
+      });
+    };
+    function drop() {
+      const answers: { resolve: () => void; reject: (error: Error) => void }[] = [];
+      vi.mocked(dispatchAction).mockImplementation(() => new Promise<void>((resolve, reject) => answers.push({ resolve, reject })));
+      setHand();
+      const { container } = render(<PlayerHand slimBar />);
+      container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+      drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+      return { container, answers };
+    }
+    const { animationSpeedMultiplier } = usePreferencesStore.getState();
+    afterEach(() => {
+      vi.mocked(dispatchAction).mockImplementation(async () => undefined);
+      usePreferencesStore.setState({ animationSpeedMultiplier });
+    });
+
+    it("is shown at once, and stays when the engine takes it", async () => {
+      const { container, answers } = drop();
+      expect(shown(container)).toEqual(dropped);
+      expect(useGameStore.getState().gameState!.players[0].hand).toEqual(HAND);
+      await act(async () => { commit(dropped); answers[0].resolve(); });
+      expect(shown(container)).toEqual(dropped);
+    });
+
+    it.each(["resolves without it", "rejects it"] as const)("goes back when the engine %s", async (how) => {
+      const { container, answers } = drop();
+      await act(async () => {
+        if (how === "rejects it") answers[0].reject(new Error("refused"));
+        else answers[0].resolve();
+      });
+      expect(shown(container)).toEqual(HAND);
+    });
+
+    it("gives way at once when the hand changes in the meantime", () => {
+      const { container } = drop();
+      act(() => commit([HAND[0], HAND[2]]));
+      // The card that left still fades out in the fan.
+      expect(shown(container).filter((id) => id !== HAND[1])).toEqual([HAND[0], HAND[2]]);
+      // For good: the same cards again are a new hand.
+      act(() => commit([...HAND]));
+      expect(shown(container)).toEqual(HAND);
+    });
+
+    it.each([1, 0])("waits for the answer to an older drop, which does not end it, at animation speed %s", async (speed) => {
+      usePreferencesStore.setState({ animationSpeedMultiplier: speed });
+      const { container, answers } = drop();
+      drag(HAND[1], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+      const second = [HAND[2], HAND[0], HAND[1]];
+      expect(shown(container)).toEqual(second);
+      // Sent now, the dispatch queue would throw it away as soon as the first order is in.
+      expect(dispatchAction).toHaveBeenCalledTimes(1);
+      await act(async () => { commit(dropped); answers[0].resolve(); });
+      expect(shown(container)).toEqual(second);
+      expect(dispatchAction).toHaveBeenLastCalledWith({ type: "ReorderHand", data: { order: second } }, 0);
+      await act(async () => { commit(second); answers[1].resolve(); });
+      expect(shown(container)).toEqual(second);
+      expect(dispatchAction).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it.each(["the card leaves the hand", "every hand is gone"] as const)("lets hover go on when %s while the dropped card is on its way", async (how) => {
+    // The flight itself never reports an end.
+    dragDouble.animate.mockImplementation(() => new Promise(() => {}));
+    try {
+      setHand();
+      const { container, unmount } = render(<PlayerHand slimBar />);
+      container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+      drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+      const hovered = vi.fn();
+      expect(afterReorderFlight(hovered), "a card is on its way").not.toBeNull();
+      act(() => {
+        const state = useGameStore.getState().gameState!;
+        if (how === "every hand is gone") unmount();
+        else useGameStore.setState({ gameState: { ...state, players: state.players.map((p) => (p.id === 0 ? { ...p, hand: HAND.slice(1) } : p)) } });
+      });
+      await vi.waitFor(() => expect(hovered).toHaveBeenCalledOnce(), { timeout: 3000 });
+      expect(afterReorderFlight(() => {})).toBeNull();
+    } finally {
+      dragDouble.animate.mockImplementation(async () => undefined);
+    }
+  });
+
+  it.each(["waits for the flight", "is still dwelling"] as const)(
+    "ends the flight and the hover that %s when another game starts and the card stays on screen",
+    async (when) => {
+    // Nothing but the new game ends the flight: the clock of the fallback moves only when told to.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    dragDouble.animate.mockImplementation(() => new Promise(() => {}));
+    const { gameSessionGeneration } = useGameStore.getState();
+    let restoreSpies: (() => void) | undefined;
+    try {
+      setHand();
+      const { container } = render(<PlayerHand slimBar />);
+      container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+      const card = container.querySelector(`[data-hand-card][data-object-id="${HAND[0]}"]`)!;
+      dragDouble.animate.mockClear();
+      drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+      await vi.waitFor(() => expect(dragDouble.animate).toHaveBeenCalled());
+      const second = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND[1]}"]`)!;
+      const secondLayer = second.closest<HTMLElement>("[data-hand-peek]")!;
+      const added = vi.spyOn(window, "addEventListener");
+      const removed = vi.spyOn(window, "removeEventListener");
+      restoreSpies = () => { added.mockRestore(); removed.mockRestore(); };
+      // The next card enters while the dropped card is on its way, and waits for it to land
+      // (or is still dwelling, before its 16 ms timer fires).
+      fireEvent.pointerEnter(second, { pointerType: "mouse", pointerId: 9, buttons: 0, clientX: 260, clientY: 460 });
+      if (when === "waits for the flight") act(() => vi.advanceTimersByTime(30));
+      const listeners = added.mock.calls.filter(([type, , capture]) =>
+        capture === true && ["pointermove", "pointerout", "pointercancel"].includes(type));
+      expect(listeners, "a pending hover follows the pointer").toHaveLength(3);
+      expect(secondLayer, "and has not rested yet").toHaveAttribute("data-hand-peek", "resting");
+      const hovered = vi.fn();
+      expect(afterReorderFlight(hovered), "a card is on its way").not.toBeNull();
+      act(() => useGameStore.setState({ gameSessionGeneration: gameSessionGeneration + 1 }));
+      for (const args of listeners) expect(removed).toHaveBeenCalledWith(...args);
+      // Advancing time would lift it if its timer or wait outlived the reset.
+      Object.defineProperty(document, "elementFromPoint", {
+        configurable: true,
+        writable: true,
+        value: () => container.querySelector(`[data-hand-card][data-object-id="${HAND[1]}"]`) ?? second,
+      });
+      expect(container.querySelector(`[data-hand-card][data-object-id="${HAND[0]}"]`), "React keeps the card").toBe(card);
+      expect(afterReorderFlight(() => {}), "hover is free at once").toBeNull();
+      await act(async () => { await vi.advanceTimersByTimeAsync(2 * RETURN_SETTLE_FALLBACK_MS); });
+      expect(hovered, "the old game's hover").not.toHaveBeenCalled();
+      expect(secondLayer, "the waiting hover never fires").toHaveAttribute("data-hand-peek", "resting");
+      // A fresh hover, by another pointer, settles at once.
+      fireEvent.pointerEnter(second, { pointerType: "mouse", pointerId: 10, buttons: 0, clientX: 260, clientY: 460 });
+      act(() => vi.advanceTimersByTime(100));
+      expect(secondLayer, "a fresh hover works").toHaveAttribute("data-hand-peek", "active");
+    } finally {
+      restoreSpies?.();
+      useGameStore.setState({ gameSessionGeneration });
+      dragDouble.animate.mockImplementation(async () => undefined);
+    }
+    },
+  );
+
+  it.each([
+    ["stays over the card face", true],
+    ["moves out onto the board", false],
+    ["finds the board at landing", false],
+  ] as const)(
+    "decides a slim hover by the pointer once a reordered card lands when it %s",
+    async (where, lifts) => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      let land: (() => void) | undefined;
+      dragDouble.animate.mockImplementation(() => new Promise((resolve) => { land = () => resolve(undefined); }));
+      try {
+        setHand();
+        const { container } = render(<PlayerHand slimBar />);
+        container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+        dragDouble.animate.mockClear();
+        drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+        const card = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND[1]}"]`)!;
+        const layer = card.closest<HTMLElement>("[data-hand-peek]")!;
+        const face = card.querySelector<HTMLElement>("[data-hand-card-face]")!;
+        expect(layer.contains(face), "the hit is a descendant of the hover surface").toBe(true);
+        // Hit test by where the pointer is: only the face's box finds the face, anywhere else the board.
+        const hit = (x: number, y: number) => (x >= 200 && x <= 300 && y >= 400 && y <= 540 ? face : document.body);
+        const hitTest = (value: typeof hit | (() => Element)) => Object.defineProperty(document, "elementFromPoint", {
+          configurable: true, writable: true, value,
+        });
+        hitTest(hit);
+        const mouse = { pointerType: "mouse", pointerId: 9, buttons: 0 };
+        // The card enters while the reordered card is still on its way; its dwell fires on a miss.
+        fireEvent.pointerEnter(card, { ...mouse, clientX: 260, clientY: 460 });
+        hitTest(() => document.body);
+        act(() => vi.advanceTimersByTime(30));
+        expect(layer, "the card waits for the flight").toHaveAttribute("data-hand-peek", "resting");
+        if (where === "moves out onto the board") {
+          fireEvent.pointerMove(document.body, { ...mouse, clientX: 600, clientY: 8 });
+        }
+        if (where !== "finds the board at landing") hitTest(hit);
+        await vi.waitFor(() => expect(dragDouble.animate).toHaveBeenCalled());
+        expect(land, "the return animation started").toBeDefined();
+        await act(async () => {
+          land!();
+          await Promise.resolve();
+        });
+        act(() => vi.advanceTimersByTime(20));
+        expect(layer, "the pointer decides the hover when the flight lands")
+          .toHaveAttribute("data-hand-peek", lifts ? "active" : "resting");
+      } finally {
+        dragDouble.animate.mockImplementation(async () => undefined);
+      }
+    },
+  );
+
+  it("lifts the next card as usual after a card is dropped back in its own slot", () => {
+    vi.useFakeTimers();
+    // The way home never reports an end.
+    dragDouble.animate.mockImplementation(() => new Promise(() => {}));
+    try {
+      setHand();
+      const { container } = render(<PlayerHand slimBar />);
+      container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+      // Right of every other card, where the last one already is.
+      drag(HAND[2], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+      expect(dispatchAction).not.toHaveBeenCalled();
+      const next = container.querySelector<HTMLElement>(`[data-hand-card][data-object-id="${HAND[1]}"]`)!;
+      fireEvent.pointerEnter(next, { pointerType: "mouse", pointerId: 1, buttons: 0 });
+      act(() => vi.advanceTimersByTime(100));
+      expect(next.closest("[data-hand-peek]")).toHaveAttribute("data-hand-peek", "active");
+    } finally {
+      dragDouble.animate.mockImplementation(async () => undefined);
+    }
+  });
+
+  it("sends a new game's order although the old game's answer is still on its way", async () => {
+    const answers: (() => void)[] = [];
+    vi.mocked(dispatchAction).mockImplementation(() => new Promise<void>((resolve) => { answers.push(resolve); }));
+    const { gameSessionGeneration } = useGameStore.getState();
+    try {
+      setHand();
+      const { container } = render(<PlayerHand slimBar />);
+      container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+      drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+      act(() => useGameStore.setState({ gameSessionGeneration: gameSessionGeneration + 1 }));
+      const shown = () => [...container.querySelectorAll("[data-hand-card]")].map((card) => Number(card.getAttribute("data-object-id")));
+      expect(shown()).toEqual(HAND);
+      drag(HAND[1], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+      const second = [HAND[0], HAND[2], HAND[1]];
+      expect(dispatchAction).toHaveBeenLastCalledWith({ type: "ReorderHand", data: { order: second } }, 0);
+      await act(async () => { answers[0](); });
+      expect(shown()).toEqual(second);
+      expect(dispatchAction).toHaveBeenCalledTimes(2);
+    } finally {
+      useGameStore.setState({ gameSessionGeneration });
+      vi.mocked(dispatchAction).mockImplementation(async () => undefined);
+    }
+  });
+
+  it.each(["the hand changed and changed back", "the hand is gone"] as const)("sends no waiting order after %s", async (how) => {
+    let answer = () => {};
+    vi.mocked(dispatchAction).mockImplementation(() => new Promise<void>((resolve) => { answer = resolve; }));
+    setHand();
+    const { container, unmount } = render(<PlayerHand slimBar />);
+    container.querySelector<HTMLElement>("[data-player-hand]")!.getBoundingClientRect = surfaceRect;
+    drag(HAND[0], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+    drag(HAND[1], pan(500, BAND_ABOVE_RESTING_PEEK, -20));
+    if (how === "the hand is gone") unmount();
+    else {
+      for (const hand of [[HAND[0], HAND[2]], [...HAND]]) {
+        const state = useGameStore.getState().gameState!;
+        act(() => useGameStore.setState({ gameState: { ...state, players: state.players.map((p) => (p.id === 0 ? { ...p, hand } : p)) } }));
+      }
+    }
+    await act(async () => { answer(); });
+    expect(dispatchAction).toHaveBeenCalledTimes(1);
+    vi.mocked(dispatchAction).mockImplementation(async () => undefined);
   });
 
   it("plays an eligible card released just past the play line, above the hand", async () => {

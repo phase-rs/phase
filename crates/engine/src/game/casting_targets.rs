@@ -1,6 +1,5 @@
 use crate::types::ability::{
-    AbilityCost, AbilityTag, Effect, ModalChoice, QuantityExpr, ResolvedAbility, TargetRef,
-    TargetSelectionMode,
+    AbilityCost, AbilityTag, Effect, ModalChoice, ResolvedAbility, TargetRef, TargetSelectionMode,
 };
 use crate::types::casting_costs::SettledTail;
 use crate::types::events::GameEvent;
@@ -18,9 +17,10 @@ use super::ability_utils::{
     ability_target_legality_needs_chosen_x, assign_selected_slots_in_chain,
     assign_targets_in_chain, auto_select_targets_for_ability, begin_target_selection_for_ability,
     build_chained_resolved, build_target_slots_labelled, choose_target_for_ability,
-    distribution_targets, ordered_selected_mode_indices, prompt_actor_for_selection,
-    random_select_targets_for_ability, require_pristine_target_selection, selected_mode_labels,
-    validate_modal_indices, validate_selected_targets_for_ability, TargetSelectionAdvance,
+    distributing_node, distribution_targets, divided_pool, ordered_selected_mode_indices,
+    prompt_actor_for_selection, random_select_targets_for_ability,
+    require_pristine_target_selection, selected_mode_labels, validate_modal_indices,
+    validate_selected_targets_for_ability, TargetSelectionAdvance,
 };
 use super::announcement_triggers::stage_announcement_trigger_events;
 use super::casting_costs::{
@@ -313,6 +313,11 @@ pub(crate) fn handle_select_modes(
         pending_sel.origin_zone = pending.origin_zone;
         pending_sel.linked_exile = pending.linked_exile;
         pending_sel.additional_cost_flow = pending.additional_cost_flow;
+        // CR 601.2b + CR 601.2h: an alternative cost elected before the modes
+        // stays elected, and its non-mana legs stay owed.
+        pending_sel.alternative_cost_election = pending.alternative_cost_election;
+        pending_sel.alt_cost_grant_source = pending.alt_cost_grant_source;
+        pending_sel.deferred_required_additional_cost = pending.deferred_required_additional_cost;
         pending_sel.deferred_target_selection = pending.deferred_target_selection;
         pending_sel.chosen_modes = sorted_indices.clone();
         pending_sel.additional_cost_decided = pending.additional_cost_decided;
@@ -361,7 +366,10 @@ fn maybe_pause_for_cast_distribution(
     let Some(unit) = &pending.distribute else {
         return Ok(None);
     };
-    let Some(total) = extract_distribution_total(state, ability, &ability.effect) else {
+    let Some(node) = distributing_node(ability) else {
+        return Ok(None);
+    };
+    let Some(total) = extract_distribution_total(state, node, &node.effect) else {
         // X-spell: distribution deferred to after mana payment.
         return Ok(None);
     };
@@ -759,37 +767,15 @@ fn repeat_escalate_cost(cost: AbilityCost, count: usize) -> AbilityCost {
     }
 }
 
-/// CR 601.2d: Extract a fixed distribution total from an effect's amount field.
-/// Returns `None` if the amount depends on X or other runtime values (deferred to post-payment).
-pub(super) fn extract_fixed_distribution_total(effect: &Effect) -> Option<u32> {
-    match effect {
-        Effect::DealDamage {
-            amount: QuantityExpr::Fixed { value },
-            ..
-        } => Some(*value as u32),
-        Effect::PutCounter {
-            count: QuantityExpr::Fixed { value },
-            ..
-        } => Some(*value as u32),
-        _ => None,
-    }
-}
-
-/// CR 601.2d + CR 603.3d: Resolve the distribution pool for damage/counter division.
+/// CR 601.2d + CR 603.3d: The amount `effect` divides (`divided_pool`), or `None`
+/// while it is 0 or its X is not known.
 pub(super) fn extract_distribution_total(
     state: &GameState,
     ability: &ResolvedAbility,
     effect: &Effect,
 ) -> Option<u32> {
-    if let Some(fixed) = extract_fixed_distribution_total(effect) {
-        return Some(fixed);
-    }
-    let count_expr = match effect {
-        Effect::DealDamage { amount, .. } => amount,
-        Effect::PutCounter { count, .. } => count,
-        _ => return None,
-    };
-    let (inner, _) = count_expr.peel_up_to();
+    let pool = divided_pool(effect)?;
+    let (inner, _) = pool.peel_up_to();
     let total = super::quantity::resolve_quantity_with_targets(state, inner, ability).max(0) as u32;
     (total > 0).then_some(total)
 }

@@ -209,9 +209,10 @@ describe("GameProvider semantic visual avatars", () => {
     },
   );
 
-  it("preserves lobby names while replacing online identities and clears on a local setup", () => {
+  it("drops the last game's names online, keeps its own beside commander art, and clears on a local setup", () => {
     useMultiplayerStore.setState({
-      playerNames: new Map([[0, "Lobby Host"], [1, "Lobby Guest"]]),
+      playerNames: new Map([[0, "Last Host"], [1, "Last Guest"]]),
+      opponentDisplayName: "Last Guest",
     });
     const online = render(
       <GameProvider gameId="avatar-online" mode="online" playerCount={2}>
@@ -219,12 +220,15 @@ describe("GameProvider semantic visual avatars", () => {
       </GameProvider>,
     );
 
-    expect(useMultiplayerStore.getState().playerNames).toEqual(
-      new Map([[0, "Lobby Host"], [1, "Lobby Guest"]]),
-    );
+    expect(useMultiplayerStore.getState().playerNames).toEqual(new Map());
+    expect(useMultiplayerStore.getState().opponentDisplayName).toBeNull();
     expect(useMultiplayerStore.getState().playerAvatars).toEqual(
       expectedRandom(2, "avatar-online"),
     );
+    // As GameStarted does.
+    act(() => useMultiplayerStore.setState({
+      playerNames: new Map([[0, "Host"], [1, "Guest"]]),
+    }));
 
     act(() => {
       useGameStore.setState({
@@ -240,7 +244,7 @@ describe("GameProvider semantic visual avatars", () => {
       });
     });
     expect(useMultiplayerStore.getState().playerNames).toEqual(
-      new Map([[0, "Lobby Host"], [1, "Lobby Guest"]]),
+      new Map([[0, "Host"], [1, "Guest"]]),
     );
     expect(useMultiplayerStore.getState().playerAvatars).toEqual(new Map([
       [0, { kind: "card", cardName: "Kinnan, Bonder Prodigy" }],
@@ -260,14 +264,15 @@ describe("GameProvider semantic visual avatars", () => {
   // Same defect as the AI case above, on the wire-assigned path: the online
   // effect also gated its commander derivation on `command_zone`.
   it("keeps commander avatars for an online reload with an empty command zone", () => {
-    useMultiplayerStore.setState({
-      playerNames: new Map([[0, "Lobby Host"], [1, "Lobby Guest"]]),
-    });
     render(
       <GameProvider gameId="avatar-online-reload" mode="online" playerCount={2}>
         <div />
       </GameProvider>,
     );
+    // As GameStarted does.
+    act(() => useMultiplayerStore.setState({
+      playerNames: new Map([[0, "Host"], [1, "Guest"]]),
+    }));
 
     act(() => {
       useGameStore.setState({
@@ -283,9 +288,9 @@ describe("GameProvider semantic visual avatars", () => {
       });
     });
 
-    // Lobby names stay authoritative here; only the artworks are derived.
+    // The server's names stay authoritative here; only the artworks are derived.
     expect(useMultiplayerStore.getState().playerNames).toEqual(
-      new Map([[0, "Lobby Host"], [1, "Lobby Guest"]]),
+      new Map([[0, "Host"], [1, "Guest"]]),
     );
     expect(useMultiplayerStore.getState().playerAvatars).toEqual(new Map([
       [0, { kind: "card", cardName: "Kinnan, Bonder Prodigy" }],

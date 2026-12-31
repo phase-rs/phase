@@ -67,7 +67,7 @@
 //! `WaitingFor::PayCost` prompt, and `cancelled_casts` prevents a tight livelock,
 //! so a payment-seam design would work mechanically. It is still the wrong seam:
 //! cancelling there announces the spell (CR 601.2a) and then rewinds it
-//! (CR 601.2e → CR 733.1, "the entire action is reversed and any payments already
+//! (CR 601.2e → CR 734.1, "the entire action is reversed and any payments already
 //! made are canceled"), which is a wasted decision with observable side effects
 //! once per priority round, and it splits the authority across two files.
 //!
@@ -87,8 +87,8 @@
 //! reason. A cast from hand / exile / command costs one `Option` field read plus an
 //! enum match — genuinely trivial. A cast from the **graveyard** additionally
 //! resolves `keywords::effective_flashback_cost`, which off the battlefield is a
-//! full **uncached** CR 613 Layer-6 walk: a state-wide continuous-effect collection
-//! that sweeps every object in every zone, plus `O(n²)` dependency ordering. It is
+//! full **uncached** CR 613 Layer-6 walk: a state-wide continuous-effect
+//! collection, plus `O(n²)` dependency ordering. It is
 //! affordable only because candidate generation has *already made that same call*
 //! to produce the candidate at all — `prepare_spell_cast` resolves it zone-guarded
 //! (so it fires for every graveyard object) and `can_cast_prepared_now_with_probe`
@@ -1142,7 +1142,7 @@ mod tests {
     // --- F12: anti-vacuity -------------------------------------------------
 
     /// F12. An **unpayable** cost yields no gate. When the cost cannot be paid at
-    /// all the CAST is illegal (CR 601.2e → CR 733.1), and legality, not tactics,
+    /// all the CAST is illegal (CR 601.2e → CR 734.1), and legality, not tactics,
     /// is the right authority.
     ///
     /// REVERT THAT REDDENS IT: delete the `eligible.len() < required` guard →

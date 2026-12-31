@@ -199,3 +199,50 @@ fn nourishing_shoal_pitch_under_a_cost_increase_binds_x_and_pays_it() {
     assert_eq!(runner.life(P0), life_before + 3);
     assert_eq!(runner.state().objects[&courser].zone, Zone::Exile);
 }
+
+// CR 601.2b + CR 601.2g: the pitch determines X before Thalia's mana
+// payment, but the card remains in hand while mana abilities are available.
+#[test]
+fn pitch_defining_x_waits_in_hand_through_the_mana_window() {
+    let (mut runner, shoal, card_id, courser) = setup_shoal_scenario(true);
+    runner
+        .act(GameAction::CastSpell {
+            object_id: shoal,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Manual,
+        })
+        .unwrap();
+    runner
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .unwrap();
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![courser],
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    let pending = runner.state().pending_cast.as_deref().unwrap();
+    assert_eq!(pending.ability.chosen_x, Some(3));
+    assert!(pending.holds_deferred_exile(courser));
+    use engine::game::visibility::{filter_state_for_unseated_viewer, filter_state_for_viewer};
+    for view in [
+        filter_state_for_viewer(runner.state(), P1),
+        filter_state_for_unseated_viewer(runner.state()),
+    ] {
+        assert!(!view
+            .pending_cast
+            .as_deref()
+            .is_some_and(|cast| cast.holds_deferred_exile(courser)));
+        assert!(!serde_json::to_string(&view)
+            .unwrap()
+            .contains("Centaur Courser"));
+    }
+    assert_eq!(runner.state().objects[&courser].zone, Zone::Hand);
+    runner.act(GameAction::PassPriority).unwrap();
+    assert_eq!(runner.state().objects[&courser].zone, Zone::Exile);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+}

@@ -75,9 +75,9 @@ else
 fi
 
 # Full Rust verification: before marking an issue fixed-unreleased, after
-# non-trivial engine/runtime changes, before long handoffs, and before PR or
-# release boundaries. Parser changes invalidate card-data, but card-data is a
-# checkpoint resource, not a per-micro-edit throttle.
+# non-trivial engine/runtime changes, and before a release. Parser changes
+# invalidate card-data, but card-data is a checkpoint resource, not a
+# per-micro-edit throttle.
 if tilt get uiresource clippy >/dev/null 2>&1; then
   ./scripts/tilt-wait.sh --timeout 240 clippy test-engine card-data
 else
@@ -93,6 +93,8 @@ else
   (cd client && pnpm run type-check && pnpm lint)
 fi
 ```
+
+Opening or updating a PR is not by itself a reason for full verification: CI runs fmt, clippy, the workspace tests (every crate except `phase-tauri`) and card-data generation on every push to a PR against `main`. CI does not run `cargo semantic-audit` on PRs, so it and `cargo coverage` still run locally whenever parser, card-data or support claims can change. Locally, run the checks the change's own risk calls for (see [engine-implementer Step 5](../engine-implementer/SKILL.md#step-5--verify-the-committed-candidate)). Merging `main` into a branch does not by itself call for the full suite: re-run the tests that cover conflicted files or behaviour the merge changed, with `cargo fmt` and clippy on the affected crates. [pr-handoff step 3](../engine-implementer/pr-handoff.md) still governs the merged head: it collects the checks the PR's whole changed surface calls for, including those deferred earlier and a parser change's output comparison, reusing CI results where that step allows.
 
 After `tilt-wait.sh` returns non-zero, fetch details with `tilt logs <resource> --tail 50 --since 2m`. After direct cargo/pnpm failures, the output is already on stdout.
 
@@ -141,6 +143,7 @@ Requires `wasm-bindgen-cli` (v0.2.121) and optionally `wasm-opt` (binaryen). Out
 ./scripts/gen-card-data.sh                                         # export all cards → client/public/card-data.json
 cargo run --bin oracle-gen -- data --filter "card name"             # single card (debug)
 cargo run --bin oracle-gen -- data --filter "name1|name2|name3"     # multiple cards (pipe-separated, substring match)
+cargo parse-card "card name" "other card"                          # parser output only, exact names; does not compile the engine
 ```
 
 #### Measurement hazards — read before you export, diff, or commit

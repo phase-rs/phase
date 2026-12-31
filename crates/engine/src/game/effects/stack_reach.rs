@@ -9,7 +9,8 @@ use crate::game::ability_utils::{
 };
 use crate::game::functioning_abilities::{active_replacements, replacement_functions_in_zone};
 use crate::game::replacement::{
-    find_applicable_replacements, live_floating_replacements, replacement_registry,
+    find_applicable_replacements, is_stack_exit_exile_replacement, live_floating_replacements,
+    replacement_registry,
 };
 use crate::game::{stack, targeting};
 use crate::types::ability::{
@@ -785,7 +786,8 @@ fn names_resolution_product(effect: &Effect) -> bool {
 /// CR 614.1 + CR 616.1: a replacement effect on the board may apply to an event
 /// `bound`'s resolver proposes for something in `acted_on`. A replacement can
 /// move the event to another object or player, or add an instruction that acts
-/// on one; this authority does not apply replacements.
+/// on one; this authority does not apply replacements. The exile of a spell as it
+/// leaves the stack does neither: it changes only where that spell goes.
 fn replacement_may_apply(
     board: &GameState,
     bound: &ResolvedAbility,
@@ -804,7 +806,9 @@ fn replacement_may_apply(
             if matches!(event, ProposedEvent::Damage { .. }) {
                 replacements.resolution_has_replacement(board, event)
             } else {
-                !find_applicable_replacements(board, event, replacement_registry()).is_empty()
+                find_applicable_replacements(board, event, replacement_registry())
+                    .into_iter()
+                    .any(|rid| !is_stack_exit_exile_replacement(rid))
             }
         })
 }
@@ -1209,14 +1213,7 @@ fn node_acted_on(
             .map(|(subject, fought)| vec![TargetRef::Object(subject), TargetRef::Object(fought)])
             .unwrap_or_default(),
         Effect::DealDamage { .. } => super::deal_damage::damage_recipients(state, bound),
-        Effect::Counter { .. } => super::counter::countered_targets(state, bound)
-            .into_iter()
-            .filter(|target| match target {
-                TargetRef::Object(id) => super::counter::countered_stack_index(state, bound, *id)
-                    .is_none_or(|index| state.stack[index].id == *id),
-                TargetRef::Player(_) => true,
-            })
-            .collect(),
+        Effect::Counter { .. } => super::counter::countered_targets(state, bound),
         Effect::Destroy { .. } => super::destroy::destroyed_targets(state, bound),
         Effect::Bounce { target, .. } => targeting::resolved_targets(bound, target, state)
             .into_iter()
@@ -1253,9 +1250,8 @@ fn node_acted_on(
         }
         Effect::ChangeZone { target, .. } => {
             let filter = targeting::resolve_tracked_set_sentinel(state, target.clone());
-            let ids = super::resolved_effect_object_ids(state, bound, &filter);
-            objects(crate::game::merge::expand_returned_merge_components(
-                state, bound, ids, &filter,
+            objects(super::change_zone::bound_move_members(
+                state, bound, &filter,
             ))
         }
         // CR 608.2b + CR 608.2c: "the owner of target permanent shuffles it into
@@ -1283,7 +1279,7 @@ fn node_acted_on(
         Effect::ForceBlock { target, .. } => objects(targeting::resolved_object_ids_for_filter(
             state, bound, target,
         )),
-        Effect::PhaseOut { target } => {
+        Effect::PhaseOut { target, .. } => {
             crate::game::ability_utils::collect_player_targets(state, bound, target)
                 .into_iter()
                 .map(TargetRef::Player)

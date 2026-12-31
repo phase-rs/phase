@@ -377,7 +377,7 @@ describe("RemoveCountersModal", () => {
       const chooser = within(dialog);
       const selectedRow = chooser.getByRole("button", { name: `+ Object #${objectId} +1/+1` });
       const peek = chooser.getByRole("button", { name: "Move dialog out of the way" });
-      const host = dialog.parentElement!.parentElement!;
+      const host = dialog.closest<HTMLElement>(".fixed.inset-0.z-40")!;
       expect(dialog).toHaveClass("h-full", "lg:h-auto");
       await waitFor(() => expect(selectedRow).toHaveAttribute("aria-disabled", "false"));
 

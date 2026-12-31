@@ -9,7 +9,7 @@ use super::{
     mana_transform::*, restriction::*, same_is_true::*, type_change::*,
 };
 use crate::parser::oracle_nom::target::{controller_phrase_among, ControllerPhrase};
-use crate::types::ability::{CombatDamageScope, Designation};
+use crate::types::ability::{CombatDamageScope, Designation, ParitySource};
 use crate::types::statics::{DamageResultKeyword, ProhibitionScope};
 use nom::combinator::{all_consuming, peek};
 
@@ -1102,6 +1102,19 @@ pub(crate) fn parse_static_line_inner(
     let lower = text.to_lowercase();
     let tp = TextPair::new(&text, &lower);
 
+    // A line with an ordinal cast subject ("the first spell you cast each
+    // turn") belongs to the readers below. A line they refuse stays unparsed: every
+    // later arm would drop the ordinal or its qualifier.
+    if !matches!(
+        parse_nth_qualified_spell_filter(tp.lower),
+        NthQualifiedSpell::NotApplicable
+    ) {
+        return parse_conditional_static(&text)
+            .or_else(|| parse_spells_have_keyword(&tp, &text))
+            .or_else(|| try_parse_cost_modification(&text, &lower, None))
+            .or_else(|| parse_cast_as_though_flash_static(&tp, &text));
+    }
+
     if let Ok((_, (combat_scope, source_filter))) =
         parse_damage_prevention_disabled_static(lower.trim())
     {
@@ -1123,6 +1136,9 @@ pub(crate) fn parse_static_line_inner(
         // silently drop the unmodeled tail; the document dispatcher will retain
         // the full line as an honest `Unimplemented` residual.
         return None;
+    }
+    if let Some(def) = parse_compound_owned_card_type_static(&text, &lower) {
+        return Some(def);
     }
     if let Some(def) = parse_inverted_base_pt_type_grant(&text, &raw_lower) {
         return Some(def);
@@ -1275,6 +1291,12 @@ pub(crate) fn parse_static_line_inner(
     // as though they didn't have shadow" / "... as though it had shadow" — per-source
     // permission to block shadow attackers (Heartwood Dryad, Wall of Diffusion).
     if let Some(def) = parse_block_shadow_as_though(&tp, &text) {
+        return Some(def);
+    }
+
+    // CR 509.1a + CR 609.4: "Tapped <creatures> can block[ as though they were
+    // untapped]" (Masako the Humorless, Siege Elemental).
+    if let Some(def) = parse_can_block_while_tapped(&tp, &text) {
         return Some(def);
     }
 
@@ -1778,7 +1800,7 @@ pub(crate) fn parse_static_line_inner(
     }
 
     // --- "The monarch controls enchanted creature" (Fealty to the Realm pattern) ---
-    // CR 303.4e + CR 613.1b + CR 725.5: Aura-based DESIGNATION-anchored
+    // CR 303.4e + CR 613.1b + CR 726.5: Aura-based DESIGNATION-anchored
     // control. Structural twin of the Control Magic arm above — same affected
     // filter (`parse_type_phrase_folding` + `EnchantedBy`, so any future
     // "monarch controls enchanted X" printing parses with no new code), but
@@ -2236,9 +2258,19 @@ pub(crate) fn parse_static_line_inner(
                     color_rest_original.trim_start(),
                 )
             } else {
+                // CR 111.1 + CR 205.3m + CR 611.3a: the shared subject authority
+                // reads the remaining clauses (On Wings of Gold: "Creatures you
+                // control that are Zombies and/or tokens get +1/+1 and have
+                // flying."). A clause it cannot read declines the line, so the
+                // qualifier is never dropped.
+                let (subject, _) = nom_primitives::scan_split_at_phrase(
+                    tp.lower,
+                    parse_continuous_predicate_verb,
+                )?;
+                let (subject, predicate) = tp.split_at(subject.len());
                 (
-                    TargetFilter::Typed(TypedFilter::creature().controller(ControllerRef::You)),
-                    after_prefix,
+                    parse_continuous_subject_filter(subject.original)?,
+                    predicate.original,
                 )
             }
         } else if let Some((filter, predicate_text)) = parse_qualified_creatures_you_control_suffix(
@@ -2955,6 +2987,38 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
+    // CR 109.5 + CR 509.1b: "your opponents can't block with ..." restricts
+    // the opposing players' blockers, not the source or a class of attackers.
+    // Once recognized, never let an incomplete filter fall through to SelfRef.
+    if let Some((ProhibitionScope::Opponents, predicate)) =
+        strip_casting_prohibition_subject(tp.lower)
+    {
+        if let Some(rest) = nom_tag_lower(predicate, predicate, "can't block with ") {
+            let suffix = nom_tag_lower(rest, rest, "creatures ")?;
+            // CR 202.3: test the prospective blocker's mana value.
+            let (prop, consumed) = parse_mana_value_suffix(suffix, &mut ParseContext::default())?;
+            let FilterProp::ManaValueParity {
+                parity: ParitySource::Fixed(_),
+            } = prop
+            else {
+                return None;
+            };
+            all_consuming(opt(tag::<_, _, OracleError<'_>>(".")))
+                .parse(suffix[consumed..].trim())
+                .ok()?;
+            return Some(lower_rule_static(
+                RuleStaticPredicate::CantBlock,
+                None,
+                TargetFilter::Typed(
+                    TypedFilter::creature()
+                        .controller(ControllerRef::Opponent)
+                        .properties(vec![prop]),
+                ),
+                &text,
+            ));
+        }
+    }
+
     if let Some(def) = parse_subject_combat_rule_static(&text) {
         return Some(def);
     }
@@ -3148,7 +3212,7 @@ pub(crate) fn parse_static_line_inner(
         return Some(def);
     }
 
-    // CR 723.1a + CR 723.5: search-scoped player control is a non-layer static;
+    // CR 724.1a + CR 724.5: search-scoped player control is a non-layer static;
     // its runtime consumer snapshots the newest applicable authority when the
     // search begins.
     if let Some(def) = parse_control_players_during_own_library_search(&tp, &text) {
@@ -4204,9 +4268,7 @@ pub(crate) fn parse_static_line_inner(
                 .description(text.to_string()),
         );
     }
-    if nom_primitives::scan_contains(tp.lower, "can't lose the game")
-        || nom_primitives::scan_contains(tp.lower, "don't lose the game")
-    {
+    if nom_primitives::scan_contains(tp.lower, "can't lose the game") {
         let affected = parse_player_scope_filter(&tp);
         return Some(
             StaticDefinition::new(StaticMode::CantLoseTheGame)
@@ -4227,6 +4289,16 @@ pub(crate) fn parse_static_line_inner(
     // Sanctum Lurker: the controller-scoped affected filter is checked
     // per-permanent by the zero-loyalty SBA.
     if let Some(def) = parse_zero_loyalty_exemption(&tp, &text) {
+        return Some(def);
+    }
+
+    // --- "You don't lose the game for having 0 or less life." (CR 704.5a /
+    // CR 704.5b) ---
+    // This path returns one definition, so it takes the bare form only;
+    // `parse_static_line_multi` owns the "no maximum hand size" conjunct form.
+    if let Some(Ok([def])) =
+        parse_loss_exemption_statics(&text, tp.lower).map(<[StaticDefinition; 1]>::try_from)
+    {
         return Some(def);
     }
 
@@ -4256,36 +4328,27 @@ pub(crate) fn parse_static_line_inner(
     // CR 509.1c + CR 611.3a: an extra-blocker grant may carry a trailing "as long
     // as <cond>" / "if <cond>" gate (Entourage of Trest: "This creature can block
     // an additional creature each combat as long as you're the monarch"). The bare
-    // form is parsed directly; a trailing gate is peeled via the shared gate
-    // authority (`split_trailing_gate_condition_with_body`, which owns the
-    // `as long as` > last-valid-`if` > `as if`-exclusion rules) so the
-    // condition-free body reaches `parse_extra_blockers_static`, then the parsed
-    // condition attaches. CR 611.3a: fail CLOSED — an unrecognized condition leaves
-    // the whole line unsupported (`parse_static_condition` returns `None` → `?`)
-    // rather than enforcing the extra-block grant unconditionally (an `Unrecognized`
-    // gate evaluates as always-true in the layer system).
-    if let Some(def) = parse_extra_blockers_static(&text) {
-        return Some(def);
-    }
-    if let Some((body, condition_text)) = split_trailing_gate_condition_with_body(&tp) {
-        if let Some(mut def) = parse_extra_blockers_static(body) {
-            // CR 118.12a: same fail-closed acceptance bar as the `CantPlayLand`
-            // arm above — a gate this mode's enforcement point can never satisfy
-            // declines the line rather than granting the extra block behind an
-            // always-true marker.
-            let condition = parse_static_condition(condition_text)?;
-            def.condition = Some(accept_enforceable_condition(&def.mode, condition)?);
-            return Some(def);
-        }
+    // form is parsed directly; a trailing gate goes through the shared gate
+    // reader. CR 611.3a: fail CLOSED — an unrecognized condition leaves the whole
+    // line unsupported rather than enforcing the extra-block grant
+    // unconditionally (an `Unrecognized` gate evaluates as always-true in the
+    // layer system).
+    match parse_optionally_gated_static(&tp, parse_extra_blockers_static) {
+        OptionallyGatedStatic::Parsed(def) => return Some(*def),
+        OptionallyGatedStatic::UnreadableGate => return None,
+        OptionallyGatedStatic::NotThisStatic => {}
     }
 
-    // --- CR 509.1c: "All creatures able to block <self/enchanted creature> do so"
-    // — printed permanent forced-block ("lure") static (Ochran Assassin, Breaker
-    // of Armies, Prized Unicorn, Lure). The one-shot "… target creature this turn
+    // --- CR 509.1c: "All creatures able to block <self/enchanted creature> do so
+    // [as long as|if <cond>]" — printed permanent forced-block ("lure") static
+    // (Ochran Assassin, Breaker of Armies, Prized Unicorn, Lure; gated: Seton's
+    // Desire, Stone-Tongue Basilisk). The one-shot "… target creature this turn
     // do so" spell form is left to `try_parse_mass_forced_block` in the effect
     // parser. ---
-    if let Some(def) = parse_forced_block_static(&text) {
-        return Some(def);
+    match parse_optionally_gated_static(&tp, parse_forced_block_static) {
+        OptionallyGatedStatic::Parsed(def) => return Some(*def),
+        OptionallyGatedStatic::UnreadableGate => return None,
+        OptionallyGatedStatic::NotThisStatic => {}
     }
 
     // --- "play any number of lands" / counted additional land-drop grants ---

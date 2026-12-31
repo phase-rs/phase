@@ -393,7 +393,7 @@ pub(super) fn destroyed_targets(state: &GameState, ability: &ResolvedAbility) ->
 /// `Typed` filter. Recurse through the boolean combinators so a compound filter
 /// ("all other creatures and all other artifacts" → `And`/`Or`) still trips the
 /// exclusion when any branch is "other".
-fn filter_excludes_other(filter: &TargetFilter) -> bool {
+pub(crate) fn filter_excludes_other(filter: &TargetFilter) -> bool {
     match filter {
         TargetFilter::Typed(tf) => tf
             .properties
@@ -940,6 +940,7 @@ mod tests {
     fn make_if_you_do_token_rider(source_id: ObjectId) -> ResolvedAbility {
         let mut rider = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Destroy Rider Token".to_string(),
                 power: PtValue::Fixed(1),

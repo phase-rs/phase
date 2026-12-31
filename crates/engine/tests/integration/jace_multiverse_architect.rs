@@ -1549,6 +1549,19 @@ fn jace_shared_combat_fires_once_per_opponent() {
     runner
         .declare_attackers(&[(p2_attacker, AttackTarget::Planeswalker(jace))])
         .expect("P2 attacks Jaces freely after paying");
+    // CR 805.10b: P2 staged only their share — the teammate is prompted next
+    // and stages empty, and the merged declaration then commits.
+    for _ in 0..16 {
+        if !matches!(
+            runner.state().waiting_for,
+            WaitingFor::DeclareAttackers { .. }
+        ) {
+            break;
+        }
+        runner
+            .declare_attackers(&[])
+            .expect("teammate stages an empty share");
+    }
     assert!(
         runner
             .state()

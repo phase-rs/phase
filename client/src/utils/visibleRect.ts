@@ -1,6 +1,9 @@
 const ARROW_SCROLLPORTS =
   "[data-stack-pile-scroller], [data-seat-rows-scroller], [data-opponent-rows-scroller], [data-opponent-dock-scroller], [data-card-swing-clip], [data-split-seats], [data-board-scrollport]";
 
+/** Those, and a fitted battlefield row that scrolls. */
+export const CARD_SCROLLPORTS = `${ARROW_SCROLLPORTS}, [data-battlefield-row][style*="overflow-y"]`;
+
 /** A viewport-space box the presenting layer is confined to. */
 export type PresentingBounds = Pick<DOMRectReadOnly, "left" | "top" | "right" | "bottom">;
 
@@ -14,6 +17,29 @@ export function scrollportRect(element: Element): DOMRect {
     element.clientWidth * sx, element.clientHeight * sy);
 }
 
+/** The part of the window `element` can be seen in: the client boxes of the
+ *  scrollports around it, intersected, on both axes. */
+export function scrollportClip(element: Element): PresentingBounds {
+  let left = 0;
+  let top = 0;
+  let right = window.innerWidth;
+  let bottom = window.innerHeight;
+  // A fitted creature row that has to scroll is marked only by its inline style.
+  const scrollports = `${ARROW_SCROLLPORTS}, [data-battlefield-row][style*="overflow-y"]`;
+  for (
+    let scroller = element.parentElement?.closest(scrollports) ?? null;
+    scroller;
+    scroller = scroller.parentElement?.closest(scrollports) ?? null
+  ) {
+    const band = scrollportRect(scroller);
+    left = Math.max(left, band.left);
+    top = Math.max(top, band.top);
+    right = Math.min(right, band.right);
+    bottom = Math.min(bottom, band.bottom);
+  }
+  return { left, top, right: Math.max(left, right), bottom: Math.max(top, bottom) };
+}
+
 /** Clip an anchor to its scrollports. Pass a captured box for a card already
  * moving away from its home. A partly hidden card uses
  * its visible band; a wholly hidden card uses the nearest scrollport edge.
@@ -24,11 +50,12 @@ export function visibleRect(
   element: Element,
   rect = element.getBoundingClientRect(),
   closest = (inside: Element, selector: string) => inside.closest(selector),
+  scrollports = ARROW_SCROLLPORTS,
 ): DOMRect {
   for (
-    let scroller = closest(element, ARROW_SCROLLPORTS);
+    let scroller = closest(element, scrollports);
     scroller;
-    scroller = scroller.parentElement && closest(scroller.parentElement, ARROW_SCROLLPORTS)
+    scroller = scroller.parentElement && closest(scroller.parentElement, scrollports)
   ) {
     const band = scrollportRect(scroller);
     const top = Math.min(Math.max(rect.top, band.top), band.bottom);
@@ -74,11 +101,10 @@ export function hasUnclippedAnchor(
   const contains = (clip: typeof bounds) =>
     rect.left >= clip.left && rect.top >= clip.top && rect.right <= clip.right && rect.bottom <= clip.bottom;
   if (rect.width <= 0 || rect.height <= 0 || !contains(bounds)) return false;
-  const scrollports = `${ARROW_SCROLLPORTS}, [data-battlefield-row][style*="overflow-y"]`;
   for (
-    let port = element.parentElement?.closest(scrollports);
+    let port = element.parentElement?.closest(CARD_SCROLLPORTS);
     port;
-    port = port.parentElement?.closest(scrollports)
+    port = port.parentElement?.closest(CARD_SCROLLPORTS)
   ) {
     if (!contains(port.getBoundingClientRect())) return false;
   }

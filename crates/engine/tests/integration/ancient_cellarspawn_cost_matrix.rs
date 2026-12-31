@@ -264,7 +264,7 @@ fn adventure_face() -> engine::game::game_object::BackFaceData {
     }
 }
 
-/// Row 8: CR 601.2f + CR 715.3 — the cost is the face being cast. A labelled
+/// Row 8: CR 601.2f + CR 716.3 — the cost is the face being cast. A labelled
 /// synthetic adventurer whose creature face is a Demon ({2}{B}) and whose
 /// Adventure face is not ({1}{B}): with only {B}, the Adventure can't be cast
 /// (no discount); with {1}{B}, the Demon face can.

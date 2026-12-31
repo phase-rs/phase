@@ -216,7 +216,7 @@ fn block(runner: &mut GameRunner, assignments: &[(ObjectId, ObjectId)]) {
 }
 
 /// Start P0's turn 2 at upkeep and advance into its precombat main, where
-/// CR 714.3c adds a lore counter to each Saga; resolve the chapters.
+/// CR 715.3c adds a lore counter to each Saga; resolve the chapters.
 fn advance_sagas(runner: &mut GameRunner) {
     {
         let state = runner.state_mut();
@@ -236,7 +236,7 @@ fn advance_sagas(runner: &mut GameRunner) {
     settle(runner, &[]);
 }
 
-/// CR 714.2b + CR 603.7b: the chapter-II delayed trigger names no controller.
+/// CR 715.2b + CR 603.7b: the chapter-II delayed trigger names no controller.
 /// It is installed on P1's turn — P0's Steady Progress proliferates the Saga
 /// from lore 1 to 2 — and each of P1's two listed attackers (Octopus, Kraken)
 /// draws P0 a card; P1's Bear attacking alongside them does not.
@@ -2809,6 +2809,9 @@ fn forth_eorlingas_normalizes_team_damage_separately_in_each_step() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![first, regular, teammate],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(P2), AttackTarget::Player(p3)],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),

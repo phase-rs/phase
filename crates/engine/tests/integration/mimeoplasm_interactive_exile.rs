@@ -509,6 +509,7 @@ fn paycost_arm_exiles_cards_via_apply_as_current() {
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
     }
 

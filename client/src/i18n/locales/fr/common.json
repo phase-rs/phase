@@ -349,6 +349,8 @@
     "title": "Échec de {{action}}",
     "skipTarget": "Ignorer la cible",
     "genericAction": "Action",
+    "stopUnconfirmed": "Impossible de confirmer « Ne plus passer »",
+    "stopAgain": "Si le passage automatique est toujours actif après la reconnexion, appuyez de nouveau sur « Ne plus passer ».",
     "unknownEngineError": "Erreur moteur inconnue"
   },
   "troubleshooting": {

@@ -2,7 +2,7 @@
 //!
 //! Covers 4 curses with varied trigger conditions:
 //!   - Curse of Clinging Webs (creature enchanted player controls dies → exile + Spider)
-//!   - Curse of Fool's Wisdom (enchanted player draws → deal 2 + gain 2)
+//!   - Curse of Fool's Wisdom (enchanted player draws → they lose 2, you gain 2)
 //!   - Curse of Obsession (draw step: draw 2 extra; end step: discard hand)
 //!   - Fraying Sanity (end step: mill X = cards put into graveyard this turn)
 //!
@@ -31,7 +31,7 @@ const CURSE_OF_CLINGING_WEBS: &str =
     "Whenever a creature enchanted player controls dies, exile it. If you do, create a 1/1 green Spider creature token with reach.";
 
 const CURSE_OF_FOOLS_WISDOM: &str =
-    "Whenever enchanted player draws a card, Curse of Fool's Wisdom deals 2 damage to that player and you gain 2 life.";
+    "Enchant player\nWhenever enchanted player draws a card, they lose 2 life and you gain 2 life.\nMadness {3}{B}";
 
 const CURSE_OF_OBSESSION: &str =
     "At the beginning of enchanted player's draw step, that player draws two additional cards.\n\
@@ -149,11 +149,14 @@ fn curse_of_clinging_webs_does_not_fire_for_non_enchanted_player() {
     );
 }
 
-/// Curse of Fool's Wisdom: trigger fires when enchanted player draws a card.
-/// We drive a real draw via `execute_draw` and assert the curse puts a trigger
-/// on the stack (CR 603.2: triggered abilities trigger when their event occurs).
+/// Curse of Fool's Wisdom: when the enchanted player draws a card, that player
+/// loses 2 life and the Curse's controller gains 2 life (phase-rs/phase#6370).
+/// We drive a real draw via `execute_draw`, check that the Curse puts one
+/// trigger on the stack (CR 603.2), then resolve it.
 #[test]
-fn curse_of_fools_wisdom_fires_when_enchanted_player_draws() {
+fn curse_of_fools_wisdom_drains_the_enchanted_player_on_draw() {
+    use engine::types::game_state::WaitingFor;
+
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::Draw);
 
@@ -178,6 +181,7 @@ fn curse_of_fools_wisdom_fires_when_enchanted_player_draws() {
     let mut runner = scenario.build();
     runner.state_mut().active_player = P1;
     runner.state_mut().priority_player = P1;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player: P1 };
 
     attach_to_player(runner.state_mut(), curse_id, P1);
     evaluate_layers(runner.state_mut());
@@ -189,11 +193,25 @@ fn curse_of_fools_wisdom_fires_when_enchanted_player_draws() {
     process_triggers(runner.state_mut(), &events);
     drain_order_triggers_with_identity(runner.state_mut());
 
-    // The curse must have placed a trigger on the stack from its source.
-    assert!(
-        stack_triggers_from(&runner, curse_id) >= 1,
-        "Curse of Fool's Wisdom must trigger when enchanted player draws a card"
+    assert_eq!(
+        stack_triggers_from(&runner, curse_id),
+        1,
+        "one draw puts one Curse of Fool's Wisdom trigger on the stack"
     );
+
+    let before = (runner.life(P0), runner.life(P1));
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty(),
+        "the trigger resolved; waiting for {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        (runner.life(P0), runner.life(P1)),
+        (before.0 + 2, before.1 - 2),
+        "the Curse's controller gains 2 life and the enchanted player loses 2"
+    );
+    assert_eq!(runner.state().objects[&curse_id].zone, Zone::Battlefield);
 }
 
 /// Curse of Obsession: "At the beginning of enchanted player's draw step, that

@@ -367,13 +367,13 @@ fn upkeep_spell_draw_setup(
     if state.phase != Phase::Upkeep {
         return None;
     }
-    // CR 722.3c: a prepared copy casts the source's second face.
+    // CR 723.3c: a prepared copy casts the source's second face.
     let object = match action {
         GameAction::CastPreparedCopy { source } => state.objects.get(source)?,
         action => cast_object_for_action(state, action, ai_player)?,
     };
     let back = object.back_face.as_ref();
-    // CR 720.3d: an Omen shuffles into its owner's library as it resolves.
+    // CR 721.3d: an Omen shuffles into its owner's library as it resolves.
     let omen = back.is_some_and(|face| face.card_types.subtypes.iter().any(|s| s == "Omen"));
     object
         .abilities
@@ -754,7 +754,7 @@ fn condition_reads_a_hand(condition: &ParsedCondition) -> bool {
         | ParsedCondition::PlayerCountAtLeast { .. }
         | ParsedCondition::HasCityBlessing
         | ParsedCondition::HasEnduringStory
-        // CR 725.1: reads the monarch designation, not a hand.
+        // CR 726.1: reads the monarch designation, not a hand.
         | ParsedCondition::IsMonarch
         | ParsedCondition::CompletedDungeon { .. }
         | ParsedCondition::HasMaxSpeed
@@ -934,7 +934,7 @@ enum PatientWindow {
 /// `WaitingFor::Priority` cannot occur there. The end step is the *patient* window itself, the
 /// one a held ability is being saved for (`FetchLandPatiencePolicy` treats it the same way).
 ///
-/// # Why this must be `ai_player`'s OWN turn
+/// # Why this must be `ai_player`'s own (team's) turn
 ///
 /// CR 117.3d passes priority to the next player in turn order
 /// (`crates/engine/src/game/priority.rs`'s `priority_pass_participants`), not
@@ -943,7 +943,10 @@ enum PatientWindow {
 /// next draw and main phase are no closer for having waited, and deferring costs something
 /// real: this priority window is the AI's chance to act BEFORE the opponent's draw and
 /// combat, and passing it up trades away a live interaction window for nothing.
-/// `state.active_player == ai_player` is therefore a hard requirement, not a refinement.
+/// Its being the AI's turn is therefore a hard requirement, not a refinement. CR 805.4a +
+/// CR 805.4b: on a shared team turn that turn is every teammate's, and each of them draws in it,
+/// so the same case holds for the active player's teammate. The steps are shared too, so a
+/// trigger or opening event of any member of the team stands the window down.
 ///
 /// # Why no beginning-of-upkeep trigger may reach `ai_player`'s upkeep
 ///
@@ -981,16 +984,19 @@ enum PatientWindow {
 /// is unaffected: by its priority, its triggers and its draw are behind it (CR 504.2,
 /// CR 117.3a).
 fn patient_window(state: &GameState, ai_player: PlayerId) -> Option<PatientWindow> {
-    if state.active_player != ai_player
+    if !players::is_turn_player(state, ai_player)
         || !state.stack.is_empty()
         || !matches!(state.waiting_for, WaitingFor::Priority { .. })
     {
         return None;
     }
+    let team = players::turn_players(state);
     // A main phase that opens with events stands both windows down: even a pristine upkeep can
     // run straight into it when the draw step is skipped (CR 614.10).
     if !matches!(state.phase, Phase::Upkeep | Phase::Draw)
-        || main_phase_opens_with_events(state, ai_player)
+        || team
+            .iter()
+            .any(|&player| main_phase_opens_with_events(state, player))
     {
         return None;
     }
@@ -999,11 +1005,17 @@ fn patient_window(state: &GameState, ai_player: PlayerId) -> Option<PatientWindo
     // what an activation now changes (Voltaic Key untapping a tapped Howling Mine). Activating
     // in the main phase cannot reach it, so waiting is not free: this upkeep, pristine or not,
     // is not a patient window.
-    if state.phase == Phase::Upkeep && phase_opens_with_triggers(state, ai_player, Phase::Draw) {
+    if state.phase == Phase::Upkeep
+        && team
+            .iter()
+            .any(|&player| phase_opens_with_triggers(state, player, Phase::Draw))
+    {
         return None;
     }
     if state.phase == Phase::Upkeep
-        && !beginning_of_phase_trigger_reaches(state, ai_player, Phase::Upkeep)
+        && !team
+            .iter()
+            .any(|&player| beginning_of_phase_trigger_reaches(state, player, Phase::Upkeep))
     {
         Some(PatientWindow::Upkeep)
     } else {
@@ -1021,13 +1033,22 @@ fn phase_opens_with_triggers(state: &GameState, player: PlayerId, phase: Phase) 
         || state
             .delayed_triggers
             .iter()
-            .any(|delayed| match delayed.condition {
-                DelayedTriggerCondition::AtNextPhase { phase: at } => at == phase,
+            .any(|delayed| match &delayed.condition {
+                DelayedTriggerCondition::AtNextPhase { phase: at } => *at == phase,
                 DelayedTriggerCondition::AtNextPhaseForPlayer {
                     phase: at,
                     player: for_player,
                     ..
-                } => at == phase && for_player == player,
+                } => *at == phase && *for_player == player,
+                DelayedTriggerCondition::WhenNextEvent {
+                    trigger,
+                    or_trigger,
+                    ..
+                } => std::iter::once(trigger).chain(or_trigger).any(|watch| {
+                    watch.mode == TriggerMode::Phase
+                        && watch.phase == Some(phase)
+                        && watch.valid_target == Some(TargetFilter::SpecificPlayer { id: player })
+                }),
                 DelayedTriggerCondition::AtBeginningOfAddedPhase { .. }
                 | DelayedTriggerCondition::AtBeginningOfGrantedTurn { .. }
                 | DelayedTriggerCondition::WhenLeavesPlay { .. }
@@ -1035,8 +1056,7 @@ fn phase_opens_with_triggers(state: &GameState, player: PlayerId, phase: Phase) 
                 | DelayedTriggerCondition::WhenLeavesPlayFiltered { .. }
                 | DelayedTriggerCondition::WhenEntersBattlefield { .. }
                 | DelayedTriggerCondition::WhenDiesOrExiled { .. }
-                | DelayedTriggerCondition::WheneverEvent { .. }
-                | DelayedTriggerCondition::WhenNextEvent { .. } => false,
+                | DelayedTriggerCondition::WheneverEvent { .. } => false,
             })
 }
 
@@ -1052,7 +1072,7 @@ fn phase_opens_with_triggers(state: &GameState, player: PlayerId, phase: Phase) 
 /// counted; today they only add mana, which the main phase does not need earlier.
 ///
 /// Sagas are read by subtype alone, a superset of those `turns::add_lore_counters_to_sagas`
-/// counts (CR 714.3c also requires a chapter ability) — coarse in the safe direction.
+/// counts (CR 715.3c also requires a chapter ability) — coarse in the safe direction.
 /// Attractions are read through the engine's own `is_attraction_permanent`.
 fn main_phase_opens_with_events(state: &GameState, player: PlayerId) -> bool {
     state.archenemy == Some(player)

@@ -368,7 +368,7 @@ fn sweet_gum_recluse_with_zero_recipients_places_no_counters() {
 /// Chong and Lily (a Bard, so its own attack fires the trigger) on P0's
 /// battlefield, attacking-eligible, beside three P0 Sagas, a P0 non-Saga
 /// enchantment, and a P1 Saga. The Sagas have no chapter abilities, so the
-/// CR 714.4 sacrifice does not apply to them.
+/// CR 715.4 sacrifice does not apply to them.
 struct ChongBoard {
     runner: GameRunner,
     chong: ObjectId,
@@ -438,7 +438,8 @@ fn chong_board() -> ChongBoard {
 fn attack_with_chong_to_mode_one_target_prompt(board: &mut ChongBoard) -> Vec<TargetSelectionSlot> {
     let chong = board.chong;
     let runner = &mut board.runner;
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![(chong, AttackTarget::Player(P1))],
@@ -488,7 +489,7 @@ fn attack_with_chong_to_mode_one_target_prompt(board: &mut ChongBoard) -> Vec<Ta
 /// (`saga_opp` is a Saga with the wrong controller; `plain_ench` is controlled
 /// but not a Saga). CR 115.10a: after declaring `saga_a` and `saga_b`, exactly
 /// those two get one lore counter each; mode two did not apply, so Chong's power
-/// is unchanged. CR 714.4: the fixture Sagas have no chapter abilities, so none
+/// is unchanged. CR 715.4: the fixture Sagas have no chapter abilities, so none
 /// is sacrificed.
 ///
 /// RED AT BASE (no `TriggerTargetSelection` after `SelectModes`: the base mode
@@ -1267,7 +1268,8 @@ fn trygon_board() -> TrygonBoard {
     let bear2 = scenario.add_creature(P0, "Attacking Bear Two", 2, 2).id();
     scenario.add_creature(P1, "Opp Blocker", 2, 2);
     let mut runner = scenario.build();
-    runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+    runner.state_mut().waiting_for =
+        build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
     runner
         .act(GameAction::DeclareAttackers {
             attacks: vec![
@@ -2330,7 +2332,8 @@ fn spiked_ripsaw_trample_stays_on_the_attacker() {
                 .attachments
                 .push(ripsaw);
         }
-        runner.state_mut().waiting_for = build_declare_attackers_waiting_for(runner.state());
+        runner.state_mut().waiting_for =
+            build_declare_attackers_waiting_for(runner.state(), runner.state().active_player);
         runner
             .act(GameAction::DeclareAttackers {
                 attacks: vec![

@@ -16,7 +16,6 @@
 //! could disagree with the posture which opened it would loop. Keeping the
 //! judgement in exactly one place is what makes the round trip terminate.
 
-use engine::game::object_reads::Reader;
 use std::collections::{HashMap, HashSet};
 
 use engine::game::combat::{
@@ -31,6 +30,7 @@ use engine::types::keywords::Keyword;
 use engine::types::mana::ManaCost;
 use engine::types::player::PlayerId;
 
+use crate::combat_ai::assigned_damage;
 use crate::features::DeckFeatures;
 
 /// When declining the tax would remove this fraction or more of the declared
@@ -91,13 +91,7 @@ pub(crate) fn plan_attack_tax(
         // An attacker's stake is the damage it threatens to deal.
         let damage_at_stake = per_creature
             .iter()
-            .map(|(id, _)| {
-                state
-                    .objects
-                    .get(id)
-                    .and_then(|obj| obj.power(Reader::Outside))
-                    .unwrap_or(0)
-            })
+            .map(|(id, _)| state.objects.get(id).map_or(0, assigned_damage))
             .sum();
         let quote = TaxQuote {
             context: CombatTaxContext::Attacking,
@@ -118,15 +112,7 @@ pub(crate) fn plan_attack_tax(
             .iter()
             .map(|(id, _)| *id)
             // Tie-broken by id so the trim is deterministic across runs.
-            .min_by_key(|id| {
-                (
-                    state
-                        .objects
-                        .get(id)
-                        .and_then(|obj| obj.power(Reader::Outside)),
-                    id.0,
-                )
-            })
+            .min_by_key(|id| (state.objects.get(id).map(assigned_damage), id.0))
         else {
             break;
         };
@@ -173,7 +159,7 @@ pub(crate) fn plan_block_tax(
 /// Each attacker is judged by the blockers it would keep:
 /// - CR 509.1h + CR 510.1c: an attacker that keeps an untaxed blocker stays
 ///   blocked either way, so its taxed blockers are worth the damage they add
-///   toward killing it (their own power, each blocker counted once).
+///   toward killing it (their own damage, each blocker counted once).
 /// - CR 509.1h + CR 510.1b: an attacker whose every blocker is taxed becomes
 ///   unblocked if they drop out, so its damage gets through. CR 702.19b: a
 ///   trampler already carries its excess past its blockers, so for it only the
@@ -191,15 +177,7 @@ fn block_tax_stake(
             .push(*blocker);
     }
 
-    // CR 510.1a: a creature with 0 or less power assigns no combat damage.
-    let power_of = |id: &ObjectId| {
-        state
-            .objects
-            .get(id)
-            .and_then(|obj| obj.power(Reader::Outside))
-            .unwrap_or(0)
-            .max(0)
-    };
+    let damage_of = |id: &ObjectId| state.objects.get(id).map_or(0, assigned_damage);
     let mut counted_blockers: HashSet<ObjectId> = HashSet::new();
     let mut stake = 0;
     for (attacker, blockers) in &blockers_by_attacker {
@@ -207,13 +185,13 @@ fn block_tax_stake(
         if keeps_untaxed_blocker {
             for blocker in blockers {
                 if taxed.contains(blocker) && counted_blockers.insert(*blocker) {
-                    stake += power_of(blocker);
+                    stake += damage_of(blocker);
                 }
             }
             continue;
         }
 
-        let attacker_power = power_of(attacker);
+        let attacker_power = damage_of(attacker);
         let attacker_object = state.objects.get(attacker);
         let tramples = attacker_object.is_some_and(|obj| obj.has_keyword(&Keyword::Trample));
         if !tramples {
@@ -330,8 +308,12 @@ fn archetype_multiplier(features: &DeckFeatures, context: CombatTaxContext) -> f
 #[cfg(test)]
 mod tests {
     use super::*;
-    use engine::game::scenario::{GameScenario, P0};
+    use crate::test_support::shared_integration_card_db;
+    use engine::game::layers::evaluate_layers;
+    use engine::game::scenario::{GameScenario, P0, P1};
+    use engine::game::scenario_db::GameScenarioDbExt;
     use engine::types::mana::ManaColor;
+    use engine::types::zones::Zone;
 
     fn features_with(aggro: f32, control: f32) -> DeckFeatures {
         let mut features = DeckFeatures::default();
@@ -477,6 +459,29 @@ mod tests {
         let runner = scenario.build();
 
         assert_eq!(stake_for(runner.state(), &[(wall, attacker)], &[]), 5);
+    }
+
+    /// CR 510.1a: the stake is the damage assigned. Under Felothar a 0/4 Wall of
+    /// Omens attacks for 4, and blocking beside an untaxed Wall it adds 4. The
+    /// opposing Hill Giant still counts its power.
+    #[test]
+    fn block_stake_reads_damage_assigned_from_toughness() {
+        let db = shared_integration_card_db();
+        let mut scenario = GameScenario::new();
+        scenario.add_real_card(P0, "Felothar the Steadfast", Zone::Battlefield, db);
+        let wall = scenario.add_real_card(P0, "Wall of Omens", Zone::Battlefield, db);
+        let free_wall = scenario.add_real_card(P0, "Wall of Omens", Zone::Battlefield, db);
+        let giant = scenario.add_real_card(P1, "Hill Giant", Zone::Battlefield, db);
+        let mut runner = scenario.build();
+        evaluate_layers(runner.state_mut());
+        let state = runner.state();
+
+        assert_eq!(stake_for(state, &[(giant, wall)], &[]), 4);
+        assert_eq!(
+            stake_for(state, &[(wall, giant), (free_wall, giant)], &[free_wall]),
+            4
+        );
+        assert_eq!(stake_for(state, &[(wall, giant)], &[]), 3);
     }
 
     /// CR 509.1h: an attacker that keeps an untaxed blocker stays blocked, so

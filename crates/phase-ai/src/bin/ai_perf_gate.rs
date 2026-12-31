@@ -1,6 +1,7 @@
 //! Deterministic decision-cost regression gate.
 //!
-//! Runs the three quick-gate mirror matchups through a fixed seeded action-cap
+//! Runs the perf scenarios (the three quick-gate mirror matchups, and one of
+//! them again under interactive loop detection) through a fixed seeded action-cap
 //! prefix, field-wise sums the engine perf counters, and compares the integer
 //! payload against a committed baseline. Catches cost-per-decision regressions
 //! (clone storms, quadratic combat scans, display sweeps in search) that the
@@ -353,7 +354,7 @@ fn command_output(program: &str, args: &[&str]) -> Option<String> {
 /// actually consume.
 ///
 /// This was previously `git hash-object data/card-data.json` — the whole file,
-/// ~35.6k cards. The three scenarios in [`default_scenarios`] draw from
+/// ~35.6k cards. The scenarios in [`default_scenarios`] draw from
 /// committed, frozen decks (inline builders plus pinned snapshots) naming ~46.
 /// `card-data.json` is a DERIVED artifact of both MTGJSON and the Oracle parser,
 /// so every unrelated set release *and every parser change* moved the stamp.
@@ -383,7 +384,8 @@ fn gate_card_data_hash(data_root: &Path) -> Option<String> {
     // pinned snapshots without a `CardDatabase`, preserving this branch's
     // documented never-loads-the-DB property.
     let mut names = BTreeSet::new();
-    for id in default_scenarios() {
+    for scenario in default_scenarios() {
+        let id = &scenario.matchup;
         let Some(matchup) = find_matchup(id) else {
             eprintln!("provenance: scenario {id:?} does not resolve — card-data hash unstamped");
             return None;

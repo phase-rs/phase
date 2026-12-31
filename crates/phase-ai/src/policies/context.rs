@@ -1,5 +1,8 @@
-use engine::ai_support::{AiDecisionContext, CandidateAction};
+use engine::ai_support::{
+    analyze_land_plays, AiDecisionContext, CandidateAction, LandAnalysis, LandAnalysisLimits,
+};
 use engine::game::ability_utils::modal_spell_mode_ability_refs;
+use engine::game::casting::can_pay_cost_after_auto_tap;
 use engine::game::effects::deal_damage::DivisionDamage;
 use engine::game::game_object::GameObject;
 use engine::game::players::is_opponent;
@@ -9,6 +12,7 @@ use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::ManaCost;
 use engine::types::player::PlayerId;
 
 use crate::ability_chain::AbilityWalk;
@@ -22,6 +26,13 @@ use crate::eval::{strategic_intent, StrategicIntent};
 use engine::types::game_state::CastPaymentMode;
 
 use super::self_cost::BenefitAppraisal;
+
+pub(crate) const LAND_LIMITS: LandAnalysisLimits = LandAnalysisLimits {
+    max_lands: 7,
+    max_spell_sources: 16,
+};
+
+pub(crate) use super::land_sequencing::{land_preference, mandatory_return_face};
 
 /// Position of the node being scored within the current AI decision's search
 /// tree. `Root` is the node the AI will actually commit an action at
@@ -38,6 +49,38 @@ pub enum SearchDepth {
     Lookahead,
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static NORMALIZED_LANDS: std::cell::RefCell<Vec<(ObjectId, LandKey)>> = const { std::cell::RefCell::new(Vec::new()) };
+    pub(crate) static LAND_WORK: std::cell::Cell<Option<engine::ai_support::LandAnalysisWork>> = const { std::cell::Cell::new(None) };
+    pub(crate) static LAND_ANALYSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum LandEntry {
+    Tapped,
+    Untapped,
+}
+
+/// Derived ordering is the policy priority, from most to least significant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct LandKey {
+    pub(crate) enabled_now: Option<usize>,
+    pub(crate) tapped_left_behind: std::cmp::Reverse<u8>,
+    pub(crate) entry: LandEntry,
+}
+
+pub(crate) struct LandPreference {
+    pub(super) keys: Vec<(ObjectId, LandKey)>,
+    pub(super) best: LandKey,
+}
+
+impl LandPreference {
+    pub(crate) fn ranked_lands(&self) -> Vec<ObjectId> {
+        self.keys.iter().map(|&(land, _)| land).collect()
+    }
+}
+
 /// What every option of one sacrifice payment is judged against.
 #[derive(Clone, Copy)]
 pub(crate) struct SacrificePayment<'a> {
@@ -52,10 +95,14 @@ pub struct PolicySweep<'a> {
     pub(crate) state: &'a GameState,
     pub(crate) decision: &'a AiDecisionContext,
     pub(crate) stack: super::stack_awareness::StackForecast<'a>,
+    pub(crate) land_preference: Option<LandPreference>,
     /// Filled by the first option of a sacrifice payment; one sweep is one
     /// decision, so the rest reuse it.
     pub(crate) sacrifice_payment: Option<SacrificePayment<'a>>,
     dealers: std::collections::HashMap<ObjectId, DivisionDamage<'a>>,
+    /// Whether the spell being announced can be paid for at each total cost its
+    /// remaining targets would give it. One entry usually serves every target.
+    announced_costs: std::collections::BTreeMap<ManaCost, bool>,
 }
 
 impl<'a> PolicySweep<'a> {
@@ -64,9 +111,98 @@ impl<'a> PolicySweep<'a> {
             state,
             decision,
             stack: super::stack_awareness::StackForecast::new(state),
+            land_preference: None,
             sacrifice_payment: None,
             dealers: Default::default(),
+            announced_costs: Default::default(),
         }
+    }
+
+    /// Only searched roots, including parallel workers, use this tie-break
+    /// under the search continuation. Without an accepted rung the scorer
+    /// rebuilds the ordinary floor. Only the canonical chooser redirects land draws,
+    /// and only from one ranked land to another.
+    /// The score-only worker selector uses ordinary softmax and ranked_receipt.
+    /// Candidate traces build a fresh sweep and show the old card-local verdict.
+    /// On the last drop, rank at least two forecastable plays among two to
+    /// seven issued hand lands. Prefer more castable hand or commander sources.
+    /// A pending trigger from the land itself gives that play zero casts, even
+    /// when other triggers are pending. Otherwise, castability is unknown on a
+    /// nonempty stack or without agreement across entry choices.
+    /// If any ranked play has unknown castability, omit
+    /// cast counts for every ranked play. Unsupported prompts exclude the play.
+    /// Next prefer fewer forecastable taplands left, then untapped entry.
+    /// Plays changing active battlefield statics or player
+    /// designations and unsupported entries keep their local verdict and their
+    /// ordinary draw, as does a land likely to leave play at once
+    /// (`leaves_play_at_once`). If the root
+    /// offers more than mana, passing and land plays, don't prefer tapped
+    /// entry over a ranked untapped alternative.
+    ///
+    /// This can miss holding up mana, joint or optional costs, noncast actions,
+    /// trigger outcomes and land-dependent changes to combat or player rules.
+    pub(crate) fn admit_land_preference(
+        &mut self,
+        ai_player: PlayerId,
+        config: &AiConfig,
+        deadline: engine::util::Deadline,
+    ) {
+        if config.search.determinization_samples != 0
+            || crate::search::has_large_battlefield(self.state)
+            || !matches!(self.state.waiting_for, WaitingFor::Priority { player } if player == ai_player)
+        {
+            return;
+        }
+        let lands = self
+            .decision
+            .candidates
+            .iter()
+            .filter(|c| matches!(c.action, GameAction::PlayLand { .. }))
+            .count();
+        if (2..=usize::from(LAND_LIMITS.max_lands)).contains(&lands) {
+            if let Some(analysis) = self.land_analysis(ai_player, deadline) {
+                self.install_land_preference(ai_player, &analysis);
+            }
+        }
+    }
+
+    /// Always acquire on the complete issued domain, even for a sole land.
+    pub(crate) fn land_analysis(
+        &self,
+        actor: PlayerId,
+        deadline: engine::util::Deadline,
+    ) -> Option<LandAnalysis> {
+        #[cfg(test)]
+        LAND_ANALYSES.with(|n| n.set(n.get() + 1));
+        let result = analyze_land_plays(
+            self.state,
+            actor,
+            &self.decision.candidates,
+            LAND_LIMITS,
+            deadline,
+        );
+        #[cfg(test)]
+        LAND_WORK.set(result.as_ref().map(|analysis| analysis.work));
+        result
+    }
+
+    pub(crate) fn install_land_preference(&mut self, actor: PlayerId, analysis: &LandAnalysis) {
+        self.land_preference = super::land_sequencing::land_preference(self.state, actor, analysis);
+    }
+
+    /// CR 601.2h: whether `player` can pay `cost` for `spell`, the one spell being
+    /// announced in this sweep. The answer simulates tapping on a cloned state.
+    pub(super) fn can_pay_announced(
+        &mut self,
+        player: PlayerId,
+        spell: ObjectId,
+        cost: ManaCost,
+    ) -> bool {
+        let state = self.state;
+        *self
+            .announced_costs
+            .entry(cost)
+            .or_insert_with_key(|cost| can_pay_cost_after_auto_tap(state, player, spell, cost))
     }
 
     pub(super) fn damage(&mut self, dealer: ObjectId) -> &mut DivisionDamage<'a> {

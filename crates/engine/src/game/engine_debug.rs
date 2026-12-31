@@ -328,7 +328,7 @@ pub fn apply_debug_action(
             object_id,
             prepared,
         } => {
-            // CR 722.3a/b: Route through the single authority so the
+            // CR 723.3a/b: Route through the single authority so the
             // prepare-face gate and Became(Un)Prepared events are honored
             // instead of writing `obj.prepared` directly.
             validate_object_mut(state, object_id)?;
@@ -412,8 +412,8 @@ pub fn apply_debug_action(
                     // BASE-face snapshot (a live snapshot bakes active
                     // continuous modifications into the restored card), keeps a
                     // flipped permanent's stashed normal half, refuses
-                    // double-faced and melded permanents (CR 712.16 /
-                    // CR 730.2j), and emits the `TurnedFaceDown` event the
+                    // double-faced and melded permanents (CR 712.13 / CR 713.7 /
+                    // CR 731.2j), and emits the `TurnedFaceDown` event the
                     // triggers observe.
                     //
                     // CR 708.2b — "A face-down permanent can't be turned face
@@ -422,7 +422,7 @@ pub fn apply_debug_action(
                     // `was_face_down` guard rather than being re-asserted.
                     (true, false) if on_battlefield => {
                         // The guard already excludes the face-down case, so a
-                        // refusal here is the CR 712.16 / CR 730.2j class.
+                        // refusal here is the CR 712.13 / CR 713.7 / CR 731.2j class.
                         // Report it, mirroring the face-up arm's error stance,
                         // rather than silently doing nothing.
                         if !crate::game::effects::turn_face_down::turn_permanent_face_down(
@@ -434,7 +434,7 @@ pub fn apply_debug_action(
                         ) {
                             return Err(EngineError::InvalidAction(
                                 "Debug: a double-faced or melded permanent can't be turned \
-                                 face down (CR 712.16 / CR 730.2j)"
+                                 face down (CR 712.13 / CR 713.7 / CR 731.2j)"
                                     .to_string(),
                             ));
                         }
@@ -533,6 +533,9 @@ pub fn apply_debug_action(
                 .life;
             // CR 119.5: setting life gains or loses the exact difference from the player's own
             // stored field. In a shared-life format the writer applies it to the team's total.
+            if life < current_life {
+                crate::game::game_record::note_life_loss(state, player_id, None);
+            }
             apply_final_life_change(state, player_id, i64::from(life) - i64::from(current_life));
         }
 
@@ -603,11 +606,8 @@ pub fn apply_debug_action(
             validate_player(state, player_id)?;
             if enabled {
                 // Delegate to the single write authority; record the six Mana axes.
-                state.mark_unbounded_loop(
-                    player_id,
-                    &super::mana_payment::INFINITE_MANA_AXES,
-                    &super::mana_payment::INFINITE_MANA_AXES,
-                );
+                let axes = super::mana_payment::infinite_mana_axes(player_id);
+                state.mark_unbounded_loop(player_id, &axes, &axes);
                 // CR 500.5 debug exemption marker: tag this player's Mana axes as the debug
                 // toggle so the end-of-step keep-gate suppresses the empty for them only (a
                 // loop-backed Mana axis, absent from this set, drains and de-realizes instead).
@@ -705,6 +705,7 @@ pub fn apply_debug_action(
             // engine-driven token creation — debug spawns can give bodies the
             // counters they need to survive SBA without bypassing CR 614.
             let spec = crate::types::proposed_event::TokenSpec {
+                required_attack: None,
                 script_name: characteristics.display_name.clone(),
                 characteristics,
                 static_abilities: Vec::new(),
@@ -1271,6 +1272,7 @@ fn route_debug_token_to_battlefield(
         staged.base_defense,
     );
     let copy = CopyTokenSpec {
+        required_attack: None,
         blocking_attacker: None,
         blocking_choice: Default::default(),
         values: Box::new(values.clone()),
@@ -1311,6 +1313,7 @@ fn route_debug_token_to_battlefield(
     state.liminal_entries.insert(
         object_id,
         LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             copy_settlement: None,
             object: crate::types::game_state::LiminalEntrant::Token(
@@ -5997,7 +6000,7 @@ mod tests {
             }
 
             /// S1: every player-counter kind and energy lands as one real
-            /// placement event (CR 122.1; CR 728.1 rad; CR 107.14 energy).
+            /// placement event (CR 122.1; CR 729.1 rad; CR 107.14 energy).
             #[test]
             fn s01_every_counter_kind_and_energy_lands_as_a_placement_event() {
                 let mut runner = debug_runner(scenario());

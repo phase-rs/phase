@@ -15,7 +15,8 @@ export function capturedDeclaration(name: DeclarationFrame = "Capsize") {
   const actor = viewers[chooser] as { choice_presentation?: ChoicePresentation };
   const frame = frames[name];
   const interaction = "interaction" in frame ? frame.interaction as unknown as ViewerInteraction : undefined;
-  if (name.startsWith("Teamwork") || name.startsWith("Conspire") || name.startsWith("Bargain") || name.startsWith("Casualty")) {
+  if (name === "Force" || name === "RedactedFireblast" || (name.startsWith("Cast") && name !== "CastLocal")
+    || name.startsWith("Teamwork") || name.startsWith("Conspire") || name.startsWith("Bargain") || name.startsWith("Casualty")) {
     expect(interaction?.authorizedSubmitters).toEqual([chooser]);
     expect(interaction?.canSubmit).toBe(true);
     expect(interaction?.opportunities).toHaveLength(1);
@@ -35,7 +36,18 @@ export function protocolDeclaration(prior: boolean, current: "Teamwork" | "Consp
   return capturedDeclaration(prior ? "CasualtyJoin" : current);
 }
 
+const handExiles = [
+  ["CastMantra", "White", 1, null], ["CastSunscour", "White", 2, null],
+  ["CastUnmask", "Black", 1, null], ["CastSpike", "Black", 2, null],
+  ["CastRowan", "Red", 1, 1], ["CastFury", "Red", 2, null],
+  ["CastDryad", "Green", 1, null], ["CastRider", "Green", 2, null],
+  ["CastTwo", "Blue", 2, null],
+] as const;
+
 export const actionFrames = [
+  "Force", "CastDelegated", "CastGuest", "CastFirst", "CastGrant", "CastLife",
+  ...handExiles.map(([key]) => key),
+  "CastSuns", "CastEnergy", "CastEvidence", "CastWaiver", "CastOther", "RedactedFireblast",
   "Teamwork", "TeamworkDelegated", "TeamworkHidden", "Conspire", "ConspireDelegated", "ConspireHidden",
   "Casualty", "CasualtyJoin", "CasualtyLight", "CasualtyDelegated", "CasualtyHidden",
   "Bargain", "BargainTorch", "BargainDelegated", "BargainHidden",
@@ -56,7 +68,24 @@ export function declarationProjection(name: typeof declarationCases[number]) {
     ["SquadAgain", "ReplicateAgain", "Arco1", "Pyro1", "Spree1", "Leap1"],
     ["Arco2", "Pyro2", "Spree2", "Leap2"],
   ].findIndex((group) => group.includes(name));
-  if (name.startsWith("Teamwork") && name !== "TeamworkHidden") {
+  if (name === "Force" || name.startsWith("Cast")) {
+    const exile = handExiles.find(([key]) => key === name);
+    const alternative = name === "CastGrant" ? { type: "Mana", cost: { type: "Cost", generic: 0, shards: [] } }
+      : name === "CastLife" ? { type: "Life", amount: 4 }
+      : name === "CastSuns" ? { type: "Mana", cost: { type: "Cost", generic: 0, shards: ["White", "Blue", "Black", "Red", "Green"] } }
+      : name === "CastEnergy" ? { type: "Energy", amount: 8 }
+      : name === "CastEvidence" ? { type: "CollectEvidence", amount: 10 }
+      : exile ? { type: "ExileFromHand", color: exile[1], count: exile[2], life: exile[3] }
+      : name === "CastWaiver" ? { type: "WithoutPayingManaCost" }
+      : name === "CastOther" ? null
+      : { type: "ExileFromHand", color: "Blue", count: 1, life: 1 };
+    expect(view?.question).toEqual({
+      type: "ChooseCastingCost", alternative,
+      otherwise: { type: name === "CastFirst" ? "NextAlternative" : "ManaCost" },
+      caster: name === "CastDelegated" ? { type: "Player", id: 0 } : { type: "You" },
+    });
+    expect(viewers[1 - chooser]).toEqual({});
+  } else if (name.startsWith("Teamwork") && name !== "TeamworkHidden") {
     const power = name === "Teamwork" ? 4 : name === "TeamworkBeast" ? 1 : name === "TeamworkHeroes" ? 5 : name === "TeamworkHeroic" ? 3 : 2;
     expect(view?.question).toEqual({ type: "PayKeywordCost", family: { type: "Once", cost: { type: "Teamwork", power } } });
   } else if (name.startsWith("Conspire") && name !== "ConspireHidden") {

@@ -40,7 +40,7 @@ use engine::game::functioning_abilities::active_static_definitions;
 use engine::game::layers::evaluate_layers;
 use engine::game::public_state::mark_public_state_all_dirty;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::game::turns::{execute_cleanup, execute_untap};
+use engine::game::turns::{advance_phase, execute_cleanup};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{ContinuousModification, Effect, StaticDefinition, TargetFilter};
 use engine::types::actions::GameAction;
@@ -130,6 +130,9 @@ fn arm_declare_attackers_against(
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: P1,
         valid_attacker_ids: attackers.to_vec(),
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: defenders
             .iter()
             .copied()
@@ -562,10 +565,13 @@ fn keyword_goad_still_sets_the_designation() {
 }
 
 /// T8 — DURATION: the grant is bound to `UntilNextTurnOf { Controller }`, so it
-/// survives the intervening player's turn and dies at the controller's next
-/// untap step (CR 502). Note the expiry mechanism MOVED with this change: goad
-/// expired via `goaded_by.remove(active_player)`; this expires via
-/// `prune_until_next_turn_effects` on the transient continuous effect.
+/// survives P0's cleanup and the intervening players' turns and dies when the
+/// controller's next turn begins (CR 611.2a), not at an untap step. Note the
+/// expiry mechanism MOVED with this change: goad expired via
+/// `goaded_by.remove(active_player)`; this expires via
+/// `prune_until_next_turn_effects` on the transient continuous effect, called
+/// from `finish_enter_phase` at natural Untap entry after the outgoing
+/// cleanup's mana drain.
 ///
 /// REVERT PROBE (measured): force `dur = Duration::UntilEndOfTurn`
 /// unconditionally in `game/effects/effect.rs::resolve` ⇒ P0's cleanup prunes the
@@ -575,7 +581,7 @@ fn keyword_goad_still_sets_the_designation() {
 /// expression (leaving `duration.clone().unwrap_or(UntilEndOfTurn)`) leaves all 12
 /// tests passing — `ability.duration` is not the sole carrier at that seam.
 #[test]
-fn requirement_expires_at_the_controllers_next_untap() {
+fn requirement_expires_at_the_controllers_next_turn() {
     let (mut runner, ox) = cast_requirement_spell(KARDUR_EFFECT);
     assert!(
         bound_by_requirement(runner.state(), ox),
@@ -583,17 +589,19 @@ fn requirement_expires_at_the_controllers_next_untap() {
     );
 
     // CR 514.2: P0's cleanup step — this is where an `UntilEndOfTurn` grant dies.
+    runner.state_mut().phase = Phase::Cleanup;
     let mut events = Vec::new();
     execute_cleanup(runner.state_mut(), &mut events);
 
-    // P1's untap step: only P1-controlled `UntilNextTurnOf` effects are pruned.
-    {
-        let state = runner.state_mut();
-        state.active_player = P1;
-        state.turn_number = 2;
-    }
+    // CR 611.2a: P1's turn begins through the real cleanup→Untap boundary; the
+    // P0-controlled `UntilNextTurnOf { Controller }` grant survives.
     let mut events = Vec::new();
-    execute_untap(runner.state_mut(), &mut events);
+    advance_phase(runner.state_mut(), &mut events);
+    assert_eq!(
+        (runner.state().active_player, runner.state().turn_number),
+        (P1, 3),
+        "reach guard: P0's cleanup → P1's turn (turn_number 2 → 3)"
+    );
     // MANDATORY: the derived per-object graft only reflects a prune after the
     // next layer pass, and `arm_declare_attackers` writes `waiting_for` directly
     // (bypassing the phase machinery that would flush). Without this the leg-A
@@ -604,8 +612,8 @@ fn requirement_expires_at_the_controllers_next_untap() {
     // intervening turn. An `UntilEndOfTurn` grant died at P0's cleanup above.
     assert!(
         bound_by_requirement(runner.state(), ox),
-        "CR 514.2: an `UntilNextTurnOf {{ Controller }}` grant survives P0's \
-         cleanup and P1's untap — it must still be grafted here"
+        "CR 514.2 + CR 611.2a: an `UntilNextTurnOf {{ Controller }}` grant survives P0's \
+         cleanup and P1's turn start — it must still be grafted here"
     );
     arm_declare_attackers(&mut runner, ox);
     assert!(
@@ -619,24 +627,42 @@ fn requirement_expires_at_the_controllers_next_untap() {
          it is still enforced during the intervening turn"
     );
 
-    // CR 502 (Untap Step): at the start of P0's next turn
-    // `prune_until_next_turn_effects` drops the transient effect. (CR 514.2 is the
-    // CLEANUP-step prune above, which this duration deliberately survives.)
+    // P1's rejected DeclareAttackers left `waiting_for = DeclareAttackers` and
+    // `arm_declare_attackers_against` reset `turn_number = 2`; restore the settled
+    // Priority window the cleanup→Untap transition requires before the next turn.
     {
         let state = runner.state_mut();
-        state.active_player = P0;
-        state.turn_number = 3;
+        state.priority_player = P1;
+        state.waiting_for = WaitingFor::Priority { player: P1 };
+        state.phase = Phase::Cleanup;
     }
     let mut events = Vec::new();
-    execute_untap(runner.state_mut(), &mut events);
-    // The prune removes the TCE and marks layers dirty; the per-object derived
-    // `static_definitions` only lose the graft on the next layer pass.
+    advance_phase(runner.state_mut(), &mut events);
+    assert_eq!(
+        (runner.state().active_player, runner.state().turn_number),
+        (P2, 3),
+        "reach guard: P1's turn → P2's turn (arm_declare_attackers reset turn_number to 2)"
+    );
+    evaluate_layers(runner.state_mut());
+    assert!(
+        bound_by_requirement(runner.state(), ox),
+        "CR 611.2a: the requirement survives the intervening opponent's turn; it expires only when the controller's next turn begins"
+    );
+
+    runner.state_mut().phase = Phase::Cleanup;
+    let mut events = Vec::new();
+    advance_phase(runner.state_mut(), &mut events);
+    assert_eq!(
+        (runner.state().active_player, runner.state().turn_number),
+        (P0, 4),
+        "reach guard: P2's turn → P0's next turn"
+    );
     evaluate_layers(runner.state_mut());
 
     // LEG B (negative, reached because leg A proved the grant existed).
     assert!(
         !bound_by_requirement(runner.state(), ox),
-        "CR 502: the grant must be gone at the controller's next untap step"
+        "CR 611.2a: the grant must be gone when the controller's next turn begins"
     );
     arm_declare_attackers(&mut runner, ox);
     runner

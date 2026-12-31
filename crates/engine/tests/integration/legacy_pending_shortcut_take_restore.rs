@@ -1,4 +1,4 @@
-//! CR 732.2c: once the last player accepts a shortcut, its repetitions are owed. A save written by
+//! CR 733.2c: once the last player accepts a shortcut, its repetitions are owed. A save written by
 //! v0.143.0 between the accept and the next step holds them in `pending_unbounded_materialization`
 //! and `pending_materialization_count`, which this build cannot perform, so both persisted forms
 //! refuse such a save, and a save that owes nothing still restores. v0.143.0 performed a take

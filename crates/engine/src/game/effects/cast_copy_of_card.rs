@@ -36,7 +36,8 @@ fn face_constraint_from_budget(
             ..
         }
         | ChooseFromZoneConstraint::DistinctCardTypes { .. }
-        | ChooseFromZoneConstraint::SharesQualities { .. } => None,
+        | ChooseFromZoneConstraint::SharesQualities { .. }
+        | ChooseFromZoneConstraint::MatchEachFilter { .. } => None,
     }
 }
 
@@ -91,15 +92,32 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
-    let (target_filter, cost, count, constraint) = match &ability.effect {
+    let (target_filter, cost, constraint) = match &ability.effect {
         Effect::CastCopyOfCard {
             target,
             cost,
-            count,
             constraint,
-        } => (target, cost, count, constraint),
+            ..
+        } => (target, cost, constraint),
         _ => return Err(EffectError::MissingParam("CastCopyOfCard".to_string())),
     };
+
+    // CR 800.4b + CR 800.4d: a player who left the game while choosing the copies, or while
+    // casting one of them, casts no further copies, and no further copies are created for them.
+    // The copies they already owned left the game with them (CR 800.4a). The completion names
+    // the card that v0.149.0 offered them. Only `ReplayPlayer` reads it; no viewer receives it.
+    if !crate::game::players::is_alive(state, ability.controller) {
+        let card = tracked_cards_to_copy(state, ability, target_filter)
+            .into_iter()
+            .find(|card| origin_permitted_a_copy(state, *card, ability.controller))
+            .and_then(|card| state.capture_event_object_snapshot(card));
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::CastCopyOfCard,
+            source_id: ability.source_id,
+            subject: card.map(Box::new),
+        });
+        return Ok(());
+    }
 
     let mut source_ids: Vec<ObjectId> = ability
         .targets
@@ -119,72 +137,26 @@ pub fn resolve(
         .map(|(position, _)| position)
         .collect();
 
-    if source_ids.is_empty() && references_tracked_set(target_filter) {
+    if target_filter.references_exiled_by_source() {
+        // CR 707.12: "copy each card exiled with …" makes every copy now, in exile. The player
+        // then casts any number of them in any order (CR 707.12a), and each that isn't cast
+        // ceases to exist (CR 704.5e). A card that an earlier instruction exiled (Arcane
+        // Bombardment) is one of the linked cards, not the only one to copy.
         source_positions.clear();
-        let ctx = FilterContext::from_ability(ability);
-        // CR 608.2c: Resolve the tracked-set sentinel from the resolving effect's
-        // last known context before collecting the affected objects.
-        let effective_filter =
-            crate::game::targeting::resolve_tracked_set_sentinel(state, target_filter.clone());
-        // CR 730.3c: the members, then the components this reader finds (D2, D7, D4).
-        let binding = tracked_set_binding_from_filter(&effective_filter)
-            .or_else(|| crate::game::targeting::latest_tracked_set_id(state).map(|id| (id, None)));
-        source_ids = binding
-            .map(|(id, caused_by)| {
-                crate::game::merge::tracked_set_found_objects(
-                    state,
-                    id,
-                    Some(ability),
-                    caused_by.as_ref(),
-                )
-            })
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|id| matches_target_filter(state, *id, &effective_filter, &ctx))
-            .filter(|id| copy_castable_from_original_zone(state, *id, ability.controller))
-            .collect();
+        source_ids =
+            super::copy_spell::copy_linked_exiled_cards(state, ability, target_filter, events)?;
+        source_ids.retain(|id| copy_castable_from_original_zone(state, *id, ability.controller));
+        if !source_ids.is_empty() {
+            offer_copies(state, ability, source_ids);
+            return Ok(());
+        }
+    } else if source_ids.is_empty() {
+        source_positions.clear();
+        source_ids = tracked_cards_to_copy(state, ability, target_filter);
+        source_ids.retain(|id| copy_castable_from_original_zone(state, *id, ability.controller));
 
         if !source_ids.is_empty() {
-            // CR 707.12a: "you may cast UP TO N of the copies" caps how many of
-            // the copies may be cast. `count: None` (the 13 existing cards) means
-            // every copy may be cast. The choice is always `up_to` (the player
-            // chooses individually whether to cast each copy), so the cap is the
-            // upper bound `min(N, available)`.
-            let cap = count
-                .as_ref()
-                .map(|expr| {
-                    crate::game::quantity::resolve_quantity_with_targets(state, expr, ability)
-                        .max(0) as usize
-                })
-                .unwrap_or(source_ids.len());
-            let choose = cap.min(source_ids.len());
-            let mut resume = ability.clone();
-            resume.effect = Effect::CastCopyOfCard {
-                target: TargetFilter::None,
-                cost: cost.clone(),
-                // The count cap is consumed by this choice, while an active
-                // `TotalManaValue` budget stays threaded into the resumed cast
-                // loop to bound split-card face election and deduct per commit
-                // (CR 202.3d + CR 709.3c).
-                count: None,
-                constraint: constraint.clone(),
-            };
-            resume.sub_ability = None;
-            // CR 707.12a: under a "copy that card N times" loop the
-            // `repeat_for` driver owns the iterations; this resume is the rest
-            // of the CURRENT iteration and must not re-enter the loop.
-            resume.repeat_for = None;
-            super::append_to_pending_continuation(state, Some(Box::new(resume)));
-            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
-                prior_choices: Default::default(),
-                player: ability.controller,
-                cards: source_ids,
-                count: choose,
-                up_to: true,
-                constraint: constraint.clone(),
-                source_id: ability.source_id,
-                reciprocal_role: None,
-            });
+            offer_copies(state, ability, source_ids);
             return Ok(());
         }
     }
@@ -203,8 +175,12 @@ pub fn resolve(
         if !copy_castable_from_original_zone(state, source_id, ability.controller) {
             continue;
         }
-        let copy_id = synthesize_card_copy_for_cast(state, source_id, ability.controller)
-            .map_err(EffectError::InvalidParam)?;
+        let copy_id = if is_uncast_card_copy(state, source_id) {
+            source_id
+        } else {
+            synthesize_card_copy_for_cast(state, source_id, ability.controller)
+                .map_err(EffectError::InvalidParam)?
+        };
 
         let face_constraint = face_constraint_from_budget(current_constraint.as_ref());
         let face_policy = ResolutionCastFacePolicy::new(
@@ -352,6 +328,71 @@ pub fn resolve(
     Ok(())
 }
 
+/// CR 707.12a: ask which of the `copies` to cast, in the order in which the player names them.
+/// The rest of the instruction, casting the chosen ones, waits for the answer.
+fn offer_copies(state: &mut GameState, ability: &ResolvedAbility, copies: Vec<ObjectId>) {
+    let Effect::CastCopyOfCard {
+        cost,
+        count,
+        constraint,
+        ..
+    } = &ability.effect
+    else {
+        return;
+    };
+    // CR 707.12a: "you may cast UP TO N of the copies" caps how many of
+    // the copies may be cast. `count: None` means every copy may be cast.
+    // The choice is always `up_to` (the player chooses individually whether to
+    // cast each copy), so the cap is the upper bound `min(N, available)`.
+    let cap = count
+        .as_ref()
+        .map(|expr| {
+            crate::game::quantity::resolve_quantity_with_targets(state, expr, ability).max(0)
+                as usize
+        })
+        .unwrap_or(copies.len());
+    let choose = cap.min(copies.len());
+    let mut resume = ability.clone();
+    resume.effect = Effect::CastCopyOfCard {
+        target: TargetFilter::None,
+        cost: cost.clone(),
+        // The count cap is consumed by this choice, while an active
+        // `TotalManaValue` budget stays threaded into the resumed cast
+        // loop to bound split-card face election and deduct per commit
+        // (CR 202.3d + CR 709.3c).
+        count: None,
+        constraint: constraint.clone(),
+    };
+    resume.sub_ability = None;
+    // CR 707.12a: under a "copy that card N times" loop the
+    // `repeat_for` driver owns the iterations; this resume is the rest
+    // of the CURRENT iteration and must not re-enter the loop.
+    resume.repeat_for = None;
+    super::append_to_pending_continuation(state, Some(Box::new(resume)));
+    state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
+        prior_choices: Default::default(),
+        player: ability.controller,
+        cards: copies,
+        count: choose,
+        up_to: true,
+        constraint: constraint.clone(),
+        source_id: ability.source_id,
+        reciprocal_role: None,
+    });
+}
+
+/// CR 707.12: whether `id` is a copy of a card that waits in exile to be cast, rather than a
+/// card to copy. The copy of a prepared permanent's spell (CR 723.3c) stays in exile and is cast
+/// by its own action.
+fn is_uncast_card_copy(state: &GameState, id: ObjectId) -> bool {
+    state.objects.get(&id).is_some_and(|object| {
+        object.is_copy
+            && object.zone == Zone::Exile
+            && object.copied_from_zone.is_some()
+            && object.prepared_copy_source.is_none()
+    })
+}
+
 /// CR 707.12 + CR 601.3 + CR 113.6f + CR 202.3d + CR 709.3a: Initial offer
 /// admission for `CastCopyOfCard`. Checks only the original zone's cast-origin
 /// restrictions (Haakon, Stromgald Scourge) and that at least one castable
@@ -368,7 +409,7 @@ fn copy_castable_from_original_zone(
     let Some(source) = state.objects.get(&source_id) else {
         return true;
     };
-    let origin = crate::game::game_object::CastOrigin::of(source);
+    let origin = crate::game::game_object::CastOrigin::effective(source);
     if !crate::game::restrictions::restrictions_permit_cast_origin(
         &source.casting_restrictions,
         caster,
@@ -377,6 +418,75 @@ fn copy_castable_from_original_zone(
         return false;
     }
     !crate::game::casting::resolution_spell_face_mana_values(state, source_id).is_empty()
+}
+
+/// CR 608.2c: the cards that an earlier instruction tracked for `ability` to copy, if its filter
+/// reads a tracked set and it holds no card itself.
+fn tracked_cards_to_copy(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    target_filter: &TargetFilter,
+) -> Vec<ObjectId> {
+    let holds_a_card = ability
+        .targets
+        .iter()
+        .any(|target| matches!(target, TargetRef::Object(_)));
+    if holds_a_card || !references_tracked_set(target_filter) {
+        return Vec::new();
+    }
+    let ctx = FilterContext::from_ability(ability);
+    // CR 608.2c: Resolve the tracked-set sentinel from the resolving effect's
+    // last known context before collecting the affected objects.
+    let effective_filter =
+        crate::game::targeting::resolve_tracked_set_sentinel(state, target_filter.clone());
+    // CR 731.3c: the members, then the components this reader finds (D2, D7, D4).
+    let binding = tracked_set_binding_from_filter(&effective_filter)
+        .or_else(|| crate::game::targeting::latest_tracked_set_id(state).map(|id| (id, None)));
+    binding
+        .map(|(id, caused_by)| {
+            crate::game::merge::tracked_set_found_objects(
+                state,
+                id,
+                Some(ability),
+                caused_by.as_ref(),
+            )
+        })
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|id| matches_target_filter(state, *id, &effective_filter, &ctx))
+        .collect()
+}
+
+/// The one check v0.149.0 made on a tracked card before it offered `caster` a copy: whether the
+/// card may be cast from where it is (CR 113.6f). It offered a land too. Used only to recognize
+/// such an offer in an older recording; `copy_castable_from_original_zone` is today's check.
+fn origin_permitted_a_copy(
+    state: &GameState,
+    card: ObjectId,
+    caster: crate::types::player::PlayerId,
+) -> bool {
+    state.objects.get(&card).is_none_or(|card| {
+        crate::game::restrictions::restrictions_permit_cast_origin(
+            &card.casting_restrictions,
+            caster,
+            Some(crate::game::game_object::CastOrigin::of(card)),
+        )
+    })
+}
+
+/// Whether an instruction to cast a copy found a card for a player who had left the game. No
+/// other `CastCopyOfCard` completion has a subject.
+pub(crate) fn departed_player_had_card_to_copy(events: &[GameEvent]) -> bool {
+    events.iter().any(|event| {
+        matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::CastCopyOfCard,
+                subject: Some(_),
+                ..
+            }
+        )
+    })
 }
 
 fn references_tracked_set(filter: &TargetFilter) -> bool {
@@ -410,8 +520,9 @@ fn tracked_set_binding_from_filter(
 /// `source_id` physically in `Zone::Exile` for `casting::initiate_resolution_election`,
 /// preserving printed characteristics (including `back_face` and characteristic
 /// `replacement_definitions`) and recording its logical cast origin in
-/// `copied_from_zone`.
-fn synthesize_card_copy_for_cast(
+/// `copied_from_zone`. Also makes the copy that a separate instruction casts
+/// (`copy_spell::copy_exiled_card`).
+pub(super) fn synthesize_card_copy_for_cast(
     state: &mut GameState,
     source_id: ObjectId,
     controller: crate::types::player::PlayerId,
@@ -460,9 +571,12 @@ mod tests {
     use std::sync::Arc;
 
     use crate::game::zones::create_object;
-    use crate::types::ability::{AbilityDefinition, AbilityKind};
+    use crate::types::ability::{
+        AbilityDefinition, AbilityKind, ControllerRef, FilterProp, TypedFilter,
+    };
     use crate::types::card::{CardFace, LayoutKind};
     use crate::types::card_type::{CardType, CoreType, Supertype};
+    use crate::types::format::FormatConfig;
     use crate::types::game_state::{StackEntry, StackEntryKind};
     use crate::types::identifiers::{CardId, TrackedSetId};
     use crate::types::mana::{ManaCost, ManaCostShard};
@@ -1696,6 +1810,56 @@ mod tests {
         }
     }
 
+    /// CR 113.6f: v0.149.0 never offered Haakon ("You may cast this card from your graveyard, but
+    /// not from anywhere else.") from exile. For a player who has left, the completion names the
+    /// card only where that engine offered it. The position is built by hand: in a game, a card
+    /// that this player owns leaves with them (CR 800.4a).
+    #[test]
+    fn a_departed_players_completion_names_only_a_card_that_was_offered() {
+        for (zone, offered) in [(Zone::Exile, false), (Zone::Graveyard, true)] {
+            let mut state = GameState::new_two_player(7);
+            let haakon = add_printed_card_in_zone(
+                &mut state,
+                PlayerId(0),
+                zone,
+                "Haakon, Stromgald Scourge",
+                vec![Supertype::Legendary],
+                vec![CoreType::Creature],
+                vec!["Zombie", "Knight"],
+                ManaCost::Cost {
+                    generic: 1,
+                    shards: vec![ManaCostShard::Black, ManaCostShard::Black],
+                },
+                "You may cast this card from your graveyard, but not from anywhere else.\nAs long as Haakon is on the battlefield, you may cast Knight spells from your graveyard.\nWhen Haakon dies, you lose 2 life.",
+            );
+            state
+                .tracked_object_sets
+                .insert(TrackedSetId(1), vec![haakon]);
+            state.players[0].is_eliminated = true;
+            let ability = ResolvedAbility::new(
+                Effect::CastCopyOfCard {
+                    target: TargetFilter::TrackedSet {
+                        id: TrackedSetId(0),
+                    },
+                    cost: ManaCost::zero(),
+                    count: None,
+                    constraint: None,
+                },
+                Vec::new(),
+                ObjectId(99),
+                PlayerId(0),
+            );
+            let mut events = Vec::new();
+            resolve(&mut state, &ability, &mut events).expect("the instruction ends");
+            assert_eq!(
+                departed_player_had_card_to_copy(&events),
+                offered,
+                "{zone:?}"
+            );
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        }
+    }
+
     /// CR 707.12 + CR 113.6f: A copy of a graveyard card synthesized physically
     /// in exile preserves its logical graveyard origin (`copied_from_zone`) for
     /// `OnlyFromZones` (`Haakon, Stromgald Scourge`), `cast_from_zone`,
@@ -1789,5 +1953,80 @@ mod tests {
             !neg_state.objects.values().any(|obj| obj.is_copy),
             "rejected Haakon copy must not remain in state"
         );
+    }
+
+    /// The explicit-target copy path uses the original's graveyard for cast-origin
+    /// filtering and records its sole owner in cast history.
+    #[test]
+    fn cast_copy_reads_the_original_graveyards_owner() {
+        let caster = PlayerId(0);
+        let opponent = PlayerId(1);
+        let filter =
+            TargetFilter::Typed(
+                TypedFilter::card().properties(vec![FilterProp::CastFromZone {
+                    zone: Zone::Graveyard,
+                    owner: Some(ControllerRef::You),
+                }]),
+            );
+        for (format, owner, expected_match, expected_owner) in [
+            (FormatConfig::standard(), opponent, false, Some(opponent)),
+            (FormatConfig::standard(), caster, true, Some(caster)),
+            (FormatConfig::dandan(), opponent, true, None),
+        ] {
+            let mut state = GameState::new(format, 2, 7);
+            let source = create_object(
+                &mut state,
+                CardId(99),
+                caster,
+                "Source".into(),
+                Zone::Battlefield,
+            );
+            let original = add_printed_card_in_zone(
+                &mut state,
+                owner,
+                Zone::Graveyard,
+                "Think Twice",
+                vec![],
+                vec![CoreType::Instant],
+                vec![],
+                ManaCost::Cost { generic: 1, shards: vec![ManaCostShard::Blue] },
+                "Draw a card.\nFlashback {2}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)",
+            );
+            assert_eq!(state.objects[&original].owner, owner);
+            assert!(state.graveyard_of(owner).contains(&original));
+
+            let ability = ResolvedAbility::new(
+                Effect::CastCopyOfCard {
+                    target: TargetFilter::None,
+                    cost: ManaCost::zero(),
+                    count: None,
+                    constraint: None,
+                },
+                vec![TargetRef::Object(original)],
+                source,
+                caster,
+            );
+            resolve(&mut state, &ability, &mut Vec::new()).expect("cast the copy");
+            let copy = state
+                .stack
+                .last()
+                .expect("the cast copy is on the stack")
+                .id;
+            assert_eq!(state.objects[&copy].owner, caster);
+            assert_eq!(state.objects[&copy].cast_from_zone, Some(Zone::Graveyard));
+            assert_eq!(
+                matches_target_filter(
+                    &state,
+                    copy,
+                    &filter,
+                    &FilterContext::from_source_with_controller(source, caster)
+                ),
+                expected_match,
+                "original owner {owner:?}, recorded owner {expected_owner:?}"
+            );
+            let record = &state.spells_cast_this_turn_by_player[&caster][0];
+            assert_eq!(record.spell_object_id, Some(copy));
+            assert_eq!(record.from_zone_owner, expected_owner);
+        }
     }
 }

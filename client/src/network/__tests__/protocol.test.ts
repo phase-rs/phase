@@ -902,6 +902,7 @@ describe("manual activation payment payload on the P2P wire", () => {
             is_activated: true,
             ability_index: 0,
             activation_payment_mode: { type: "Manual" },
+            unavailable_modes: [{ index: 0, reason: "NoLegalTarget" }],
           },
         } as never,
       }),
@@ -916,6 +917,7 @@ describe("manual activation payment payload on the P2P wire", () => {
     const waiting = decoded.state.waiting_for;
     if (waiting.type !== "AbilityModeChoice") throw new Error("prompt lost");
     expect(waiting.data.activation_payment_mode).toEqual({ type: "Manual" });
+    expect(waiting.data.unavailable_modes).toEqual([{ index: 0, reason: "NoLegalTarget" }]);
   });
 });
 

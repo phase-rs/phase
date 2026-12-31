@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "PayCostKind gains PutIntoLibrary for costs that put chosen cards into the library (Penance, Battlefield Scrounger), and a paused cost move carries library_position. An older peer can't decode the prompt."
+}

@@ -1025,6 +1025,7 @@ fn a_library_bound_remainder_with_no_split_routes_uniformly() {
         prior_kept: vec![],
         constraint: None,
         explore_completion: None,
+        entry_withheld: None,
     };
 
     runner
@@ -1084,6 +1085,7 @@ fn non_splitting_dig_still_auto_routes_its_whole_remainder() {
         prior_kept: vec![],
         constraint: None,
         explore_completion: None,
+        entry_withheld: None,
     };
 
     runner

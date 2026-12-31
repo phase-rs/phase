@@ -1,4 +1,4 @@
-//! CR 732.2a loop-shortcut proposal gate — decide whether the priority holder should
+//! CR 733.2a loop-shortcut proposal gate — decide whether the priority holder should
 //! propose the auto-detected loop shortcut, or return to ordinary priority.
 //!
 //! ## The defect this closes
@@ -29,13 +29,11 @@
 //! `enabled: false`, and for a pre-expired deadline — every path a picker special-case would
 //! have to be duplicated into.
 //!
-//! Note the two branches weight this policy DIFFERENTLY. The search-ON branch multiplies the
-//! tactical score by `tactical_weight` — `0.1` at a quiesced node, or `0.35` if an opponent's
-//! object is on the stack (the offer is raised at a priority window, which does not imply an
-//! empty stack); target-selection's `0.7` is unreachable here. The heuristic-only branch adds the
-//! score RAW. So the positive win bonus is attenuated up to 10x under search — deliberately,
-//! because there the beam's own continuation value already sees the crown. The REJECT is immune
-//! to the weight AND the temperature: `-inf * 0.1 == -inf * 0.35 == -inf`, and `exp(-inf / T) == 0`
+//! The proposer's answer to its own offer is the best admitted score, taken directly by
+//! `search.rs`'s `proposer_loop_answer` ahead of both branches, so neither search's
+//! `tactical_weight` nor the heuristic branch's sampling decides it on any difficulty. Where the
+//! scorer still folds this policy (beam interior nodes, rollout priors), the REJECT is immune to
+//! the weight AND the temperature: `-inf * 0.1 == -inf * 0.35 == -inf`, and `exp(-inf / T) == 0`
 //! at every temperature, so no difficulty ever throws the game away.
 //!
 //! ## Why the `IterationCount` gate is load-bearing for the CLASS
@@ -45,10 +43,9 @@
 //! name contradicts — so a count crossing nothing crowns nobody, and a `Fixed(n)` declare is real,
 //! committed board progress needing no crown whoever is latched. A reject that ignored the count
 //! would therefore be wrong for the class. The AI candidate generator itself proposes
-//! `Fixed` at the published SUGGESTION against a bounded offer — the count the offer's
-//! suggestion (`ShortcutDecisionSchema::suggestion`) drives, which is at or below the published
-//! capacity and is the same integer
-//! wherever a producer's two answers coincide; `Fixed(n)` is additionally reachable through the
+//! `Fixed` at `ai_support::proposer_count`'s count — the published SUGGESTION, or fewer for a
+//! period that draws from the proposer's library — which is at or below the published
+//! capacity; `Fixed(n)` is additionally reachable through the
 //! public `GameAction` surface. `handle_declare_shortcut` checks the declared count against the
 //! global cap and against the offer's own `deliverable_capacity`; what it
 //! never checks is the declared shape against the schema's *suggested* `iteration_count` (the
@@ -72,7 +69,7 @@
 
 use engine::analysis::decision_template::{DecisionPoint, DecisionTemplate, IterationCount};
 use engine::analysis::loop_check::LoopCertificate;
-use engine::analysis::resource::{AnnouncedLead, ChargeBound, PeriodSignature, ResourceAxis};
+use engine::analysis::resource::{AnnouncedLead, ChargeBound, ResourceAxis};
 use engine::game::period_confirm::{ConfirmedPeriod, PeriodPerformance};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{GameState, WaitingFor};
@@ -105,10 +102,11 @@ impl TacticalPolicy for LoopShortcutPolicy {
         _state: &GameState,
         _player: PlayerId,
     ) -> Option<f32> {
-        // A hard-veto backstop for the CR 732.2a shortcut protocol: a pure state-machine policy
+        // A hard-veto backstop for the CR 733.2a shortcut protocol: a pure state-machine policy
         // with no deck signal (mirrors `XCastGatePolicy` / `SelfCostValuePolicy`). `verdict`
-        // short-circuits on one enum-discriminant compare for every non-shortcut candidate, so the
-        // unconditional activation costs nothing in the search inner loop.
+        // leaves every non-shortcut candidate after the session's check for a taken loop and one
+        // enum-discriminant compare, so the unconditional activation costs little in the search
+        // inner loop.
         // activation-constant: unconditional Reject backstop; all gating lives in `verdict`.
         Some(1.0)
     }
@@ -117,7 +115,12 @@ impl TacticalPolicy for LoopShortcutPolicy {
         let na = || PolicyVerdict::neutral(PolicyReason::new("loop_shortcut_na"));
         // (see `cycles_to_proposer_elimination` below for the CR 704 self-cost predicate)
 
-        // Cheapest possible gate FIRST (one enum-discriminant compare): every `ActivateAbility`
+        // The seat still holds what the loop it took gave it, so more is worth nothing now.
+        if (ctx.context.session).repeats_declared_loop(ctx.state, &ctx.candidate.action) {
+            return PolicyVerdict::reject(PolicyReason::new("loop_shortcut_repeats_a_taken_loop"));
+        }
+
+        // Cheap gate before the offer arms (one enum-discriminant compare): every `ActivateAbility`
         // candidate in the game runs this. It is also this policy's contribution to NaN safety —
         // `DeclineShortcut` exits here, so the policy can never reject BOTH candidates.
         // (`softmax_select_pairs` also self-heals on an all-`-inf` vector via its
@@ -139,7 +142,7 @@ impl TacticalPolicy for LoopShortcutPolicy {
         };
 
         match (predicted_winner, count) {
-            // CR 732.2b: an offer naming no winner is proposed as a draw, which every
+            // CR 733.2b: an offer naming no winner is proposed as a draw, which every
             // other player may still shorten.
             (None, IterationCount::WithoutEnd) => PolicyVerdict::preference(
                 DRAW_PROPOSAL_PREFERENCE,
@@ -151,23 +154,20 @@ impl TacticalPolicy for LoopShortcutPolicy {
                 "loop_shortcut_without_end_names_a_winner",
             )),
 
-            // CR 732.2a: a ZERO-repetition declaration is representable, and the engine treats
+            // CR 733.2a: a ZERO-repetition declaration is representable, and the engine treats
             // it as legal — `a_zero_count_declaration_validates_over_an_empty_range_but_still_
             // checks_cardinality` in `crates/engine/tests/integration/loop_shortcut.rs` pins
-            // exactly that — but it commits NO cycles while still spending the CR 732.2b
+            // exactly that — but it commits NO cycles while still spending the CR 733.2b
             // response window. That is the same weak-domination shape the over-bound arm below
             // rejects: the outcome set is {no-op, minus a response window}, so declining weakly
             // dominates it.
             //
-            // ⚠ ORDER IS LOAD-BEARING: this arm MUST precede the `!schema.is_bounded() => na()`
-            // arm below. `Fixed(0)` matches that guard too, so with the arms the other way round
-            // a zero-count declare on an UNBOUNDED offer scored NEUTRAL rather than rejected —
-            // and the domination argument above does not depend on boundedness at all. A
-            // declaration that commits nothing spends the CR 732.2b window whether or not the
-            // offer carries a bound, so the two schema shapes must reach the same verdict.
-            // `loop_shortcut_unbounded_declare_rejects_zero_count` is the regression for the
-            // unbounded half specifically, and it goes RED via `na()` if this arm is moved back
-            // below.
+            // ⚠ ORDER IS LOAD-BEARING: this arm MUST precede the arms below, which `Fixed(0)`
+            // also matches — and the domination argument above does not depend on boundedness
+            // at all. A declaration that commits nothing spends the CR 733.2b window whether or
+            // not the offer carries a bound, so the two schema shapes must reach the same
+            // verdict. `loop_shortcut_unbounded_declare_rejects_zero_count` is the regression
+            // for the unbounded half specifically, and it goes RED if this arm is moved below.
             //
             // No engine producer publishes `Fixed(0)`, so the generator's own candidate never
             // reaches this arm. The arm states the scoring arm's OWN precondition rather than
@@ -176,54 +176,19 @@ impl TacticalPolicy for LoopShortcutPolicy {
                 "loop_shortcut_bounded_declare_zero_count",
             )),
 
-            // CR 732.2a "a loop that repeats a specified number of times". The verdict splits
-            // on whether the OFFER states a real CR 704 bound, because the domination argument
-            // below is valid only when it does.
-            //
-            // UNBOUNDED offer ⇒ neither rejected nor boosted, deliberately. An offer whose
-            // producer measured no threshold publishes its absence, so it states
-            // no CR 704 threshold for a domination argument to stand on, and a count-blind
-            // reject would be wrong for the CLASS: `materialize_fixed_shortcut` drives and
-            // COMMITS `n` whole cycles, and a count that crosses nothing crowns nobody, so a
-            // small-`n` `Fixed` is genuine committed board progress whoever is latched.
-            //
-            // NOTE (tripwire, still live for the unbounded branch): a `Fixed(n)` large enough
-            // to cross lethal WOULD commit a `GameOver` — and against an offer whose name is
-            // RIGHT it still does. The drive crowns only the seat `proposal.predicted_winner` names
-            // (or any seat when it names nobody). Such a declare by a faller
-            // proposer is a committed self-loss, and this arm is still neutral on it. On a BOUNDED offer that hazard is
-            // discharged by the `loop_shortcut_declare_eliminates_proposer` arm BELOW, which asks
-            // `cycles_to_proposer_elimination` of the proposer alone. It is NOT discharged by
-            // `PeriodicDelta::elimination_cascade`'s contract: that cascade admits the proposer's
-            // own crossing as its last entry, so the published capacity can equal the proposer's
-            // own fatal count and a capacity-valued `Fixed` — the AI's only bounded candidate — can
-            // name it. That arm's remaining limit is stated where it sits, not assumed away here.
-            //
-            // The engine-side regression row that keeps this honest is
-            // `bounded_fixed_count_commits_exactly_n_periods`, which asserts zero eliminations
-            // and `committed == n × published δ` on all three fixtures.
-            //
-            // The guard asks the engine's `offered_fixed_count`, not `is_bounded` alone: a lethal
-            // drain stated at a fixed count — its crossing past what one take can drive — measured
-            // no rules threshold, yet its offered count IS the take it states, so the arms below
-            // score it at that count. Only a `Fixed` suggestion that states no take of its own
-            // stays neutral here.
-            (_, IterationCount::Fixed(_))
-                if engine::analysis::loop_check::offered_fixed_count(
-                    schema,
-                    *predicted_winner,
-                    certificate,
-                )
-                .is_none() =>
-            {
-                na()
+            // CR 733.2a + CR 104.2a: a take of an offer naming another seat as its winner crowns
+            // that seat, so declining weakly dominates it, bounded or not.
+            (Some(winner), IterationCount::Fixed(_)) if winner != proposer => {
+                PolicyVerdict::reject(PolicyReason::new(
+                    "loop_shortcut_declare_crowns_another_seat",
+                ))
             }
 
-            // CR 732.2a: over the offered bound. The AI-side mirror of the engine's own
+            // CR 733.2a: over the offered bound. The AI-side mirror of the engine's own
             // declare-time guard — such a declare names a count at which some living player
             // crosses a CR 704.5a / CR 704.5c / CR 104.3c threshold inside the proposal, which
             // is a conditional action, so the engine hands it back fail-closed with ZERO
-            // committed cycles while the CR 732.2b response window is spent. Weakly dominated
+            // committed cycles while the CR 733.2b response window is spent. Weakly dominated
             // by declining: the outcome set is {no-op minus a response window}.
             (_, IterationCount::Fixed(n)) if *n > schema.deliverable_capacity => {
                 PolicyVerdict::reject(
@@ -236,18 +201,18 @@ impl TacticalPolicy for LoopShortcutPolicy {
                 )
             }
 
-            // CR 732.2a: within the offered bound on a bounded offer ⇒ committed board
+            // CR 733.2a: within the offered bound on a bounded offer ⇒ committed board
             // progress whose eliminations the cascade predicted. Never the proposer — the
             // `Some(fatal)` branch below is what refuses that. Game-deciding ⇒ critical band, via the
             // auto-banding `PolicyVerdict::score` (NEVER `preference`, whose `debug_assert!`
             // band domain panics on this field's default).
             // CR 704.5a / CR 704.5c / CR 104.3c: the offered bound is derived from EVERY living
             // seat, and `PeriodicDelta::elimination_cascade` deliberately lets the PROPOSER's
-            // crossing bound it — CR 732.2a's shortcut proposer "need not be the player proposing
+            // crossing bound it — CR 733.2a's shortcut proposer "need not be the player proposing
             // the shortcut" who benefits, so the producer is right not to gate on proposer
             // benefit. That makes it the
             // DECIDING side's job, and nothing was doing it: the AI's only bounded candidate is `Fixed` at
-            // the published SUGGESTION — a count the offer's suggestion drives, at or below
+            // most the published SUGGESTION — a count the offer's suggestion drives, at or below
             // the published capacity, which the producer carries all the way to the binding
             // seat's own crossing. A self-mill period whose binding seat is the proposer
             // therefore scored CRITICAL for running the proposer's own library to exactly 0.
@@ -290,11 +255,7 @@ impl TacticalPolicy for LoopShortcutPolicy {
                     // so ask its certificate whether the drain runs against the proposer. A count
                     // that drains the declarer toward a loss is never progress for them, whoever
                     // the drain crowns at its crossing.
-                    None if certificate
-                        .per_cycle
-                        .as_ref()
-                        .and_then(PeriodSignature::bounding)
-                        .is_none()
+                    None if certificate.per_cycle.is_none()
                         && certificate.drives_toward_a_loss(*proposer) =>
                     {
                         PolicyVerdict::reject(
@@ -308,6 +269,22 @@ impl TacticalPolicy for LoopShortcutPolicy {
                     None if buys_only_mana_and_combats(certificate, period, *proposer) => {
                         PolicyVerdict::reject(
                             PolicyReason::new("loop_shortcut_declare_buys_only_mana_and_combats")
+                                .with_fact("declared", i64::from(*n)),
+                        )
+                    }
+                    // CR 733.2a: a take that states no rules threshold and crowns nobody commits
+                    // `n` repetitions of board progress, worth the draw offer's preference.
+                    None if predicted_winner.is_none()
+                        && engine::analysis::loop_check::offered_fixed_count(
+                            schema,
+                            *predicted_winner,
+                            certificate,
+                        )
+                        .is_none() =>
+                    {
+                        PolicyVerdict::preference(
+                            DRAW_PROPOSAL_PREFERENCE,
+                            PolicyReason::new("loop_shortcut_unstated_take_progress")
                                 .with_fact("declared", i64::from(*n)),
                         )
                     }
@@ -328,7 +305,7 @@ impl TacticalPolicy for LoopShortcutPolicy {
 /// (CR 601.2g, CR 605.3a, CR 605.3b), and mana left unspent empties as the step ends (CR 106.4,
 /// CR 500.5), so a count buys none of it; a period that uses the stack (CR 603.3), or whose plays
 /// were not read, keeps its mana. An added combat phase (CR 500.8) buys only what its combat
-/// moves on another axis. An offer with no bounding signature is never read this way.
+/// moves on another axis. An offer with no signature is never read this way.
 fn buys_only_mana_and_combats(
     certificate: &LoopCertificate,
     period: &ConfirmedPeriod,
@@ -338,19 +315,15 @@ fn buys_only_mana_and_combats(
         Some(PeriodPerformance::ManaAbilitiesOnly) => true,
         Some(PeriodPerformance::UsesTheStack) | None => false,
     };
-    certificate
-        .per_cycle
-        .as_ref()
-        .and_then(PeriodSignature::bounding)
-        .is_some_and(|signature| {
-            // Which axes one repetition moves, whichever repetitions the signature states.
-            signature
-                .period
-                .delta
-                .unbounded_axes_for(proposer)
-                .iter()
-                .all(|axis| match axis {
-                ResourceAxis::Mana(_) => mana_set_aside,
+    certificate.per_cycle.as_ref().is_some_and(|signature| {
+        // Which axes one repetition moves, whichever repetitions the signature states.
+        signature
+            .period
+            .delta
+            .unbounded_axes_for(proposer)
+            .iter()
+            .all(|axis| match axis {
+                ResourceAxis::Mana(..) => mana_set_aside,
                 ResourceAxis::CombatPhases => true,
                 ResourceAxis::Life(_)
                 | ResourceAxis::DamageDealt(_)
@@ -370,7 +343,7 @@ fn buys_only_mana_and_combats(
                 // CR 107.14: energy stays after the step ends, unlike mana, so a count buys it.
                 | ResourceAxis::Energy(_) => false,
             })
-        })
+    })
 }
 
 /// The fewest whole cycles of this offer's certified period, at most `declared`, that drive
@@ -451,13 +424,9 @@ fn cycles_to_proposer_elimination(
     declared: u32,
 ) -> Option<i64> {
     // A counted offer's suggestion stops short of its proposer's own departing repetition, and
-    // the suggestion is the only count this seat declares, so this estimate of one repetition
+    // no count this seat declares exceeds the suggestion, so this estimate of one repetition
     // times the count can only make it decline, never declare a fatal count.
-    let period = &certificate
-        .per_cycle
-        .as_ref()
-        .and_then(PeriodSignature::bounding)?
-        .period;
+    let period = &certificate.per_cycle.as_ref()?.period;
 
     // CR 704.3 + CR 704.5a: the first repetition inside which the proposer can reach 0 or less
     // life, off the engine's own authority. A scheduled pin may name the proposer at some
@@ -471,7 +440,7 @@ fn cycles_to_proposer_elimination(
     // refusing a declare the proposer could have survived rather than scoring one that kills
     // them, and the ceiling is the direction that over-charges. The engine's declare seam asks
     // the same producer the attributable question instead, because a refusal THERE denies
-    // CR 732.2a's licence outright; the two directions are the two questions and not a
+    // CR 733.2a's licence outright; the two directions are the two questions and not a
     // disagreement.
     //
     // No announced lead: stating one would move which declarations this veto refuses.
@@ -504,7 +473,7 @@ mod tests {
     use crate::config::{create_config, AiConfig, AiDifficulty, Platform};
     use crate::policies::context::SearchDepth;
     use crate::policies::registry::{NUDGE_MAX, PREFERENCE_MAX, STRONG_MAX};
-    use crate::search::{choose_action, score_candidates_with_session};
+    use crate::search::{choose_action, score_candidates_for_parallel_worker};
     use crate::session::AiSession;
     use engine::ai_support::{ActionMetadata, AiDecisionContext, CandidateAction, TacticalClass};
     use engine::analysis::decision_template::{
@@ -612,12 +581,21 @@ mod tests {
     }
 
     fn verdict_for(state: &GameState, candidate: &CandidateAction) -> PolicyVerdict {
+        verdict_in(&AiSession::empty().into(), state, candidate)
+    }
+
+    fn verdict_in(
+        session: &std::sync::Arc<AiSession>,
+        state: &GameState,
+        candidate: &CandidateAction,
+    ) -> PolicyVerdict {
         let config = create_config(AiDifficulty::Medium, Platform::Native);
         let decision = AiDecisionContext {
             waiting_for: state.waiting_for.clone(),
             candidates: vec![declare(IterationCount::Fixed(1)), decline()],
         };
-        let context = crate::context::AiContext::empty(&config.weights);
+        let mut context = crate::context::AiContext::empty(&config.weights);
+        context.session = session.clone();
         LoopShortcutPolicy.verdict(&PolicyContext {
             state,
             decision: &decision,
@@ -645,33 +623,66 @@ mod tests {
         }
     }
 
-    /// Reach-guard: prove the synthetic offer state actually reaches the SCORER with BOTH
-    /// candidates alive. `validate_candidates` simulates both shortcut actions, and a 1-element
-    /// survivor set makes `deterministic_choice` (`search.rs:2127-2129`, `if actions.len() == 1`)
-    /// short-circuit the scorer entirely — which would make the e2e tests below pass with the
-    /// policy deleted. Exactly 2 scored entries is the only proof that neither happened.
-    fn assert_both_candidates_reach_the_scorer(state: &GameState, config: &AiConfig) {
-        let session = AiSession::arc_from_game(state);
-        let scored = score_candidates_with_session(state, P0, config, &session);
-        assert_eq!(
-            scored.len(),
-            2,
-            "both shortcut candidates must survive validate_candidates + gate_candidates and reach \
-             the scorer (1 entry ⇒ deterministic_choice short-circuited ⇒ the test would be \
-             VACUOUS); got {scored:?}"
-        );
+    /// Reach-guard: the engine issues the proposer both answers, so the choice between them is
+    /// the policy's and not a one-element domain's.
+    fn assert_both_candidates_are_issued(state: &GameState) {
+        let issued = issued(state);
+        assert_eq!(issued.len(), 2, "{issued:?}");
         assert!(
-            scored
+            issued
                 .iter()
-                .any(|(a, _)| matches!(a, GameAction::DeclareShortcut { .. })),
-            "DeclareShortcut must reach the scorer; got {scored:?}"
+                .any(|a| matches!(a, GameAction::DeclareShortcut { .. })),
+            "{issued:?}"
         );
-        assert!(
-            scored
-                .iter()
-                .any(|(a, _)| matches!(a, GameAction::DeclineShortcut)),
-            "DeclineShortcut must reach the scorer; got {scored:?}"
-        );
+        assert!(issued.contains(&GameAction::DeclineShortcut), "{issued:?}");
+    }
+
+    /// Every AI difficulty, each named by `every_difficulty_is_listed`'s wildcard-free match.
+    const EVERY_DIFFICULTY: [AiDifficulty; 6] = [
+        AiDifficulty::VeryEasy,
+        AiDifficulty::Easy,
+        AiDifficulty::Medium,
+        AiDifficulty::Hard,
+        AiDifficulty::VeryHard,
+        AiDifficulty::CEDH,
+    ];
+
+    #[test]
+    fn every_difficulty_is_listed() {
+        for (at, difficulty) in EVERY_DIFFICULTY.into_iter().enumerate() {
+            let rank = match difficulty {
+                AiDifficulty::VeryEasy => 0,
+                AiDifficulty::Easy => 1,
+                AiDifficulty::Medium => 2,
+                AiDifficulty::Hard => 3,
+                AiDifficulty::VeryHard => 4,
+                AiDifficulty::CEDH => 5,
+            };
+            assert_eq!(at, rank, "{difficulty:?}");
+        }
+    }
+
+    /// The answers the engine issues the proposer at `state`.
+    fn issued(state: &GameState) -> Vec<GameAction> {
+        engine::ai_support::candidate_actions(state)
+            .into_iter()
+            .map(|candidate| candidate.action)
+            .collect()
+    }
+
+    /// The proposer's answer at `state` on every difficulty and seeds 0, 1 and 2.
+    fn every_answer(state: &GameState) -> Vec<(AiDifficulty, u64, Option<GameAction>)> {
+        EVERY_DIFFICULTY
+            .into_iter()
+            .flat_map(|difficulty| {
+                let config = create_config(difficulty, Platform::Native);
+                (0..3u64).map(move |seed| {
+                    let action =
+                        choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(seed));
+                    (difficulty, seed, action)
+                })
+            })
+            .collect()
     }
 
     /// The policy has NO `DeckFeatures` axis (it is a pure state-machine veto), so
@@ -715,7 +726,7 @@ mod tests {
         )
     }
 
-    /// CR 732.2a: an offer naming no winner is worth proposing as a draw; declining it is neutral.
+    /// CR 733.2a: an offer naming no winner is worth proposing as a draw; declining it is neutral.
     #[test]
     fn a_without_end_offer_naming_no_winner_prefers_the_draw() {
         let state = without_end_offer(None);
@@ -735,31 +746,38 @@ mod tests {
         assert_eq!(kind_of(&v), "loop_shortcut_without_end_names_a_winner");
     }
 
-    /// Rows 3 + 5 + 7 — THE CLASS GUARD: `materialize_fixed_shortcut` COMMITS every cycle it
-    /// drives, and a count that crosses nothing crowns nobody, so a `Fixed(n)` declare is real
-    /// board progress for ANY latched winner. Proves the reject set is not one state too wide.
-    ///
-    /// This row stays green LEGITIMATELY, not by luck: `ShortcutDecisionSchema::default()`
-    /// measures no threshold, so `is_bounded()` is FALSE and the
-    /// verdict takes the deliberately-neutral unbounded branch. That branch is asserted
-    /// DIRECTLY by `loop_shortcut_unbounded_offer_keeps_fixed_neutral` below, so a future
-    /// re-scoping that deletes the `!schema.is_bounded()` guard fails THERE with a message
-    /// naming the guard, rather than here with no explanation.
+    /// CR 733.2a + CR 104.2a: a `Fixed` declare on an offer that states no take of its own is
+    /// scored by whom its take crowns: the proposer's crown is progress, another seat's is
+    /// refused, and a take crowning nobody keeps the draw offer's preference.
+    /// The offer states are built by hand: no printed board found reaches an offer naming a seat other than its proposer as winner.
     #[test]
-    fn declare_fixed_is_never_rejected() {
+    fn a_fixed_declare_on_an_unstated_offer_is_scored_by_whom_it_crowns() {
         for (predicted_winner, state) in unbounded_offer_states() {
-            let v = verdict_for(&state, &declare(IterationCount::Fixed(3)));
             assert_eq!(
-                delta_of(&v),
-                0.0,
-                "Fixed(n) is committed progress, never vetoed nor boosted (winner \
-                 {predicted_winner:?})"
+                engine::analysis::loop_check::offered_fixed_count(
+                    schema_of(&state),
+                    predicted_winner,
+                    certificate_of(&state)
+                ),
+                None,
+                "REACH-GUARD: the offer states no take of its own (winner {predicted_winner:?})"
             );
-            assert_eq!(kind_of(&v), "loop_shortcut_na");
+            let v = verdict_for(&state, &declare(IterationCount::Fixed(3)));
+            let expected = match predicted_winner {
+                None => "loop_shortcut_unstated_take_progress",
+                Some(P0) => "loop_shortcut_bounded_declare_progress",
+                Some(_) => "loop_shortcut_declare_crowns_another_seat",
+            };
+            assert_eq!(kind_of(&v), expected, "winner {predicted_winner:?}: {v:?}");
+            assert_eq!(
+                matches!(v, PolicyVerdict::Reject { .. }),
+                predicted_winner == Some(P1),
+                "winner {predicted_winner:?}: {v:?}"
+            );
         }
     }
 
-    /// CR 732.2a + CR 704.5a: a lethal drain whose crossing lies past what one take can drive is
+    /// CR 733.2a + CR 704.5a: a lethal drain whose crossing lies past what one take can drive is
     /// offered at the repetitions that fit, naming no winner and measuring no rules threshold.
     /// That offered count is the take it states, so a declaration of it is scored as committed
     /// progress for the seat the drain feeds — not left neutral for want of a threshold — while a
@@ -811,19 +829,26 @@ mod tests {
         );
         assert_eq!(kind_of(&drained), "loop_shortcut_declare_drains_proposer");
 
-        // CR 732.2a: a signature no producer bounded the count with reads as none.
-        let verdict_scoped = |scope| {
-            kind_of(&verdict_for(
-                &rescoped(&fallback(P1), scope),
-                &declare(IterationCount::Fixed(OFFERED)),
-            ))
-        };
+        // CR 704.5a: an unbounded signature states every repetition's movement, so the walk
+        // charges the proposer the drain it carries.
+        let unbounded_drain = with_per_cycle(&fallback(P1), |per_cycle| {
+            *per_cycle = Some(PeriodSignature {
+                period: periodic(&[], &[(P0, 1), (P1, -1)]),
+                scope: SignatureScope::Unbounded,
+            });
+        });
         assert_eq!(
-            verdict_scoped(SignatureScope::Unbounded),
-            "loop_shortcut_declare_drains_proposer"
+            kind_of(&verdict_for(
+                &unbounded_drain,
+                &declare(IterationCount::Fixed(OFFERED))
+            )),
+            "loop_shortcut_declare_eliminates_proposer"
         );
         assert_ne!(
-            verdict_scoped(SignatureScope::EveryRepetition),
+            kind_of(&verdict_for(
+                &rescoped(&fallback(P1), SignatureScope::EveryRepetition),
+                &declare(IterationCount::Fixed(OFFERED)),
+            )),
             "loop_shortcut_declare_drains_proposer"
         );
     }
@@ -866,7 +891,7 @@ mod tests {
 
     /// The same bounded offer on a caller-built board, publishing `points` and the engine's
     /// own `declaration` for them. The single offer literal the self-cost rows share, so the
-    /// CR 732.2a offer-writer census counts one fixture site however many shapes they stage.
+    /// CR 733.2a offer-writer census counts one fixture site however many shapes they stage.
     fn bounded_offer_declaring(
         mut state: GameState,
         bound: u32,
@@ -922,7 +947,7 @@ mod tests {
     /// One repetition's whole-game delta on the POISON axis (CR 704.5c). Kept separate from
     /// [`periodic`] so the common life/library rows stay two-argument, and so a poison row needs
     /// no post-construction mutation of `waiting_for` — reaching into the offer to patch the
-    /// certificate would add an in-test hit to the CR 732.2a offer-writer census for no gain.
+    /// certificate would add an in-test hit to the CR 733.2a offer-writer census for no gain.
     fn periodic_poison(poison: &[(PlayerId, i64)]) -> PeriodicDelta {
         PeriodicDelta {
             delta: ResourceVector {
@@ -1247,7 +1272,7 @@ mod tests {
         (state, slot)
     }
 
-    /// CR 704.5a + CR 119.3 + CR 732.2a — **a declaration that aims a charged target slot at the
+    /// CR 704.5a + CR 119.3 + CR 733.2a — **a declaration that aims a charged target slot at the
     /// proposer is refused, even though the observed period drained somebody else.**
     ///
     /// The certified period's NET delta charges the proposer nothing: the window saw the slot
@@ -1460,7 +1485,7 @@ mod tests {
         );
     }
 
-    /// CR 704.5a + CR 704.5c + CR 732.2a: the veto reads a growing period repetition by
+    /// CR 704.5a + CR 704.5c + CR 733.2a: the veto reads a growing period repetition by
     /// repetition — losing 2, 3, 4, 5, 6 life takes a 20-life proposer out at the fifth, and
     /// poison rising 1, 2, 3, 4 reaches ten at the fourth — where the first repetition alone
     /// would last to the tenth.
@@ -1505,11 +1530,11 @@ mod tests {
         }
     }
 
-    /// CR 732.2a — the BOUNDED branch, both halves, on ONE schema differing only in `n`.
+    /// CR 733.2a — the BOUNDED branch, both halves, on ONE schema differing only in `n`.
     ///
     /// (i) `Fixed(4)` against a published capacity of 10 ⇒ committed progress well inside every
     /// seat's headroom, so the critical band `PolicyVerdict::score` routes `8.0` to. (ii) `Fixed(11)` ⇒ the engine hands it back fail-closed with ZERO committed
-    /// cycles and the CR 732.2b window spent, i.e. weakly dominated by declining.
+    /// cycles and the CR 733.2b window spent, i.e. weakly dominated by declining.
     ///
     /// REVERT-PROBES, each flipping a DIFFERENT subset so neither dominates the other:
     /// * ⓟ1 restore `(_, IterationCount::Fixed(_)) => na()` ⇒ BOTH arms collapse to
@@ -1517,9 +1542,6 @@ mod tests {
     /// * ⓟ2 delete the `n > schema.deliverable_capacity` conjunct ⇒ arm (ii) SCORES instead of
     ///   rejecting ⇒ FAILS while arm (i) still passes, which is what proves the reject half is
     ///   not carried by ⓟ1.
-    /// * ⓟ3 invert `ShortcutDecisionSchema::is_bounded()` to `is_none()` ⇒ the in-test schema reads
-    ///   unbounded ⇒ both arms take `na()` ⇒ FAILS, and so does
-    ///   `loop_shortcut_unbounded_offer_keeps_fixed_neutral`.
     #[test]
     fn loop_shortcut_bounded_declare_scores_and_rejects_over_bound() {
         let state = bounded_offer_state(10);
@@ -1557,8 +1579,8 @@ mod tests {
         );
     }
 
-    /// CR 732.2a — the ZERO-count arm asserted directly. A `Fixed(0)` declaration commits no
-    /// cycles while still spending the CR 732.2b response window, so declining weakly
+    /// CR 733.2a — the ZERO-count arm asserted directly. A `Fixed(0)` declaration commits no
+    /// cycles while still spending the CR 733.2b response window, so declining weakly
     /// dominates it and it must be rejected rather than scored.
     ///
     /// The arm previously carried no row at all: the suite covered `Fixed(4)` and `Fixed(11)`
@@ -1587,28 +1609,17 @@ mod tests {
         assert_eq!(kind_of(&v), "loop_shortcut_bounded_declare_zero_count");
     }
 
-    /// CR 732.2a — the UNBOUNDED half of the same arm, which the row above structurally cannot
+    /// CR 733.2a — the UNBOUNDED half of the same arm, which the row above structurally cannot
     /// see because it asserts a bounded schema as its reach-guard.
     ///
-    /// The defect this pins was real and measured: with `(_, Fixed(0))` sitting BELOW
-    /// `(_, Fixed(_)) if !schema.is_bounded() => na()`, a zero-count declare on an unbounded
-    /// offer matched the `na()` guard first and scored NEUTRAL. The domination argument does
-    /// not depend on boundedness — a declaration committing no cycles spends the CR 732.2b
+    /// The domination argument does not depend on boundedness — a declaration committing no cycles spends the CR 733.2b
     /// response window either way — so the two schema shapes must reach the same verdict.
     ///
     /// Driven across every `predicted_winner` because the arm binds `_` on that axis; if the
     /// reorder had accidentally been written as a winner-specific arm, only one of these three
     /// would pass.
     ///
-    /// THE `Fixed(4)` CONTRAST IS LOAD-BEARING, not decoration. A "fix" that deleted the
-    /// `!is_bounded() => na()` arm outright would satisfy the reject assertions above while
-    /// silently re-scoping every unbounded `Fixed(n)` into the bounded scoring path. Asserting
-    /// that a NON-zero count on the SAME state is still neutral is what distinguishes "the zero
-    /// arm now precedes the neutral arm" from "the neutral arm is gone".
-    ///
-    /// REVERT-PROBE: move the `(_, IterationCount::Fixed(0))` arm back below the
-    /// `!schema.is_bounded()` arm ⇒ `Fixed(0)` reaches `na()` ⇒ this row reads `"loop_shortcut_na"`
-    /// with delta `0.0` and FAILS, while every bounded row stays green.
+    /// The `Fixed(4)` contrast on the same state shows the zero arm refuses only a zero count.
     ///
     /// On the reason string: it still reads `..._bounded_declare_zero_count` although the arm
     /// now covers both schema shapes. Left as-is deliberately — a `PolicyReason` kind is a
@@ -1626,84 +1637,41 @@ mod tests {
             let zero = verdict_for(&state, &declare(IterationCount::Fixed(0)));
             assert!(
                 matches!(zero, PolicyVerdict::Reject { .. }),
-                "a zero-cycle declare commits nothing while spending the CR 732.2b window \
+                "a zero-cycle declare commits nothing while spending the CR 733.2b window \
                  whether or not the offer is bounded (winner {predicted_winner:?}), got {zero:?}"
             );
             assert_eq!(kind_of(&zero), "loop_shortcut_bounded_declare_zero_count");
 
             let nonzero = verdict_for(&state, &declare(IterationCount::Fixed(4)));
-            assert_eq!(
+            assert_ne!(
                 kind_of(&nonzero),
-                "loop_shortcut_na",
-                "the neutral arm must survive the reorder — only ZERO is pulled ahead of it \
-                 (winner {predicted_winner:?})"
+                "loop_shortcut_bounded_declare_zero_count",
+                "only ZERO is refused by the zero arm (winner {predicted_winner:?})"
             );
-            assert_eq!(delta_of(&nonzero), 0.0);
-        }
-    }
-
-    /// CR 732.2a — the `na()` branch asserted DIRECTLY rather than inferred from which arm
-    /// happened to be reached. This row and the one above assert OPPOSITE outcomes for the
-    /// SAME `Fixed(n)`, discriminated by ONE field of the schema: a constant-`na()`
-    /// implementation fails the row above, a constant-`Score` implementation fails this one.
-    ///
-    /// REVERT-PROBES: ⓟ3 (invert `is_bounded()` to `is_none()`) ⇒ the default schema reads bounded ⇒
-    /// this row gets `Score` / `"…_progress"` ⇒ FAILS. ⓟ4 delete the
-    /// `!schema.is_bounded() => na()` branch ⇒ same failure, and `declare_fixed_is_never_rejected`
-    /// fails with it.
-    #[test]
-    fn loop_shortcut_unbounded_offer_keeps_fixed_neutral() {
-        for (predicted_winner, state) in unbounded_offer_states() {
-            assert!(
-                !schema_of(&state).is_bounded(),
-                "REACH-GUARD: this row asserts the UNBOUNDED branch, so the default schema must \
-                 read unbounded — `ShortcutDecisionSchema::default()` carries \
-                 no measured threshold; measured {:?}",
-                schema_of(&state).repetition_bound
-            );
-            let v = verdict_for(&state, &declare(IterationCount::Fixed(4)));
-            assert_eq!(
-                delta_of(&v),
-                0.0,
-                "an offer stating NO CR 704 bound gives the domination argument nothing to \
-                 stand on, so `Fixed(n)` is deliberately neutral (winner {predicted_winner:?})"
-            );
-            assert_eq!(kind_of(&v), "loop_shortcut_na");
         }
     }
 
     #[test]
     fn a_draw_offer_is_declared_as_one() {
-        let config = create_config(AiDifficulty::VeryEasy, Platform::Native);
         let state = without_end_offer(None);
-        assert_both_candidates_reach_the_scorer(&state, &config);
-
-        let session = AiSession::arc_from_game(&state);
-        let scored = score_candidates_with_session(&state, P0, &config, &session);
-        let score_of = |wanted: &GameAction| {
-            scored
-                .iter()
-                .find(|(a, _)| a == wanted)
-                .map(|(_, s)| *s)
-                .unwrap_or_else(|| panic!("{wanted:?} is not scored: {scored:?}"))
-        };
-        let declare_score = score_of(&GameAction::DeclareShortcut {
-            count: IterationCount::WithoutEnd,
-            template: None,
-        });
-        let decline_score = score_of(&GameAction::DeclineShortcut);
-        assert!(
-            declare_score - decline_score > NUDGE_MAX,
-            "declare = {declare_score}, decline = {decline_score}"
-        );
+        assert_both_candidates_are_issued(&state);
+        for (difficulty, seed, action) in every_answer(&state) {
+            assert_eq!(
+                action,
+                Some(GameAction::DeclareShortcut {
+                    count: IterationCount::WithoutEnd,
+                    template: None,
+                }),
+                "{difficulty:?} seed {seed}"
+            );
+        }
     }
 
-    /// CR 732.2a: a draw offer whose repetitions show its proposer a card names a count, and the
+    /// CR 733.2a: a draw offer whose repetitions show its proposer a card names a count, and the
     /// AI declares that count: the generator emits it beside the decline and the policy prefers it.
     #[test]
     fn a_draw_offer_naming_a_count_is_declared() {
         const OFFERED: u32 = 1_000;
-        let config = create_config(AiDifficulty::VeryEasy, Platform::Native);
         let state = offer_state_from(
             P0,
             None,
@@ -1722,26 +1690,17 @@ mod tests {
             !schema_of(&state).is_bounded(),
             "REACH-GUARD: no threshold measured"
         );
-        assert_both_candidates_reach_the_scorer(&state, &config);
-
-        let session = AiSession::arc_from_game(&state);
-        let scored = score_candidates_with_session(&state, P0, &config, &session);
-        let score_of = |wanted: &GameAction| {
-            scored
-                .iter()
-                .find(|(a, _)| a == wanted)
-                .map(|(_, s)| *s)
-                .unwrap_or_else(|| panic!("{wanted:?} is not scored: {scored:?}"))
-        };
-        let declare_score = score_of(&GameAction::DeclareShortcut {
-            count: IterationCount::Fixed(OFFERED),
-            template: None,
-        });
-        let decline_score = score_of(&GameAction::DeclineShortcut);
-        assert!(
-            declare_score - decline_score > NUDGE_MAX,
-            "declare = {declare_score}, decline = {decline_score}"
-        );
+        assert_both_candidates_are_issued(&state);
+        for (difficulty, seed, action) in every_answer(&state) {
+            assert_eq!(
+                action,
+                Some(GameAction::DeclareShortcut {
+                    count: IterationCount::Fixed(OFFERED),
+                    template: None,
+                }),
+                "{difficulty:?} seed {seed}"
+            );
+        }
     }
 
     /// An offer whose period's plays were not read keeps its mana: a count adding red mana for 3
@@ -1751,8 +1710,10 @@ mod tests {
     fn a_count_with_no_read_period_does_not_set_its_mana_aside() {
         let ogre = |life: &[(PlayerId, i64)]| {
             let mut period = periodic(&[], life);
-            // `ResourceVector::mana` is indexed [W, U, B, R, G, C].
-            period.delta.mana[3] = 1;
+            period
+                .delta
+                .mana
+                .insert((P0, engine::types::mana::ManaType::Red), 1);
             bounded_offer_with_period(7, period)
         };
         let mana_only = ogre(&[(P0, -3)]);
@@ -1874,10 +1835,10 @@ mod tests {
 
     /// CR 500.8 + CR 615.1a: with Energy Field ("Prevent all damage that would be dealt to you
     /// by sources you don't control.") under P1, each counted period pays 1 of P0's life for an
-    /// extra combat whose damage is prevented, so the seats that do not search decline it; the
-    /// same board without Energy Field drains P1 and they declare it.
+    /// extra combat whose damage is prevented, so every difficulty declines it; the same board
+    /// without Energy Field drains P1 and every difficulty declares the offered count.
     #[test]
-    fn a_count_whose_combats_move_nothing_is_declined_by_the_seats_that_do_not_search() {
+    fn a_count_whose_combats_move_nothing_is_declined_on_every_difficulty() {
         use engine::types::game_state::LoopDetectionMode;
 
         let db = integration_card_db();
@@ -1904,14 +1865,30 @@ mod tests {
                 Some(axes),
                 "{mode:?} {p1:?}: the published signature"
             );
-            for difficulty in [AiDifficulty::VeryEasy, AiDifficulty::Easy] {
-                let config = create_config(difficulty, Platform::Native);
-                let mut rng = SmallRng::seed_from_u64(0);
-                let action = choose_action(&state, P0, &config, &mut rng);
+            // The drain moves no library, so the count shown is the suggestion.
+            let count = schema_of(&state).iteration_count.clone();
+            assert_eq!(count, IterationCount::Fixed(17), "{mode:?} {p1:?}");
+            let declare = GameAction::DeclareShortcut {
+                count,
+                template: schema_of(&state)
+                    .suggestion(offer_period(&state).1)
+                    .cloned(),
+            };
+            assert_eq!(
+                issued(&state),
+                vec![declare.clone(), GameAction::DeclineShortcut],
+                "{mode:?} {p1:?}"
+            );
+            let expected = if declares {
+                declare
+            } else {
+                GameAction::DeclineShortcut
+            };
+            for (difficulty, seed, action) in every_answer(&state) {
                 assert_eq!(
-                    matches!(action, Some(GameAction::DeclareShortcut { .. })),
-                    declares,
-                    "{mode:?} {p1:?} {difficulty:?}: {action:?}"
+                    action,
+                    Some(expected.clone()),
+                    "{mode:?} {p1:?} {difficulty:?} seed {seed}"
                 );
             }
         }
@@ -2018,11 +1995,11 @@ mod tests {
 
     /// The action VeryEasy and Easy choose at the offer.
     fn non_searching_choices(state: &GameState) -> Vec<Option<GameAction>> {
+        assert_both_candidates_are_issued(state);
         [AiDifficulty::VeryEasy, AiDifficulty::Easy]
             .into_iter()
             .map(|difficulty| {
                 let config = create_config(difficulty, Platform::Native);
-                assert_both_candidates_reach_the_scorer(state, &config);
                 choose_action(state, P0, &config, &mut SmallRng::seed_from_u64(0))
             })
             .collect()
@@ -2069,7 +2046,7 @@ mod tests {
         );
         assert_eq!(
             proposer_axes(&state),
-            Some(vec![ResourceAxis::Mana(ManaType::Colorless)]),
+            Some(vec![ResourceAxis::Mana(P0, ManaType::Colorless)]),
             "{mode:?}"
         );
         let schema = schema_of(&state).clone();
@@ -2090,7 +2067,7 @@ mod tests {
             "{mode:?}"
         );
         let unbounded = rescoped(&state, SignatureScope::Unbounded);
-        assert_ne!(
+        assert_eq!(
             kind_of(&verdict_for(
                 &unbounded,
                 &offered_declare(
@@ -2099,18 +2076,34 @@ mod tests {
                 )
             )),
             "loop_shortcut_declare_eliminates_proposer",
-            "{mode:?}: an unbounded signature bounds no count"
+            "{mode:?}: an unbounded signature still states every repetition's movement"
         );
-        for action in non_searching_choices(&state) {
-            assert!(
-                matches!(
-                    &action,
-                    Some(GameAction::DeclareShortcut { count, .. })
-                        if *count == schema.iteration_count
-                ),
-                "{mode:?}: {action:?}"
-            );
+        // CR 704.5a: each repetition nets {C}{C} for 1 life, so 18 leaves P0 at 1 life.
+        assert_eq!(
+            schema.iteration_count,
+            IterationCount::Fixed(18),
+            "{mode:?}"
+        );
+        let declare = GameAction::DeclareShortcut {
+            count: schema.iteration_count.clone(),
+            template: schema.suggestion(offer_period(&state).1).cloned(),
+        };
+        assert_eq!(
+            issued(&state),
+            vec![declare.clone(), GameAction::DeclineShortcut],
+            "{mode:?}"
+        );
+        for (difficulty, seed, action) in every_answer(&state) {
+            assert_eq!(action, Some(declare.clone()), "{difficulty:?} seed {seed}");
         }
+        // The scored worker path answers the proposer's offer as `choose_action` does.
+        let config = create_config(AiDifficulty::Medium, Platform::Native);
+        let worker: Vec<GameAction> =
+            score_candidates_for_parallel_worker(&state, P0, &config, None)
+                .into_iter()
+                .map(|(action, _)| action)
+                .collect();
+        assert_eq!(worker, vec![declare]);
     }
 
     /// CR 605.3a + CR 106.4: Treasonous Ogre ("Pay 3 life: Add {R}.") makes its mana with a mana
@@ -2144,7 +2137,7 @@ mod tests {
         );
         assert_eq!(
             proposer_axes(&state),
-            Some(vec![ResourceAxis::Mana(ManaType::Red)]),
+            Some(vec![ResourceAxis::Mana(P0, ManaType::Red)]),
             "{mode:?}"
         );
         let count = schema_of(&state).iteration_count.clone();
@@ -2157,13 +2150,13 @@ mod tests {
             "{mode:?}"
         );
         let unbounded = rescoped(&state, SignatureScope::Unbounded);
-        assert_ne!(
+        assert_eq!(
             kind_of(&verdict_for(
                 &unbounded,
                 &offered_declare(&unbounded, count)
             )),
             "loop_shortcut_declare_buys_only_mana_and_combats",
-            "{mode:?}: an unbounded signature bounds no count"
+            "{mode:?}: an unbounded signature still states every repetition's movement"
         );
         for action in non_searching_choices(&state) {
             assert_eq!(action, Some(GameAction::DeclineShortcut), "{mode:?}");
@@ -2213,7 +2206,7 @@ mod tests {
         );
     }
 
-    /// CR 732.5 + CR 104.4b: Worldgorger Dragon under Animate Dead loops with P1's Lightning Bolt
+    /// CR 733.5 + CR 104.4b: Worldgorger Dragon under Animate Dead loops with P1's Lightning Bolt
     /// outside it. Driven to the engine's offer of a draw without end, two AI seats play it out:
     /// whichever way the seats answer it, the game is a draw.
     #[test]
@@ -2419,7 +2412,7 @@ mod tests {
         );
     }
 
-    /// CR 508.1b + CR 732.2a: Hellkite Charger ("Whenever this creature attacks, you may pay
+    /// CR 508.1b + CR 733.2a: Hellkite Charger ("Whenever this creature attacks, you may pay
     /// {5}{R}{R}. If you do, untap all attacking creatures and after this phase, there is an
     /// additional combat phase.") wearing Bear Umbra beside Moraug, Fury of Akoum on four seats is
     /// offered with a defender point, and the seats that do not search declare the offer's own
@@ -2554,7 +2547,7 @@ mod tests {
         (runner, monolith)
     }
 
-    /// CR 732.2a: an AI seat holds its key for its own turns, so its Monolith loop is offered to
+    /// CR 733.2a: an AI seat holds its key for its own turns, so its Monolith loop is offered to
     /// it, and it declares a count whose life cost (Burning-Tree Shaman) the take pays exactly.
     #[test]
     fn an_ai_seat_holds_its_key_on_its_own_turn_and_combos() {
@@ -2624,7 +2617,7 @@ mod tests {
         assert_eq!(due_loop_recording_key(&state, &ai_players), None);
     }
 
-    /// CR 102.1 + CR 732.2a: an AI seat's hold covers only its own turns, so on another player's
+    /// CR 102.1 + CR 733.2a: an AI seat's hold covers only its own turns, so on another player's
     /// turn, where it owns no decision, its loop is offered to nobody.
     #[test]
     fn an_ai_seat_holds_only_its_own_turns_and_is_offered_nothing_off_them() {
@@ -2817,6 +2810,1059 @@ mod tests {
                     state.waiting_for,
                     WaitingFor::Priority { player: P0 }
                 ));
+            }
+        }
+    }
+
+    /// The Magda turn-21 dump driven to its offer: at P0's empty-stack priority P0 activates Clock
+    /// of Omens ("Tap two untapped artifacts you control: Untap target artifact."), tapping
+    /// Battered Golem and Universal Automaton to untap Universal Automaton; every other priority
+    /// passes.
+    fn magda_offer() -> GameState {
+        use std::io::Read;
+
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../engine/tests/fixtures/magda_treasure_turn21_4p.json.gz");
+        let mut json = String::new();
+        flate2::read::GzDecoder::new(std::fs::File::open(&path).expect("the Magda dump"))
+            .read_to_string(&mut json)
+            .expect("the Magda dump inflates");
+        let mut document: serde_json::Value = serde_json::from_str(&json).expect("JSON");
+        engine::types::game_state::record_captured_onsets(&mut document);
+        let board = document.get("gameState").cloned().unwrap_or(document);
+        let mut state =
+            serde_json::from_value::<engine::types::game_state::PersistedGameState>(board)
+                .expect("the persisted shape")
+                .into_game_state()
+                .expect("the Magda dump restores");
+        state.loop_detection = engine::types::game_state::LoopDetectionMode::Interactive;
+
+        let name_of = |state: &GameState, id: &ObjectId| {
+            state
+                .objects
+                .get(id)
+                .map_or(String::new(), |object| object.name.clone())
+        };
+        for _ in 0..80 {
+            if matches!(
+                state.waiting_for,
+                WaitingFor::LoopShortcut { .. } | WaitingFor::GameOver { .. }
+            ) {
+                return state;
+            }
+            let who = state.waiting_for.acting_player().expect("an acting player");
+            let actions = engine::ai_support::legal_actions_for_viewer(&state, who).0;
+            let find = |wanted: &dyn Fn(&GameAction) -> bool| actions.iter().find(|a| wanted(a));
+            let chosen = if let WaitingFor::Priority { player } = state.waiting_for {
+                (player == P0 && state.stack.is_empty())
+                    .then(|| {
+                        find(&|a| {
+                            matches!(a, GameAction::ActivateAbility { source_id, .. }
+                                if name_of(&state, source_id) == "Clock of Omens")
+                        })
+                    })
+                    .flatten()
+                    .or_else(|| find(&|a| matches!(a, GameAction::PassPriority)))
+            } else {
+                find(&|a| {
+                    matches!(a, GameAction::ChooseTarget { target: Some(TargetRef::Player(seat)) }
+                        if *seat == P1)
+                })
+                .or_else(|| {
+                    find(&|a| {
+                        matches!(a, GameAction::ChooseTarget { target: Some(TargetRef::Object(id)) }
+                            if name_of(&state, id) == "Universal Automaton")
+                    })
+                })
+                .or_else(|| {
+                    find(&|a| match a {
+                        GameAction::SelectCards { cards } => {
+                            let mut names: Vec<String> =
+                                cards.iter().map(|id| name_of(&state, id)).collect();
+                            names.sort_unstable();
+                            names == ["Battered Golem", "Universal Automaton"]
+                        }
+                        _ => false,
+                    })
+                })
+                .or_else(|| {
+                    find(&|a| matches!(a, GameAction::DecideOptionalEffect { accept: true }))
+                })
+                .or_else(|| actions.first())
+            }
+            .cloned()
+            .expect("an action at the beat");
+            let actor = engine::game::turn_control::authorized_submitter_for_player(&state, who);
+            engine::game::engine::apply(&mut state, actor, chosen).expect("the beat applies");
+        }
+        state
+    }
+
+    /// CR 733.2a: Magda, Brazen Outlaw ("Whenever a Dwarf you control becomes tapped, create a
+    /// Treasure token.") with Xorn ("If you would create one or more Treasure tokens, instead
+    /// create those tokens plus an additional Treasure token.") and Universal Automaton
+    /// ("Changeling") under Clock of Omens makes Treasures that persist while nothing falls, so the
+    /// unbounded offer naming no winner is declared at its offered count on every difficulty.
+    #[test]
+    fn magda_declares_its_offered_count_on_every_difficulty() {
+        let state = magda_offer();
+        let schema = schema_of(&state);
+        assert_eq!(state.waiting_for.acting_player(), Some(P0));
+        assert!(!schema.is_bounded(), "REACH-GUARD: the offer is unbounded");
+        assert_eq!(
+            engine::analysis::loop_check::offered_fixed_count(schema, None, certificate_of(&state)),
+            None,
+            "REACH-GUARD: the suggestion states no take of its own"
+        );
+        let declare = GameAction::DeclareShortcut {
+            count: IterationCount::Fixed(1000),
+            template: schema.suggestion(offer_period(&state).1).cloned(),
+        };
+        assert_eq!(
+            issued(&state),
+            vec![declare.clone(), GameAction::DeclineShortcut]
+        );
+        assert_eq!(
+            kind_of(&verdict_for(
+                &state,
+                &CandidateAction {
+                    action: declare.clone(),
+                    metadata: ActionMetadata::for_actor(Some(P0), TacticalClass::Utility),
+                }
+            )),
+            "loop_shortcut_unstated_take_progress"
+        );
+        for (difficulty, seed, action) in every_answer(&state) {
+            assert_eq!(action, Some(declare.clone()), "{difficulty:?} seed {seed}");
+        }
+    }
+
+    /// Boards of real cards on which the AI takes a loop and is asked about it again. One session
+    /// per game; the AI answers every offer, and each "may" is checked against the policy.
+    mod taken_loops {
+        use super::*;
+        use crate::search::choose_action_with_session;
+        use crate::test_support::shared_integration_card_db;
+        use engine::ai_support::legal_actions;
+        use engine::analysis::loop_check::ShortcutResponse;
+        use engine::game::effects::attach::attach_to;
+        use engine::game::scenario::{GameRunner, GameScenario};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::ability::AbilityKind;
+        use engine::types::game_state::{CastPaymentMode, LoopDetectionMode, ManaChoice};
+        use engine::types::mana::ManaType;
+        use engine::types::phase::Phase;
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use Zone::{Battlefield, Hand};
+
+        type Cards<'a> = &'a [(&'static str, Zone, usize)];
+        /// How much the hand-played seats want an action; the first of the best is played.
+        type Wish<'a> = &'a dyn Fn(&GameState, &GameAction) -> i32;
+
+        const TAKEN_ONCE: [&str; 4] = ["take", "yes", "decline", "no"];
+        const TAKEN_AGAIN: [&str; 5] = ["yes", "take", "yes", "decline", "no"];
+        const LEFT_ALONE: [&str; 3] = ["yes", "decline", "no"];
+
+        struct Game {
+            run: GameRunner,
+            ai: Arc<AiSession>,
+            ids: HashMap<(PlayerId, &'static str), Vec<ObjectId>>,
+            /// What an unbounded offer's count is cut to, so that a take is short.
+            count: Option<u32>,
+        }
+
+        impl Game {
+            /// P0's main phase with `seats[n]`'s cards for player `n`.
+            fn new(seats: &[Cards]) -> Self {
+                let db = shared_integration_card_db();
+                let mut scenario = GameScenario::new_n_player(seats.len() as u8, 7);
+                scenario.at_phase(Phase::PreCombatMain);
+                let mut ids = HashMap::<_, Vec<_>>::new();
+                for (seat, cards) in (0..).map(PlayerId).zip(seats) {
+                    scenario.with_library_top(seat, &["Swamp"; 12]);
+                    for &(name, zone, copies) in *cards {
+                        let mut add = || scenario.add_real_card(seat, name, zone, db);
+                        ids.entry((seat, name))
+                            .or_default()
+                            .extend((0..copies).map(|_| add()));
+                    }
+                }
+                let mut run = scenario.build();
+                run.state_mut().loop_detection = LoopDetectionMode::Interactive;
+                Self {
+                    ai: AiSession::arc_from_game(run.state()),
+                    run,
+                    ids,
+                    count: Some(3),
+                }
+            }
+
+            fn id(&self, name: &'static str) -> ObjectId {
+                self.ids[&(P0, name)][0]
+            }
+
+            fn foe(&self, name: &'static str) -> ObjectId {
+                self.ids[&(P1, name)][0]
+            }
+
+            fn state(&self) -> &GameState {
+                self.run.state()
+            }
+
+            fn named(&self, name: &str) -> Vec<ObjectId> {
+                let state = self.state();
+                (state.battlefield.iter().copied())
+                    .filter(|id| state.objects[id].name == name)
+                    .collect()
+            }
+
+            fn attach(&mut self, attachment: ObjectId, host: ObjectId) {
+                attach_to(self.run.state_mut(), attachment, host);
+            }
+
+            fn act(&mut self, action: GameAction) {
+                self.run.act(action).expect("a legal action");
+            }
+
+            fn cast(&mut self, id: ObjectId) {
+                self.act(GameAction::CastSpell {
+                    object_id: id,
+                    card_id: self.state().objects[&id].card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                });
+            }
+
+            fn activate(&mut self, id: ObjectId, ability_index: usize) {
+                self.act(GameAction::ActivateAbility {
+                    source_id: id,
+                    ability_index,
+                    payment_mode: CastPaymentMode::Auto,
+                });
+            }
+
+            fn answer(&mut self, wish: Wish) {
+                let state = self.state();
+                let best = (legal_actions(state).into_iter())
+                    .filter(|action| {
+                        use GameAction::{CancelCast, Concede, PassPriority};
+                        !matches!(action, PassPriority | CancelCast | Concede { .. })
+                    })
+                    .rev()
+                    .max_by_key(|action| wish(state, action));
+                self.act(best.unwrap_or(GameAction::PassPriority));
+            }
+
+            /// Plays by hand until `stop`, an empty stack or the end of the game.
+            fn until(&mut self, wish: Wish, stop: impl Fn(&GameState) -> bool) {
+                for _ in 0..300 {
+                    match &self.state().waiting_for {
+                        _ if stop(self.state()) => return,
+                        WaitingFor::GameOver { .. } => return,
+                        WaitingFor::Priority { .. } if self.state().stack.is_empty() => return,
+                        WaitingFor::Priority { .. } => {
+                            self.run.pass_holding_team().expect("passing priority");
+                        }
+                        _ => self.answer(wish),
+                    }
+                }
+                panic!("the play does not stop");
+            }
+
+            fn reach_offer(&mut self, wish: Wish) {
+                self.until(wish, is_offer);
+                assert!(is_offer(self.state()));
+            }
+
+            /// Passes until P0 may act above something on the stack.
+            fn reach_response(&mut self, wish: Wish) {
+                let ours = WaitingFor::Priority { player: P0 };
+                self.until(wish, |state| state.waiting_for == ours);
+                assert!(!self.state().stack.is_empty());
+            }
+
+            /// P1 casts `spell` with the next priority it gets, choosing by `choose`.
+            fn foe_casts(&mut self, spell: &'static str, wish: Wish, choose: Wish) {
+                loop {
+                    match &self.state().waiting_for {
+                        WaitingFor::Priority { player } if *player == P1 => break,
+                        WaitingFor::Priority { .. } => self.act(GameAction::PassPriority),
+                        _ => self.answer(wish),
+                    }
+                }
+                self.cast(self.foe(spell));
+                while !matches!(self.state().waiting_for, WaitingFor::Priority { .. }) {
+                    self.answer(choose);
+                }
+            }
+
+            /// Casts `id` from hand or activates its first ability, giving up `victim` for its cost.
+            fn spend(&mut self, id: ObjectId, victim: ObjectId, target: Option<ObjectId>) {
+                let index = (self.state().objects[&id].abilities.iter())
+                    .position(|ability| ability.kind == AbilityKind::Activated);
+                match index {
+                    Some(index) => self.activate(id, index),
+                    None => self.cast(id),
+                }
+                while !matches!(
+                    self.state().waiting_for,
+                    WaitingFor::Priority { .. } | WaitingFor::LoopShortcut { .. }
+                ) {
+                    self.answer(&|_, action| match action {
+                        GameAction::SelectCards { cards } => i32::from(*cards == [victim]),
+                        action => i32::from(aims_at(action).is_some() && aims_at(action) == target),
+                    });
+                }
+            }
+
+            /// Whether the policy rejects `action` as a repetition of a loop the AI took.
+            fn rejects(&self, action: GameAction) -> bool {
+                let candidate = CandidateAction {
+                    action,
+                    ..declare(IterationCount::Fixed(1))
+                };
+                let verdict = verdict_in(&self.ai, self.state(), &candidate);
+                kind_of(&verdict) == "loop_shortcut_repeats_a_taken_loop"
+            }
+
+            /// Plays by hand to the next offer or "may" of `asked`, and applies the AI's answer: at
+            /// an offer its own, at a "may" its "no", or a "yes" when the policy lets it say yes.
+            fn ask(&mut self, wish: Wish, asked: &[ObjectId]) -> Option<&'static str> {
+                self.until(wish, |state| match &state.waiting_for {
+                    WaitingFor::LoopShortcut { .. } => true,
+                    WaitingFor::OptionalEffectChoice { source_id, .. } => asked.contains(source_id),
+                    _ => false,
+                });
+                let unbounded = is_unbounded(self.state());
+                let count = match &mut self.run.state_mut().waiting_for {
+                    WaitingFor::LoopShortcut { schema, .. } => {
+                        if let (true, Some(count)) = (unbounded, self.count) {
+                            schema.iteration_count = IterationCount::Fixed(count);
+                        }
+                        Some(schema.iteration_count.clone())
+                    }
+                    WaitingFor::OptionalEffectChoice { .. } => None,
+                    _ => return None,
+                };
+                assert_eq!(self.state().waiting_for.acting_player(), Some(P0));
+                let yes = GameAction::DecideOptionalEffect { accept: true };
+                let rejected = self.rejects(match &count {
+                    Some(count) => declare(count.clone()).action,
+                    None => yes.clone(),
+                });
+                if count.is_none() && !rejected {
+                    self.act(yes);
+                    return Some("yes");
+                }
+                let answer = choose_action_with_session(
+                    self.state(),
+                    P0,
+                    &create_config(AiDifficulty::VeryEasy, Platform::Native),
+                    &mut SmallRng::seed_from_u64(1),
+                    &self.ai,
+                )
+                .expect("an answer");
+                let said = match &answer {
+                    GameAction::DeclareShortcut { count: taken, .. } => {
+                        assert!(!unbounded || Some(taken) == count.as_ref(), "{taken:?}");
+                        "take"
+                    }
+                    GameAction::DeclineShortcut => "decline",
+                    GameAction::DecideOptionalEffect { accept: false } => "no",
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(rejected, said != "take", "{said} is the policy's answer");
+                self.act(answer);
+                while let WaitingFor::RespondToShortcut { .. } = self.state().waiting_for {
+                    let response = ShortcutResponse::Accept;
+                    self.act(GameAction::RespondToShortcut { response });
+                }
+                Some(said)
+            }
+
+            /// The answers until the stack is empty or the game is over; more than eight is a loop
+            /// that does not stop.
+            fn play_on(&mut self, wish: Wish, asked: &[ObjectId]) -> Vec<&'static str> {
+                (std::iter::from_fn(|| self.ask(wish, asked)).take(9)).collect()
+            }
+
+            fn offer_has_source(&self, name: &'static str) -> bool {
+                certificate_of(self.state())
+                    .period_objects
+                    .sources
+                    .contains(&self.id(name))
+            }
+
+            fn won(&self) -> bool {
+                self.state().waiting_for == WaitingFor::GameOver { winner: Some(P0) }
+            }
+        }
+
+        fn is_offer(state: &GameState) -> bool {
+            matches!(state.waiting_for, WaitingFor::LoopShortcut { .. })
+        }
+
+        fn is_unbounded(state: &GameState) -> bool {
+            is_offer(state)
+                && (certificate_of(state).per_cycle.as_ref())
+                    .is_some_and(|signature| signature.bounding().is_none())
+        }
+
+        fn aims_at(action: &GameAction) -> Option<ObjectId> {
+            match action {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(id)),
+                } => Some(*id),
+                _ => None,
+            }
+        }
+
+        fn no(_: &GameState, action: &GameAction) -> i32 {
+            i32::from(*action == GameAction::DecideOptionalEffect { accept: false })
+        }
+
+        /// Yes to every "may", and every target from `aim`.
+        fn yes(aim: &[ObjectId]) -> impl Fn(&GameState, &GameAction) -> i32 {
+            let aim = aim.to_vec();
+            move |_, action| match action {
+                GameAction::DecideOptionalEffect { accept: true } => 1,
+                action => i32::from(aims_at(action).is_some_and(|id| aim.contains(&id))),
+            }
+        }
+
+        /// Yes to every "may", and each source's trigger at its own target.
+        fn aimed(aims: &[(ObjectId, ObjectId)]) -> impl Fn(&GameState, &GameAction) -> i32 {
+            let aims = aims.to_vec();
+            move |state, action| match (&state.waiting_for, aims_at(action)) {
+                (
+                    WaitingFor::TriggerTargetSelection {
+                        source_id: Some(from),
+                        ..
+                    },
+                    Some(id),
+                ) => i32::from(aims.contains(&(*from, id))),
+                _ => yes(&[])(state, action),
+            }
+        }
+
+        /// `wish`, with `source`'s trigger on top of those that trigger with it, and `accept` for
+        /// its "may".
+        fn on_top(
+            source: ObjectId,
+            accept: bool,
+            wish: impl Fn(&GameState, &GameAction) -> i32,
+        ) -> impl Fn(&GameState, &GameAction) -> i32 {
+            move |state, action| match (&state.waiting_for, action) {
+                (
+                    WaitingFor::OrderTriggers { triggers, .. },
+                    GameAction::OrderTriggers { order },
+                ) => i32::from(order.last().map(|at| triggers[*at].source_id) == Some(source)),
+                (
+                    WaitingFor::OptionalEffectChoice { source_id, .. },
+                    GameAction::DecideOptionalEffect { accept: said },
+                ) if *source_id == source => i32::from(*said == accept),
+                _ => wish(state, action),
+            }
+        }
+
+        /// Every counter goes on `fed`, and only `oak` makes Squirrels.
+        fn feeding(oak: ObjectId, fed: ObjectId) -> impl Fn(&GameState, &GameAction) -> i32 {
+            on_top(oak, true, move |state: &GameState, action: &GameAction| {
+                i32::from(aims_at(action) == Some(fed)) + no(state, action)
+            })
+        }
+
+        /// Scurry Oak + Ivy Lane Denizen at their first offer, a second Oak beside them, with
+        /// `p0` and `p1` in play or in hand; and the Oak the loop feeds.
+        fn oaks(p0: Cards, p1: Cards) -> (Game, ObjectId) {
+            let cards = [
+                &[
+                    ("Ivy Lane Denizen", Battlefield, 1),
+                    ("Scurry Oak", Hand, 2),
+                    ("Forest", Battlefield, 14),
+                ][..],
+                p0,
+            ];
+            let mut game = Game::new(&[&cards.concat(), p1]);
+            let [fed, other, ..] = game.ids[&(P0, "Scurry Oak")][..] else {
+                unreachable!()
+            };
+            game.cast(fed);
+            game.until(&no, is_offer);
+            game.cast(other);
+            game.reach_offer(&yes(&[fed]));
+            (game, fed)
+        }
+
+        /// P1's Essence Warden gains life for each Squirrel; that life is not P0's to hold.
+        #[test]
+        fn a_loop_taken_in_full_is_declined_until_its_count_is_higher() {
+            let (mut game, oak) = oaks(&[], &[("Essence Warden", Battlefield, 1)]);
+            let wish = yes(&[oak]);
+            assert_eq!(game.ask(&wish, &[oak]), Some("take"));
+            game.run.state_mut().players[1].life = 10;
+            for expected in ["yes", "decline"] {
+                assert_eq!(game.ask(&wish, &[oak]), Some(expected));
+            }
+            game.count = Some(4);
+            game.reach_offer(&wish);
+            assert_eq!(game.ask(&wish, &[oak]), Some("take"));
+        }
+
+        /// Basalt Monolith + Power Artifact, at the count the engine offers.
+        #[test]
+        fn a_mana_loop_is_taken_again_only_once_its_mana_is_spent() {
+            let mut game = Game::new(&[
+                &[
+                    ("Basalt Monolith", Battlefield, 1),
+                    ("Power Artifact", Battlefield, 1),
+                    ("Darksteel Colossus", Hand, 1),
+                ],
+                &[],
+            ]);
+            game.count = None;
+            let monolith = game.id("Basalt Monolith");
+            game.attach(game.id("Power Artifact"), monolith);
+            let marks = [ResourceAxis::Mana(P0, ManaType::Colorless)];
+            game.run.state_mut().mark_unbounded_loop(P0, &marks, &[]);
+            let abilities =
+                [true, false].map(|mana| activated_ability(game.state(), monolith, mana));
+            let reach_offer = |game: &mut Game| {
+                while !is_offer(game.state()) {
+                    let tapped = game.state().objects[&monolith].tapped;
+                    game.activate(monolith, abilities[usize::from(tapped)]);
+                    game.until(&no, is_offer);
+                }
+            };
+            for expected in ["take", "decline", "decline"] {
+                reach_offer(&mut game);
+                assert_eq!(game.ask(&no, &[]), Some(expected));
+            }
+            game.cast(game.id("Darksteel Colossus"));
+            game.until(&no, is_offer);
+            reach_offer(&mut game);
+            assert_eq!(game.ask(&no, &[]), Some("take"));
+        }
+
+        /// Activates `steps` in turn until the loop is offered.
+        fn activate_until_offered(game: &mut Game, steps: &[(ObjectId, usize)], wish: Wish) {
+            for &(id, ability) in steps.iter().cycle().take(24) {
+                game.activate(id, ability);
+                game.until(wish, is_offer);
+                if is_offer(game.state()) {
+                    return;
+                }
+            }
+            panic!("no offer");
+        }
+
+        #[test]
+        fn each_of_two_oaks_is_taken_once() {
+            let (mut game, first) = oaks(&[], &[]);
+            let second = game.ids[&(P0, "Scurry Oak")][1];
+            assert_eq!(game.ask(&yes(&[first]), &[]), Some("take"));
+
+            // The second Oak's loop is offered before its "may", so its "may" is asked on a copy.
+            let taken = game.state().clone();
+            game.reach_offer(&yes(&[second]));
+            game.act(GameAction::DeclineShortcut);
+            assert_eq!(game.ask(&yes(&[second]), &[second]), Some("yes"));
+            game.run = GameRunner::from_state(taken);
+
+            for (oak, expected) in [(second, "take"), (first, "decline"), (second, "decline")] {
+                game.reach_offer(&yes(&[oak]));
+                assert_eq!(game.ask(&no, &[]), Some(expected));
+            }
+        }
+
+        #[test]
+        fn a_loop_is_taken_again_after_its_tokens_are_spent() {
+            let (mut game, oak) = oaks(&[("Ashnod's Altar", Battlefield, 1)], &[]);
+            game.count = Some(8);
+            let wish = yes(&[oak]);
+            assert_eq!(game.ask(&wish, &[oak]), Some("take"));
+            for _ in 0..5 {
+                game.reach_response(&wish);
+                let squirrel = game.named("Squirrel")[0];
+                game.spend(game.id("Ashnod's Altar"), squirrel, None);
+                if is_offer(game.state()) {
+                    game.act(GameAction::DeclineShortcut);
+                }
+            }
+            assert_eq!(game.ask(&wish, &[oak]), Some("yes"));
+            game.reach_offer(&wish);
+            assert_eq!(game.ask(&wish, &[oak]), Some("take"));
+        }
+
+        #[test]
+        fn a_may_of_a_card_outside_the_loop_is_answered_yes() {
+            let (mut game, oak) = oaks(
+                &[("Grazing Gladehart", Battlefield, 1), ("Island", Hand, 1)],
+                &[],
+            );
+            assert_eq!(game.play_on(&yes(&[oak]), &[oak]), TAKEN_ONCE);
+            let island = game.id("Island");
+            game.act(GameAction::PlayLand {
+                object_id: island,
+                card_id: game.state().objects[&island].card_id,
+            });
+            let gladehart = game.id("Grazing Gladehart");
+            assert_eq!(game.ask(&no, &[gladehart]), Some("yes"));
+        }
+
+        /// Neighborhood Guardian pumps one Grizzly Bears. When P1 destroys it, the loop can pump the
+        /// other.
+        #[test]
+        fn a_loop_is_taken_again_after_an_opponents_play() {
+            for (murdered, expected) in [(false, &LEFT_ALONE[..]), (true, &TAKEN_AGAIN[..])] {
+                let (mut game, oak) = oaks(
+                    &[
+                        ("Neighborhood Guardian", Battlefield, 1),
+                        ("Grizzly Bears", Battlefield, 2),
+                    ],
+                    &[("Murder", Hand, 1), ("Swamp", Battlefield, 3)],
+                );
+                let [first, second] = game.ids[&(P0, "Grizzly Bears")][..] else {
+                    unreachable!()
+                };
+                let (denizen, guardian) = (
+                    game.id("Ivy Lane Denizen"),
+                    game.id("Neighborhood Guardian"),
+                );
+                let at = |bears| aimed(&[(denizen, oak), (guardian, bears)]);
+                game.act(GameAction::DeclineShortcut);
+                game.reach_offer(&at(first));
+                assert_eq!(game.ask(&at(first), &[oak]), Some("take"));
+                if murdered {
+                    game.foe_casts("Murder", &at(first), &yes(&[first]));
+                }
+                let next = if murdered { second } else { first };
+                assert_eq!(game.play_on(&at(next), &[oak]), expected);
+            }
+        }
+
+        /// Restoration Angel and Felidar Guardian return each other, each a new object every time.
+        #[test]
+        fn a_may_that_chose_a_target_is_answered_yes() {
+            let mut game = Game::new(&[
+                &[
+                    ("Restoration Angel", Battlefield, 1),
+                    ("Soul Warden", Battlefield, 1),
+                    ("Acid Web Spider", Battlefield, 1),
+                    ("Felidar Guardian", Hand, 1),
+                    ("Plains", Battlefield, 4),
+                ],
+                &[],
+            ]);
+            let (angel, guardian) = (game.id("Restoration Angel"), game.id("Felidar Guardian"));
+            let (warden, spider) = (game.id("Soul Warden"), game.id("Acid Web Spider"));
+            let at = |blinked| {
+                let aims = [(guardian, angel), (angel, blinked)];
+                on_top(warden, true, aimed(&aims))
+            };
+            game.cast(guardian);
+            for expected in ["take", "decline"] {
+                assert_eq!(game.ask(&at(guardian), &[]), Some(expected));
+            }
+            // The Angel returns Acid Web Spider instead, which ends the loop.
+            let said = game.play_on(&at(spider), &[guardian, angel]);
+            assert_eq!(said, ["yes", "yes"]);
+        }
+
+        /// Each payoff becomes a source of the Oak loop, cast after the AI's last "no".
+        #[test]
+        fn a_payoff_the_ai_casts_makes_another_loop() {
+            for payoffs in [&["Essence Warden", "Impact Tremors"][..], &["Beck"][..]] {
+                let (mut game, oak) = oaks(
+                    &[
+                        ("Essence Warden", Hand, 1),
+                        ("Impact Tremors", Hand, 1),
+                        ("Beck", Hand, 1),
+                        ("Mountain", Battlefield, 1),
+                        ("Island", Battlefield, 1),
+                        ("Llanowar Elves", Hand, 1),
+                    ],
+                    &[],
+                );
+                let wish = yes(&[oak]);
+                assert_eq!(game.play_on(&wish, &[oak]), TAKEN_ONCE);
+                for payoff in payoffs {
+                    game.cast(game.id(payoff));
+                    if *payoff != "Essence Warden" {
+                        assert_eq!(game.play_on(&wish, &[oak]), [""; 0]);
+                        game.cast(game.id("Llanowar Elves"));
+                    }
+                    assert_eq!(game.ask(&wish, &[oak]), Some("yes"), "{payoff}");
+                    game.reach_offer(&wish);
+                    assert!(game.offer_has_source(payoff));
+                    assert_eq!(game.play_on(&wish, &[oak])[0], "take", "{payoff}");
+                }
+                assert_eq!(game.won(), payoffs.contains(&"Impact Tremors"));
+            }
+        }
+
+        #[test]
+        fn a_creature_the_ai_casts_does_not_bring_the_loop_back() {
+            let (mut game, oak) = oaks(
+                &[
+                    ("Llanowar Elves", Hand, 1),
+                    ("Elvish Mystic", Hand, 1),
+                    ("Grizzly Bears", Hand, 2),
+                ],
+                &[],
+            );
+            let wish = yes(&[oak]);
+            assert_eq!(game.play_on(&wish, &[oak]), TAKEN_ONCE);
+            for name in ["Llanowar Elves", "Elvish Mystic", "Grizzly Bears"] {
+                for id in game.ids[&(P0, name)].clone() {
+                    game.cast(id);
+                    let said = game.play_on(&wish, &[oak]);
+                    assert!(said.contains(&"decline"), "{name}: {said:?}");
+                    assert!(!said.contains(&"take"), "{name}: {said:?}");
+                    assert_eq!(said.last(), Some(&"no"), "{name}: {said:?}");
+                }
+            }
+        }
+
+        /// Two Oaks make the same Squirrels and are fed in turn: one spent allows one take, not two.
+        #[test]
+        fn a_take_moves_the_other_loops_up_too() {
+            let (mut game, first) = oaks(
+                &[
+                    ("Viscera Seer", Battlefield, 1),
+                    ("Llanowar Elves", Hand, 2),
+                    ("Elvish Mystic", Hand, 1),
+                ],
+                &[],
+            );
+            let second = game.ids[&(P0, "Scurry Oak")][1];
+            let elves = game.ids[&(P0, "Llanowar Elves")].clone();
+            assert_eq!(game.play_on(&yes(&[first]), &[first, second]), TAKEN_ONCE);
+            game.cast(elves[0]);
+            assert_eq!(game.play_on(&yes(&[second]), &[first, second]), TAKEN_AGAIN);
+
+            let squirrel = game.named("Squirrel")[0];
+            game.spend(game.id("Viscera Seer"), squirrel, None);
+            let in_turn = |state: &GameState, action: &GameAction| {
+                let squirrels = (state.battlefield.iter())
+                    .filter(|id| state.objects[id].name == "Squirrel")
+                    .count();
+                yes(&[[first, second][squirrels % 2]])(state, action)
+            };
+            assert_eq!(game.play_on(&in_turn, &[first, second]), [""; 0]);
+            game.cast(elves[1]);
+            assert_eq!(game.play_on(&in_turn, &[first, second]), TAKEN_AGAIN);
+            game.cast(game.id("Elvish Mystic"));
+            assert_eq!(game.play_on(&in_turn, &[first, second]), LEFT_ALONE);
+        }
+
+        /// Imposing Sovereign's tapped Squirrels are still held; Glare of Subdual's are used.
+        #[test]
+        fn tapped_tokens_are_held_unless_a_play_tapped_them() {
+            let (mut game, oak) = oaks(&[], &[("Imposing Sovereign", Battlefield, 1)]);
+            assert_eq!(game.play_on(&yes(&[oak]), &[oak]), TAKEN_ONCE);
+
+            let (mut game, oak) = oaks(
+                &[("Glare of Subdual", Battlefield, 1)],
+                &[("Grizzly Bears", Battlefield, 1)],
+            );
+            let wish = yes(&[oak]);
+            assert_eq!(game.ask(&wish, &[oak]), Some("take"));
+            game.reach_response(&wish);
+            let squirrel = game.named("Squirrel")[0];
+            let bears = game.foe("Grizzly Bears");
+            game.spend(game.id("Glare of Subdual"), squirrel, Some(bears));
+            assert_eq!(game.play_on(&wish, &[oak]), TAKEN_AGAIN);
+        }
+
+        #[test]
+        fn a_loop_is_taken_again_in_a_later_step() {
+            let (mut game, oak) = oaks(&[("Luminarch Aspirant", Battlefield, 1)], &[]);
+            let wish = yes(&[oak]);
+            assert_eq!(game.play_on(&wish, &[oak]), TAKEN_ONCE);
+            while game.state().phase == Phase::PreCombatMain {
+                game.run.pass_holding_team().expect("passing priority");
+            }
+            assert_eq!(game.play_on(&wish, &[oak]), TAKEN_AGAIN);
+        }
+
+        /// Sanctum Weaver under Umbral Mantle makes white mana, then blue.
+        #[test]
+        fn a_loop_that_raises_another_axis_is_another_loop() {
+            let mut game = Game::new(&[
+                &[
+                    ("Sanctum Weaver", Battlefield, 1),
+                    ("Umbral Mantle", Battlefield, 1),
+                    ("Ajani's Welcome", Battlefield, 5),
+                ],
+                &[],
+            ]);
+            let weaver = game.id("Sanctum Weaver");
+            game.attach(game.id("Umbral Mantle"), weaver);
+            for (wanted, expected) in [
+                (ManaType::White, "take"),
+                (ManaType::White, "decline"),
+                (ManaType::White, "decline"),
+                (ManaType::Blue, "take"),
+            ] {
+                let choice = ManaChoice::SingleColor(wanted);
+                activate_until_offered(&mut game, &[(weaver, 0), (weaver, 1)], &|_, action| {
+                    i32::from(
+                        matches!(action, GameAction::ChooseManaColor { choice: made, .. }
+                        if *made == choice),
+                    )
+                });
+                assert_eq!(game.ask(&no, &[]), Some(expected), "{wanted:?}");
+            }
+        }
+
+        /// Nim Deathmantle's payment is what returns Grave Titan after the take.
+        #[test]
+        fn a_take_that_ends_inside_a_repetition_is_finished() {
+            let mut game = Game::new(&[
+                &[
+                    ("Nim Deathmantle", Battlefield, 1),
+                    ("Ashnod's Altar", Battlefield, 1),
+                    ("Grave Titan", Battlefield, 1),
+                    ("Grizzly Bears", Battlefield, 2),
+                ],
+                &[],
+            ]);
+            let (mantle, altar) = (game.id("Nim Deathmantle"), game.id("Ashnod's Altar"));
+            let titan = game.id("Grave Titan");
+            let wish = yes(&[]);
+            for _ in 0..5 {
+                let mut fodder = [game.named("Zombie"), game.named("Grizzly Bears")].concat();
+                fodder.truncate(2);
+                for victim in fodder.into_iter().chain([titan]) {
+                    game.spend(altar, victim, None);
+                    if victim != titan && is_offer(game.state()) {
+                        game.act(GameAction::DeclineShortcut);
+                    }
+                }
+                game.until(&wish, is_offer);
+                if is_offer(game.state()) {
+                    break;
+                }
+            }
+            assert_eq!(game.ask(&wish, &[mantle]), Some("take"));
+            assert_eq!(game.state().objects[&titan].zone, Zone::Graveyard);
+            assert_eq!(game.ask(&wish, &[mantle]), Some("yes"));
+            game.until(&wish, is_offer);
+            assert_eq!(game.state().objects[&titan].zone, Battlefield);
+        }
+
+        /// The loop answers Mentor of the Meek's payment no; three lands are left to pay it.
+        #[test]
+        fn a_may_the_loop_answers_no_stays_open() {
+            let mut game = Game::new(&[
+                &[
+                    ("Mentor of the Meek", Battlefield, 1),
+                    ("Ivy Lane Denizen", Battlefield, 1),
+                    ("Forest", Battlefield, 9),
+                    ("Scurry Oak", Hand, 2),
+                ],
+                &[],
+            ]);
+            let (oak, mentor) = (game.id("Scurry Oak"), game.id("Mentor of the Meek"));
+            let wish = on_top(mentor, false, yes(&[oak]));
+            game.cast(oak);
+            game.until(&no, is_offer);
+            game.cast(game.ids[&(P0, "Scurry Oak")][1]);
+            game.reach_offer(&wish);
+            let said = game.play_on(&wish, &[oak, mentor]);
+            assert_eq!(said, ["take", "yes", "yes", "yes", "no"]);
+        }
+
+        /// The loop answers Aether Charge no the first time and yes the second. With a third player
+        /// alive, the second offer names no winner, and the loop goes on by hand after it is taken.
+        #[test]
+        fn an_offer_that_eliminates_a_player_is_not_a_repetition() {
+            let start = |third: &[Cards]| {
+                let ours: Cards = &[
+                    ("Ivy Lane Denizen", Battlefield, 1),
+                    ("Herd Baloth", Battlefield, 1),
+                    ("Aether Charge", Battlefield, 1),
+                    ("Forest", Battlefield, 1),
+                    ("Llanowar Elves", Hand, 1),
+                ];
+                let mut game = Game::new(&[&[ours, &[]], third].concat());
+                game.cast(game.id("Llanowar Elves"));
+                game
+            };
+            let charged = |game: &Game, accept| {
+                let baloth = game.id("Herd Baloth");
+                on_top(game.id("Aether Charge"), accept, yes(&[baloth]))
+            };
+            let third: &[Cards] = &[&[("Leyline of Sanctity", Battlefield, 1)]];
+            for third in [&[], third] {
+                let mut game = start(third);
+                assert_eq!(game.ask(&charged(&game, false), &[]), Some("take"));
+                game.reach_offer(&charged(&game, true));
+                assert!(!is_unbounded(game.state()));
+                assert!(!game.rejects(declare(IterationCount::Fixed(3)).action));
+                if third.is_empty() {
+                    assert_eq!(game.ask(&no, &[]), Some("take"));
+                    assert!(game.won());
+                }
+            }
+
+            let mut game = start(third);
+            game.run.state_mut().players[1].life = 40;
+            let (wish, baloth) = (charged(&game, true), game.id("Herd Baloth"));
+            game.reach_offer(&wish);
+            if let WaitingFor::LoopShortcut { schema, .. } = &mut game.run.state_mut().waiting_for {
+                schema.iteration_count = IterationCount::Fixed(2);
+            }
+            assert_eq!(game.ask(&wish, &[]), Some("take"));
+            assert_eq!(game.ask(&wish, &[baloth]), Some("yes"));
+            game.reach_offer(&wish);
+            game.act(GameAction::DeclineShortcut);
+            assert_eq!(game.ask(&wish, &[baloth]), Some("yes"));
+        }
+
+        /// P1's Charismatic Conqueror asks once per Squirrel whether it is tapped.
+        #[test]
+        fn an_opponents_question_inside_the_loop_stays_open() {
+            let conqueror = &[("Charismatic Conqueror", Battlefield, 1)];
+            let (mut game, oak) = oaks(&[], conqueror);
+            let conqueror = game.foe("Charismatic Conqueror");
+            let wish = yes(&[oak]);
+            let vampires = game.named("Vampire").len();
+            assert_eq!(
+                game.play_on(&wish, &[oak, conqueror]),
+                ["take", "yes", "yes", "decline", "yes", "no"]
+            );
+            assert_eq!(game.named("Vampire").len(), vampires);
+        }
+
+        /// Lys Alana Huntmaster's Elf restarts the loop while the Elf spell that made it waits.
+        fn huntmaster(p0: Cards, p1: Cards) -> (Game, ObjectId) {
+            let ours = [&[("Lys Alana Huntmaster", Battlefield, 1)][..], p0].concat();
+            let (mut game, oak) = oaks(&ours, p1);
+            assert_eq!(game.play_on(&yes(&[oak]), &[oak]), TAKEN_ONCE);
+            (game, oak)
+        }
+
+        /// With two Squirrels spent, the loop is offered above the spell. With Peregrin Took, each
+        /// Elf and each Squirrel comes with a Food, so one repetition makes two tokens.
+        #[test]
+        fn a_payoff_counts_as_cast_once_it_has_resolved() {
+            for (other, spent, above) in [
+                ("Ashnod's Altar", 0, &["no"][..]),
+                ("Ashnod's Altar", 2, &LEFT_ALONE[..]),
+                ("Peregrin Took", 0, &["no"][..]),
+            ] {
+                let (mut game, oak) =
+                    huntmaster(&[("Essence Warden", Hand, 1), (other, Battlefield, 1)], &[]);
+                let wish = yes(&[oak]);
+                for _ in 0..spent {
+                    let squirrel = game.named("Squirrel")[0];
+                    game.spend(game.id(other), squirrel, None);
+                    if is_offer(game.state()) {
+                        game.act(GameAction::DeclineShortcut);
+                    }
+                }
+                let warden = game.id("Essence Warden");
+                game.cast(warden);
+                for said in above {
+                    assert_eq!(game.ask(&wish, &[oak]), Some(*said), "{other} {spent}");
+                }
+                assert_eq!(game.state().objects[&warden].zone, Zone::Stack);
+                assert_eq!(game.ask(&wish, &[oak]), Some("yes"), "{other} {spent}");
+                game.reach_offer(&wish);
+                assert!(game.offer_has_source("Essence Warden"));
+                assert_eq!(
+                    game.play_on(&wish, &[oak]),
+                    ["take", "no"],
+                    "{other} {spent}"
+                );
+            }
+        }
+
+        /// One Mazirek trigger puts a counter on every creature, which uses up the whole allowance.
+        #[test]
+        fn a_loop_mazirek_restarts_stays_refused() {
+            let (mut game, oak) = oaks(
+                &[
+                    ("Mazirek, Kraul Death Priest", Battlefield, 1),
+                    ("Swamp", Battlefield, 4),
+                    ("Village Rites", Hand, 4),
+                    ("Llanowar Elves", Hand, 1),
+                ],
+                &[],
+            );
+            let wish = feeding(oak, oak);
+            game.count = Some(9);
+            assert_eq!(game.play_on(&wish, &[oak]), TAKEN_ONCE);
+            let mut rites = game.ids[&(P0, "Village Rites")].clone().into_iter();
+            for uses in [1, 1, 2] {
+                for id in rites.by_ref().take(uses) {
+                    let squirrel = game.named("Squirrel")[0];
+                    game.spend(id, squirrel, None);
+                }
+                assert_eq!(game.play_on(&wish, &[oak]), vec!["no"; uses]);
+            }
+            game.cast(game.id("Llanowar Elves"));
+            assert_eq!(game.play_on(&wish, &[oak]), ["no"]);
+        }
+
+        /// Sacrificing Essence Warden makes Mazirek restart the loop, which gains no more life.
+        #[test]
+        fn a_loop_that_lost_a_payoff_stops_at_what_it_still_makes() {
+            for casts in [false, true] {
+                let (mut game, oak) = oaks(
+                    &[
+                        ("Mazirek, Kraul Death Priest", Battlefield, 1),
+                        ("Ashnod's Altar", Battlefield, 1),
+                        ("Essence Warden", Battlefield, 1),
+                        ("Elvish Mystic", Hand, 1),
+                    ],
+                    &[],
+                );
+                let wish = feeding(oak, oak);
+                assert_eq!(game.play_on(&wish, &[oak]), TAKEN_ONCE);
+                if casts {
+                    game.cast(game.id("Elvish Mystic"));
+                    let mazirek = game.id("Mazirek, Kraul Death Priest");
+                    game.until(&feeding(oak, mazirek), |_| false);
+                }
+                let held = game.named("Squirrel").len();
+                game.spend(game.id("Ashnod's Altar"), game.id("Essence Warden"), None);
+                let said = game.play_on(&wish, &[oak]);
+                assert_eq!(said.last(), Some(&"no"), "{said:?}");
+                assert!(game.state().stack.is_empty());
+                assert!(game.named("Squirrel").len() <= held + 2, "{said:?}");
+            }
+        }
+
+        /// Essence Warden is countered; Wings of Velis Vel resolves.
+        #[test]
+        fn a_spell_that_adds_nothing_brings_the_loop_back_at_most_once() {
+            for spell in ["Essence Warden", "Wings of Velis Vel"] {
+                let (mut game, oak) = huntmaster(
+                    &[
+                        (spell, Hand, 1),
+                        ("Island", Battlefield, 1),
+                        ("Llanowar Elves", Hand, 1),
+                        ("Elvish Mystic", Hand, 1),
+                    ],
+                    &[("Essence Scatter", Hand, 1), ("Island", Battlefield, 2)],
+                );
+                let wish = yes(&[oak]);
+                let mut said = vec![];
+                for name in [spell, "Llanowar Elves", "Elvish Mystic"] {
+                    let cast = game.id(name);
+                    game.cast(cast);
+                    if name == "Essence Warden" {
+                        game.foe_casts("Essence Scatter", &wish, &yes(&[cast]));
+                    }
+                    said.extend(game.play_on(&wish, &[oak]));
+                }
+                assert_eq!(game.state().objects[&game.id(spell)].zone, Zone::Graveyard);
+                let takes = said.iter().filter(|said| **said == "take").count();
+                assert_eq!((takes, said.last()), (1, Some(&"no")), "{spell}: {said:?}");
             }
         }
     }

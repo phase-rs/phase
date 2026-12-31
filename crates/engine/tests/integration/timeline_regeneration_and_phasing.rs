@@ -426,6 +426,7 @@ fn player_phasing_timeline_follows_real_resolution_and_untap() {
         .add_spell_to_hand(P0, "Player Phasing Test", true)
         .with_ability(Effect::PhaseOut {
             target: TargetFilter::Controller,
+            scope: engine::types::ability::EffectScope::Single,
         })
         .id();
     let mut runner = scenario.build();
