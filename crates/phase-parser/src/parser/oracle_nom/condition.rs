@@ -636,6 +636,10 @@ fn parse_remaining_state_presence_conditions(input: &str) -> OracleResult<'_, St
         parse_that_player_controls_more_comparison,
         parse_no_opponent_comparison_conditions,
         parse_triggering_player_has_unattacked_opponent,
+        // CR 603.4: "one or more players being attacked are poisoned" — an
+        // existential count over a live player population, rechecked on
+        // resolution when used as an intervening-if (Norn's Decree).
+        parse_existential_player_predicate_condition,
         parse_opponent_comparison_conditions,
         parse_a_graveyard_size_condition,
         parse_a_library_size_condition,
@@ -2314,8 +2318,28 @@ fn parse_player_poisoned_condition(input: &str) -> OracleResult<'_, StaticCondit
         ),
     ))
     .parse(input)?;
-    let (rest, _) = alt((tag("are poisoned"), tag("is poisoned"))).parse(rest)?;
+    let (rest, _) = parse_poisoned_predicate(rest)?;
     Ok((rest, StaticCondition::PlayerIsPoisoned { player }))
+}
+
+/// CR 122.1f + CR 810.10d: "is/are poisoned" — the player has one or more
+/// poison counters (the team's total under shared poison; the runtime scalar
+/// reader owns that axis). Shared predicate slot for every "<player(s)> is/are
+/// poisoned" condition.
+fn parse_poisoned_predicate(input: &str) -> OracleResult<'_, PlayerFilter> {
+    value(
+        PlayerFilter::PlayerAttribute {
+            relation: PlayerRelation::All,
+            attr: Box::new(QuantityRef::PlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                scope: CountScope::ScopedPlayer,
+            }),
+            comparator: Comparator::GE,
+            value: Box::new(QuantityExpr::Fixed { value: 1 }),
+        },
+        alt((tag("are poisoned"), tag("is poisoned"))),
+    )
+    .parse(input)
 }
 
 fn parse_opponent_poison_conditions(input: &str) -> OracleResult<'_, StaticCondition> {
@@ -12401,6 +12425,48 @@ fn parse_triggering_player_has_unattacked_opponent(
     ))
 }
 
+/// CR 508.6 + CR 506.4: the players being attacked — each player a creature is
+/// attacking right now ("attacking [a player]"); an attacker removed from
+/// combat no longer counts. Population slot for
+/// `parse_existential_player_predicate_condition`.
+fn parse_players_being_attacked(input: &str) -> OracleResult<'_, PlayerFilter> {
+    value(
+        PlayerFilter::BeingAttacked,
+        (alt((tag("players"), tag("player"))), tag(" being attacked")),
+    )
+    .parse(input)
+}
+
+/// "<count threshold> <player population> <player predicate>" →
+/// `PlayerCount(AllOf[population, predicate]) <cmp> N`. The population and the
+/// predicate are independent single-`alt` slots, so further populations or
+/// predicates extend a slot without permuting the full phrase.
+fn parse_existential_player_predicate_condition(input: &str) -> OracleResult<'_, StaticCondition> {
+    let (rest, ((n, comparator), population, _, predicate)) = (
+        parse_count_threshold,
+        parse_players_being_attacked,
+        tag(" "),
+        parse_poisoned_predicate,
+    )
+        .parse(input)?;
+    Ok((
+        rest,
+        StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::AllOf {
+                        filters: vec![population, predicate],
+                    },
+                },
+            },
+            comparator,
+            rhs: QuantityExpr::Fixed {
+                value: i32::try_from(n).unwrap_or(i32::MAX),
+            },
+        },
+    ))
+}
+
 /// Parse "an opponent controls more [type] than you" → QuantityComparison.
 /// Also handles "an opponent has more life/cards in hand than you".
 ///
@@ -15071,6 +15137,64 @@ mod tests {
                 .unwrap_or_else(|e| panic!("failed to parse {text:?}: {e:?}"));
             assert_eq!(rest, "", "unconsumed remainder for {text:?}");
             assert_eq!(cond, expected, "wrong condition for {text:?}");
+        }
+    }
+
+    /// CR 122.1f + CR 508.6 + CR 603.4: Norn's Decree's intervening-if "one or
+    /// more players being attacked are poisoned" composes the count threshold,
+    /// the live `BeingAttacked` population and the shared poisoned predicate
+    /// into `PlayerCount(AllOf[BeingAttacked, poison >= 1]) >= 1`, consuming
+    /// the whole phrase through the `parse_inner_condition` authority.
+    #[test]
+    fn parse_inner_condition_players_being_attacked_are_poisoned() {
+        let expected = StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::AllOf {
+                        filters: vec![
+                            PlayerFilter::BeingAttacked,
+                            PlayerFilter::PlayerAttribute {
+                                relation: PlayerRelation::All,
+                                attr: Box::new(QuantityRef::PlayerCounter {
+                                    kind: PlayerCounterKind::Poison,
+                                    scope: CountScope::ScopedPlayer,
+                                }),
+                                comparator: Comparator::GE,
+                                value: Box::new(QuantityExpr::Fixed { value: 1 }),
+                            },
+                        ],
+                    },
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        };
+        let (rest, cond) =
+            parse_inner_condition("one or more players being attacked are poisoned").unwrap();
+        assert_eq!(rest, "");
+        assert_eq!(cond, expected);
+
+        // Hostile: a different predicate on the same population is not the
+        // poisoned composition.
+        let hostile = parse_inner_condition("one or more players being attacked are tapped");
+        assert!(
+            !matches!(hostile, Ok(("", ref c)) if *c == expected),
+            "non-poison predicate must not produce the poisoned count: {hostile:?}"
+        );
+
+        // Preservation: the factored predicate keeps the singular player form.
+        for (text, player) in [
+            ("that player is poisoned", PlayerScope::ScopedPlayer),
+            (
+                "an opponent is poisoned",
+                PlayerScope::Opponent {
+                    aggregate: AggregateFunction::Max,
+                },
+            ),
+        ] {
+            let (rest, cond) = parse_inner_condition(text).unwrap();
+            assert_eq!(rest, "", "unconsumed remainder for {text:?}");
+            assert_eq!(cond, StaticCondition::PlayerIsPoisoned { player });
         }
     }
 

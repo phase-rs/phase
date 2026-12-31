@@ -715,8 +715,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Zasady talii Hordy",
     "monarch": "Monarcha",
+    "monarchAnnouncement": "{{name}} jest teraz monarchą.",
+    "monarchAnnouncementSelf": "Jesteś teraz monarchą.",
     "monarchTooltip": "Monarcha — dobiera dodatkową kartę na końcu tury",
     "initiative": "Inicjatywa",
+    "initiativeAnnouncement": "{{name}} ma inicjatywę.",
+    "initiativeAnnouncementSelf": "Masz inicjatywę.",
     "initiativeTooltip": "Ma Inicjatywę — wyprawia się do Podmiasta na początku utrzymania",
     "cityBlessing": "Błogosławieństwo miasta",
     "cityBlessingTooltip": "Błogosławieństwo miasta — kontroluje dziesięć lub więcej trwałych (Ascend)",
