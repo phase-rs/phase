@@ -84645,6 +84645,98 @@ fn slimefoot_reanimate_self_and_up_to_one_creature_shape() {
     );
 }
 
+/// The `instruction_join` of every node of `root`'s chain that puts a permanent onto the
+/// battlefield, in order.
+fn entering_joins(root: &AbilityDefinition) -> Vec<InstructionJoin> {
+    let mut joins = Vec::new();
+    let mut node = Some(root);
+    while let Some(def) = node {
+        if matches!(
+            &*def.effect,
+            Effect::Token { .. }
+                | Effect::Populate
+                | Effect::ChangeZone {
+                    destination: Zone::Battlefield,
+                    ..
+                }
+                | Effect::ChangeZoneAll {
+                    destination: Zone::Battlefield,
+                    ..
+                }
+        ) {
+            joins.push(def.instruction_join);
+        }
+        node = def.sub_ability.as_deref();
+    }
+    joins
+}
+
+/// CR 608.2f + CR 608.2c (SHAPE): one "return" with two objects is one instruction, so its
+/// second move is a `ListSlot` (the cards enter together); a ", then" step and a further verb
+/// joined by "and" are instructions of their own.
+#[test]
+fn one_verb_returns_are_list_slots_and_later_actions_are_not() {
+    use InstructionJoin::{ListSlot, Own};
+    let creature = ["Creature".to_string()];
+    // The joins of the one activated ability or spell ability with two entering nodes.
+    let two_entering = |text: &str, name: &str, types: &[String]| {
+        let parsed = parse_oracle_text(text, name, &[], types, &[]);
+        parsed
+            .abilities
+            .iter()
+            .map(entering_joins)
+            .find(|joins| joins.len() == 2)
+            .expect("an ability with two entering nodes")
+    };
+
+    assert_eq!(
+        two_entering(
+            "{3}{G}{G}: Return this card and target land card from your graveyard to the battlefield tapped.",
+            "Sandman, Shifting Scoundrel",
+            &creature,
+        ),
+        [Own, ListSlot]
+    );
+    assert_eq!(
+        two_entering(
+            "{1}{B}{R}{G}, Sacrifice a Saproling: Return this card and up to one other target creature card from your graveyard to the battlefield. Activate only as a sorcery.",
+            "Slimefoot and Squee",
+            &creature,
+        ),
+        [Own, ListSlot]
+    );
+    assert_eq!(
+        two_entering(
+            "{T}, Sacrifice three Rats: Return target creature card and all other cards with the same name as that card from your graveyard to the battlefield tapped.",
+            "Rat King, Verminister",
+            &creature,
+        ),
+        [Own, ListSlot]
+    );
+
+    // Reach for both negatives: each chain has two entering nodes.
+    assert_eq!(
+        two_entering(
+            "Create a 1/1 white Bird creature token with flying, then populate. (Create a token that's a copy of a creature token you control.)",
+            "Eyes in the Skies",
+            &["Instant".to_string()],
+        ),
+        [Own, Own]
+    );
+    let fish = parse_oracle_text(
+        "When this creature enters, create two 1/1 blue Fish creature tokens and create two tapped Treasure tokens.",
+        "Frost Fair Lure Fish",
+        &[],
+        &creature,
+        &[],
+    );
+    let execute = fish.triggers[0]
+        .execute
+        .as_deref()
+        .expect("the enters trigger has a body");
+    assert_eq!(entering_joins(execute), [Own, Own]);
+}
+
 fn type_filter_tree_contains(filter: &TypeFilter, needle: &TypeFilter) -> bool {
     match filter {
         TypeFilter::AnyOf(filters) => filters

@@ -959,9 +959,11 @@ pub(crate) struct ClauseIr {
     /// chunk loop's trailing-guard pass.
     #[serde(skip_serializing_if = "SiblingCondition::is_default")]
     pub(crate) sibling_condition: SiblingCondition,
-    /// CR 608.2c: lowered onto the node's `instruction_join`; written only by
-    /// the chunk loop when a verbless target chunk takes the previous chunk's
-    /// verb ("destroy target artifact, target creature, ...").
+    /// CR 608.2c: lowered onto the node's `instruction_join`; written by the
+    /// chunk loop when a verbless target chunk takes the previous chunk's verb
+    /// ("destroy target artifact, target creature, ...") and by
+    /// `parse_return_target_and_same_name_from_your_graveyard_ir` for its
+    /// same-name conjunct.
     #[serde(skip_serializing_if = "InstructionJoin::is_own")]
     pub(crate) instruction_join: InstructionJoin,
     /// The prior return instruction whose actual results a delayed clause names.

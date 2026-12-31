@@ -43561,9 +43561,18 @@ impl SiblingCondition {
 /// by the parser's list splitters (`multi_target_list::try_split_multi_target_list`,
 /// the verbless conjunct of `try_split_targeted_compound`, the counter-kind list
 /// `imperative::lower_put_counter_list`, and the fixed conjunct of
-/// `try_parse_put_counter_choice`), never by a "then" chain, which is a
-/// sequence of separate instructions. Orthogonal to `SubAbilityLink`, whose
-/// `ContinuationStep` covers both "," and "then" joins.
+/// `try_parse_put_counter_choice`, the second object of a self-and-target return
+/// (`try_parse_reanimate_self_and_target`) and the same-name conjunct of
+/// `parse_return_target_and_same_name_from_your_graveyard_ir`), never by a
+/// "then" chain, which is a sequence of separate instructions. Orthogonal to
+/// `SubAbilityLink`, whose `ContinuationStep` covers both "," and "then" joins.
+/// For a batched "one or more … enter" trigger, a `ListSlot` that puts
+/// permanents onto the battlefield does so in the same entry event as the
+/// slots before it (CR 608.2f). Every other entering node is an instruction of
+/// its own, and a later entry event wherever the boundary before it records a
+/// mark (`effects::settle_entries_before_instruction`: not at the entering
+/// step of a running counted repetition, nor between nodes an instruction
+/// bound to a player).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 pub enum InstructionJoin {
     /// The node is an instruction of its own.
@@ -43571,7 +43580,8 @@ pub enum InstructionJoin {
     Own,
     /// The node is a further slot of the instruction its immediately
     /// preceding sibling began (same verb, same sentence): a further target of
-    /// a target list, or a further kind of a counter list.
+    /// a target list, or a further kind of a counter list, or a further object
+    /// of a one-verb return.
     ListSlot,
 }
 

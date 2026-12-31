@@ -40,15 +40,15 @@ use crate::types::ability::{
     CounterKindDomain, DamageInstructionResult, DetachedRemainder, Duration, EachDamageRecipient,
     Effect, EffectError, EffectKind, EffectOutcomeSignal, EffectResolutionResult, EffectScope,
     ExtraPhaseRecipient, FilterProp, ForEachCategoryAction, ForwardedResultContext,
-    InstructionResultDeclaration, LibraryPosition, LibraryShuffleMode, ManaProduction,
-    NameStickerSet, ObjectProperty, ObjectScope, ObjectSelectionCardinality, OpponentMayScope,
-    PlayerFilter, PlayerRelation, PlayerScope, PossessionAxis, PropertyAggregate, PtValue,
-    QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation, ResolvedAbility,
-    RevealUntilDisposition, SacrificeCost, SacrificeRequirement, SearchSelectionConstraint,
-    SharedQuality, SharedQualityRelation, SiblingCondition, SpellContext, StaticDefinition,
-    SubAbilityLink, TapStateChange, TargetChoiceTiming, TargetDamageSourceBinding, TargetFilter,
-    TargetReadOrigin, TargetRef, ThisWayCause, TrackedAnaphorSource, TypedFilter,
-    ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneRef,
+    InstructionJoin, InstructionResultDeclaration, LibraryPosition, LibraryShuffleMode,
+    ManaProduction, NameStickerSet, ObjectProperty, ObjectScope, ObjectSelectionCardinality,
+    OpponentMayScope, PlayerFilter, PlayerRelation, PlayerScope, PossessionAxis, PropertyAggregate,
+    PtValue, QuantityExpr, QuantityRef, ReciprocalZoneChoiceRole, RepeatContinuation,
+    ResolvedAbility, RevealUntilDisposition, SacrificeCost, SacrificeRequirement,
+    SearchSelectionConstraint, SharedQuality, SharedQualityRelation, SiblingCondition,
+    SpellContext, StaticDefinition, SubAbilityLink, TapStateChange, TargetChoiceTiming,
+    TargetDamageSourceBinding, TargetFilter, TargetReadOrigin, TargetRef, ThisWayCause,
+    TrackedAnaphorSource, TypedFilter, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneRef,
 };
 #[cfg(test)]
 use crate::types::ability::{AttackSubject, CombatHistoryScope};
@@ -8420,25 +8420,26 @@ fn spell_cast_in_flight(state: &GameState) -> Option<ObjectId> {
 /// CR 603.10 + CR 608.2c: `next` is about to run inline. When it begins a later instruction,
 /// every entry an earlier instruction completed is observed now, before `next` can change the
 /// entrant (counters a later instruction puts on it, CR 608.2c; "then attach", CR 702.92a).
-/// Not a boundary when `next` is an entering resolution step of the completed instruction
-/// (`SubAbilityLink::ContinuationStep`; its entrants and the earlier ones are one entry event,
-/// CR 603.6a). Nothing is observed while an entry may still be in progress — a resolution
-/// choice or a parked replacement is pending (CR 614.12a), so `next` is parked and its resume
-/// is its own boundary — or while `entry_observation_deferred` holds (CR 611.2e / CR 303.4f /
-/// CR 603.6a + CR 101.4). An entrant whose own as-enters continuation is running or paused is
-/// parked in `deferred_entry_events` (CR 603.6d + CR 614.1c) and skipped by
-/// `settle_battlefield_entry_observations`; the other entries of the same buffer still settle.
+/// Not a boundary when `next` is a further entering slot of the completed instruction
+/// ([`continues_entering_instruction`]; its entrants and the earlier slots' are one entry
+/// event, CR 608.2f + CR 603.6a), or an entering step of a repetition of a counted repeat that
+/// is running ([`continues_counted_repetition`]). Nothing is observed while an entry may still
+/// be in progress — a resolution choice or a parked replacement is pending (CR 614.12a), so
+/// `next` is parked and its resume is its own boundary — or while `entry_observation_deferred`
+/// holds (CR 611.2e / CR 303.4f / CR 603.6a + CR 101.4). An entrant whose own as-enters
+/// continuation is running or paused is parked in `deferred_entry_events` (CR 603.6d +
+/// CR 614.1c) and skipped by `settle_battlefield_entry_observations`; the other entries of the
+/// same buffer still settle.
 fn settle_entries_before_instruction(
     state: &mut GameState,
     events: &[GameEvent],
     next: &ResolvedAbility,
     completed: Option<&ResolvedAbility>,
 ) {
-    // CR 603.6a: an entering resolution step of the same instruction is a co-entrant of the
-    // same entry event, so this is not an instruction boundary (B0).
-    if matches!(next.sub_link, SubAbilityLink::ContinuationStep)
-        && effect_enters_battlefield(&next.effect)
-    {
+    // CR 608.2f + CR 603.6a: a further slot of the entering instruction before it is a
+    // co-entrant of the same entry event, so this is not an instruction boundary (B0). Nor is
+    // the entering step of a repetition of a counted repeat that is running (CR 608.2c).
+    if continues_entering_instruction(next) || continues_counted_repetition(state, next) {
         return;
     }
     settle_entries_at_boundary(
@@ -8448,6 +8449,45 @@ fn settle_entries_before_instruction(
         completed,
         crate::game::triggers::CompletedEntryCollection::HeldInstruction,
     );
+}
+
+/// CR 608.2c + CR 608.2f + CR 603.6a: does `next` put permanents onto the battlefield as a
+/// further slot of the instruction its preceding sibling began ("Return target creature card
+/// and up to one target Cleric, Rogue, Warrior, or Wizard creature card from your graveyard to
+/// the battlefield", Thwart the Grave)? One action on several objects is processed
+/// simultaneously, so those entrants and the earlier slots' are one entry event. An entering
+/// step that is an instruction of its own is a later action and a later event, however it is
+/// joined to the one before it: ", then populate" (Eyes in the Skies), "and create two tapped
+/// Treasure tokens" (Frost Fair Lure Fish). A node saved before the join was recorded keeps
+/// the reading it was saved under: an entering `ContinuationStep` continues its instruction.
+fn continues_entering_instruction(next: &ResolvedAbility) -> bool {
+    effect_enters_battlefield(&next.effect)
+        && match next.instruction_join {
+            Some(InstructionJoin::ListSlot) => true,
+            Some(InstructionJoin::Own) => false,
+            None => matches!(next.sub_link, SubAbilityLink::ContinuationStep),
+        }
+}
+
+/// CR 608.2c + CR 603.6a: is `next` an entering resolution step of a repetition of a counted
+/// repeat (`repeat_for`: "for each …, …", "… twice"; one ballot of a vote; one branch of a
+/// multi-flip run or one reward of "for each flip you won") that is running right now
+/// ([`GameState::repeat_iteration_depth`], the authority counter placements read)? Such a step
+/// adds no boundary of its own: the repetitions are separated only where another node of the
+/// repeated chain is a boundary ("Incubate 2 five times, then transform all Incubator tokens you
+/// control", The Argent Etchings). A count is stamped both on
+/// the instances of one "for each" instruction ("For each opponent who does, you draw a card
+/// and you create a 1/1 white Rabbit creature token", Tempt with Bunnies) and on a counted
+/// action whose following step the card performs once ("Investigate X times, then create an
+/// 0/0 Blue Elemental creature token", Elemental, My Dear); the two are not told apart at this
+/// step, so neither is split here. A process repeated on a condition (`repeat_until`: "If the
+/// exiled card is a land card, repeat this process", Sin, Spira's Punishment) is not a counted
+/// repeat: each pass's entering step is a boundary. The step of a repetition that resumes after
+/// a pause is reached outside the running repetition and is a boundary too.
+fn continues_counted_repetition(state: &GameState, next: &ResolvedAbility) -> bool {
+    matches!(next.sub_link, SubAbilityLink::ContinuationStep)
+        && effect_enters_battlefield(&next.effect)
+        && state.repeat_iteration_depth > 0
 }
 
 /// The instruction boundary proper (everything after B0): `next` begins an instruction, or the
@@ -8548,8 +8588,8 @@ fn settle_entries_before_repeat_occurrence(
 }
 
 /// CR 603.6a: is `effect` one of the battlefield-entering instruction kinds that the generated
-/// card data links to an earlier entry as a same-instruction resolution step
-/// (`SubAbilityLink::ContinuationStep`)? The membership is that measured co-entry set, not every
+/// card data chains to an earlier entry, and so can be a further slot of an entering instruction
+/// ([`continues_entering_instruction`])? The membership is that measured set, not every
 /// effect that can put a permanent onto the battlefield (for example `Seek`, `RevealUntil`,
 /// `Myriad` and `Encore` reach no such link today). `ChooseFromZone` selects cards and moves
 /// nothing itself, so it is not a member. Exhaustive over `Effect`, so a new variant forces a
@@ -8570,23 +8610,23 @@ fn effect_enters_battlefield(effect: &Effect) -> bool {
         | Effect::Conjure { destination, .. }
         | Effect::DraftFromSpellbook { destination, .. } => *destination == Zone::Battlefield,
         Effect::Dig { destination, .. } => *destination == Some(Zone::Battlefield),
-        // not a co-entry ContinuationStep: these can put a permanent onto the battlefield, but
-        // no generated card links one to an earlier entry as a same-instruction resolution step.
+        // not an entering list slot: these can put a permanent onto the battlefield, but
+        // no generated card chains one to an earlier entry as a list slot.
         Effect::Seek { .. } => false,
-        // not a co-entry ContinuationStep
+        // not an entering list slot
         Effect::RevealUntil { .. } => false,
-        // not a co-entry ContinuationStep
+        // not an entering list slot
         Effect::Myriad => false,
-        // not a co-entry ContinuationStep
+        // not an entering list slot
         Effect::Encore => false,
-        // not a co-entry ContinuationStep: it selects cards and moves nothing itself.
+        // not an entering list slot: it selects cards and moves nothing itself.
         Effect::ChooseFromZone { .. } => false,
         // CR 707.13: the copy is created to be cast, never onto the battlefield.
         Effect::CreateCardCopyByName { .. } => false,
-        // not a co-entry ContinuationStep: abandoning turns a scheme face
+        // not an entering list slot: abandoning turns a scheme face
         // down (or returns it to the scheme deck), never onto the battlefield.
         Effect::AbandonScheme => false,
-        // not a co-entry ContinuationStep: re-firing a face-up scheme's
+        // not an entering list slot: re-firing a face-up scheme's
         // abilities moves nothing onto the battlefield.
         Effect::SetSchemeInMotion { .. } => false,
         Effect::StartYourEngines { .. }
@@ -8811,7 +8851,7 @@ fn effect_enters_battlefield(effect: &Effect) -> bool {
         | Effect::ChooseOneOf { .. }
         | Effect::Unimplemented { .. }
         // Turtle Team-Up: plays cards off the boss library; the played cards'
-        // own instructions enter, not this one — not a ContinuationStep member.
+        // own instructions enter, not this one — not an entering list slot.
         | Effect::HordePlayCard { .. } => false,
     }
 }
@@ -9174,13 +9214,25 @@ fn held_later_instruction_matches(state: &GameState, query: LaterInstructionQuer
 /// moved object ("Creatures you control get +1/+1") keeps the owner too (C2, CR 608.2c). Each
 /// completion site then narrows the result to the logical group it completes
 /// (`EntryOccurrenceCollector::for_group` / `within_action`, CR 603.2c).
+///
+/// CR 608.2f + CR 603.6a: a slot of an entering list ([`is_slot_of_entering_list`]) hands its
+/// entries off for a second reason: the list is one instruction lowered as several nodes, so no
+/// slot's owner holds the whole entry event. The post-action collector checks the slots' entries
+/// together, as one event (`triggers::split_members_at_simultaneous_occurrences`). The two
+/// conditions on a later instruction that acts on a moved object apply unchanged. A later slot
+/// with targets of its own is outside that walk (`moved_objects_continuation` stops at it); a
+/// slot without them is walked and moves cards from another zone, never an earlier slot's
+/// permanents (`restricted_off_battlefield`).
 pub(crate) fn entry_occurrence_collector(
     state: &GameState,
     instruction: Option<&ResolvedAbility>,
 ) -> crate::game::triggers::EntryOccurrenceCollector {
     use crate::game::triggers::EntryOccurrenceCollector;
     let continuation = instruction.and_then(|instruction| instruction.sub_ability.as_deref());
-    if resolution_may_still_apply_with_entry(state, continuation)
+    // CR 608.2f + CR 603.6a: one slot of an entering list is not the whole instruction. The
+    // slots' entries are one entry event, checked together once the last slot has entered.
+    let slot_of_entering_list = instruction.is_some_and(is_slot_of_entering_list);
+    if (slot_of_entering_list || resolution_may_still_apply_with_entry(state, continuation))
         && !instruction.is_some_and(|instruction| {
             continuation_acts_on_moved_objects_after_entry(state, instruction)
         })
@@ -9190,6 +9242,27 @@ pub(crate) fn entry_occurrence_collector(
     } else {
         EntryOccurrenceCollector::Owner
     }
+}
+
+/// CR 608.2f + CR 603.6a: is `instruction` one slot of a list that puts permanents onto the
+/// battlefield ("Return target creature card and up to one target Cleric, Rogue, Warrior, or
+/// Wizard creature card from your graveyard to the battlefield", Thwart the Grave): an entering
+/// node whose join is recorded as a list slot (`Some(InstructionJoin::ListSlot)`), or an entering
+/// node whose next node is one? A node whose join was never recorded (`None`, saved before the
+/// join existed) is not a slot here, and neither is the entering node before it: each keeps the
+/// collector it was saved under. The boundary reads such a node through
+/// [`continues_entering_instruction`].
+fn is_slot_of_entering_list(instruction: &ResolvedAbility) -> bool {
+    let recorded_entering_slot = |node: &ResolvedAbility| {
+        effect_enters_battlefield(&node.effect)
+            && node.instruction_join == Some(InstructionJoin::ListSlot)
+    };
+    recorded_entering_slot(instruction)
+        || (effect_enters_battlefield(&instruction.effect)
+            && instruction
+                .sub_ability
+                .as_deref()
+                .is_some_and(recorded_entering_slot))
 }
 
 /// CR 608.2c: which of the objects a ChangeZone instruction moves a referent filter, read in
@@ -87701,26 +87774,69 @@ mod entry_observation_settlement_tests {
         ));
     }
 
-    /// B0: an entering `ContinuationStep` is a co-entrant, not a boundary.
+    /// B0: an entering list slot is a co-entrant, not a boundary; an entering step that is an
+    /// instruction of its own is a boundary whatever its link; an unrecorded join keeps the
+    /// reading it was saved under.
     #[test]
-    fn boundary_skips_same_instruction_co_entry() {
+    fn boundary_skips_only_an_entering_list_slot() {
         let completed = node(return_to_battlefield());
-        let mut co_entry = node(return_to_battlefield());
-        co_entry.sub_link = SubAbilityLink::ContinuationStep;
-        let mut state = GameState::new_two_player(3);
-        let (_, events) = entered(&mut state, 1);
-        settle_entries_before_instruction(&mut state, &events, &co_entry, Some(&completed));
-        assert!(state.battlefield_entry_observations.is_empty(), "B0");
+        let observations_before = |next: &ResolvedAbility| {
+            let mut state = GameState::new_two_player(3);
+            let (_, events) = entered(&mut state, 1);
+            settle_entries_before_instruction(&mut state, &events, next, Some(&completed));
+            state.battlefield_entry_observations.len()
+        };
 
-        let mut sibling = co_entry.clone();
+        let mut list_slot = node(return_to_battlefield());
+        list_slot.sub_link = SubAbilityLink::ContinuationStep;
+        list_slot.instruction_join = Some(InstructionJoin::ListSlot);
+        assert_eq!(observations_before(&list_slot), 0, "B0: a list slot");
+
+        let mut then_step = list_slot.clone();
+        then_step.instruction_join = Some(InstructionJoin::Own);
+        assert_eq!(observations_before(&then_step), 1, "an own entering step");
+
+        let mut sibling = then_step.clone();
         sibling.sub_link = SubAbilityLink::SequentialSibling;
-        let mut state = GameState::new_two_player(3);
-        let (_, events) = entered(&mut state, 1);
-        settle_entries_before_instruction(&mut state, &events, &sibling, Some(&completed));
+        assert_eq!(observations_before(&sibling), 1, "the next sentence");
+
+        let mut unrecorded = list_slot.clone();
+        unrecorded.instruction_join = None;
+        assert_eq!(observations_before(&unrecorded), 0, "saved before the join");
+        unrecorded.sub_link = SubAbilityLink::SequentialSibling;
+        assert_eq!(observations_before(&unrecorded), 1, "saved, next sentence");
+    }
+
+    /// A repetition of a counted repeat is not split at its entering step: while the
+    /// repetition runs, an entering step of its own is no boundary. The same step outside a
+    /// running repetition is one (reach), and the next sentence stays one inside it, as before.
+    #[test]
+    fn boundary_keeps_a_running_counted_repetition_together() {
+        let completed = node(return_to_battlefield());
+        let observations_before = |next: &ResolvedAbility, repetitions_running: u32| {
+            let mut state = GameState::new_two_player(3);
+            let (_, events) = entered(&mut state, 1);
+            state.repeat_iteration_depth = repetitions_running;
+            settle_entries_before_instruction(&mut state, &events, next, Some(&completed));
+            state.battlefield_entry_observations.len()
+        };
+
+        let mut step = node(return_to_battlefield());
+        step.sub_link = SubAbilityLink::ContinuationStep;
+        step.instruction_join = Some(InstructionJoin::Own);
         assert_eq!(
-            state.battlefield_entry_observations.len(),
+            observations_before(&step, 0),
             1,
-            "B0 positive pair"
+            "reach: no repetition is running"
+        );
+        assert_eq!(observations_before(&step, 1), 0, "a repetition is running");
+
+        let mut sibling = step.clone();
+        sibling.sub_link = SubAbilityLink::SequentialSibling;
+        assert_eq!(
+            observations_before(&sibling, 1),
+            1,
+            "the next sentence, inside one"
         );
     }
 
@@ -92141,6 +92257,56 @@ mod with_entry_effect_tests {
         assert_eq!(
             collector(&targeted_return()),
             EntryOccurrenceCollector::Owner
+        );
+    }
+
+    /// Thwart the Grave: "Return target creature card and up to one target Cleric, Rogue,
+    /// Warrior, or Wizard creature card from your graveyard to the battlefield." Each slot of
+    /// the entering list hands its entries off, so one collector checks the whole instruction.
+    /// Reach guard: the same two returns as instructions of their own ("…, then return …",
+    /// Unfinished Business) keep their owners.
+    #[test]
+    fn entering_list_slots_hand_off() {
+        let slot = |join: InstructionJoin| {
+            let mut slot = targeted_return();
+            slot.instruction_join = Some(join);
+            slot
+        };
+        assert_eq!(
+            collector(&chained(targeted_return(), slot(InstructionJoin::ListSlot))),
+            EntryOccurrenceCollector::AfterSimultaneousEntryEffects,
+            "the list's first slot"
+        );
+        assert_eq!(
+            collector(&slot(InstructionJoin::ListSlot)),
+            EntryOccurrenceCollector::AfterSimultaneousEntryEffects,
+            "the list's last slot"
+        );
+        assert_eq!(
+            collector(&chained(targeted_return(), slot(InstructionJoin::Own))),
+            EntryOccurrenceCollector::Owner,
+            "a return followed by a return of its own"
+        );
+        assert_eq!(
+            collector(&slot(InstructionJoin::Own)),
+            EntryOccurrenceCollector::Owner,
+            "the later return"
+        );
+        // A node saved before the join was recorded keeps the collector it was saved under.
+        let unrecorded = || {
+            let mut node = targeted_return();
+            node.instruction_join = None;
+            node
+        };
+        assert_eq!(
+            collector(&chained(targeted_return(), unrecorded())),
+            EntryOccurrenceCollector::Owner,
+            "a return followed by a return whose join was never recorded"
+        );
+        assert_eq!(
+            collector(&unrecorded()),
+            EntryOccurrenceCollector::Owner,
+            "a return whose join was never recorded"
         );
     }
 
