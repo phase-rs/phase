@@ -2368,6 +2368,7 @@ describe("draft store workspace authority", () => {
         { instance_id: "custom", name: "Academy Ruins", zone: "deck" },
         { instance_id: "island", name: "Island", zone: "deck" },
       ],
+      drafted_deck: ["Wind Drake"],
     });
     const restored = useDraftStore.getState().workspaceState!;
     expect(restored.virtualBasics).toEqual([{ instanceId: "island", name: "Island" }]);

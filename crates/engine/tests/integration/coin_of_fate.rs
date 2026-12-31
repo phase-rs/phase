@@ -320,7 +320,7 @@ fn coin_of_fate_offers_only_the_cost_exiled_pair_to_an_opponent() {
 /// CR 608.2c: the CHOSEN card goes to the bottom of the controller's library and
 /// the UNCHOSEN one returns to the battlefield tapped — the two instructions
 /// name different objects, so a binding that returned the chosen card would put
-/// both halves in the wrong zone. CR 725.1: the controller becomes the monarch.
+/// both halves in the wrong zone. CR 726.1: the controller becomes the monarch.
 #[test]
 fn coin_of_fate_bottoms_the_chosen_card_and_returns_the_other_tapped() {
     let mut board = board();
@@ -406,7 +406,7 @@ fn coin_of_fate_bottoms_the_chosen_card_and_returns_the_other_tapped() {
     assert_eq!(
         state.monarch,
         Some(P0),
-        "CR 725.1: 'You become the monarch' — Coin's controller"
+        "CR 726.1: 'You become the monarch' — Coin's controller"
     );
 }
 
@@ -592,7 +592,7 @@ fn coin_of_fate_drops_a_cost_exiled_card_that_left_exile_and_returned() {
     assert_eq!(
         state.monarch,
         Some(P0),
-        "CR 608.2c + CR 725.1: the impossible return does not stop the instruction — \
+        "CR 608.2c + CR 726.1: the impossible return does not stop the instruction — \
          'You become the monarch' still happens"
     );
 }
@@ -632,7 +632,7 @@ fn coin_of_fate_with_no_eligible_cost_exiled_card_still_makes_you_the_monarch() 
     assert_eq!(
         state.monarch,
         Some(P0),
-        "CR 608.2c + CR 725.1: the impossible halves are skipped, but 'You become \
+        "CR 608.2c + CR 726.1: the impossible halves are skipped, but 'You become \
          the monarch' still happens"
     );
     assert!(

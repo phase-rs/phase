@@ -356,6 +356,7 @@ mod tests {
             cost_paid_objects: Vec::new(),
             effect_context_object: None,
             amassed_army_object: None,
+            sacrificed_object: None,
             ability_index: None,
             may_trigger_origin: None,
             repeat_for: None,
@@ -705,6 +706,7 @@ mod tests {
             active_player: PlayerId(0),
             phase: Phase::CombatDamage,
             current_trigger_event: Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(1),
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 5,

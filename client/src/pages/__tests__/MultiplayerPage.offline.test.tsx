@@ -23,6 +23,10 @@ const mocks = vi.hoisted(() => ({
     closeSubscriptionSocket: vi.fn(),
     clearAllToasts: vi.fn(),
     serverAddress: "wss://example.test/ws",
+    userLobbySources: [],
+    directorySources: [],
+    disabledDirectorySources: [],
+    sourceStatus: new Map(),
     // The page reads both off the store now; without them the mode selector
     // resolves to `undefined` and the switch's setter is not callable.
     connectionMode: null as "server" | "p2p" | null,
@@ -106,10 +110,8 @@ vi.mock("../../stores/gameStore", () => ({
 }));
 vi.mock("../../stores/multiplayerStore", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../../stores/multiplayerStore")>();
-  const useMultiplayerStore = Object.assign(
-    <T,>(selector: (state: typeof mocks.multiplayerState) => T) => selector(mocks.multiplayerState),
-    { getState: () => mocks.multiplayerState },
-  );
+  const { create } = await import("zustand");
+  const useMultiplayerStore = create(() => mocks.multiplayerState);
   return { ...actual, findLobbyGameByCode: vi.fn(), useMultiplayerStore };
 });
 vi.mock("../../stores/multiplayerDraftStore", async (importOriginal) => ({

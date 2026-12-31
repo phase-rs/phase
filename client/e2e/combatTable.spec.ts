@@ -244,7 +244,7 @@ async function expectArc(page: Page, tone: "attack" | "block", source: Locator, 
 
 // Red proof: PermanentCard.tsx's canAttackNow -> ATTACK_MARK branch, its
 // isAttacking -> AttackArrow render, or attackRelations in arrowRelations.ts.
-test("declaring attackers outlines eligible cards and draws chosen attack arrows", async ({ page }) => {
+test("declaring attackers outlines eligible cards and draws chosen attack arrows", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await load(page, 4, "attack");
   for (const id of ids(0)) await outlined(card(page, id), "orange-400");

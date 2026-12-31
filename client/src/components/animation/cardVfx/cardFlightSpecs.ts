@@ -1,5 +1,6 @@
 import type { GameState, ManaColor, ObjectId, PlayerId, Zone } from "../../../adapter/types.ts";
 import type { CardPose } from "./cardAnchors.ts";
+import type { ArrivalArtAim } from "../../../animation/arrivalArt.ts";
 import type { BoardFlightMode, BoardFlightTiming } from "../../../animation/boardMotion.ts";
 import { isBoardFlightEvent } from "../../../animation/boardMotion.ts";
 import { pendingCastObjectId } from "../../../viewmodel/pendingCast.ts";
@@ -147,6 +148,7 @@ export interface RemovalFlightLifetime extends QuietRemovalVeilOptions {
 /** Board travel offered to WebGL only after the snapshot and, on the
  * battlefield, the stamped landing surface commit. Poses are viewport-local. */
 export interface CommittedBoardFlight {
+  artAim?: ArrivalArtAim;
   mode: BoardFlightMode;
   from: CardPose;
   timing?: BoardFlightTiming;
@@ -167,7 +169,7 @@ export interface CardFlightSpec {
    *  source a token comes out of. */
   sourceId: ObjectId;
   route: CardFlightRoute;
-  /** CR 733.1: the flight returns an undone cast to its origin zone. It is
+  /** CR 734.1: the flight returns an undone cast to its origin zone. It is
    *  cut when the hand surface changes, unlike other flights to the hand. */
   returnsCancelledCast?: true;
   /** The face the viewer may see before the event, from the engine's
@@ -214,6 +216,8 @@ export interface CardFlightSpecContext {
   draw?: DrawPresentation;
   quietRemoval?: QuietRemovalTiming | null;
   reportedBattlefieldExit?: Zone | null;
+  /** The amounts of the shields a hit shows (`StepEffect.prevented`). */
+  prevented?: readonly number[];
   quietRemovalPacing?: number;
   removalSignal?: AbortSignal;
   removalBounds?: PresentingBounds;
@@ -276,7 +280,7 @@ function routedObjectFor(event: AnimationEvent, pre: GameState | null, post: Gam
     case "StackPushed":
       return castOf(event.data.object_id, pre, post);
     case "SpellCastCancelled": {
-      // CR 733.1: an undone cast returns its card from the stack placeholder to
+      // CR 734.1: an undone cast returns its card from the stack placeholder to
       // its origin zone. A cast from outside the game has no zone to fly to.
       const { object_id: objectId, returned_to: returnedTo } = event.data;
       if (returnedTo === null || returnedTo === "Battlefield" || returnedTo === "Stack") return null;
@@ -373,7 +377,7 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
   const entersFaceDown = routed.route.to === "Battlefield" && endObject?.face_down === true;
   // A face-down board-flight card (morph/disguise) shows its back even when the engine
   // reveals its identity to the viewer (CR 708.5); only the viewer's visible face is drawn.
-  // CR 733.1: a cancelled face-down cast keeps its back on the arrival too. The
+  // CR 734.1: a cancelled face-down cast keeps its back on the arrival too. The
   // card can be face up again where it returns (a morph cast from hand), and the
   // flight must not turn it over on the way.
   const endFace = entersFaceDown
@@ -383,7 +387,7 @@ export function cardFlightSpecFor(event: AnimationEvent, context: CardFlightSpec
     || ((quiet || (boardMode && routed.route.to !== "Stack")) && endObject?.zone !== routed.route.to)
       ? null : visibleAnimationImageSnapshot(endObject);
   // A token has no face before it exists; it comes out of its source already showing it.
-  // CR 733.1: undoing the cast returns the spell to its origin zone. The departure
+  // CR 734.1: undoing the cast returns the spell to its origin zone. The departure
   // face comes from the viewer's pre-cancel state unless a face-down cast hides it.
   const startFace = cancelling
     ? (before?.face_down === true || endObject?.face_down === true)

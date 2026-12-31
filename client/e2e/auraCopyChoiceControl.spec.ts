@@ -9,7 +9,7 @@ const checkpoint = readFileSync(new URL("./auraCopyChoiceControl.state.json", im
 const database: unknown = JSON.parse(readFileSync(new URL("./auraCopyChoiceControl.cards.json", import.meta.url), "utf8"));
 
 
-test("advances the controlled seat's copy choice when its controller selects Curse of Opulence in the Aura dialog", async ({ page }) => {
+test("advances the controlled seat's copy choice when its controller selects Curse of Opulence in the Aura dialog", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));

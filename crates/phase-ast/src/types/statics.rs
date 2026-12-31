@@ -1210,12 +1210,21 @@ pub enum CombatAloneAction {
 ///
 /// CR 704.5j: the "legend rule" (same-name legendary permanents).
 /// CR 704.5i: the zero-loyalty state-based action for planeswalkers.
+/// CR 704.5a + CR 704.6a: the zero-life loss for a player or a shared-life team.
+/// CR 704.5b: the loss for drawing from an empty library.
+///
+/// The two loss actions exempt the affected players; the others exempt the
+/// affected permanents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum RuleModExemptionAction {
     /// CR 704.5j: "the 'legend rule' doesn't apply" exemption.
     LegendRule,
     /// CR 704.5i: "aren't put into their owners' graveyards for having 0 loyalty" exemption.
     ZeroLoyalty,
+    /// CR 704.5a + CR 704.6a: "don't lose the game for having 0 or less life" exemption.
+    ZeroLife,
+    /// CR 704.5b: "don't lose the game for drawing from an empty library" exemption.
+    EmptyLibraryDraw,
 }
 
 /// The polarity of a `CombatAlone` static.
@@ -1405,8 +1414,9 @@ pub enum StaticMode {
     /// nearest opponent in the [last] chosen direction and planeswalkers
     /// controlled by that opponent." A nullary marker static — the chosen
     /// direction is stored on the source's `chosen_attributes`
-    /// (`ChosenAttribute::Direction`, CR 607.2d linked ability) and runtime
-    /// enforcement is the attacker-declaration gate in `combat.rs`.
+    /// (`ChosenAttribute::Direction`, CR 607.2d linked ability), or, for a grant
+    /// a player holds, on the transient effect; runtime enforcement is the
+    /// attacker-declaration gate in `combat.rs`.
     AttackOnlyNeighbor,
     /// CR 701.60a + CR 701.60d: The affected permanent can't become suspected
     /// (Airtight Alibi: "Enchanted creature ... can't become suspected"). A
@@ -1523,7 +1533,7 @@ pub enum StaticMode {
         who: ProhibitionScope,
         count: u32,
     },
-    /// CR 723.1a + CR 723.5: The newest applicable player-controlling effect
+    /// CR 724.1a + CR 724.5: The newest applicable player-controlling effect
     /// makes decisions for scoped players while they search their own
     /// libraries. This is a non-layer static consumed when a library search is
     /// prepared, before hidden information and decision authority are latched.
@@ -2629,6 +2639,11 @@ pub enum StaticMode {
     /// `check_static_ability` with the candidate as target object; transient
     /// `AddStaticMode` exemptions are matched by exact mode in
     /// `static_abilities::transient_object_rule_effects`.
+    ///
+    /// CR 704.5a / CR 704.5b: `ZeroLife` (Phyrexian Unlife class) and
+    /// `EmptyLibraryDraw` (Mine, Mine, Mine!) exempt the affected players from
+    /// that one loss, and `sba.rs` evaluates them per player. Every other way to
+    /// lose stays open, unlike `CantLoseTheGame`.
     RuleModExemption {
         action: RuleModExemptionAction,
     },
@@ -2788,6 +2803,10 @@ pub enum StaticMode {
     /// modification `IgnoreLandwalkForBlocking` uses). Enforced inside the shadow
     /// block-legality seam in `combat.rs`, not as a layer-6 keyword grant.
     CanBlockShadow,
+    /// CR 509.1a + CR 609.4: Affected creatures can be declared as blockers while
+    /// tapped (Masako the Humorless, Siege Elemental). Lifts only the untapped
+    /// requirement for blocking; the creatures stay tapped for every other purpose.
+    CanBlockWhileTapped,
     /// CR 510.1a: This creature assigns no combat damage.
     /// Used for creatures like Ornithopter of Paradise and various Walls that can
     /// attack/block but deal 0 combat damage.
@@ -3018,6 +3037,7 @@ pub enum StaticModeKind {
     IgnoreLandwalkForBlocking,
     CanActivateAbilitiesAsThoughHaste,
     CanBlockShadow,
+    CanBlockWhileTapped,
     AssignNoCombatDamage,
     UntapsDuringEachOtherPlayersUntapStep,
     DrawsDuringEachOtherPlayersDrawStep,
@@ -3204,6 +3224,7 @@ impl StaticMode {
                 StaticModeKind::CanActivateAbilitiesAsThoughHaste
             }
             StaticMode::CanBlockShadow => StaticModeKind::CanBlockShadow,
+            StaticMode::CanBlockWhileTapped => StaticModeKind::CanBlockWhileTapped,
             StaticMode::AssignNoCombatDamage => StaticModeKind::AssignNoCombatDamage,
             StaticMode::UntapsDuringEachOtherPlayersUntapStep => {
                 StaticModeKind::UntapsDuringEachOtherPlayersUntapStep
@@ -3356,6 +3377,7 @@ impl StaticMode {
             | StaticMode::IgnoreLandwalkForBlocking { .. }
             | StaticMode::CanActivateAbilitiesAsThoughHaste
             | StaticMode::CanBlockShadow
+            | StaticMode::CanBlockWhileTapped
             | StaticMode::AssignNoCombatDamage
             | StaticMode::UntapsDuringEachOtherPlayersUntapStep
             | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -3778,6 +3800,7 @@ impl StaticMode {
             | StaticMode::IgnoreLandwalkForBlocking { .. }
             | StaticMode::CanActivateAbilitiesAsThoughHaste
             | StaticMode::CanBlockShadow
+            | StaticMode::CanBlockWhileTapped
             | StaticMode::AssignNoCombatDamage
             | StaticMode::UntapsDuringEachOtherPlayersUntapStep
             | StaticMode::DrawsDuringEachOtherPlayersDrawStep
@@ -3793,6 +3816,20 @@ impl StaticMode {
             | StaticMode::CantSetSchemeInMotion
             | StaticMode::Other(_) => None,
         }
+    }
+
+    /// Whether this mode restricts a player: can't gain or lose life (CR 119.7,
+    /// CR 119.8), can't win or lose the game (CR 101.2), can't play lands
+    /// (CR 101.2 + CR 305.1). These modes carry no player of their own, so they
+    /// bind to the player their subject names.
+    pub fn is_player_restriction(&self) -> bool {
+        matches!(
+            self,
+            StaticMode::CantGainLife
+                | StaticMode::CantLoseLife
+                | StaticMode::CantLoseTheGame
+                | StaticMode::CantWinTheGame
+        ) || matches!(self, StaticMode::Other(name) if name == "CantPlayLand")
     }
 }
 
@@ -4260,6 +4297,10 @@ impl fmt::Display for StaticMode {
                 RuleModExemptionAction::ZeroLoyalty => {
                     write!(f, "ZeroLoyaltyGraveyardExemption")
                 }
+                RuleModExemptionAction::ZeroLife => write!(f, "ZeroLifeLossExemption"),
+                RuleModExemptionAction::EmptyLibraryDraw => {
+                    write!(f, "EmptyLibraryDrawLossExemption")
+                }
             },
             StaticMode::SpeedCanIncreaseBeyondFour => write!(f, "SpeedCanIncreaseBeyondFour"),
             StaticMode::DefilerCostReduction { color, .. } => {
@@ -4289,6 +4330,7 @@ impl fmt::Display for StaticMode {
                 write!(f, "CanActivateAbilitiesAsThoughHaste")
             }
             StaticMode::CanBlockShadow => write!(f, "CanBlockShadow"),
+            StaticMode::CanBlockWhileTapped => write!(f, "CanBlockWhileTapped"),
             StaticMode::AssignNoCombatDamage => write!(f, "AssignNoCombatDamage"),
             StaticMode::UntapsDuringEachOtherPlayersUntapStep => {
                 write!(f, "UntapsDuringEachOtherPlayersUntapStep")
@@ -4843,6 +4885,12 @@ impl FromStr for StaticMode {
             "ZeroLoyaltyGraveyardExemption" => StaticMode::RuleModExemption {
                 action: RuleModExemptionAction::ZeroLoyalty,
             },
+            "ZeroLifeLossExemption" => StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::ZeroLife,
+            },
+            "EmptyLibraryDrawLossExemption" => StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::EmptyLibraryDraw,
+            },
             "CanAttackWithDefender" => StaticMode::CanAttackWithDefender,
             // CR 509.1b + CR 609.4 + CR 702.14c: bare form = all-landwalk canceller.
             "IgnoreLandwalkForBlocking" => {
@@ -4850,6 +4898,7 @@ impl FromStr for StaticMode {
             }
             "CanActivateAbilitiesAsThoughHaste" => StaticMode::CanActivateAbilitiesAsThoughHaste,
             "CanBlockShadow" => StaticMode::CanBlockShadow,
+            "CanBlockWhileTapped" => StaticMode::CanBlockWhileTapped,
             s if s.starts_with("StepEndUnspentMana(") => StaticMode::Other(s.to_string()),
             "UnspentManaLossCausesLifeLoss" => StaticMode::UnspentManaLossCausesLifeLoss,
             "WinFirstCoinFlipSetEachTurn" => StaticMode::WinFirstCoinFlipSetEachTurn,
@@ -4960,7 +5009,7 @@ impl FromStr for StaticMode {
                     .strip_prefix("ControlPlayersDuringOwnLibrarySearch(")
                     .and_then(|s| s.strip_suffix(')'))
                 {
-                    // CR 723.5: Round-trip of the controlled-player scope.
+                    // CR 724.5: Round-trip of the controlled-player scope.
                     if let Ok(who) = ProhibitionScope::from_str(inner) {
                         return Ok(StaticMode::ControlPlayersDuringOwnLibrarySearch { who });
                     }
@@ -5263,7 +5312,7 @@ where
                 .is_some_and(|fields| !fields.contains_key("subject"))
             {
                 return Err(serde::de::Error::custom(
-                    "Incompatible CantSearchLibrary definition: required field `subject` is missing",
+                    "RESTORE_INCOMPATIBLE_SEARCH_PROHIBITION: Incompatible CantSearchLibrary definition: required field `subject` is missing",
                 ));
             }
             if let Some(mode) = deserialize_legacy_modify_cost_object(&other) {
@@ -5277,10 +5326,10 @@ where
 }
 
 /// Write-side counterpart to [`deserialize_static_mode_fwd`] for persisted
-/// `mode` fields: emits the legacy bare-string names for the two unified
-/// rule-modification SBA exemption actions so existing saves/fixtures and
-/// readers that predate the parameterization keep the same JSON shape.
-/// All other modes delegate to the derived `StaticMode` serializer.
+/// `mode` fields: emits the legacy bare-string names for the two
+/// rule-modification SBA exemption actions that had one, so existing
+/// saves/fixtures and readers that predate the parameterization keep the same
+/// JSON shape. All other modes delegate to the derived `StaticMode` serializer.
 ///
 /// Usage: `#[serde(serialize_with = "crate::types::statics::serialize_static_mode_compat")]`
 pub fn serialize_static_mode_compat<S>(mode: &StaticMode, serializer: S) -> Result<S::Ok, S::Error>
@@ -5292,6 +5341,9 @@ where
             RuleModExemptionAction::LegendRule => serializer.serialize_str("LegendRuleDoesntApply"),
             RuleModExemptionAction::ZeroLoyalty => {
                 serializer.serialize_str("ZeroLoyaltyGraveyardExemption")
+            }
+            RuleModExemptionAction::ZeroLife | RuleModExemptionAction::EmptyLibraryDraw => {
+                mode.serialize(serializer)
             }
         },
         other => other.serialize(serializer),
@@ -5779,6 +5831,7 @@ mod tests {
             StaticMode::Deathtouch,
             StaticMode::Lifelink,
             // Tier 2: rule-mod statics
+            StaticMode::CanBlockWhileTapped,
             StaticMode::CantTap,
             StaticMode::CantUntap,
             StaticMode::MustBeBlocked { by: None },
@@ -5790,6 +5843,12 @@ mod tests {
             },
             StaticMode::RuleModExemption {
                 action: RuleModExemptionAction::ZeroLoyalty,
+            },
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::ZeroLife,
+            },
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::EmptyLibraryDraw,
             },
             StaticMode::CombatAlone {
                 action: CombatAloneAction::Attack,
@@ -6105,6 +6164,12 @@ mod tests {
             StaticMode::RuleModExemption {
                 action: RuleModExemptionAction::ZeroLoyalty,
             },
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::ZeroLife,
+            },
+            StaticMode::RuleModExemption {
+                action: RuleModExemptionAction::EmptyLibraryDraw,
+            },
             // CR 118.9: data-carrying ManaCost — serde must preserve {0} and {WUBRG}.
             StaticMode::CastWithAlternativeCost {
                 cost: AbilityCost::Mana {
@@ -6201,6 +6266,9 @@ mod tests {
     /// legacy bare-string wire names for both actions on all three persisted
     /// `mode` fields, accepts the derived object form, hashes its action, and
     /// preserves the unknown-string `Other` fallback.
+    ///
+    /// CR 704.5a / CR 704.5b: the two loss actions have no legacy name, so they
+    /// are written in the derived object form.
     #[test]
     fn rule_mod_exemption_legacy_wire_names_and_hash() {
         use super::super::ability::{
@@ -6235,6 +6303,19 @@ mod tests {
             static_mode_hash(&zero),
             "RuleModExemption must hash its action so the two actions hash distinctly"
         );
+
+        let zero_life = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLife,
+        };
+        let empty_draw = StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::EmptyLibraryDraw,
+        };
+        set.insert(zero_life.clone());
+        set.insert(empty_draw.clone());
+        set.insert(StaticMode::CantLoseTheGame);
+        assert_eq!(set.len(), 5, "the loss actions stay distinct set members");
+        let hashes: std::collections::HashSet<_> = set.iter().map(static_mode_hash).collect();
+        assert_eq!(hashes.len(), 5, "the loss actions hash distinctly");
 
         #[derive(serde::Deserialize)]
         struct Wrapper {
@@ -6296,6 +6377,43 @@ mod tests {
                 .unwrap();
             assert_eq!(object_grant, grant);
         }
+
+        for (mode, name, action_name) in [
+            (zero_life, "ZeroLifeLossExemption", "ZeroLife"),
+            (
+                empty_draw,
+                "EmptyLibraryDrawLossExemption",
+                "EmptyLibraryDraw",
+            ),
+        ] {
+            assert_eq!(mode.to_string(), name);
+            assert_eq!(StaticMode::from_str(name).unwrap(), mode);
+            assert_eq!(mode.kind(), StaticModeKind::RuleModExemption);
+            let object_form = serde_json::json!({"RuleModExemption": {"action": action_name}});
+
+            let def = StaticDefinition::new(mode.clone());
+            let value = serde_json::to_value(&def).unwrap();
+            assert_eq!(value["mode"], object_form);
+            let back: StaticDefinition = serde_json::from_value(value).unwrap();
+            assert_eq!(back.mode, mode);
+
+            let modification = ContinuousModification::AddStaticMode { mode: mode.clone() };
+            let value = serde_json::to_value(&modification).unwrap();
+            assert_eq!(value["mode"], object_form);
+            let back: ContinuousModification = serde_json::from_value(value).unwrap();
+            assert_eq!(back, modification);
+
+            let grant = PerpetualGrantModification::AddStaticMode { mode };
+            let value = serde_json::to_value(&grant).unwrap();
+            assert_eq!(value["mode"], object_form);
+            let back: PerpetualGrantModification = serde_json::from_value(value).unwrap();
+            assert_eq!(back, grant);
+        }
+
+        // Saves written before the loss actions existed still load.
+        let broad: Wrapper =
+            serde_json::from_value(serde_json::json!({"mode": "CantLoseTheGame"})).unwrap();
+        assert_eq!(broad.mode, StaticMode::CantLoseTheGame);
 
         // Positive control: a non-exemption mode still serializes bare.
         let cant_attack = StaticDefinition::new(StaticMode::CantAttack);

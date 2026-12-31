@@ -88,7 +88,9 @@ pub(crate) fn players_for_filter(
         // attacking the enchanted player (the Commander 2017 "each opponent
         // attacking that player does the same" curse rider). Delegates to the
         // single scope authority (live, kind-preserving, team-aware).
-        PlayerFilter::OpponentAttackingEnchantedPlayer => state
+        // CR 506.3 + CR 508.6 + CR 506.4: each player being attacked right now,
+        // through the same authority (no opponent restriction).
+        PlayerFilter::OpponentAttackingEnchantedPlayer | PlayerFilter::BeingAttacked => state
             .players
             .iter()
             .filter(|player| !player.is_eliminated)
@@ -179,12 +181,12 @@ pub(crate) fn players_for_filter(
             })
             .map(|player| player.id)
             .collect(),
-        PlayerFilter::TriggeringPlayer => state
-            .current_trigger_event
-            .as_ref()
-            .and_then(|e| crate::game::targeting::extract_player_from_event(e, state))
-            .into_iter()
-            .collect(),
+        // CR 603.2c + CR 608.2c: every player the triggering event names.
+        PlayerFilter::TriggeringPlayer => crate::game::targeting::triggering_event_players(
+            state,
+            state.current_trigger_event.as_ref(),
+            &state.current_trigger_events,
+        ),
         // CR 608.2k + CR 608.2h + CR 109.4: the trigger event object's controller.
         // Delegates to the single scope authority (`matches_player_scope`).
         PlayerFilter::TriggeringSourceController => state
@@ -285,6 +287,28 @@ pub(crate) fn players_for_filter(
                 }
             }
             players
+        }
+        // CR 102.1 + CR 608.2c: the intersection of the members, each resolved by its
+        // own ability-aware verdict here. A player is kept only when every member
+        // names it; the first member's first-seen order is kept and duplicates are
+        // dropped. An empty member list names nobody.
+        PlayerFilter::AllOf { filters } => {
+            let Some((first, rest)) = filters.split_first() else {
+                return Vec::new();
+            };
+            let rest_sets: Vec<Vec<PlayerId>> = rest
+                .iter()
+                .map(|member| players_for_filter(state, member, ability))
+                .collect();
+            players_for_filter(state, first, ability)
+                .into_iter()
+                .filter(|player| rest_sets.iter().all(|set| set.contains(player)))
+                .fold(Vec::new(), |mut acc, player| {
+                    if !acc.contains(&player) {
+                        acc.push(player);
+                    }
+                    acc
+                })
         }
         // CR 115.1 + CR 608.2b: the first declared player target of the
         // resolving ability (root-chain fallback included); names nobody when
@@ -537,6 +561,37 @@ mod tests {
     use crate::types::game_state::ZoneChangeRecord;
     use crate::types::identifiers::ObjectId;
     use crate::types::zones::Zone;
+
+    /// CR 603.2c + CR 608.2c: `PlayerFilter::TriggeringPlayer` names every player of
+    /// the triggering event batch.
+    ///
+    /// The events are hand-built: no printed card reaches this effect with a
+    /// several-player batch. Breeches, Brazen Plunderer is the nearest.
+    #[test]
+    fn triggering_player_filter_names_every_player_of_the_event_batch() {
+        let occurrence = |player: u8| GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(player),
+            source_amounts: vec![(ObjectId(900), 2)],
+            total_damage: 2,
+            source_incarnations: vec![],
+        };
+        let mut state = GameState::new(FormatConfig::standard(), 4, 42);
+        state.current_trigger_event = Some(occurrence(1));
+        state.current_trigger_events = vec![occurrence(1), occurrence(2)];
+        let filter = PlayerFilter::TriggeringPlayer;
+        let ability = ResolvedAbility::new(
+            Effect::StartYourEngines {
+                player_scope: filter.clone(),
+            },
+            Vec::<TargetRef>::new(),
+            ObjectId(900),
+            PlayerId(0),
+        );
+        assert_eq!(
+            players_for_filter(&state, &filter, &ability),
+            [PlayerId(1), PlayerId(2)]
+        );
+    }
 
     #[test]
     fn declared_players_filter_round_trips() {

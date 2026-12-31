@@ -33,7 +33,7 @@ async function loadPrompt(page: Page, motion: { animationSpeedMultiplier: number
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
-test("Enter keeps Ponder’s chosen order and draws the first card", async ({ page }) => {
+test("Enter keeps Ponder’s chosen order and draws the first card", { tag: "@smoke" }, async ({ page }) => {
   await loadPrompt(page, { animationSpeedMultiplier: 0, priorityPassingMode: "Standard" });
   const prompt = page.getByRole("dialog", { name: "Shuffle your library?", exact: true });
   await expect(prompt).toBeVisible();

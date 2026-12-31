@@ -423,7 +423,7 @@ Unlabeled handlers interleaved between labeled slots are shown as `—` rows.
 | — | Commander-permission / deck-construction copy-limit sentences (skip); named equip "<Name> — Equip {cost}" | `try_parse_equip()` | `oracle.rs` |
 | `11` | Planeswalker loyalty `+N:` / `−N:` / `0:` / `[+N]:` (runs here despite the label) | `try_parse_loyalty_line()` | `oracle.rs` |
 | — | Granted-quoted statics: `is_granted_static_line()` ("enchanted/equipped/all/… has/gains \"…\"" ), incl. compound can't-win/lose split | `parse_static_line_with_graveyard_keyword_continuation()` | `oracle_static/` |
-| `3b` | "To solve — {condition}" (CR 719.1) | `parse_solve_condition()` → `result.solve_condition` | `oracle_special.rs` |
+| `3b` | "To solve — {condition}" (CR 720.3a) | `parse_solve_condition()` → `result.solve_condition` | `oracle_special.rs` |
 | `3c` | "Channel — {cost}, Discard this card: {effect}" | activated-ability build | `oracle.rs` |
 | `3d` | "Boast — {cost}: {effect}" (implicit attacked-this-turn + once-per-turn restrictions, CR 702.142a) | activated-ability build | `oracle.rs` |
 | `3e` | "Exhaust — {cost}: {effect}" (implicit activate-only-once, CR 702.177a) | activated-ability build | `oracle.rs` |
@@ -698,7 +698,7 @@ Predicate hierarchy: `try_parse_subject_continuous_clause()` → `try_parse_subj
 | Matcher | Pattern | Effect |
 |---------|---------|--------|
 | `try_parse_damage_prevention_disabled()` | "damage can't be prevented" | GenericEffect + DamagePreventionDisabled |
-| `try_parse_still_a_type()` | "it's still a land" | GenericEffect + AddType |
+| `try_parse_still_a_type()` | "it's still a land" with no preceding instruction | GenericEffect + AddType on the source. After an animation, the effect-chain loop instead folds the types into that animation's static (`fold_retained_type_into_animation`); after any other instruction it is a named gap |
 | `try_parse_for_each_effect()` | "draw a card for each creature" | Numeric AST + for-each quantity |
 | `try_parse_equal_to_quantity_effect()` | "mill cards equal to hand size" | Effect with QuantityExpr |
 
@@ -725,8 +725,8 @@ Predicate hierarchy: `try_parse_subject_continuous_clause()` → `try_parse_subj
 | `oracle_class.rs` | Class card parsing (level-gated abilities). | Special pre-parse |
 | `oracle_level.rs` | Leveler card parsing (LEVEL N-M power/toughness ranges). | Special pre-parse |
 | `oracle_saga.rs` | Saga chapter parsing (roman numeral → chapter effects). | Special pre-parse |
-| `oracle_attraction.rs` | Attraction visit abilities and numbered visit lines (CR 717.5 + CR 702.159a). | Special pre-parse |
-| `oracle_spacecraft.rs` | Spacecraft pipe-delimited threshold lines "N+ \| body" → charge-counter-gated statics/triggers/abilities (CR 721). | Special pre-parse |
+| `oracle_attraction.rs` | Attraction visit abilities and numbered visit lines (CR 718.5 + CR 702.159a). | Special pre-parse |
+| `oracle_spacecraft.rs` | Spacecraft pipe-delimited threshold lines "N+ \| body" → charge-counter-gated statics/triggers/abilities (CR 722). | Special pre-parse |
 
 ### The `oracle_static/` Directory Split
 

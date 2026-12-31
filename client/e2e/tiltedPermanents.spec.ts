@@ -1423,7 +1423,15 @@ for (const [width, height, seats] of [[768, 1024, 6], [768, 1024, 8]] as const) 
   test(`${seats} seats split ${width}x${height}: tapping a land redraws no seat at another size, in any frame`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await loadBoard(page, { seats, layout: "split", display: "art_crop", tapRotation: "mtga", creatures: 4, tapped: "none", motion: true, extras: { group: "staggered", commander: true } });
-    await page.waitForTimeout(5000);
+    // The seats are fitted in small steps after the load, on a busy machine for longer than any fixed wait: tap once they hold.
+    test.slow();
+    await page.evaluate(() => { (window as unknown as { held?: unknown }).held = undefined; });
+    await page.waitForFunction(() => {
+      const seen = window as unknown as { held?: { at: string; since: number } };
+      const at = Array.from(document.querySelectorAll<HTMLElement>('[data-testid^="player-area-"] > [style*=zoom]'), (seat) => seat.style.zoom).join();
+      if (seen.held?.at !== at) seen.held = { at, since: performance.now() };
+      return at !== "" && performance.now() - seen.held.since > 3000;
+    }, undefined, { polling: 100, timeout: 60_000 });
     expect(await seatZoom(page, 1), "an opponent's seat is zoomed to fit").toBeLessThan(1);
     await page.evaluate(() => {
       const seen = new Set<string>();
@@ -2533,7 +2541,7 @@ for (const input of ["mouse", "touch"] as const) {
 
       const seen: unknown = await page.evaluate(() => Reflect.get(window, "tapSeen"));
       expect(seen).toEqual(input === "mouse"
-        ? { hostPointerUp: 1, attachmentPointerUp: 0, hostClick: 1, attachmentClick: 0 }
+        ? { hostPointerUp: 0, attachmentPointerUp: 1, hostClick: 0, attachmentClick: 1 }
         : { hostPointerUp: 1, attachmentPointerUp: 0, hostClick: 0, attachmentClick: 1 });
     });
   });
@@ -2545,7 +2553,7 @@ for (const input of ["mouse", "touch"] as const) {
 // visible point, and stops clicks at document capture so no tap changes the game and one page serves the sweep.
 type SweepControl = {
   seat: string; tag: string; objectId: string | null; label: string; element: Element;
-  x: number; y: number; expected: string; expectedId: number; exception: boolean; attached: boolean;
+  x: number; y: number; expected: string; expectedId: number; attached: boolean;
 };
 type SweepProbe = {
   controls: SweepControl[]; skipped: number; current: Element | null;
@@ -2556,7 +2564,7 @@ type SweepProbe = {
 type SweepRecord = {
   seat: string; tag: string; objectId: string | null; label: string; capturedBy: string;
   clickTarget: "self" | "other" | "none"; landing: string; landingId: number | null;
-  expected: string; expectedId: number; exception: boolean; attached: boolean; refused: string[];
+  expected: string; expectedId: number; attached: boolean; refused: string[];
 };
 const SWEEP_SELECTOR = '[data-permanent-card], [data-grouped-ids], [data-object-id], [data-command-dock], a, button, input, select, textarea, [tabindex], [role="button"]';
 let mouseAttached: string[] | undefined;
@@ -2652,7 +2660,7 @@ for (const input of ["mouse", "touch"] as const) {
       // Let any guard press from the ghost tap retire before the sweep reuses the pointer.
       await page.waitForTimeout(1100);
 
-      const initial = await page.evaluate(({ selectors, input }) => {
+      const initial = await page.evaluate((selectors) => {
         const labelOf = (element: Element): string => {
           const aria = element.getAttribute("aria-label");
           if (aria && aria.trim()) return aria.trim();
@@ -2803,18 +2811,14 @@ for (const input of ["mouse", "touch"] as const) {
             skippedLabels.push(labelOf(element));
             continue;
           }
-          const host = hostOf(element);
-          const attached = host !== null;
-          const exception = input === "mouse" && attached;
-          const expectedElement = exception ? host! : element;
           probe.controls.push({
             seat, tag: element.tagName.toLowerCase(), objectId: objectIdOf(element), label: labelOf(element),
             element, x: best.x, y: best.y,
-            expected: descriptorOf(expectedElement), expectedId: controlIdOf(expectedElement), exception, attached,
+            expected: descriptorOf(element), expectedId: controlIdOf(element), attached: hostOf(element) !== null,
           });
         }
         return { count: probe.controls.length, skipped: probe.skipped, skippedLabels };
-      }, { selectors: SWEEP_SELECTOR, input });
+      }, SWEEP_SELECTOR);
 
       let skipped = initial.skipped;
       for (const label of initial.skippedLabels) console.log(`SWEEP ${input} skipped ${label}`);
@@ -2888,7 +2892,6 @@ for (const input of ["mouse", "touch"] as const) {
             landingId: probe.landedId,
             expected: control.expected,
             expectedId: control.expectedId,
-            exception: control.exception,
             attached: control.attached,
             refused,
           };
@@ -2914,7 +2917,6 @@ for (const input of ["mouse", "touch"] as const) {
       const refused = records.filter((record) => record.refused.length > 0).length;
       console.log(`SWEEP ${input} total=${records.length} skipped=${skipped} capturedByOther=${capturedByOther} refused=${refused}`);
       expect(records.length).toBeGreaterThanOrEqual(40);
-      expect(capturedByOther).toBeGreaterThanOrEqual(1);
       expect(records.flatMap((record) => record.refused)).toEqual([]);
     });
   });

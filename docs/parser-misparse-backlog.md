@@ -3,8 +3,8 @@
 Consolidated from 50 per-batch clustering passes over the whole card database. Synonymous per-batch clusters were merged into canonical root causes, their card lists unioned and deduped, and ranked by total card appearances (largest first).
 
 - **Canonical root causes:** 29 (numbered 1–31; 22 and 29 have no entries)
-- **Distinct cards implicated:** 4245
-- **Total card appearances across root causes:** 4275 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
+- **Distinct cards implicated:** 4092
+- **Total card appearances across root causes:** 4119 (a card may appear under more than one root cause when it exhibits multiple distinct misparses)
 
 > **Staleness warning.** This list is pruned one card at a time and has not been
 > regenerated from current parser state. A measurement at `bd1f78ed0` (#8907)
@@ -41,7 +41,7 @@ The owner/phasing repairs in PR #10635 retain distinct binding authorities:
 - A target filter containing only properties is still constrained. Forge of Heroes retains both commander designation and entry-this-turn restrictions.
 - An untargeted Aura-host instruction remains a resolution-time attachment operand. Watery Grasp can shuffle its enchanted creature into that creature's owner's library after the host gains shroud; the activation does not announce the host as a target.
 
-The full-Oracle controls establish these clauses, not complete support for every ability on those cards. Etrata's conditional game-loss clause remains a separate parser gap under [#10728](https://github.com/phase-rs/phase/issues/10728); Forge of Heroes' conditional dual-counter tail remains unsupported under [#8112](https://github.com/phase-rs/phase/issues/8112). Fblthp, Impossibly Lost is a gendered source-reference parsing control, not a claim that its trigger condition is supported.
+The full-Oracle controls establish these clauses, not complete support for every ability on those cards. Forge of Heroes' conditional dual-counter tail remains unsupported under [#8112](https://github.com/phase-rs/phase/issues/8112). Fblthp, Impossibly Lost is a gendered source-reference parsing control, not a claim that its trigger condition is supported.
 
 Mistcaller/Hallowed Moonlight entry-copy regressions additionally pin the selected copy across
 replacement-ordering pauses: Superior Spider-Man retains its selected graveyard card for the
@@ -71,41 +71,41 @@ per-player target announcement.
 
 | # | Root cause | # cards | Fix hint (where it likely lives) |
 |---|------------|--------:|----------------------------------|
-| 1 | Relative-clause / filter restriction on target dropped | 668 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
-| 2 | Dropped intervening-if / gating condition (condition: null) | 545 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
-| 3 | Anaphor bound to wrong referent | 374 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
-| 4 | Conjoined / chained second effect clause dropped | 353 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
-| 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 308 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
-| 6 | Disjunctive (or-list) collapsed to first branch | 219 | oracle_nom/filter.rs + oracle_target.rs — build TargetFilter::Or across all alt() branches |
-| 7 | Wrong / dropped zone parameters on zone-change effect | 194 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
-| 8 | Additional / alternative casting cost dropped | 204 | oracle_cost.rs — parse additional/alternative cost clauses into Spell.cost / AdditionalCost |
-| 9 | Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed) | 169 | oracle parser ControllerRef binding — resolve scoped/defending/iterated player refs instead of defaulting to You |
-| 10 | Trigger event/mode unrecognized → Unknown | 159 | oracle_trigger.rs — add typed TriggerMode variants for the unrecognized event classes |
-| 11 | Replacement / prevention / 'instead' effect mis-modeled | 147 | add-replacement-effect: route 'would … instead' into replacements[]; preserve damage_source/target filters |
-| 12 | Modal 'choose one/N' parsed as independent abilities | 128 | oracle.rs modal dispatch — detect 'Choose one —' header, wrap modes in Effect::ChooseOneOf |
-| 13 | State/game-state condition → StaticCondition::Unrecognized | 122 | oracle_nom/condition.rs parse_inner_condition — add typed variant for the predicate class |
-| 14 | Granted/quoted ability or continuous modification dropped | 86 | oracle_static.rs continuous-modification extraction — emit all conjuncts incl. GrantAbility/GrantKeyword |
-| 15 | Multi-target / 'up to N' optionality or count dropped | 73 | parser/oracle_effect/lower.rs `apply_optional_target_fixup` + `imperative.rs` Attach host capture — preserve MultiTargetSpec / optional_targeting; lift the detector exclusions (Transform, Any-target, Token, Counter, MoveCounters, BecomeCopy, CopySpell) as each resolver grows a declined-target no-op |
-| 16 | Keyword payload / multiplicity / mis-tokenization | 76 | game/keywords.rs + oracle keyword parsing — use typed discriminants and guard ability-word labels |
-| 17 | Copy 'except' / additional-modification clause dropped | 77 | oracle parser copy handling — populate BecomeCopy/CopyTokenOf additional_modifications from the except-list (CR 707.2) |
-| 18 | Subtype / type-change modification malformed or dropped | 72 | oracle_util.rs SUBTYPES + parse_enchanted_is_type — register subtypes and emit full type-change set |
-| 20 | Damage subject/recipient set incomplete | 65 | Effect::DealDamage handling — capture all damage subjects/recipients per CR 120 |
-| 19 | Perpetual (Alchemy) duration mis-mapped to UntilEndOfTurn | 55 | oracle_nom/duration.rs — add Perpetual duration combinator branch |
-| 21 | Token entry flags / keyword / attachment clause dropped | 48 | oracle parser token-description handling — preserve attacking/tapped flags, keyword grants, attach target |
-| 23 | Effect modeled with structurally wrong variant / ability class | 45 | add-engine-effect: select the correct Effect/ability variant for the clause class |
-| 24 | Variable X / where-X count unbound (sentinel or unresolved Variable) | 30 | oracle_cost.rs / oracle_quantity.rs — allow QuantityExpr in count fields and bind trailing 'where X is' clauses |
+| 1 | Relative-clause / filter restriction on target dropped | 629 | oracle_target.rs / game/filter.rs — extend TargetFilter property extraction for trailing relative clauses |
+| 2 | Dropped intervening-if / gating condition (condition: null) | 512 | oracle_nom/condition.rs parse_inner_condition — trigger/static parsers must delegate condition extraction here |
+| 3 | Anaphor bound to wrong referent | 349 | oracle_quantity.rs context-ref resolution + game/ability_utils.rs forward_result wiring |
+| 4 | Conjoined / chained second effect clause dropped | 342 | oracle.rs effect-chain composition — split on 'and'/'then'/sentence boundaries and build sub_ability chain |
+| 5 | Dropped 'for each' / dynamic count collapsed to Fixed | 303 | oracle_quantity.rs parse_for_each_clause / parse_quantity_ref — thread ForEach/ObjectCount into the effect count field |
+| 6 | Disjunctive (or-list) collapsed to first branch | 214 | oracle_nom/filter.rs + oracle_target.rs — build TargetFilter::Or across all alt() branches |
+| 7 | Wrong / dropped zone parameters on zone-change effect | 186 | game/zones.rs + oracle parser zone routing — derive correct origin/destination/owner from Oracle |
+| 8 | Additional / alternative casting cost dropped | 202 | oracle_cost.rs — parse additional/alternative cost clauses into Spell.cost / AdditionalCost |
+| 9 | Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed) | 167 | oracle parser ControllerRef binding — resolve scoped/defending/iterated player refs instead of defaulting to You |
+| 10 | Trigger event/mode unrecognized → Unknown | 154 | oracle_trigger.rs — add typed TriggerMode variants for the unrecognized event classes |
+| 11 | Replacement / prevention / 'instead' effect mis-modeled | 143 | add-replacement-effect: route 'would … instead' into replacements[]; preserve damage_source/target filters |
+| 12 | Modal 'choose one/N' parsed as independent abilities | 127 | oracle.rs modal dispatch — detect 'Choose one —' header, wrap modes in Effect::ChooseOneOf |
+| 13 | State/game-state condition → StaticCondition::Unrecognized | 119 | oracle_nom/condition.rs parse_inner_condition — add typed variant for the predicate class |
+| 14 | Granted/quoted ability or continuous modification dropped | 84 | oracle_static.rs continuous-modification extraction — emit all conjuncts incl. GrantAbility/GrantKeyword |
+| 15 | Multi-target / 'up to N' optionality or count dropped | 70 | parser/oracle_effect/lower.rs `apply_optional_target_fixup` + `imperative.rs` Attach host capture — preserve MultiTargetSpec / optional_targeting; lift the detector exclusions (Transform, Any-target, Token, Counter, MoveCounters, BecomeCopy, CopySpell) as each resolver grows a declined-target no-op |
+| 16 | Keyword payload / multiplicity / mis-tokenization | 74 | game/keywords.rs + oracle keyword parsing — use typed discriminants and guard ability-word labels |
+| 17 | Copy 'except' / additional-modification clause dropped | 76 | oracle parser copy handling — populate BecomeCopy/CopyTokenOf additional_modifications from the except-list (CR 707.2) |
+| 18 | Subtype / type-change modification malformed or dropped | 68 | oracle_util.rs SUBTYPES + parse_enchanted_is_type — register subtypes and emit full type-change set |
+| 20 | Damage subject/recipient set incomplete | 62 | Effect::DealDamage handling — capture all damage subjects/recipients per CR 120 |
+| 19 | Perpetual (Alchemy) duration mis-mapped to UntilEndOfTurn | 54 | oracle_nom/duration.rs — add Perpetual duration combinator branch |
+| 21 | Token entry flags / keyword / attachment clause dropped | 46 | oracle parser token-description handling — preserve attacking/tapped flags, keyword grants, attach target |
+| 23 | Effect modeled with structurally wrong variant / ability class | 43 | add-engine-effect: select the correct Effect/ability variant for the clause class |
+| 24 | Variable X / where-X count unbound (sentinel or unresolved Variable) | 29 | oracle_cost.rs / oracle_quantity.rs — allow QuantityExpr in count fields and bind trailing 'where X is' clauses |
 | 25 | Wrong / dropped effect duration | 16 | oracle_nom/duration.rs — add until-event / two-turn / permanent duration variants |
-| 26 | Delayed / future-phase trigger flattened to immediate effect | 19 | add-trigger: wrap future-phase effects in CreateDelayedTrigger |
-| 27 | Cross-target group / shared-quality constraint dropped | 9 | oracle_target.rs multi_target — add SameController/SameZone/DistinctNames/Parity constraints |
+| 26 | Delayed / future-phase trigger flattened to immediate effect | 18 | add-trigger: wrap future-phase effects in CreateDelayedTrigger |
+| 27 | Cross-target group / shared-quality constraint dropped | 8 | oracle_target.rs multi_target — add SameController/SameZone/DistinctNames/Parity constraints |
 | 28 | Trigger/activation timing or ordinal restriction dropped | 10 | oracle_casting.rs scan_timing_restrictions + trigger constraint parsing |
 | 30 | Token/named-card name corrupted by normalization or overrun | 5 | oracle_util.rs SELF_REF normalization + Named-filter parsing — guard literal 'named X' spans |
 | 31 | Other / uncategorized misparse | 4 | manual triage |
 
-> The top **5** root causes cover 2245/4275 ≈ 52.5% of all misparse appearances; the top 10 cover 3190/4275 ≈ 74.6%. Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
+> The first **5** root causes cover 2138 of the 4121 card bullets below (≈ 51.9%); the first 10 cover 3063 (≈ 74.3%). Fix these first. Row order is the original ranking; counts have since shifted as cards were fixed.
 
 ## Full card lists per root cause
 
-### 1. Relative-clause / filter restriction on target dropped  (668 cards)
+### 1. Relative-clause / filter restriction on target dropped  (629 cards)
 
 **Signature.** TargetFilter/affected emitted with empty or missing properties; a trailing restrictive clause (type, subtype, color, mana value, zone, combat/temporal/control predicate, exclusion) is silently dropped, over-broadening the filter.
 
@@ -133,23 +133,18 @@ per-player target announcement.
 - Agent Phil Coulson
 - Airlift Chaplain
 - Akoum
-- Akroma, Vision of Ixidor
 - Alchemist's Retrieval
 - Aleatory
 - Amphibious Kavu
 - Angel of Unity
 - Animus of Night's Reach
 - Apocalypse Chime
-- Appetite for Brains
 - Arashin Sunshield
-- Arc Spitter
 - Arcade Gannon
 - Argivian Blacksmith
 - Arrogant Bloodlord
-- Ashiok's Erasure
 - Ashiok, Nightmare Weaver
 - Assassin's Blade
-- Assembly Hall
 - Assembly-Worker
 - Autumn Willow and Baron Sengir
 - Autumn-Tail, Kitsune Sage
@@ -186,7 +181,6 @@ per-player target announcement.
 - Bramblearmor Brawler
 - Brassclaw Orcs
 - Break Out
-- Brine Seer
 - Bring Low
 - Bringer of the Last Gift
 - Brown Ouphe
@@ -209,10 +203,7 @@ per-player target announcement.
 - Cho-Arrim Legate
 - Chong and Lily, Nomads
 - Churning Reservoir
-- Cinder Seer
 - Cinnamon, Seasoned Steed
-- Circle of Confinement
-- City of the Daleks
 - Citystalker Connoisseur
 - Clamilton Estate
 - Clear, Fair Magic
@@ -225,7 +216,6 @@ per-player target announcement.
 - Compound Fracture
 - Consulate Surveillance
 - Coralhelm Chronicler
-- Corpse Dance
 - Corrosive Ooze
 - Crimson Roc
 - Cromat
@@ -251,7 +241,6 @@ per-player target announcement.
 - Destined Confrontation
 - Detention Sphere
 - Devoted Sultai
-- Devout Harpist
 - Dewdrop Cure
 - Dimension X Pizzasaur
 - Diplomatic Escort
@@ -264,7 +253,6 @@ per-player target announcement.
 - Doran, Besieged by Time
 - Double Header
 - Draconic Fealty
-- Dragonlord Kolaghan
 - Draugr Necromancer
 - Dread Fugue
 - Dread Wight
@@ -300,6 +288,7 @@ per-player target announcement.
 - Ethersworn Shieldmage
 - Euroakus
 - Everett K. Ross, Hapless Attaché
+- Excess
 - Executioner's Swing
 - Extirpate
 - Eye of Singularity
@@ -327,7 +316,6 @@ per-player target announcement.
 - Frenetic Ogre
 - Frontier Seeker
 - Frostweb Spider
-- Furygale Flocking
 - Gaea's Revenge
 - Garnet, Princess of Alexandria
 - Garruk, Cursed Huntsman
@@ -347,7 +335,6 @@ per-player target announcement.
 - Glyph of Reincarnation
 - Goblin Javelineer
 - Goblin Mutant
-- Godo's Irregulars
 - Golden Argosy
 - Golden Demise
 - Golden Sidekick
@@ -373,7 +360,6 @@ per-player target announcement.
 - Harness the Storm
 - Harvester Druid
 - Haunting Echoes
-- Haunting Voyage
 - Hazoret's Undying Fury
 - Heat Stroke
 - Hedron Blade
@@ -396,8 +382,6 @@ per-player target announcement.
 - Incriminate
 - Incubation Triformer
 - Indentured Oaf
-- Infectious Curse
-- Infernal Tutor
 - Infinite Authority
 - Inflame
 - Inquisitor's Snare
@@ -450,7 +434,6 @@ per-player target announcement.
 - Krovikan Sorcerer
 - Ladies' Knight
 - Lae'zel, Primal Warrior
-- Lae'zel, Vlaakith's Champion
 - Lara Croft, Tomb Raider
 - Lazav, Wearer of Faces
 - Legion of Clay
@@ -483,15 +466,11 @@ per-player target announcement.
 - Midnight Arsonist
 - Mimeoplasm, Revered One
 - Mindlink Mech
-- Mindreaver
-- Miracle Worker
 - Mirko, Obsessive Theorist
 - Mishra, Excavation Prodigy
 - Misinformation
 - Mistform Mutant
-- Mistmoon Griffin
 - Mizzium Mortars
-- Monastery Siege
 - Mongrel Pack
 - Murasa Sproutling
 - Narset, Enlightened Master
@@ -530,13 +509,11 @@ per-player target announcement.
 - Overwhelming Forces
 - Pack's Betrayal
 - Pale Wayfarer
-- Paradise Plume
 - Paradox Surveyor
 - Park Re-Entry
 - Penumbra Umbra
 - Pestilent Cauldron
 - Phyrexian Furnace
-- Piety Charm
 - Plague Nurse
 - Plague Wight
 - Planar Engineering
@@ -544,7 +521,6 @@ per-player target announcement.
 - Plot Armor
 - Pollywog Symbiote
 - Pompous Gadabout
-- Popular Egotist
 - Portal of Sanctuary
 - Power Sink
 - Preacher
@@ -552,7 +528,6 @@ per-player target announcement.
 - Premature Burial
 - Press the Enemy
 - Primal Vigor
-- Prism Ring
 - Profaner of the Dead
 - Prophecy
 - Providence of Night
@@ -582,9 +557,7 @@ per-player target announcement.
 - Restore the Peace
 - Restrain
 - Retaliate
-- Retraced Image
 - Revered Elder
-- Riddle of Lightning
 - Riffsweeper-Riftsweeper
 - Rift Elemental
 - Riftsweeper
@@ -596,8 +569,6 @@ per-player target announcement.
 - Rofellos's Gift
 - Rooting Moloch
 - Rosheen, Roaring Prophet
-- Rotted Ones, Lay Siege
-- Rowan's Stalwarts
 - Runic Repetition
 - Runner's Bane
 - Rust
@@ -605,7 +576,6 @@ per-player target announcement.
 - Sacred Guide
 - Sanctum Spirit
 - Sandsower
-- Savaen Elves
 - Scalar Scholar
 - Scarab of the Unseen
 - Scarlet Witch, Chaotic Avenger
@@ -618,7 +588,6 @@ per-player target announcement.
 - Seal of the Guildpact
 - Seasinger
 - Second Guess
-- Seedling Charm
 - Selective Snare
 - Sentinel of Lost Lore
 - Serene Remembrance
@@ -691,11 +660,9 @@ per-player target announcement.
 - Tilonalli's Skinshifter
 - Time Reaper
 - Time to Reflect
-- Tinder Wall
 - Tombstone, Career Criminal
 - Toph, Greatest Earthbender
 - Toralf, God of Fury
-- Trailblazer's Torch
 - Transcantation
 - Triple Triad
 - Triumph of Gerrard
@@ -732,7 +699,6 @@ per-player target announcement.
 - Volcanic Offering
 - Volrath's Laboratory
 - Vrestin, Menoptra Leader
-- Wall of Corpses
 - Wall of Mulch
 - Wall of Nets
 - Wall of Putrid Flesh
@@ -751,7 +717,6 @@ per-player target announcement.
 - Wingbright Thief
 - Winter Blast
 - Witch's Vengeance
-- Witch-king of Angmar
 - Witch-king, Bringer of Ruin
 - Wondrous Crucible
 - Wood Sage
@@ -780,7 +745,7 @@ per-player target announcement.
 
 </details>
 
-### 2. Dropped intervening-if / gating condition (condition: null)  (545 cards)
+### 2. Dropped intervening-if / gating condition (condition: null)  (512 cards)
 
 **Signature.** Trigger/static/replacement/spell condition left null though Oracle has an 'if/while/as long as/unless' game-state gate; the effect resolves unconditionally (CR 603.4 / 608.2c).
 
@@ -885,7 +850,6 @@ per-player target announcement.
 - Cryptolith Fragment
 - Curator's Ward
 - Curse of Shaken Faith
-- Cursed Scroll
 - Daredevil, Man Without Fear
 - Dawn Evangel
 - Dead Ringers
@@ -896,21 +860,16 @@ per-player target announcement.
 - Debt to the Deathless
 - Deccode-noop
 - Decorated Knight
-- Delivery Moogle
 - Delve too Deep
 - Demonfire
 - Demonic Covenant
-- Desperate Plea
 - Development
-- Diamond Knight
 - Dimir Strandcatcher
 - Dire Tactics
 - District Mascot
-- Diviner's Lockbox
 - Domri, Chaos Bringer
 - Doom Foretold
 - Dose of Dawnglow
-- Dovin's Dismissal
 - Draconic Roar
 - Dragon's Disciple
 - Dragonlord's Prerogative
@@ -931,9 +890,7 @@ per-player target announcement.
 - Equinox
 - Errand-Rider of Gondor
 - Ethrimik, Imagined Fiend
-- Etrata, the Silencer
 - Ever-Watching Threshold
-- Exert Influence
 - Exile into Darkness
 - Extraordinary Journey
 - Faller's Faithful
@@ -950,11 +907,8 @@ per-player target announcement.
 - Fiery Encore
 - Fight for the Throne
 - Filigree Fracture
-- Finale of Devastation
-- Firkraag, Cunning Instigator
 - Firmament Sage
 - First Response
-- Flood of Tears
 - Flutterfox
 - Forceful Cultivator
 - Foriysian Totem
@@ -970,11 +924,7 @@ per-player target announcement.
 - Galvanoth
 - Gandalf, Friend of the Shire
 - Gargantuan Gorilla
-- Garruk's Warsteed
-- Getaway Glamer
 - Geyser Drake
-- Ghastly Demise
-- Gideon's Resolve
 - Glacial Dragonhunt
 - Glissa Sunseeker
 - Gloomlance
@@ -982,10 +932,8 @@ per-player target announcement.
 - Glorious Enforcer
 - Gnoll Hunter
 - Goblin Savant
-- Goldmane Griffin
 - Goliath Hatchery
 - Grab the Prize
-- Grasping Current
 - Greener Pastures
 - Grim Reaper's Sprint
 - Grip of Amnesia
@@ -1012,15 +960,12 @@ per-player target announcement.
 - Heroic Defiance
 - Heroic Return
 - Heroic Teamwork
-- Hidetsugu's Second Rite
 - Hidetsugu, Devouring Chaos
 - Hisoka, Minamo Sensei
-- Hixus, Prison Warden
 - Hobgoblin Captain
 - Holistic Wisdom
 - Hotheaded Giant
 - Hour of Revelation
-- Howlpack Piper
 - Hulkling, Burgeoning Bruiser
 - Human Torch, Johnny Storm
 - Hurkyl's Final Meditation
@@ -1064,7 +1009,6 @@ per-player target announcement.
 - Latchkey Faerie
 - Lava Burst
 - Lethal Throwdown
-- Liberating Combustion
 - Liberator, Urza's Battlethopter
 - Lifecraft Awakening
 - Lighthouse Chronologist
@@ -1079,14 +1023,12 @@ per-player target announcement.
 - Lupine Prototype
 - Lure of Prey
 - Lurker
-- Lurking Jackals
 - M'Baku, Jabari Chieftain
 - Maarika, Brutal Gladiator
 - Mace of Disruption
 - Mad Dog
 - Maddening Hex
 - Magmatic Scorchwing
-- Magus of the Scroll
 - Malamet Battle Glyph
 - Malicious Invader
 - Manor Gargoyle
@@ -1104,7 +1046,6 @@ per-player target announcement.
 - Mighty Servant of Leuk-o
 - Mindstorm Crown
 - Minion of the Mighty
-- Mise
 - Mogg Salvage
 - Monk Class
 - Moria Scavenger
@@ -1168,7 +1109,6 @@ per-player target announcement.
 - Ran and Shaw
 - Raphael, the Muscle
 - Rapid Fire
-- Raven Clan War-Axe
 - Rayne, Academy Chancellor
 - Reaper of Night
 - Reaper's Talisman
@@ -1180,7 +1120,6 @@ per-player target announcement.
 - Relic Axe
 - Repentant Vampire
 - Reptilian Recruiter
-- Rhoda, Geist Avenger
 - Richlau, Headmaster
 - Rilsa Rael, Kingpin
 - Ringwraiths
@@ -1244,13 +1183,11 @@ per-player target announcement.
 - Team Avatar
 - Tears of Rage
 - Tecutlan, the Searing Rift
-- Tezzeret's Betrayal
 - The Bird Champion
 - The Book of Vile Darkness
 - The Cinematic Phoenix
 - The Countdown Is at One
 - The Emperor of Palamecia
-- The First Doctor
 - The Karfell Rocker
 - The Karst, Enchanted
 - The Last Ronin
@@ -1264,7 +1201,6 @@ per-player target announcement.
 - Thing Swing
 - Thirsting Axe
 - Titan Hunter
-- Titan's Presence
 - Tithe
 - Tomb of Urami
 - Torch the Witness
@@ -1282,7 +1218,6 @@ per-player target announcement.
 - Undercellar Sweep
 - Underdog Racer
 - Undersimplify
-- Unified Strike
 - Unnatural Summons
 - Unswerving Sloth
 - Unyaro
@@ -1293,9 +1228,7 @@ per-player target announcement.
 - Vantress Paladin
 - Venom's Hunger
 - Venom, Eddie Brock
-- Verity Circle
 - Vessel of the All-Consuming
-- Visage of Bolas
 - Vision, Synthezoid Avenger
 - Visions of Beyond
 - Visions of Villainy
@@ -1315,7 +1248,6 @@ per-player target announcement.
 - Wave of Rats
 - Well Done
 - Well-Laid Plans
-- Werewolf Pack Leader
 - Whiplash, Vengeful Engineer
 - White Glove Gourmand
 - White Plume Adventurer
@@ -1336,7 +1268,7 @@ per-player target announcement.
 
 </details>
 
-### 3. Anaphor bound to wrong referent  (374 cards)
+### 3. Anaphor bound to wrong referent  (349 cards)
 
 **Signature.** A pronoun/demonstrative ('it', 'that creature/player', 'them', 'they') resolves to the wrong slot (Self/Source/Controller/Any/ParentTarget) instead of the bound parent target, forwarded result, or triggering player (CR 608.2k). Includes the runtime half of the same defect class, where the referent slot is bound correctly but resolves to a STALE prior answer.
 
@@ -1373,11 +1305,9 @@ per-player target announcement.
 - Berserk
 - Biting-Palm Ninja
 - Black Bolt, Inhuman King
-- Blast of Genius
 - Blastfire Bolt
 - Blinding Beam
 - Blizzard Specter
-- Bloodcrazed Hoplite
 - Bloodscent
 - Blot Out
 - Boggart Harbinger
@@ -1388,14 +1318,11 @@ per-player target announcement.
 - Braids, Arisen Nightmare
 - Brain Maggot
 - Breaking of the Fellowship
-- Bring the Ending
 - Bronze Bombshell
 - Brudiclad, Telchor Engineer
 - Burn Away
 - Call of the Death-Dweller
 - Celeborn the Wise
-- Cemetery Gatekeeper
-- Cemetery Protector
 - Chandra's Firemaw
 - Chandra's Incinerator
 - Chaos Warp
@@ -1411,7 +1338,6 @@ per-player target announcement.
 - Curse of Bloodletting
 - Curse of Exhaustion
 - Curse of Unbinding
-- Curse of the Pierced Heart
 - Cursed Rack
 - Cylian Sunsinger
 - Dalkovan Outrider
@@ -1468,7 +1394,6 @@ per-player target announcement.
 - Fragment Reality
 - Framed!
 - Freyalise, Skyshroud Partisan
-- Galvanic Discharge
 - Galvanize
 - Garland, Royal Kidnapper
 - Generator Servant
@@ -1478,7 +1403,6 @@ per-player target announcement.
 - Glyph of Destruction
 - Goblin Barrage
 - Goblin Welder
-- Godsend
 - Gomazoa
 - Grappling Kraken
 - Grasping Tentacles
@@ -1492,8 +1416,6 @@ per-player target announcement.
 - Guardian Beast
 - Haakon, Stromgald Scourge Avatar
 - Hall of Mirrors
-- Harnessed Lightning
-- Heartless Hidetsugu
 - Heat Wave
 - Heavy Mattock
 - Heliod's Punishment
@@ -1517,7 +1439,6 @@ per-player target announcement.
 - Kappa Cannoneer
 - Karazikar, the Eye Tyrant
 - Karlach, Fury of Avernus
-- Karn, Scion of Urza
 - Karplusan Minotaur
 - Kefka, Court Mage
 - Keldon Overseer
@@ -1526,7 +1447,6 @@ per-player target announcement.
 - Kitesail Skirmisher
 - Kitsune Bonesetter
 - Knight of Grace
-- Know Naught but Fire
 - Kor Scythemaster
 - Krovikan Plague
 - Kroxa, Titan of Death's Hunger
@@ -1551,12 +1471,10 @@ per-player target announcement.
 - Maze of Ith
 - Maze of Shadows
 - Memory Worm
-- Mercy Killing
 - Mind Carver
 - Mind Spiral
 - Mindshrieker
 - Minn, Wily Illusionist
-- Moku, Meandering Drummer
 - Monkey Cage
 - Mothers Yamazaki
 - Murmurs from Beyond
@@ -1565,7 +1483,6 @@ per-player target announcement.
 - Naga Fleshcrafter
 - Nantuko Slicer
 - Neutralize the Guards
-- Nicol Bolas, Planeswalker
 - Nightmare Sower
 - Nihiloor
 - Nissa's Judgment
@@ -1575,13 +1492,11 @@ per-player target announcement.
 - Ob Nixilis, Unshackled
 - Oblation
 - Ondu Rising
-- Opal Gargoyle
 - Opal Titan
 - Orcish Captain
 - Order of the Alabaster Host
 - Ordruun Commando
 - Origin of Black Widow
-- Origin of Thor
 - Othelm, Sigardian Outcast
 - Overburden
 - Ovika, Enigma Goliath
@@ -1589,7 +1504,6 @@ per-player target announcement.
 - Pact Weapon
 - Panther Habit
 - Pay Tribute to Me
-- Petra Sphinx
 - Petty Larceny
 - Phila, Unsealed
 - Pinchy McStingbutt
@@ -1645,7 +1559,6 @@ per-player target announcement.
 - Sky Swallower
 - Slab Hammer
 - Slimy Aquarium
-- Snaremaster Sprite
 - So Tiny
 - Soul Scourge
 - Soul Seizer
@@ -1663,12 +1576,9 @@ per-player target announcement.
 - Sterling Grove
 - Storm Fleet Negotiator
 - Storm Herald
-- Storm, Force of Nature
 - Stormchaser Chimera
 - Strategic Betrayal
-- Strength of the Tajuru
 - Strider, Ranger of the North
-- Strixhaven Stadium
 - Stump Stomp
 - Stumpsquall Hydra
 - Super Intelligence
@@ -1680,8 +1590,6 @@ per-player target announcement.
 - The Crab Queen
 - The Dogronmaster
 - The Hive
-- Thelonite Druid
-- Thryx, the Sudden Storm
 - Toluz, Clever Conductor
 - Tomik, Wielder of Law
 - Tourach's Canticle
@@ -1700,7 +1608,6 @@ per-player target announcement.
 - Unravel the Aether
 - Urza, Lord Protector
 - Vesuvan Mist
-- Vial Smasher the Fierce
 - Violent Urge
 - Visions of Dominance
 - Vivid Flying Fish
@@ -1709,7 +1616,6 @@ per-player target announcement.
 - Volatile Stormdrake
 - Voldaren Stinger
 - Wakandan Royal Guard
-- Wall of Vipers
 - Wandering Wolf
 - Warren Pilferers
 - Wei Assassins
@@ -1722,7 +1628,7 @@ per-player target announcement.
 
 </details>
 
-### 4. Conjoined / chained second effect clause dropped  (353 cards)
+### 4. Conjoined / chained second effect clause dropped  (342 cards)
 
 **Signature.** A multi-clause effect ('X and Y' / 'then Z') emits only the first conjunct; sub_ability is null and the trailing imperative/effect chain is omitted.
 
@@ -1732,7 +1638,6 @@ per-player target announcement.
 
 - Absorb Energy
 - Advanced Floral Invocations
-- Agrus Kos, Wojek Veteran
 - Akawalli, the Seething Tower
 - Akroma, Angel of Wrath Avatar
 - Alien Symbiosis
@@ -1758,7 +1663,6 @@ per-player target announcement.
 - Ceta Sanctuary
 - Chains of Mephistopheles
 - Chance for Glory
-- Chaos Mutation
 - Choco, Seeker of Paradise
 - Circle of Power
 - Clandestine Meddler
@@ -1774,7 +1678,6 @@ per-player target announcement.
 - Covenant of Minds
 - Crosis, the Purger
 - Cry of the Carnarium
-- Cunning Nightbonder
 - Cuombajj Witches
 - Dakkon Blackblade Avatar
 - Dark Salvation
@@ -1832,9 +1735,7 @@ per-player target announcement.
 - Gliding Licid
 - Glimpse of Tomorrow
 - Goblin Machinist
-- Goblin Ringleader
 - Goblin Swine-Rider
-- Goldmane Griffin
 - Grave Defiler
 - Great Fang Chroniclers
 - Grim Captain's Call
@@ -1853,7 +1754,6 @@ per-player target announcement.
 - Hunter's Bow
 - Ignition Team
 - Ignorant Bliss
-- Illusionist's Gambit
 - Immovable Rod
 - Impulsivity
 - Incriminating Impetus
@@ -1878,7 +1778,6 @@ per-player target announcement.
 - Lavalanche
 - Lich Lord of Unx
 - Life and Limb
-- Lightning Runner
 - Lignify
 - Lim-Dûl's Paladin
 - Liquid Fire
@@ -1911,7 +1810,6 @@ per-player target announcement.
 - Next of Kin
 - Nick Fury, Spymaster
 - Nightcreep
-- Nim Deathmantle
 - Noggin Whack
 - Noggle the Mind
 - North Pole Research Base
@@ -1936,7 +1834,6 @@ per-player target announcement.
 - Persecute Artist
 - Phantasmal Form
 - Plague Spores
-- Predators' Hour
 - Quest Compleated Beast
 - Questing Cosplayer
 - Rakdos, Lord of Riots
@@ -2012,13 +1909,11 @@ per-player target announcement.
 - Splinter, Aging Champion
 - Spry and Mighty
 - Spy Network
-- Spyglass Siren
 - Stalactite Dagger
 - Starting Town NPC
 - Steel Seraph
 - Steer Clear
 - Stern Mentor
-- Stone-Tongue Basilisk
 - Stonewright
 - Storage Matrix
 - Storm of Souls
@@ -2080,13 +1975,12 @@ per-player target announcement.
 - Yasova Dragonclaw
 - Zariel, Archduke of Avernus
 - Zealot's Conviction
-- Zealous Persecution
 - Zuko, Conflicted
 - Éowyn, Lady of Rohan
 
 </details>
 
-### 5. Dropped 'for each' / dynamic count collapsed to Fixed  (308 cards)
+### 5. Dropped 'for each' / dynamic count collapsed to Fixed  (303 cards)
 
 **Signature.** Effect quantity (count/amount/P-T) parses as Fixed(1)/constant instead of a dynamic QuantityExpr::Ref over a 'for each X' / 'that many' / 'equal to' clause; the multiplier is dropped.
 
@@ -2198,7 +2092,6 @@ per-player target announcement.
 - G'raha Tia, Scion Reborn
 - Gadrak, the Crown-Scourge
 - Garbage Elemental
-- Gargantuan Leech
 - Genju of the Fields
 - Glamdring
 - Glint Raker
@@ -2209,7 +2102,6 @@ per-player target announcement.
 - Golden Urn
 - Green Goblin, Revenant
 - Gremlin Mine
-- Guardian of the Gateless
 - Gus
 - HELIOS One
 - Halo Fountain
@@ -2330,7 +2222,6 @@ per-player target announcement.
 - River Heralds' Boon
 - Rowan's Grim Search
 - Rushed Rebirth
-- Sage of Hours
 - Sasaya's Essence
 - Say Its Name
 - Search for Glory
@@ -2351,7 +2242,6 @@ per-player target announcement.
 - Starlight Spectacular
 - Storm Entity
 - Storm of Forms
-- Strata Scythe
 - Strefan, Maurer Progenitor
 - Takeno, Samurai General
 - Taster of Wares
@@ -2363,7 +2253,6 @@ per-player target announcement.
 - The Horizon Seeker
 - The Judge of Height
 - The Key to the Vault
-- The Knight of Weeks
 - Thornmantle Striker
 - Thought Sponge
 - Thousand-Year Storm
@@ -2405,7 +2294,7 @@ per-player target announcement.
 
 </details>
 
-### 6. Disjunctive (or-list) collapsed to first branch  (219 cards)
+### 6. Disjunctive (or-list) collapsed to first branch  (214 cards)
 
 **Signature.** An 'A or B (or C)' enumeration in a target/filter/cost/trigger/effect collapses to the first branch (or splits into a dangling Unknown); the OR/AnyOf union is never built.
 
@@ -2436,7 +2325,6 @@ per-player target announcement.
 - Banishing Slash
 - Battle of Frost and Fire
 - Bebop & Rocksteady
-- Benefaction of Rhonas
 - Bill Potts
 - Blood Reckoning
 - Break the Ice
@@ -2497,7 +2385,6 @@ per-player target announcement.
 - Geralf, the Fleshwright
 - Ghostly Dancers
 - Giant Oyster
-- Gift of the Gargantuan
 - Gift of the Woods
 - Gitaxian Mindstinger
 - Glarb, Calamity's Augur
@@ -2514,12 +2401,10 @@ per-player target announcement.
 - Hidetsugu and Kairi
 - Ironsoul Enforcer
 - Isperia, Supreme Judge
-- Jeska and Kamahl
 - Jhoira's Timebug
 - Jin-Gitaxias, Progress Tyrant
 - Jodah's Avenger
 - Jukai Trainee
-- Kaalia, Zenith Seeker
 - Kami of Mourning
 - Kastral, the Windcrested
 - Katara's Reversal
@@ -2535,7 +2420,6 @@ per-player target announcement.
 - Long Feng, Grand Secretariat
 - Lost in the Woods
 - Love on the Battlefield
-- Lucky Clover
 - Lucky the Pizza Dog
 - Lunar Rejection
 - Make Your Move
@@ -2637,7 +2521,7 @@ per-player target announcement.
 
 </details>
 
-### 7. Wrong / dropped zone parameters on zone-change effect  (194 cards)
+### 7. Wrong / dropped zone parameters on zone-change effect  (186 cards)
 
 **Signature.** ChangeZone/ChangeZoneAll/Dig uses the wrong origin/destination zone, drops a count, inverts hand↔library, defaults origin to Exile, or omits a graveyard/owner-library routing.
 
@@ -2656,9 +2540,7 @@ per-player target announcement.
 - Archmage's Newt
 - Archnemesis
 - Argivian Welcome
-- Armored Skyhunter
 - Arthur, Marigold Knight
-- Ashiok's Forerunner
 - Biotransference
 - Bloodbond March
 - Bone Dancer
@@ -2683,7 +2565,6 @@ per-player target announcement.
 - Descent into Madness
 - Desecrator Hag
 - Discover the Impossible
-- Domri's Nodorog
 - Dr. Julius Jumblemorph
 - Durable Coilbug
 - Dwarven Armory
@@ -2716,11 +2597,9 @@ per-player target announcement.
 - Goliath Daydreamer
 - Groffskithur
 - Gwenom, Remorseless
-- Harper Recruiter
 - Haunted Angel
 - Hazardroot Herbalist
 - Hellkite Courser
-- Hinder
 - Holy Avenger
 - Hurkyl's Recall
 - Hypnox
@@ -2728,7 +2607,6 @@ per-player target announcement.
 - Ink-Eyes, Servant of Oni
 - Invasion of Alara
 - Izzet Chemister
-- Jace's Ruse
 - Jester's Cap
 - Jester's Mask
 - Jhoira of the Ghitu Avatar
@@ -2752,7 +2630,6 @@ per-player target announcement.
 - Moonring Mirror
 - Munda, Ambush Leader
 - Muse Vortex
-- Nael, Avizoa Aeronaut
 - Nahiri, the Lithomancer
 - Nascent Metamorph
 - Nature's Kiss
@@ -2822,7 +2699,6 @@ per-player target announcement.
 - Ultron the Annihilator
 - Ultron's Auxiliary
 - Vampire Charmseeker
-- Vault 101: Birthday Party
 - Vaultborn Tyrant
 - Verdant Mastery
 - Verdant Rejuvenation
@@ -2842,7 +2718,7 @@ per-player target announcement.
 
 </details>
 
-### 8. Additional / alternative casting cost dropped  (204 cards)
+### 8. Additional / alternative casting cost dropped  (202 cards)
 
 **Signature.** Spell ability cost is null; an 'As an additional cost' / 'rather than pay its mana cost' / pitch / disjunctive cost clause is not parsed onto the ability.
 
@@ -2929,7 +2805,6 @@ per-player target announcement.
 - Honor the God-Pharaoh
 - Horobi's Whisper
 - Hundred-Talon Strike
-- Immoral Bargain
 - Improvised Club
 - Incendiary Sabotage
 - Induce Despair
@@ -3050,14 +2925,13 @@ per-player target announcement.
 - Whiplash Trap
 - Wicked Reward
 - Wild Unraveling
-- Winter, Cursed Rider
 - Withering Boon
 - Wolf of Devil's Breach
 - Zombie Assassin
 
 </details>
 
-### 9. Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed)  (169 cards)
+### 9. Wrong player/controller scope (You where Opponent/Scoped/Target/Defending needed)  (167 cards)
 
 **Signature.** Effect recipient / filter controller / chooser uses You/Controller where Opponent/TargetPlayer/ScopedPlayer/DefendingPlayer is required, or per-player fan-out is dropped.
 
@@ -3129,7 +3003,6 @@ per-player target announcement.
 - Faerie Tauntings
 - Fateful Absence
 - Feed the Machine
-- Flames of the Raze-Boar
 - Flare of Malice
 - Heartwood Storyteller
 - High Ground
@@ -3178,6 +3051,7 @@ per-player target announcement.
 - Regna's Sanction
 - Reservoir Kraken
 - Resistance Reunited
+- Riches
 - Riptide Gearhulk
 - Rishadan Footpad
 - Riveteers Charm
@@ -3199,7 +3073,6 @@ per-player target announcement.
 - Tataru Taru
 - Team Spirit
 - Tectonic Instability
-- Teferi, Temporal Pilgrim
 - Tempest Caller
 - Temporal Distortion
 - Tezzeret, Master of Metal
@@ -3223,7 +3096,6 @@ per-player target announcement.
 - Urza's Armor
 - Valkmira, Protector's Shield
 - Varchild, Betrayer of Kjeldor
-- Veil of Birds
 - Vein Ripper
 - Veteran Warleader
 - Vhati il-Dal
@@ -3237,7 +3109,7 @@ per-player target announcement.
 
 </details>
 
-### 10. Trigger event/mode unrecognized → Unknown  (159 cards)
+### 10. Trigger event/mode unrecognized → Unknown  (154 cards)
 
 **Signature.** TriggerMode parses as Unknown(text); the event/subject combinator (state-trigger, taps-for-mana, becomes-blocked, keyword-action, loyalty-activated, die-roll) doesn't recognize the phrasing so the trigger never fires.
 
@@ -3270,7 +3142,6 @@ per-player target announcement.
 - Crimson Cowl, Master of Evil
 - Crown of Doom
 - Curse of Vengeance
-- Curse of Wizardry
 - Curse of the Restless Dead
 - Darigaaz's Whelp
 - Death Tyrant
@@ -3299,7 +3170,6 @@ per-player target announcement.
 - Glorious Purpose
 - Gorilla War Cry
 - Grievous Wound
-- Hidden Predators
 - Hoarding Broodlord
 - Homarid
 - Honored Hierarch
@@ -3326,7 +3196,6 @@ per-player target announcement.
 - Mangara's Equity
 - Marchesa's Decree
 - Marvel Boy, Noh-Varr
-- Mistmoon Griffin
 - Mob Mentality
 - Monoxa, Midway Manager
 - Ms. Marvel, Elastic Ally
@@ -3358,7 +3227,6 @@ per-player target announcement.
 - Selfless Squire
 - Seraph
 - Shah of Naar Isle
-- Sharae of Numbing Depths
 - Siona, Captain of the Pyleas
 - Skewer Slinger
 - Skophos Maze-Warden
@@ -3389,7 +3257,6 @@ per-player target announcement.
 - Uvilda, Dean of Perfection
 - Valor's Reach
 - Vampiric Embrace
-- Veiled Crocodile
 - Veiling Oddity
 - Vengeful Ancestor
 - Vexyr, Ich-Tekik's Heir
@@ -3407,7 +3274,7 @@ per-player target announcement.
 
 </details>
 
-### 11. Replacement / prevention / 'instead' effect mis-modeled  (147 cards)
+### 11. Replacement / prevention / 'instead' effect mis-modeled  (143 cards)
 
 **Signature.** A continuous replacement / damage-prevention / redirection clause (CR 614/615) is emitted as a one-shot Spell or unconditional sequential sibling, dropping the 'instead'/replacement semantics or the source/recipient filter.
 
@@ -3449,7 +3316,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Crackling Emergence
 - Cult of the Waxing Moon
 - Cut the Tethers
-- Dearly Departed
 - Disciples of the Inferno
 - Divine Presence
 - Don't Blink
@@ -3465,7 +3331,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Glimpse the Cosmos
 - Gluttonous Hellkite
 - Goblin Bowling Team
-- Goblin Snowman
 - Greater Realm of Preservation
 - Harmonious Emergence
 - Harsh Judgment
@@ -3496,7 +3361,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Mirri
 - Mirror Strike
 - Mirrormind Crown
-- Moonmist
 - Mount Keralia
 - Mourner's Shield
 - Mtenda Lion
@@ -3527,7 +3391,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Protection of the Hekma
 - Protective Sphere
 - Pulmonic Sliver
-- Reality Acid
 - Reality Twist
 - Recommission
 - Reed Richards, Smartest Man
@@ -3567,7 +3430,7 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 
 </details>
 
-### 12. Modal 'choose one/N' parsed as independent abilities  (128 cards)
+### 12. Modal 'choose one/N' parsed as independent abilities  (127 cards)
 
 **Signature.** Modal header (Choose one/two/one-or-both) not detected; bullet modes emitted as flat independent Spell abilities with no ChooseOneOf/Modal wrapper, so all modes resolve.
 
@@ -3698,7 +3561,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - See Double
 - Settle Beyond Reality
 - Shifting Ceratops
-- Sigil Blessing
 - Sigurd, Jarl of Ravensthorpe
 - Skullscorch
 - Smogbelcher Chariot
@@ -3727,7 +3589,7 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 
 </details>
 
-### 13. State/game-state condition → StaticCondition::Unrecognized  (122 cards)
+### 13. State/game-state condition → StaticCondition::Unrecognized  (119 cards)
 
 **Signature.** A parseable game-state predicate falls to StaticCondition::Unrecognized (evaluates permissively true) instead of a typed presence/combat/counter/comparison condition.
 
@@ -3744,7 +3606,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Beast, Erudite Aerialist
 - Beasts of Bogardan
 - Blue Scarab
-- Bonds of Faith
 - Bonecache Overseer
 - Brass Knuckles
 - Bride's Gown
@@ -3799,7 +3660,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Havengul Mystery
 - Intercessor's Arrest
 - Intrepid Ace
-- Invader Parasite
 - Karametra's Blessing
 - Kitesail Corsair
 - Knight of Malice
@@ -3836,7 +3696,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Skyward Spider
 - Snow Devil
 - Soltari Lancer
-- Soul Sculptor
 - Spara's Adjudicators
 - Spectral Cloak
 - Spelljack
@@ -3860,7 +3719,7 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 
 </details>
 
-### 14. Granted/quoted ability or continuous modification dropped  (86 cards)
+### 14. Granted/quoted ability or continuous modification dropped  (84 cards)
 
 **Signature.** A static-grant modification list omits a granted activated/triggered ability, keyword, color, subtype, or P/T conjunct that the Oracle conjoins ('is a … with "<ability>"', 'and has flying').
 
@@ -3872,7 +3731,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Aurelia, Exemplar of Justice
 - Aurification
 - Benalish Lancer
-- Blind Fury
 - Bloodcurdler
 - Bombardment
 - Boseiju, Who Shelters All
@@ -3904,7 +3762,6 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 - Idris, Soul of the TARDIS
 - Kindle the Inner Flame
 - Kinzu of the Bleak Coven
-- Lizard, Connors's Curse
 - Mercenary Informer
 - Mirage Phalanx
 - Mirran Safehouse
@@ -3957,7 +3814,7 @@ Crackling Emergence and Harmonious Emergence still need the destruction replacem
 
 </details>
 
-### 15. Multi-target / 'up to N' optionality or count dropped  (73 cards)
+### 15. Multi-target / 'up to N' optionality or count dropped  (70 cards)
 
 **Signature.** MultiTargetSpec / 'up to one/two target' optionality dropped to a mandatory single Typed target (or collapsed into DamageAll), losing the multi_target / up_to slot and per-target distinctness.
 
@@ -3993,7 +3850,6 @@ are outside the detector's class.
 - Chaotic Transformation
 - Clattering Augur
 - Cleansing Meditation
-- Comet Storm
 - Conjurer's Bauble
 - Fire Juggler
 - Gravegouger
@@ -4027,7 +3883,6 @@ are outside the detector's class.
 - Reconstruct History
 - Redeem
 - Redirect
-- Relentless Pursuit
 - Rimehorn Aurochs
 - Risky Move
 - Sex Appeal
@@ -4037,7 +3892,6 @@ are outside the detector's class.
 - Sorin, Lord of Innistrad
 - Soul Parry
 - Stream of Consciousness
-- Stunning Shot
 - Temporal Firestorm
 - The Fallen
 - The Great Aerie
@@ -4051,7 +3905,7 @@ are outside the detector's class.
 
 </details>
 
-### 16. Keyword payload / multiplicity / mis-tokenization  (76 cards)
+### 16. Keyword payload / multiplicity / mis-tokenization  (74 cards)
 
 **Signature.** A keyword cost or discriminant is wrong (ward life cost as {0}, devour type hardcoded, multi-kicker merged, protection color stored on CardType axis), a keyword is deduped, or a flavor ability-word label is read as a keyword.
 
@@ -4081,14 +3935,12 @@ are outside the detector's class.
 - Cactus Preserve
 - Caprichrome
 - Cartel Aristocrat
-- Cat Collector
 - Celestial Gatekeeper
 - Center Soul
 - Chariot of the Sun
 - Controlled Instincts
 - Crypsis
 - Cultist of the Absolute
-- Diamond Mare
 - Domineer
 - Earnest Fellowship
 - Emrakul, the World Anew
@@ -4138,7 +3990,7 @@ are outside the detector's class.
 
 </details>
 
-### 17. Copy 'except' / additional-modification clause dropped  (77 cards)
+### 17. Copy 'except' / additional-modification clause dropped  (76 cards)
 
 **Signature.** Copy-spell/animate/token-copy drops the 'except it's X' / 'with <ability>' override (P/T, keyword, type, supertype, non-legendary, retarget) from the copy.
 
@@ -4222,11 +4074,10 @@ are outside the detector's class.
 - Welcome to Mini-apolis
 - Welcome to Valley
 - Will of the Temur
-- Zada, Hedron Grinder
 
 </details>
 
-### 18. Subtype / type-change modification malformed or dropped  (72 cards)
+### 18. Subtype / type-change modification malformed or dropped  (68 cards)
 
 **Signature.** A subtype is missing from SUBTYPES (silently discarded), singularized wrongly, a state/type word is mis-encoded as a Subtype, or a 'becomes/is a [color][type]' modification drops the color/subtype/P-T piece.
 
@@ -4245,7 +4096,6 @@ are outside the detector's class.
 - Citizen V, Helmut Zemo
 - Crystal Skull, Isu Spyglass
 - Demigod of Revenge
-- Depala, Pilot Exemplar
 - Desert Warfare
 - Dino DNA
 - Director Nick Fury
@@ -4268,7 +4118,6 @@ are outside the detector's class.
 - Iron Monger, Sadistic Tycoon
 - Jarvis, Earth's Mightiest Butler
 - Kargan Dragonlord
-- Kaya, Intangible Slayer
 - Lavabrink Venturer
 - Leonardo da Vinci
 - Lush Growth
@@ -4285,14 +4134,12 @@ are outside the detector's class.
 - Shanna, Sisay's Legacy
 - She-Hulk, Wallbreaker
 - Steadfast Sentinel
-- Storm, Force of Nature
 - Synth Infiltrator
 - The Wasp, Winsome Avenger
 - Then, Dreadmaws Ate Everyone
 - There and Back Again
 - Timeless Dragon
 - Timeless Witness
-- Transgress the Mind
 - Tsabo Tavoc
 - Turtles Forever
 - Unwavering Initiate
@@ -4309,7 +4156,7 @@ are outside the detector's class.
 
 </details>
 
-### 19. Perpetual (Alchemy) duration mis-mapped to UntilEndOfTurn  (55 cards)
+### 19. Perpetual (Alchemy) duration mis-mapped to UntilEndOfTurn  (54 cards)
 
 **Signature.** 'perpetually' grant emitted with UntilEndOfTurn/null instead of a Perpetual duration; modification expires too soon.
 
@@ -4331,7 +4178,6 @@ are outside the detector's class.
 - Goblin Trapfinder
 - Grow Old Together
 - Hardened Bonds
-- Homarid Warrior
 - Incessant Provocation
 - Indris, the Hydrostatic Surge
 - Inspiring Easel
@@ -4375,7 +4221,7 @@ are outside the detector's class.
 
 </details>
 
-### 20. Damage subject/recipient set incomplete  (65 cards)
+### 20. Damage subject/recipient set incomplete  (62 cards)
 
 **Signature.** A DealDamage/DamageDone clause drops a second source/recipient, the 'and each creature/planeswalker they control' sweep, a Battle target, or a 'shares a color' radiance expansion.
 
@@ -4395,7 +4241,6 @@ are outside the detector's class.
 - Bloodfeather Phoenix
 - Bloodroot Apothecary
 - Boros Fury-Shield
-- Borrowed Knowledge
 - Brotherhood's End
 - Burn Down the House
 - Calamitous Cave-In
@@ -4431,7 +4276,6 @@ are outside the detector's class.
 - Self-Destruct
 - Sephiroth, Fabled SOLDIER
 - Serene Sunset
-- Seton's Desire
 - Shao Jun
 - Skoa, Embermage
 - Slitherwisp
@@ -4450,7 +4294,7 @@ are outside the detector's class.
 
 </details>
 
-### 21. Token entry flags / keyword / attachment clause dropped  (48 cards)
+### 21. Token entry flags / keyword / attachment clause dropped  (46 cards)
 
 **Signature.** Token creation drops tapped/enters_attacking flags, a 'with <keyword>' grant, color/name, or an attach-to-target clause (terminator misses a trailing relative phrase).
 
@@ -4491,7 +4335,6 @@ are outside the detector's class.
 - Nacatl War-Pride
 - Shadow of the Goblin
 - Shifting Shadow
-- Solitary Sanctuary
 - Soul Bleed
 - Stampede Surfer
 - Stormforged Armor
@@ -4508,7 +4351,7 @@ are outside the detector's class.
 
 </details>
 
-### 23. Effect modeled with structurally wrong variant / ability class  (45 cards)
+### 23. Effect modeled with structurally wrong variant / ability class  (43 cards)
 
 **Signature.** A clause is lowered to the wrong AST shape: continuous static as one-shot Spell, replacement as static, single-target vs PumpAll, RevealHand vs library look, Bounce vs ChangeZone, or other categorical mismatch.
 
@@ -4516,7 +4359,6 @@ are outside the detector's class.
 
 <details><summary>Cards</summary>
 
-- Assassin's Ink
 - Avenge
 - Baron Strucker, HYDRA Overlord
 - Blended Twistling
@@ -4540,7 +4382,6 @@ are outside the detector's class.
 - Ogre Shaman
 - Oriss, Samite Guardian
 - Page, Loose Leaf
-- Panoptic Projektor
 - Pardic Lancer
 - Pardic Swordsmith
 - Phyrexian Unlife
@@ -4564,7 +4405,7 @@ are outside the detector's class.
 
 </details>
 
-### 24. Variable X / where-X count unbound (sentinel or unresolved Variable)  (30 cards)
+### 24. Variable X / where-X count unbound (sentinel or unresolved Variable)  (29 cards)
 
 **Signature.** X-derived cost/count emitted as a u32::MAX sentinel, Fixed, or raw-string Variable with no 'where X is' binding; the X linkage is severed.
 
@@ -4578,7 +4419,6 @@ are outside the detector's class.
 - Baru, Fist of Krosa
 - Brain in a Jar
 - Cabal Shrine
-- Firecat Blitz
 - Flash of Insight
 - Florian, Voldaren Scion
 - Frantic Firebolt
@@ -4632,7 +4472,7 @@ are outside the detector's class.
 
 </details>
 
-### 26. Delayed / future-phase trigger flattened to immediate effect  (19 cards)
+### 26. Delayed / future-phase trigger flattened to immediate effect  (18 cards)
 
 **Signature.** An effect that should be a delayed triggered ability (next combat/end/draw step) is emitted as an immediate effect with no CreateDelayedTrigger wrapper (CR 603.7).
 
@@ -4650,7 +4490,6 @@ are outside the detector's class.
 - Electric Seaweed
 - Faerie Aerie
 - Feral Encounter
-- Flamehold Grappler
 - Flamethrower Sonata
 - Flaming Fist Duskguard
 - Gaze of Pain
@@ -4662,7 +4501,7 @@ are outside the detector's class.
 
 </details>
 
-### 27. Cross-target group / shared-quality constraint dropped  (9 cards)
+### 27. Cross-target group / shared-quality constraint dropped  (8 cards)
 
 **Signature.** A multi-target group constraint ('from a single graveyard', 'with different names', same controller, parity) is not carried; the FilterProp/SharedQuality linkage is missing.
 
@@ -4677,7 +4516,6 @@ are outside the detector's class.
 - Thanos, the Mad Titan
 - V.A.T.S.
 - Valor's Reach Tag Team
-- Void Winnower
 - Zimone's Hypothesis
 
 </details>
@@ -4745,53 +4583,44 @@ source's LINKED reader still binds the earlier choice regardless of how many
 later colours the source has since accumulated. Regressed by
 `crates/engine/tests/integration/chosen_color_rechoose_same_source.rs`.
 
-**F1 — `persist: false` colour choosers write nothing.** `ChoiceType::Color` is
-absent from the `persist:` match in
-`crates/engine/src/parser/oracle_effect/imperative.rs` (and from
-`needs_choice_source_context` in `crates/engine/src/types/ability.rs`), so a
-printed `Choose a color.` writes no `ChosenAttribute::Color`. Every downstream
-`FilterProp::IsChosenColor` / `HexproofFrom(ChosenColor)` read is fail-closed
-(`is_some_and`), so it matches NOTHING — with no `Effect::Unimplemented` and no
-parse warning. Observably wrong on **Skrelv, Defector Mite** and **Sungold
-Sentinel** ("can't be blocked by creatures of that color"). Measured blast
-radius: 51 cards carry a `persist: false` colour chooser. The natural hazard —
-flipping 51 choosers to persisted makes them WRITE to their source, and eight of
-them (Akroma's Blessing, Brave the Elements, Bathe in Light, Reverent Mantra,
-Prismatic Boon, Glory, Aven Warcraft, Kabira Evangel) can choose repeatedly — is
-removed by the accessor split, not by a single-current-colour invariant: each of
-the three accessors over `ChosenAttribute::Color`
-(`GameObject::chosen_color` / `choose::resolution_chosen_color` /
-`GameObject::current_chosen_color`) reads a well-defined end of the
-accumulated list regardless of how many prior choices the source holds, so a
-newly-persisted repeated chooser's writes stay unambiguous by construction.
-**F1's *code* fix is out of scope for the chosen-colour work; this entry
-records it, not implements it.** Four riders, added by the follow-up phase that
-built the per-clause chosen-colour provenance channel:
-(a) `ChoiceType::Color` is also absent from
-`types/ability.rs::needs_choice_source_context`, so `named_choice_authority`
-returns `(None, None)` and a `persist: false` colour choice writes no
-`ChosenAttribute::Color` anywhere, confirming the gap is not merely the
-`persist:` match.
-(b) A distinct sub-population from the 51 above: of the pool cards whose
-chosen-colour grant reaches
-`game/effects/effect.rs::snapshot_transient_modifications`, some have no
-persisting colour chooser at all — Akroma's Blessing, Aven Warcraft, Bathe in
-Light, Brave the Elements, Glory, Mondo Gecko, Prismatic Boon, Reverent Mantra,
-Skrelv, Sungold Sentinel, and trigger-borne Kabira Evangel. The 51 counts
-printed `persist: false` colour choosers pool-wide; this named set counts
-latched-grant cards lacking a persisting chooser — a different denominator
-entirely. Regenerate with `bin/pool.rs census` before citing a count; an
-earlier round's **47** here was measured, independently, to overstate the
-candidate's own card data by 3 cards, so no number is repeated here.
-(c) The recommended shape: mark a printed colour chooser `persist: true`
-exactly when the document contains a reader of it, reusing the per-clause
-provenance channel `ClauseIr.chosen_color_grant` this phase built for the
-CR 607.2d linkage seam (`parser/oracle_nom/filter.rs::classify_chosen_color_grant`).
-(d) When F1 lands, the `AddStaticMode { … IsChosenColor }` arm of
-`snapshot_transient_modifications` must land with it, phase 1's
-`None => modification.clone()` fallback gains its first discriminating test at
-the same moment, and **Chromatic Armor** becomes the first pool permanent able
-to hold two persisting colour answers.
+**F1 — `persist: false` colour choosers write nothing.** PARTLY CLOSED.
+`ChoiceType::Color` is absent from the `persist:` match in
+`parser/oracle_effect/imperative.rs` (and from `needs_choice_source_context` in
+`types/ability.rs`), so a printed `Choose a color.` writes no
+`ChosenAttribute::Color`. Measured blast radius: 51 cards carry a
+`persist: false` colour chooser.
+
+Closed: a grant created by the resolution that chose the colour. Every colour
+answer, persisting or not, is recorded in
+`GameState::named_color_this_resolution`.
+`game/effects/choose.rs::resolution_chosen_color` reads it, and
+`game/effects/effect.rs::snapshot_transient_modifications` latches it into the
+effect as it is applied (CR 608.2d + CR 608.2h), for keyword grants
+(`Protection` / `HexproofFrom(ChosenColor)`) and for `CantBeBlockedBy` grants
+("can't be blocked by creatures of that color"). Fixed: Akroma's Blessing, Aven
+Warcraft, Brave the Elements, Glory, Kabira Evangel, Prismatic Boon, Reverent
+Mantra, **Skrelv, Defector Mite** and **Sungold Sentinel**. Partly fixed: Bathe
+in Light (its target only; see its own entry below) and Mondo Gecko (its
+hexproof only; see S3). Regressed by
+`crates/engine/tests/integration/chosen_color_latched_grants.rs`.
+
+An earlier revision of this entry said an unresolved reader "matches NOTHING".
+That is wrong for a granted `CantBeBlockedBy`: `game/layers.rs` strips the
+colour from the filter when no colour was chosen, so no creature could block the
+target of Skrelv or a Sungold Sentinel.
+
+This entry used to recommend marking a chooser `persist: true` when its document
+contains a reader. That shape was not used. It needs document-level reader
+detection, changes the lowered card data of the class, and writes a lasting
+colour onto the source for a choice that only the current resolution uses.
+
+Still open: `AddChosenColor` after a non-persisting chooser (S3). Also, an object
+filter whose `FilterProp::IsChosenColor { chosen_by: Source }` reads the source's
+`ChosenAttribute::Color` live is fail-closed (`is_some_and`): after a
+non-persisting chooser it matches nothing, with no `Effect::Unimplemented` and no
+parse warning. A delayed trigger's condition filter is not affected (Zombie Boa):
+`game/effects/delayed_trigger.rs` captures `named_color_this_resolution` when it
+creates the trigger.
 
 **F1-subtype — `persist: false` creature-type / basic-land-type choosers write nothing.**
 CLOSED. The "becomes the creature type / basic land type of your choice" class
@@ -4957,14 +4786,20 @@ the chosen-colour work.
 **F13 — Sudden Demise drops the chosen-colour FILTER, not just the
 binding.** Its lowered shape is `Choose { Color, persist: false }` →
 `DamageAll { Typed { properties: ["Creature"], .. } }` — the colour filter
-itself is dropped at lowering, not merely left unbound. Persisting the choice
-(F1's fix) would NOT repair this card, because there is no
-`FilterProp::HasColor` in the lowered filter for a persisted colour to bind
-into. Same family as the Wash Out / Root Greevil object-filter route this PR's
-earlier work fixed (a printed colour choice must reach the object filter, not
-just the keyword-grant path), and a DISTINCT item from F1 — the two entries
+itself is dropped at lowering, not merely left unbound. Neither persisting nor
+latching the choice repairs this card, because there is no colour property in
+the lowered filter for the chosen colour to bind into. Same family as the Wash
+Out / Root Greevil object-filter route this PR's earlier work fixed (a printed
+colour choice must reach the object filter, not just the keyword-grant path), and a DISTINCT item from F1 — the two entries
 must not be conflated as the same fix. Filed rather than fixed; out of scope
 for the chosen-colour work.
+
+**Bathe in Light — "and each other creature that shares a color with it" is
+dropped.** The spell lowers to `Choose { Color }` followed by a `GenericEffect`
+whose only `affected` is `ParentTarget`, so the target gains protection from the
+chosen color and no other creature does, with no `Effect::Unimplemented`. The
+clause needs the set of creatures that share a color with the target, checked as
+the spell resolves. Filed rather than fixed.
 
 **Avacyn, Guardian Angel — `by sources of the color of your choice` is dropped.**
 Both activated abilities export `Effect::PreventDamage` with NO
@@ -5017,4 +4852,5 @@ slot before the effect is applied.
 color[s] of your choice" class (Wild Mongrel, Kavu Chameleon, Shyft, Greater
 Morphling, Mondo Gecko) is not touched by this latch — its `AddChosenColor`
 still reads the source's chosen colour at layer time and is tracked by F1 in
-the chosen-colour follow-ups above.
+the chosen-colour follow-ups above. Mondo Gecko's "gains hexproof from that
+color" half is fixed; its colour change is not.

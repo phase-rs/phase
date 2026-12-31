@@ -173,6 +173,7 @@ fn offer_nonland_disposition(
         // CR 701.44b: the permanent explores only once this disposition
         // completes; the `DigChoice` reducer publishes `explored` then.
         explore_completion: Some(explored),
+        entry_withheld: None,
     });
 }
 

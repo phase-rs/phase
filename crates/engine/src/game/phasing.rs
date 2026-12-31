@@ -27,66 +27,33 @@ use crate::types::zones::Zone;
 /// through Auras/Equipment/Fortifications attached to it (CR 702.26g).
 ///
 /// Returns the set of object ids that transitioned to phased-out during this
-/// call (empty if the target was already phased out or didn't exist). Useful
-/// for `Effect::PhaseOut` resolvers that emit individual events and for
-/// aggregate callers (Teferi's Protection, Teferi's Realm) that phase many
-/// permanents at once.
+/// call (empty if the target was already phased out or didn't exist). For
+/// several roots phasing out together, use [`phase_out_objects`].
 pub fn phase_out_object(
     state: &mut GameState,
     object_id: ObjectId,
     cause: PhaseOutCause,
     events: &mut Vec<GameEvent>,
 ) -> Vec<ObjectId> {
+    phase_out_objects(state, &[object_id], cause, events)
+}
+
+/// Phase out several permanents as one simultaneous batch. CR 702.26b defines
+/// the status change; CR 702.26g and CR 702.26h determine which attachments
+/// phase out indirectly. Every root settles before any status is read for events.
+///
+/// Events and returned ids follow the order in which objects first transition
+/// to phased out as the roots and their cascades are traversed. A later cascade
+/// can change a same-batch object's cause without moving its entry.
+pub fn phase_out_objects(
+    state: &mut GameState,
+    object_ids: &[ObjectId],
+    cause: PhaseOutCause,
+    events: &mut Vec<GameEvent>,
+) -> Vec<ObjectId> {
     let mut phased: Vec<ObjectId> = Vec::new();
-    let mut queue: Vec<(ObjectId, PhaseOutCause)> = vec![(object_id, cause)];
-    let mut seen: HashSet<ObjectId> = HashSet::new();
-
-    while let Some((id, this_cause)) = queue.pop() {
-        if !seen.insert(id) {
-            continue;
-        }
-        let Some(obj) = state.objects.get_mut(&id) else {
-            continue;
-        };
-        // CR 702.26h: if an object would phase out directly and indirectly at
-        // the same time, it phases out indirectly — never promote indirect to
-        // direct when a later pass reaches the same object.
-        if obj.is_phased_out() {
-            if matches!(this_cause, PhaseOutCause::Indirectly)
-                && matches!(
-                    obj.phase_status,
-                    PhaseStatus::PhasedOut {
-                        cause: PhaseOutCause::Directly
-                    }
-                )
-            {
-                obj.phase_status = PhaseStatus::PhasedOut {
-                    cause: PhaseOutCause::Indirectly,
-                };
-            }
-            continue;
-        }
-
-        obj.phase_status = PhaseStatus::PhasedOut { cause: this_cause };
-        phased.push(id);
-
-        // CR 702.26g: cascade to attached Auras/Equipment/Fortifications.
-        // One level deep only — the spec wording "any Auras, Equipment, or
-        // Fortifications attached to that permanent" refers to direct
-        // attachments; attachments-of-attachments remain in their attached
-        // state (the host they were attached to didn't phase out — we did).
-        let attachments = state
-            .objects
-            .get(&id)
-            .map(|o| o.attachments.clone())
-            .unwrap_or_default();
-        for att_id in attachments {
-            if let Some(att) = state.objects.get(&att_id) {
-                if is_attachment_cascaded_by_phasing(&att.card_types.core_types) {
-                    queue.push((att_id, PhaseOutCause::Indirectly));
-                }
-            }
-        }
+    for &object_id in object_ids {
+        settle_phase_out(state, object_id, cause, &mut phased);
     }
 
     // CR 506.4 + CR 702.26b: Removal from combat happens once all cascades
@@ -122,6 +89,65 @@ pub fn phase_out_object(
     }
 
     phased
+}
+
+/// Settle one root and its attachment cascade into `phased`. A fresh `seen`
+/// per root lets a later root revisit an object that phased out earlier in
+/// the same batch and apply CR 702.26h's simultaneous-overlap rule.
+fn settle_phase_out(
+    state: &mut GameState,
+    root: ObjectId,
+    cause: PhaseOutCause,
+    phased: &mut Vec<ObjectId>,
+) {
+    let mut queue: Vec<(ObjectId, PhaseOutCause)> = vec![(root, cause)];
+    let mut seen: HashSet<ObjectId> = HashSet::new();
+
+    while let Some((id, this_cause)) = queue.pop() {
+        if !seen.insert(id) {
+            continue;
+        }
+        let Some(obj) = state.objects.get_mut(&id) else {
+            continue;
+        };
+        // CR 702.26h: if an object would phase out directly and indirectly at
+        // the same time, it phases out indirectly — never promote indirect to
+        // direct when a later pass reaches the same object.
+        if obj.is_phased_out() {
+            if matches!(this_cause, PhaseOutCause::Indirectly)
+                && matches!(
+                    obj.phase_status,
+                    PhaseStatus::PhasedOut {
+                        cause: PhaseOutCause::Directly
+                    }
+                )
+            {
+                obj.phase_status = PhaseStatus::PhasedOut {
+                    cause: PhaseOutCause::Indirectly,
+                };
+            }
+            continue;
+        }
+
+        obj.phase_status = PhaseStatus::PhasedOut { cause: this_cause };
+        phased.push(id);
+
+        // CR 702.26g: cascade to attached Auras/Equipment/Fortifications.
+        // Applies to each permanent that phases out, so attachments of
+        // attachments phase out too.
+        let attachments = state
+            .objects
+            .get(&id)
+            .map(|o| o.attachments.clone())
+            .unwrap_or_default();
+        for att_id in attachments {
+            if let Some(att) = state.objects.get(&att_id) {
+                if is_attachment_cascaded_by_phasing(&att.card_types.core_types) {
+                    queue.push((att_id, PhaseOutCause::Indirectly));
+                }
+            }
+        }
+    }
 }
 
 /// CR 702.26c / CR 702.26g: Phase in a permanent. Directly-phased-out
@@ -286,9 +312,7 @@ pub fn execute_untap_step_phasing(state: &mut GameState, events: &mut Vec<GameEv
     for id in phase_in_ids {
         phase_in_object(state, id, events);
     }
-    for id in phase_out_ids {
-        phase_out_object(state, id, PhaseOutCause::Directly, events);
-    }
+    phase_out_objects(state, &phase_out_ids, PhaseOutCause::Directly, events);
 }
 
 /// Phase a player out. Player phasing is not formally governed by CR 702.26
@@ -1060,6 +1084,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::PhaseOut {
                 target: TargetFilter::Controller,
+                scope: crate::types::ability::EffectScope::Single,
             },
             vec![],
             source,

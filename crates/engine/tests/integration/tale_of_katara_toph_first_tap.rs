@@ -462,45 +462,43 @@ fn blinked_creature_is_a_new_object_with_no_tap_history() {
     );
 }
 
-/// Cat Collector's "for the first time during each of your turns" life-gain
-/// trigger has no first-life-gain history to read, so it is an honest strict
-/// failure. With Dazzling Angel it no longer loops (Cat token -> Angel -> life
-/// gain -> Cat token ...): the Angel gains 1 life when Cat Collector enters and
-/// the stack drains with no Cat token.
+/// CR 603.2: The life gained from the Cat entering creates no further Cat.
 #[test]
-fn cat_collector_with_dazzling_angel_does_not_loop() {
+fn first_life_cat_collector_with_dazzling_angel_does_not_loop() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        scenario.with_library_top(player, &["Plains"; 4]);
+    }
+    for _ in 0..3 {
+        scenario.add_basic_land(P0, ManaColor::White);
+    }
+    scenario.add_real_card(P0, "Vedalken Orrery", Zone::Battlefield, card_db());
     scenario.add_creature_from_oracle(P0, "Dazzling Angel", 2, 3, DAZZLING_ANGEL);
-    let cat_collector = scenario
-        .add_creature_to_hand_from_oracle(P0, "Cat Collector", 2, 2, CAT_COLLECTOR)
+    let collector = scenario
+        .add_creature_to_hand_from_oracle(P0, "Cat Collector", 3, 2, CAT_COLLECTOR)
+        .with_mana_cost(engine::types::mana::parse_mtgjson_mana_cost("{2}{W}"))
         .id();
+    let [other, next] =
+        [(); 2].map(|_| scenario.add_real_card(P0, "Memnite", Zone::Hand, card_db()));
     let mut runner = scenario.build();
-    let life_before = runner.life(P0);
-
-    runner.cast(cat_collector).resolve();
-    runner.advance_until_stack_empty();
-
-    assert_eq!(
-        runner.state().objects[&cat_collector].zone,
-        Zone::Battlefield,
-        "reach guard: Cat Collector resolved"
-    );
-    assert_eq!(
-        runner.life(P0),
-        life_before + 1,
-        "reach guard: Dazzling Angel's trigger gained 1 life"
-    );
-    let names = runner.battlefield_names();
-    assert!(
-        names.iter().any(|name| name == "Food"),
-        "reach guard: Cat Collector's enters trigger made a Food, got {names:?}"
-    );
-    assert!(
-        !names.iter().any(|name| name == "Cat"),
-        "the fenced life-gain trigger must make no Cat token, got {names:?}"
-    );
-    assert_settled(&runner);
+    for (turn, spell, life, cats) in [
+        (P0, collector, 22, 1),
+        (P1, other, 23, 1),
+        (P0, next, 25, 2),
+    ] {
+        drive_until(&mut runner, |s| {
+            s.active_player == turn && s.phase == Phase::PreCombatMain && s.priority_player == P0
+        });
+        runner.cast(spell).commit();
+        runner.advance_until_stack_empty();
+        assert_settled(&runner);
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Battlefield);
+        assert_eq!(runner.life(P0), life);
+        let names = runner.battlefield_names();
+        assert_eq!(names.iter().filter(|n| *n == "Food").count(), 1);
+        assert_eq!(names.iter().filter(|n| *n == "Cat").count(), cats);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -553,7 +551,7 @@ struct ColdSnapBoard {
 /// P0 controls Tale of Katara and Toph and Shiva, Warden of Ice (transformed
 /// Jill, Shiva's Dominant) with two lore counters; P1 controls Ashaya, Soul of
 /// the Wild and holds Act of Aggression. P0's next precombat main adds the
-/// third lore counter (CR 714.3c) and chapter III triggers under P0 (CR 603.3a).
+/// third lore counter (CR 715.3c) and chapter III triggers under P0 (CR 603.3a).
 fn cold_snap_board() -> ColdSnapBoard {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -970,7 +968,7 @@ fn mana_tap_undo_withdraws_a_legacy_save_entry() {
 }
 
 // ---------------------------------------------------------------------------
-// CR 733.1: a cancelled cast or activation is reversed with its taps.
+// CR 734.1: a cancelled cast or activation is reversed with its taps.
 // ---------------------------------------------------------------------------
 
 /// A summary of the tap history and pending triggers, for the cancel probes.
@@ -994,7 +992,7 @@ fn convoke_board() -> (GameScenario, ObjectId, Vec<ObjectId>) {
     (scenario, bears, spells)
 }
 
-/// CR 733.1 + CR 702.51a: cancelling a cast after a convoke tap reverses the
+/// CR 734.1 + CR 702.51a: cancelling a cast after a convoke tap reverses the
 /// whole cast, the tap included: the tap leaves the creature's tap history and
 /// triggers nothing. With `earlier_tap`, a real Twiddle tap before the cast
 /// stays the creature's first tap, so a later tap puts no counter (withdrawing
@@ -1072,7 +1070,7 @@ fn cancelled_convoke_cast_keeps_a_real_earlier_tap() {
     cancelled_convoke_cast(true);
 }
 
-/// CR 733.1 + CR 701.67a: cancelling a waterbend activation (Geyser Leaper)
+/// CR 734.1 + CR 701.67a: cancelling a waterbend activation (Geyser Leaper)
 /// after a creature was tapped to pay for it reverses the tap with the
 /// activation: no tap history and no trigger remain, so the creature's next tap
 /// is its first of the turn.

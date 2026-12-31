@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import i18n from "i18next";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -39,6 +39,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  useMultiplayerStore.setState({ playerNames: new Map() });
   useGameStore.setState({ gameState: null, waitingFor: null, viewerInteraction: null });
 });
 
@@ -70,15 +71,23 @@ it("distinguishes untargeted firings from one permanent by their cast context", 
     kind_label: "Triggered ability",
     ability_description: "Draw a card.",
   };
+  useMultiplayerStore.setState({ playerNames: new Map([[1, "Zoë"]]) });
   renderChoice([103, 104], "SpellCopies", {
     stack_entry_details: {
-      "103": { ...ability, trigger_context: [{ label: "You cast Opt", object_id: 201, player: 0 }] },
-      "104": { ...ability, trigger_context: [{ label: "You cast Consider", object_id: 202, player: 0 }] },
+      "103": { ...ability, trigger_context: [
+        { event: { type: "Future" } } as never,
+        { event: { type: "SpellCast", data: { spell: "Opt" } }, object_id: 201, player: 1 },
+      ] },
+      "104": { ...ability, trigger_context: [{ event: { type: "SpellCast", data: { spell: "Consider" } }, object_id: 202, player: 0 }] },
     },
   });
 
   fireEvent.click(screen.getByRole("button", { name: /Source permanent.*Draw a card.*You cast Consider/ }));
-  fireEvent.click(screen.getByRole("button", { name: /Source permanent.*Draw a card.*You cast Opt/ }));
+  const opt = screen.getByRole("button", { name: /Source permanent.*Draw a card.*\u2068Zoë\u2069 cast Opt/ });
+  expect(opt.querySelectorAll("[title]")).toHaveLength(1);
+  act(() => useMultiplayerStore.setState({ playerNames: new Map([[1, "Ada"]]) }));
+  expect(opt).toHaveAccessibleName(/\u2068Ada\u2069 cast Opt/);
+  fireEvent.click(opt);
   expect(dispatch).toHaveBeenCalledTimes(2);
   expect(dispatch).toHaveBeenNthCalledWith(1, { type: "SelectCards", data: { cards: [104] } });
   expect(dispatch).toHaveBeenNthCalledWith(2, { type: "SelectCards", data: { cards: [103] } });

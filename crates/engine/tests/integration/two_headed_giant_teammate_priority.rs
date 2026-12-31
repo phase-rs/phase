@@ -574,7 +574,7 @@ fn pass_holding_team_skips_passed_members_and_keeps_events() {
 fn pass_holding_team_stops_when_a_controller_pass_leaves_the_team() {
     let sc = team_turn_board();
     let mut runner = sc.build();
-    // P2 controls the active team's decisions (CR 723): both members' passes
+    // P2 controls the active team's decisions (CR 724): both members' passes
     // submit as P2, and P2's first pass records the whole team. Sync
     // re-derives the authorized submitter onto `priority_player`, as a
     // live controlled turn carries it.
@@ -616,7 +616,7 @@ fn pass_holding_team_stops_when_a_controller_pass_leaves_the_team() {
     );
 }
 
-/// CR 805.8 + CR 723.5: a controller ON the controlled team answers the team's
+/// CR 805.8 + CR 724.5: a controller ON the controlled team answers the team's
 /// windows with two passes, its own and then its teammate's. P0 controls its
 /// teammate P1 (so P0 controls the team). P0's first pass records P0 and moves
 /// the window to P1, which P0 answers. P0's second pass records P1, and the
@@ -686,7 +686,7 @@ fn controller_on_the_team_passes_for_a_controlled_teammate() {
     assert_eq!(holder(&runner), P1, "P1 still owes its own pass");
 }
 
-/// CR 805.5b + CR 805.8 + CR 723.5: seat-addressed passes preserve the named
+/// CR 805.5b + CR 805.8 + CR 724.5: seat-addressed passes preserve the named
 /// seat. Bare submissions from the holding team choose holder-first, while
 /// an opposing controller's bare submission records the whole team.
 #[test]
@@ -2926,6 +2926,9 @@ fn declare_prompts_store_under_prompt_seat() {
     runner.state_mut().waiting_for = WaitingFor::DeclareAttackers {
         player: P0,
         valid_attacker_ids: vec![raider],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -2972,7 +2975,7 @@ fn declare_prompts_store_under_prompt_seat() {
 
 /// VM-M1: printed Mindslaver → controlled team turn → the authority pairs
 /// each owner with the controller, and the derived view publishes the same
-/// pairs on the wire shape (CR 723.1/723.5/805.8/117.4).
+/// pairs on the wire shape (CR 724.1/724.5/805.8/117.4).
 #[test]
 fn mindslaver_controlled_team_pairs_each_owner_with_controller() {
     let db = crate::support::shared_card_db().expect("integration card fixture must load");
@@ -3029,7 +3032,7 @@ fn mindslaver_controlled_team_pairs_each_owner_with_controller() {
     );
 
     // Advance two turns: the P0-team turn ends, the P2-team turn passes, and
-    // the P0-team turn begins under P2's control (CR 723.1).
+    // the P0-team turn begins under P2's control (CR 724.1).
     let mut events = Vec::new();
     start_next_turn(runner.state_mut(), &mut events);
     assert_eq!(
@@ -3046,7 +3049,7 @@ fn mindslaver_controlled_team_pairs_each_owner_with_controller() {
     assert_eq!(
         runner.state().turn_decision_controller,
         Some(P2),
-        "CR 723.1: the scheduled control is active on the controlled turn"
+        "CR 724.1: the scheduled control is active on the controlled turn"
     );
     assert!(
         matches!(
@@ -3371,7 +3374,7 @@ fn committed_warden_pass_cycle(full_control_p1: bool) -> (GameRunner, ObjectId) 
     (runner, stifle)
 }
 
-/// CR 732.2b + CR 805.5b: a Committed batch checks Full Control for every
+/// CR 733.2b + CR 805.5b: a Committed batch checks Full Control for every
 /// living member of each participant's team, not just the representatives.
 /// With P1's Full Control on, one unanimous pass cycle resolves exactly one
 /// Warden trigger and leaves the second pending with Stifle castable.

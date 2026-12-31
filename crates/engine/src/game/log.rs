@@ -5,7 +5,7 @@ use crate::game::combat::AttackTarget;
 use crate::game::game_object::{DisplaySource, GameObject};
 use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
-use crate::types::ability::{AbilityTag, KeywordAction, TargetRef};
+use crate::types::ability::{AbilityTag, EffectKind, KeywordAction, TargetRef};
 use crate::types::card::TokenImageRef;
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{
@@ -199,6 +199,12 @@ fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
                     true
                 })
         }
+        // The resolver emits the grant immediately before its completion.
+        // A continuous-effect carrier emits only the completion.
+        Some(GameEvent::EffectResolved {
+            kind: EffectKind::CreateEmblem,
+            ..
+        }) => index > 0 && matches!(events[index - 1], GameEvent::EmblemCreated { .. }),
         Some(GameEvent::AbilityActivated {
             player_id,
             source_id,
@@ -435,7 +441,7 @@ fn is_player_leave_move(events: &[GameEvent], index: usize, batch: &BatchIndex) 
 /// batch takes that move's recorded name, if the move left a public zone face up (CR 400.2); a
 /// card that left one face down had no name (CR 406.3a).
 ///
-/// CR 608.2b + CR 715.3b: a row about a spell or ability that didn't resolve already has the name
+/// CR 608.2b + CR 716.3b: a row about a spell or ability that didn't resolve already has the name
 /// that fits the failure (`stack_failure_subject`), so a later move of the card (Stomp, then
 /// Bonecrusher Giant) must not rename it.
 ///
@@ -629,6 +635,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::DayNightChanged { .. }
         | GameEvent::CrimeCommitted { .. }
         | GameEvent::CascadeMissed { .. }
+        | GameEvent::EmblemCreated { .. }
         | GameEvent::MonarchChanged { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::DieRolled { result: Some(_), .. }
@@ -690,7 +697,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::StackResolved { .. }
         // A cast cancellation has no narrated log entry.
         | GameEvent::SpellCastCancelled { .. }
-        // CR 714.2: bookkeeping the engine publishes so meta-triggers can
+        // CR 715.2: bookkeeping the engine publishes so meta-triggers can
         // observe a chapter ability finishing; the chapter's own effects carry
         // the player-visible signal.
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -772,6 +779,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::CardCopyCreated { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::EnduringStoryGained { .. }
+        | GameEvent::EmblemCreated { .. }
         | GameEvent::MonarchChanged { .. }
         | GameEvent::InitiativeTaken { .. } => LogTone::Positive,
         GameEvent::DamageDealt { .. }
@@ -856,9 +864,9 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
-        // CR 733.1: undoing a cast is neutral bookkeeping, not damage or loss.
+        // CR 734.1: undoing a cast is neutral bookkeeping, not damage or loss.
         | GameEvent::SpellCastCancelled { .. }
-        // CR 714.2: neither good nor bad news on its own — the drain or token
+        // CR 715.2: neither good nor bad news on its own — the drain or token
         // the observing trigger produces is what carries tone.
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::Discarded { .. }
@@ -983,7 +991,7 @@ fn should_exclude_event(event: &GameEvent) -> bool {
             action: crate::types::events::PlayerActionKind::Draw,
             ..
         } => true,
-        // CR 601.2i / CR 602.2b + CR 733.1: the choice-time `FaceDilemma` ledger
+        // CR 601.2i / CR 602.2b + CR 734.1: the choice-time `FaceDilemma` ledger
         // event drives triggers but is not narrated; `FaceDilemmaPlaced` narrates
         // the dilemma once at stack placement, so a cancelled announcement logs
         // nothing.
@@ -995,12 +1003,12 @@ fn should_exclude_event(event: &GameEvent) -> bool {
         // own consequences, and countering is already narrated by SpellCountered.
         GameEvent::StackResolved { outcome, .. } => !narrate_stack_failure(*outcome),
         GameEvent::StackPushed { .. } | GameEvent::AbilityTriggered { .. } => true,
-        // CR 733.1: a cancelled cast is not narrated; its undo has no log line.
+        // CR 734.1: a cancelled cast is not narrated; its undo has no log line.
         GameEvent::SpellCastCancelled { .. } => true,
         // ReplacementApplied is engine bookkeeping. The resulting life,
         // counter, zone, or damage event carries the player-facing outcome.
         GameEvent::ReplacementApplied { .. } => true,
-        // CR 714.2: the chapter-resolution notification exists so meta-triggers
+        // CR 715.2: the chapter-resolution notification exists so meta-triggers
         // can observe it; the player already saw the chapter ability itself
         // resolve. Same low-signal bookkeeping class as StackResolved.
         GameEvent::SagaChapterAbilityResolved { .. } => true,
@@ -1354,7 +1362,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::GameOver { .. }
-        // CR 732.2: a halted runaway resolution is game-flow control, grouped
+        // CR 733.2: a halted runaway resolution is game-flow control, grouped
         // with GameOver under `Game` rather than object-state `State`.
         | GameEvent::ResolutionHalted { .. }
         | GameEvent::ShortcutRepetition { .. }
@@ -1380,7 +1388,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
-        // CR 714.2: a chapter ability finishing resolution is a stack event.
+        // CR 715.2: a chapter ability finishing resolution is a stack event.
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::SpellCountered { .. } => LogCategory::Stack,
@@ -1456,7 +1464,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::VehicleCrewed { .. }
         | GameEvent::Stationed { .. }
         | GameEvent::Saddled { .. }
-        // CR 702.140c + CR 730.2: a mutating creature spell merged with a permanent.
+        // CR 702.140c + CR 731.2: a mutating creature spell merged with a permanent.
         | GameEvent::Mutated { .. }
         // Unstable Host/Augment: a card with augment combined with a Host creature.
         | GameEvent::Augmented { .. }
@@ -1489,7 +1497,8 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::DebugPermissionGranted { .. }
         | GameEvent::DebugPermissionRevoked { .. } => LogCategory::Debug,
 
-        GameEvent::MonarchChanged { .. }
+        GameEvent::EmblemCreated { .. }
+        | GameEvent::MonarchChanged { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::EnduringStoryGained { .. }
         | GameEvent::DieRolled { .. }
@@ -1826,7 +1835,7 @@ fn format_segments_inner(
             }
         }
 
-        // CR 714.2: filtered out by `should_exclude_event` above — the chapter
+        // CR 715.2: filtered out by `should_exclude_event` above — the chapter
         // ability's own resolution line already told the player what happened.
         GameEvent::SagaChapterAbilityResolved { .. } => vec![],
 
@@ -1861,6 +1870,7 @@ fn format_segments_inner(
         GameEvent::Unattached {
             attachment_id,
             old_target,
+            ..
         } => {
             let mut segments = vec![
                 card_seg(state, *attachment_id),
@@ -2081,6 +2091,7 @@ fn format_segments_inner(
         }
 
         GameEvent::DamagePrevented {
+            damage_batch_id: _,
             source_id,
             target,
             amount,
@@ -2345,7 +2356,7 @@ fn format_segments_inner(
             ]
         }
 
-        // CR 702.140c + CR 730.2: a mutating creature spell merged with a permanent.
+        // CR 702.140c + CR 731.2: a mutating creature spell merged with a permanent.
         GameEvent::Mutated {
             merged_id,
             merging_id,
@@ -2410,7 +2421,7 @@ fn format_segments_inner(
             num(*level as i32),
         ],
 
-        // CR 731.1: day and night are game designations.
+        // CR 732.1: day and night are game designations.
         GameEvent::DayNightChanged { new_state, .. } => {
             vec![
                 text("It becomes "),
@@ -2574,13 +2585,13 @@ fn format_segments_inner(
             None => vec![text("Game over — Draw")],
         },
 
-        // CR 732.2: engine-authored game-flow message — raw text, not t()-wrapped
+        // CR 733.2: engine-authored game-flow message — raw text, not t()-wrapped
         // (the i18n boundary keeps engine/log pass-through strings raw).
         GameEvent::ResolutionHalted { .. } => {
             vec![text("Resolution halted — possible mandatory loop")]
         }
 
-        // CR 732.2a: engine-authored raw text, like `ResolutionHalted` above.
+        // CR 733.2a: engine-authored raw text, like `ResolutionHalted` above.
         GameEvent::ShortcutRepetition {
             controller,
             repetition,
@@ -2590,6 +2601,9 @@ fn format_segments_inner(
             num(crate::game::arithmetic::u32_to_i32_saturating(*repetition)),
         ],
 
+        GameEvent::EmblemCreated { player_id, .. } => {
+            vec![player_seg(state, *player_id), text(" gets an emblem")]
+        }
         GameEvent::MonarchChanged { player_id } => {
             vec![player_seg(state, *player_id), text(" is the monarch")]
         }
@@ -3294,6 +3308,7 @@ mod tests {
             countered_by_controller: PlayerId(1),
         };
         let prevented = GameEvent::DamagePrevented {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(7),
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
@@ -3492,7 +3507,7 @@ mod tests {
         );
     }
 
-    /// CR 601.2i / CR 602.2b + CR 733.1:
+    /// CR 601.2i / CR 602.2b + CR 734.1:
     /// a faced dilemma is public information narrated once, at stack placement,
     /// through `FaceDilemmaPlaced`. The choice-time `PlayerPerformedAction
     /// { FaceDilemma }` ledger event is not narrated (a cancelled announcement
@@ -3684,6 +3699,7 @@ mod tests {
     #[test]
     fn damage_dealt_non_combat_is_life_category() {
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -3698,6 +3714,7 @@ mod tests {
     #[test]
     fn damage_dealt_combat_is_combat_category() {
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -3953,6 +3970,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let segs = format_segments(
             &GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: 3,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -3970,6 +3988,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let segs = format_segments(
             &GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: -3,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -3989,6 +4008,7 @@ mod tests {
         let entries = resolve_log_entries(
             &[
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4004,6 +4024,7 @@ mod tests {
                     delta: 1,
                 },
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: ObjectId(7),
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 5,
@@ -4045,6 +4066,7 @@ mod tests {
     fn an_earlier_identical_damage_row_does_not_hide_an_incomplete_later_summary() {
         let events = [
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(7),
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 5,
@@ -4079,6 +4101,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let entries = resolve_log_entries(
             &[GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: -5,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -4101,6 +4124,7 @@ mod tests {
         let entries = resolve_log_entries(
             &[
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4112,12 +4136,14 @@ mod tests {
                     subject: None,
                 },
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
                     damage_source: Default::default(),
                 },
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: ObjectId(7),
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 5,
@@ -4313,12 +4339,14 @@ mod tests {
         let entries = resolve_log_entries(
             &[
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(0),
                     amount: 3,
                     new_total: crate::types::events::LifeTotalReading::default(),
                     damage_source: Default::default(),
                 },
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -3,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4358,6 +4386,7 @@ mod tests {
             ),
             (
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(0),
                     amount: 1,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4368,6 +4397,7 @@ mod tests {
             ),
             (
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: ObjectId(1),
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 2,
@@ -5006,8 +5036,10 @@ mod tests {
 
         let tapped = || GameEvent::PermanentTapped {
             object_id: card,
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
         let rename = |later: &[GameEvent]| rename_for(tapped(), later);
 
@@ -5971,6 +6003,7 @@ mod counter_count_log_tests {
         let mut state = GameState::new_two_player(7);
         let source = relic(&mut state);
         let dealt = |target: TargetRef, amount: u32| GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target,
             amount,
@@ -5980,6 +6013,7 @@ mod counter_count_log_tests {
             target_incarnation: None,
         };
         let prevented = |amount: u32| GameEvent::DamagePrevented {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount,
@@ -6092,12 +6126,14 @@ mod counter_count_log_tests {
         let pair = |amount: i32| {
             [
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -amount,
                     new_total: crate::types::events::LifeTotalReading::default(),
                     damage_source: Default::default(),
                 },
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Player(PlayerId(1)),
                     amount: amount.unsigned_abs(),

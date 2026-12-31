@@ -349,6 +349,8 @@
     "title": "{{action}} non riuscita",
     "skipTarget": "Salta bersaglio",
     "genericAction": "Azione",
+    "stopUnconfirmed": "Impossibile confermare «Non passare»",
+    "stopAgain": "Se il passaggio automatico è ancora attivo dopo la riconnessione, premi di nuovo «Non passare».",
     "unknownEngineError": "Errore motore sconosciuto"
   },
   "troubleshooting": {

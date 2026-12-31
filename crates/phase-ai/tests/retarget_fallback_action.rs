@@ -187,23 +187,17 @@ fn fallback_retarget_action_is_legal() {
 /// 1 keeps its prior value untouched. It is the outer-empty `slots` compat
 /// branch alone that would truncate — not this fixture's write, and not any
 /// LIVE production `Single` prompt, which is never built with an empty `slots`
-/// under Invariant SC.) CR 115.7b's remedy (one slot changes, every other
-/// declared target stays in place) is exactly what this per-address write does;
-/// only CR 115.7a's all-or-none remedy would make a single-slot write WRONG for
-/// a multi-target entry, and `RetargetScope::Single` is produced by both oracle
-/// templates, so a correctness fix must dispatch on the template — row 2e's
-/// SCOPE note carries the full two-template analysis, including why no printed
-/// card reaches this arm under the CR-115.7a template. The length-1 acceptance
-/// asserted below is recorded as OBSERVED CURRENT BEHAVIOUR rather than a
-/// blanket endorsement, because `RetargetScope::Single` itself cannot tell the
-/// two templates apart at this seam:
+/// under Invariant SC.) `RetargetScope::Single` is "change the target of", whose
+/// CR 115.7a all-or-none remedy makes a single-slot write WRONG for a
+/// multi-target entry; row 2e's SCOPE note names the cards. The length-1
+/// acceptance asserted below is recorded as OBSERVED CURRENT BEHAVIOUR, not as an
+/// endorsement:
 ///
 ///   DEFERRED(out-of-run): interactive Single-scope retarget cannot honor CR
-///   115.7a's all-or-none remedy for a synthetic multi-target entry reached
-///   through the "change the target of" template — upstream cause filter.rs
-///   FilterProp::HasSingleTarget is permissive with no resolution-time
-///   validation; fix needs filter.rs + interaction.rs, both outside phase 1's
-///   frozen scope.
+///   115.7a's all-or-none remedy for a multi-target entry reached
+///   through the "change the target of" template — the answer to a `Single`
+///   prompt carries one target, for the first position; fix needs the prompt and
+///   its answer to cover every position.
 #[test]
 fn fallback_multi_role_retarget_action_is_slot_legal() {
     let mut runner = GameScenario::new_n_player(3, 42).build();
@@ -339,14 +333,10 @@ fn fallback_multi_role_retarget_action_is_slot_legal() {
     // correcting this note: with `slots` populated, as this fixture's payload
     // above does, `apply_retarget`'s write is PER-ADDRESS and does NOT
     // truncate — slot 1 keeps its prior value untouched; only the outer-empty
-    // `slots` compat branch overwrites the whole vector.) This length-1
-    // submission is CR-115.7b-correct; it is only a possible CR-115.7a
-    // all-or-none concern under the unreachable-by-printed-card "change the
-    // target of" template. See this row's SCOPE note and the
-    // DEFERRED(out-of-run) entry it carries; this row deliberately asserts
-    // only that the submission is accepted, and never asserts the resulting
-    // `ability.targets`, because that template-dependent legality question is
-    // exactly what `RetargetScope::Single` cannot answer at this seam.
+    // `slots` compat branch overwrites the whole vector.) CR 115.7a asks for all
+    // or none here. See this row's SCOPE note and the DEFERRED(out-of-run) entry
+    // it carries; this row deliberately asserts only that the submission is
+    // accepted, and never asserts the resulting `ability.targets`.
     runner.act(action.unwrap()).expect(
         "the fallback's action must be ACCEPTED by the reducer — acceptance only, not a \
          claim of CR-115.7a / CR-115.7b legality; see this row's SCOPE note",

@@ -5,11 +5,13 @@ import {
   type BoardFlightMode,
 } from "../../animation/boardMotion.ts";
 import type { BoardArcRequest } from "../../animation/presenters/types.ts";
+import { arrivalCrop, arrivalCropAmount } from "../../animation/arrivalArt.ts";
+import { landingSpecFor } from "../../animation/landingSpec.ts";
 import type { BackPresentation } from "../../services/sleeves.ts";
 import { GAME_Z } from "../../constants/ui.ts";
 import type { BoardFlightLayer } from "../../animation/boardMotion.ts";
 import { CardBackFallback } from "../card/CardBackFallback.tsx";
-import { cardImageDecoded } from "../card/DecodedCardImage.tsx";
+import { cardImageDecoded } from "../card/cardImageDecode.ts";
 import type { CardPose } from "./cardVfx/cardAnchors.ts";
 import { opponentRowStripProgress, useOpponentRowFlight } from "./opponentRowFlight.ts";
 
@@ -100,6 +102,7 @@ export function CastArcAnimation({
     const origin = board.from;
     const duration = boardFlightMs(mode) * timeScale;
     const pressMs = mode === "resolve-permanent" ? BOARD_LAND_PRESS_MS * timeScale : 0;
+    const landingSpec = mode === "resolve-permanent" ? landingSpecFor(board.objectId) : null;
     const departureSize = board.imageSize ?? "normal";
     // A flight that names its arriving picture's size may arrive as another picture: it keeps the face it
     // left with until that one has decoded, and fades across to it.
@@ -122,9 +125,19 @@ export function CastArcAnimation({
     let painted = board.timing !== undefined;
     let lastDestination: CardPose | null = null;
     let landedShown = false;
+    const artAim = !waitsForArrival && departureSize === "normal" ? board.artAim : undefined;
+    const picture = ownArrivalRef.current?.style;
+    let cropped: HTMLImageElement | null = null;
+    const clearCrop = () => {
+      if (!cropped || !picture) return;
+      cropped.style.objectFit = fill.objectFit;
+      cropped = null;
+      node.style.clipPath = "";
+      Object.assign(picture, fill, { position: "", left: "", top: "" });
+    };
     let frame: number;
-    const paint = (destination: CardPose, elapsed: number, now: number) => {
-      const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs);
+    const paint = (destination: CardPose, elapsed: number, now: number, liveAim = false) => {
+      const { t, x, y, w, h, angleDeg, scaleX, scaleY, alpha } = boardFlightFrame(mode, origin, destination, elapsed, duration, pressMs, landingSpec);
       node.style.width = `${w}px`;
       node.style.height = `${h}px`;
       node.style.transform = `translate(${x - w / 2}px, ${y - h / 2}px) rotate(${angleDeg}deg) scale(${scaleX}, ${scaleY})`;
@@ -179,6 +192,26 @@ export function CastArcAnimation({
         departureRef.current.style.visibility = faded >= 1 ? "hidden" : "inherit";
         departureRef.current.style.opacity = String(1 - faded);
       }
+      if (artAim && picture) {
+        const amount = arrivalCropAmount(t);
+        const image = amount > 0 && showArrival && liveAim ? ownArrivalRef.current?.querySelector("img") : null;
+        const art = amount > 0 ? artAim(image) : null;
+        if (art && image) {
+          const { box, uv } = arrivalCrop({ w, h }, destination, art, amount, image.naturalWidth / image.naturalHeight);
+          const fullW = box.w / uv.w;
+          const fullH = box.h / uv.h;
+          node.style.clipPath = `inset(${box.y}px ${w - box.x - box.w}px ${h - box.y - box.h}px ${box.x}px)`;
+          Object.assign(picture, {
+            position: "absolute", left: `${box.x - uv.x * fullW}px`, top: `${box.y - uv.y * fullH}px`,
+            width: `${fullW}px`, height: `${fullH}px`,
+          });
+          if (cropped !== image) {
+            if (cropped) cropped.style.objectFit = fill.objectFit;
+            image.style.objectFit = "fill";
+            cropped = image;
+          }
+        } else clearCrop();
+      }
     };
     const tick = (now: number) => {
       if (board.signal?.aborted || !(duration > 0)) {
@@ -209,7 +242,7 @@ export function CastArcAnimation({
       began ??= Math.max(now, board.timing?.leaveAtMs ?? now);
       const elapsed = Math.max(0, now - began);
       const fadeBefore = shownFade;
-      paint(destination, elapsed, now);
+      paint(destination, elapsed, now, aimed !== null);
       lastDestination = destination;
       const landed = elapsed >= duration + pressMs;
       // Any limit on the hold runs from the first paint of the landing, not from the frame after it.
@@ -229,7 +262,7 @@ export function CastArcAnimation({
       }
     };
     frame = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(frame);
+    return () => { cancelAnimationFrame(frame); clearCrop(); };
   }, [board, mode, onComplete, paintOpponentRow, snapshot, timeScale]);
 
   const zIndex = boardFlightZIndex(board.layer);

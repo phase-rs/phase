@@ -1,4 +1,4 @@
-//! CR 733.1: the cast-undo record serializes only the members that can differ.
+//! CR 734.1: the cast-undo record serializes only the members that can differ.
 //!
 //! Every admitted action of a cast that has already changed a cost (CR 601.2h)
 //! records the inverse that canceling the cast replays. The record compares the
@@ -11,12 +11,11 @@
 //! every recorded step and panics unless both store the identical
 //! `SpellCastReversal`. The casts cover a discard cost, a life cost, a library
 //! reveal during mana payment, an alternative cost (CR 118.9) and convoke
-//! (CR 702.51a) on a real four-player board, and each test asserts the CR 733.1
+//! (CR 702.51a) on a real four-player board, and each test asserts the CR 734.1
 //! cancel outcome too. The counter test pins how much the record serializes.
 //!
-//! An action that reverses a mana ability before any cost payment records
-//! nothing, so canceling keeps that reversal, and a later payment's inverse
-//! starts at that payment.
+//! Mana-only casts start recording at payment. Mixed spells also retain the
+//! window provisionally, so a later payment can reverse its mana sources.
 
 use std::collections::BTreeSet;
 
@@ -73,7 +72,7 @@ const CONVOKERS: [(ObjectId, ManaColor); 3] = [
     (ObjectId(417), ManaColor::Green),
 ];
 
-/// CR 733.1: a recorded step serializes its changed-member value once per side
+/// CR 734.1: a recorded step serializes its changed-member value once per side
 /// (before and after the action) in each of two forms: the exact restoration
 /// form that cancellation replays, and the rules-projection form that loop
 /// detection compares (CR 104.4b).
@@ -93,18 +92,24 @@ fn act_counted(runner: &mut GameRunner, action: GameAction) -> CastUndoRecordCou
 /// A recorded step built its changed-member values (`SIDES` per form), and the
 /// reference check found the stored reversal identical to the complete-state one.
 fn assert_recorded(delta: CastUndoRecordCounters, step: &str) {
+    assert_inverses(delta, 1, step);
+}
+
+/// CR 734.1: after mana payment a mixed spell has two independent
+/// inverses unless a library barrier already ruled out voluntary undo.
+fn assert_inverses(delta: CastUndoRecordCounters, count: u64, step: &str) {
     assert_eq!(
         delta.values,
-        SIDES * CAPTURE_FORMS,
+        SIDES * CAPTURE_FORMS * count,
         "{step} records the cast's inverse: {delta:?}"
     );
     assert_eq!(
-        delta.reference_checks, 1,
+        delta.reference_checks, count,
         "{step} is compared with the complete record: {delta:?}"
     );
 }
 
-/// A step before any cost mutation, or past a library barrier, builds nothing.
+/// A step with no reversible changes builds nothing.
 fn assert_not_recorded(delta: CastUndoRecordCounters, step: &str) {
     assert_eq!(
         delta.values, 0,
@@ -234,14 +239,23 @@ struct TriumphBoard {
     foe: ObjectId,
 }
 
-/// Bitter Triumph and two spare cards in hand, a Swamp plus either a second
+/// Bitter Triumph with escape and two spare cards in hand, a Swamp plus either a second
 /// Swamp or the library witness, six creatures a side, eight library cards
 /// each.
 fn triumph_board(witness: Option<&str>) -> TriumphBoard {
+    triumph_board_with(witness, |_| {}).0
+}
+
+fn triumph_board_with<T>(
+    witness: Option<&str>,
+    setup: impl FnOnce(&mut GameScenario) -> T,
+) -> (TriumphBoard, T) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
+    crate::support::add_breach(&mut scenario);
     let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Bitter Triumph", true, BITTER_TRIUMPH)
+        .add_spell_to_graveyard(P0, "Bitter Triumph", true)
+        .from_oracle_text(BITTER_TRIUMPH)
         .with_mana_cost(ManaCost::Cost {
             shards: vec![ManaCostShard::Black],
             generic: 1,
@@ -267,15 +281,20 @@ fn triumph_board(witness: Option<&str>) -> TriumphBoard {
     }
     scenario.with_library_top(P0, &["L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"]);
     scenario.with_library_top(P1, &["M1", "M2", "M3", "M4", "M5", "M6", "M7", "M8"]);
-    TriumphBoard {
-        runner: scenario.build(),
-        spell,
-        spare_a,
-        spare_b,
-        swamp,
-        second_land,
-        foe: foes[0],
-    }
+    let extra = setup(&mut scenario);
+    let runner = scenario.build();
+    (
+        TriumphBoard {
+            runner,
+            spell,
+            spare_a,
+            spare_b,
+            swamp,
+            second_land,
+            foe: foes[0],
+        },
+        extra,
+    )
 }
 
 /// Casts Bitter Triumph at a foe and answers its additional-cost choice,
@@ -319,22 +338,39 @@ fn announce_triumph(board: &mut TriumphBoard, pay_discard: bool) -> CastUndoReco
     )
 }
 
-/// Announces Bitter Triumph electing the discard. Electing it pays nothing
-/// yet, so it records nothing either.
+/// Electing discard opens the mana window with a provisional inverse but no payment.
 fn announce_triumph_discard(board: &mut TriumphBoard) {
     let delta = announce_triumph(board, true);
-    let WaitingFor::PayCost { choices, .. } = &board.runner.state().waiting_for else {
-        panic!(
-            "the discard branch asks for the card, got {:?}",
-            board.runner.state().waiting_for
-        );
+    assert!(matches!(
+        board.runner.state().waiting_for,
+        WaitingFor::ManaPayment { .. }
+    ));
+    assert_recorded(delta, "opening the mixed mana window");
+    assert!(!reversal_flag(board.runner.state(), "cost_mutations"));
+}
+
+fn pay_discard(runner: &mut GameRunner, spare_a: ObjectId, spare_b: ObjectId) {
+    let WaitingFor::PayCost { choices, .. } = &runner.state().waiting_for else {
+        panic!("expected discard, got {:?}", runner.state().waiting_for);
     };
     assert_eq!(
         choices.iter().copied().collect::<BTreeSet<_>>(),
-        BTreeSet::from([board.spare_a, board.spare_b])
+        BTreeSet::from([spare_a, spare_b])
     );
-    assert_not_recorded(delta, "electing the discard");
-    assert!(!reversal_flag(board.runner.state(), "cost_mutations"));
+    let delta = act_counted(
+        runner,
+        GameAction::SelectCards {
+            cards: vec![spare_a],
+        },
+    );
+    if reversal_flag(runner.state(), "library_undo_forbidden") {
+        assert_recorded(delta, "discard after disclosure");
+    } else {
+        assert_inverses(delta, 2, "discard");
+    }
+    assert_eq!(runner.state().objects[&spare_a].zone, Zone::Graveyard);
+    assert!(reversal_flag(runner.state(), "cost_mutations"));
+    crate::support::assert_exile_payment(runner.state());
 }
 
 /// The capture loaded through the production restore chokepoint.
@@ -412,14 +448,28 @@ fn chord_announced() -> GameRunner {
     runner
 }
 
-/// CR 733.1 + CR 601.2h: a discard cost, then mana taps, pins and an untap.
+/// CR 734.1 + CR 601.2h: mana taps, pins and an untap before the discard.
 /// Every recorded step matches the complete record, including the steps where
-/// the discarded card and the spell are shared yet named by the folded
-/// inverse. Canceling returns the card and the spell to hand.
+/// the discarded card is shared yet named by the folded inverse.
+/// Canceling restores the hand and graveyard.
 #[test]
 fn discard_cost_records_match_the_complete_record_through_payment_and_cancel() {
     let _reference = engine::game::CastUndoReferenceCheck::enable();
-    let mut board = triumph_board(None);
+    // Skirge Familiar discards during the window. Its card must stay
+    // in the inverse through pinning and untapping. Triumph itself pays
+    // a different discard after mana, then pauses for Breach's exile.
+    let (mut board, (familiar, fuel)) = triumph_board_with(None, |scenario| {
+        let familiar = scenario
+            .add_creature_from_oracle(
+                P0,
+                "Skirge Familiar",
+                3,
+                2,
+                "Flying\nDiscard a card: Add {B}.",
+            )
+            .id();
+        (familiar, scenario.add_land_to_hand(P0, "Island").id())
+    });
     announce_triumph_discard(&mut board);
     let TriumphBoard {
         mut runner,
@@ -431,20 +481,6 @@ fn discard_cost_records_match_the_complete_record_through_payment_and_cancel() {
         ..
     } = board;
 
-    let delta = act_counted(
-        &mut runner,
-        GameAction::SelectCards {
-            cards: vec![spare_a],
-        },
-    );
-    assert_recorded(delta, "the discard");
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::ManaPayment { .. }
-    ));
-    assert_eq!(runner.state().objects[&spare_a].zone, Zone::Graveyard);
-    assert!(reversal_flag(runner.state(), "cost_mutations"));
-
     assert_recorded(tap_land(&mut runner, swamp), "TapLandForMana");
     assert!(runner.state().objects[&swamp].tapped);
     let pip_id = runner.state().players[0]
@@ -454,6 +490,22 @@ fn discard_cost_records_match_the_complete_record_through_payment_and_cancel() {
         .expect("the Swamp's mana floats")
         .pip_id;
 
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: familiar,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::PayCost { player: P0, .. }
+    ));
+    assert_recorded(
+        act_counted(&mut runner, GameAction::SelectCards { cards: vec![fuel] }),
+        "discard for mana",
+    );
+    assert_eq!(runner.state().objects[&fuel].zone, Zone::Graveyard);
     for (step, action) in [
         ("SpendPoolMana", GameAction::SpendPoolMana { pip_id }),
         ("UnspendPoolMana", GameAction::UnspendPoolMana { pip_id }),
@@ -464,17 +516,30 @@ fn discard_cost_records_match_the_complete_record_through_payment_and_cancel() {
     ] {
         let pre = runner.state().clone();
         assert_recorded(act_counted(&mut runner, action), step);
-        assert_folded_shared_object_survives(&pre, runner.state(), spare_a);
-        assert_folded_shared_object_survives(&pre, runner.state(), spell);
+        assert_folded_shared_object_survives(&pre, runner.state(), fuel);
     }
+    assert_recorded(tap_land(&mut runner, swamp), "retap");
+    assert_inverses(
+        act_counted(&mut runner, GameAction::PassPriority),
+        2,
+        "spend mana",
+    );
+    // Breach refreshes graveyard characteristics on discard. The spell
+    // need not share storage across that refresh, but its mana stamp
+    // must remain in the inverse together with both discarded cards.
+    assert!(undo_object_ids(runner.state()).contains(&spell));
+    pay_discard(&mut runner, spare_a, spare_b);
+    let ids = undo_object_ids(runner.state());
+    assert!([fuel, spare_a, spell].iter().all(|id| ids.contains(id)));
 
     runner
         .act(GameAction::CancelCast)
         .expect("the cast can be canceled");
     let state = runner.state();
+    assert_eq!(state.objects[&fuel].zone, Zone::Hand);
     assert_eq!(state.objects[&spare_a].zone, Zone::Hand);
     assert_eq!(state.objects[&spare_b].zone, Zone::Hand);
-    assert_eq!(state.objects[&spell].zone, Zone::Hand);
+    assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
     assert!(!state.objects[&swamp].tapped);
     assert!(!state.objects[&second_land].tapped);
     assert_eq!(state.players[0].mana_pool.total(), 0);
@@ -482,44 +547,85 @@ fn discard_cost_records_match_the_complete_record_through_payment_and_cancel() {
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
 }
 
-/// CR 733.1 + CR 601.2h: paying 3 life writes no object, so its record
-/// serializes none; canceling after a mana tap restores the life.
+/// CR 734.1 + CR 601.2h: the life payment adds no object to the mana
+/// payment's record. Cancellation restores both life and mana.
 #[test]
 fn life_cost_records_match_the_complete_record_and_cancel_restores_life() {
     let _reference = engine::game::CastUndoReferenceCheck::enable();
-    let mut board = triumph_board(None);
-    let life_step = announce_triumph(&mut board, false);
-    let TriumphBoard {
-        mut runner,
-        spell,
-        swamp,
-        ..
-    } = board;
-    assert_recorded(life_step, "the life payment");
-    assert_eq!(life_step.objects, 0, "paying life writes no object");
-    assert_eq!(runner.life(P0), 17);
-    assert!(undo_paths(runner.state()).contains(&vec![
-        "players".to_owned(),
-        "0".to_owned(),
-        "life".to_owned()
-    ]));
+    for floating in [false, true] {
+        let mut board = triumph_board(None);
+        if floating {
+            for _ in 0..2 {
+                board
+                    .runner
+                    .state_mut()
+                    .add_mana_to_pool(
+                        P0,
+                        engine::types::mana::ManaUnit::new(
+                            ManaType::Black,
+                            ObjectId(0),
+                            false,
+                            vec![],
+                        ),
+                    )
+                    .unwrap();
+            }
+        }
+        let election = announce_triumph(&mut board, false);
+        let TriumphBoard {
+            mut runner,
+            spell,
+            swamp,
+            second_land,
+            ..
+        } = board;
+        assert_recorded(election, "opening the mixed mana window");
+        assert_eq!(runner.life(P0), 20);
+        if !floating {
+            assert_recorded(tap_land(&mut runner, swamp), "TapLandForMana");
+            assert!(runner.state().objects[&swamp].tapped);
+            assert_recorded(tap_land(&mut runner, second_land), "second mana");
+        }
+        let life_step = act_counted(&mut runner, GameAction::PassPriority);
+        crate::support::assert_exile_payment(runner.state());
+        assert_inverses(life_step, 2, "the life payment");
+        // CR 601.2h: the same step stamps mana on the spell. Life itself
+        // must add zero objects beyond the stamp and any folded mana sources.
+        let mana_objects = if floating {
+            BTreeSet::from([spell])
+        } else {
+            BTreeSet::from([spell, swamp, second_land])
+        };
+        assert_eq!(undo_object_ids(runner.state()), mana_objects);
+        assert_eq!(
+            life_step.objects,
+            (mana_objects.len() as u64 + 1) * SIDES * CAPTURE_FORMS
+        );
+        assert_eq!(runner.life(P0), 17);
+        assert!(undo_paths(runner.state()).contains(&vec![
+            "players".to_owned(),
+            "0".to_owned(),
+            "life".to_owned()
+        ]));
 
-    assert_recorded(tap_land(&mut runner, swamp), "TapLandForMana");
-    assert!(runner.state().objects[&swamp].tapped);
-
-    runner
-        .act(GameAction::CancelCast)
-        .expect("the cast can be canceled");
-    assert_eq!(runner.life(P0), 20);
-    assert!(!runner.state().objects[&swamp].tapped);
-    assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::Priority { .. }
-    ));
+        runner
+            .act(GameAction::CancelCast)
+            .expect("the cast can be canceled");
+        assert_eq!(runner.life(P0), 20);
+        assert!(!runner.state().objects[&swamp].tapped);
+        assert_eq!(runner.state().objects[&spell].zone, Zone::Graveyard);
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ));
+        assert_eq!(
+            runner.state().players[0].mana_pool.total(),
+            if floating { 2 } else { 0 }
+        );
+    }
 }
 
-/// CR 733.1: once a mana ability reveals a library card, the cast can no
+/// CR 734.1: once a mana ability reveals a library card, the cast can no
 /// longer be reversed. The steps before match the complete record, the
 /// barrier step builds no value, and the cancel is refused.
 #[test]
@@ -530,19 +636,11 @@ fn a_library_reveal_bars_undo_after_matching_records() {
     let TriumphBoard {
         mut runner,
         spare_a,
+        spare_b,
         swamp,
         second_land: witness,
         ..
     } = board;
-    assert_recorded(
-        act_counted(
-            &mut runner,
-            GameAction::SelectCards {
-                cards: vec![spare_a],
-            },
-        ),
-        "the discard",
-    );
     assert_recorded(tap_land(&mut runner, swamp), "TapLandForMana");
     assert!(!reversal_flag(runner.state(), "library_undo_forbidden"));
     let top = runner.state().players[0].library[0];
@@ -551,6 +649,11 @@ fn a_library_reveal_bars_undo_after_matching_records() {
     assert!(runner.state().public_revealed_cards.contains(&top));
     assert!(reversal_flag(runner.state(), "library_undo_forbidden"));
 
+    assert_recorded(
+        act_counted(&mut runner, GameAction::PassPriority),
+        "spend after disclosure",
+    );
+    pay_discard(&mut runner, spare_a, spare_b);
     let before_cancel = serde_json::to_value(runner.state()).expect("the state serializes");
     let error = runner
         .act(GameAction::CancelCast)
@@ -567,7 +670,7 @@ fn a_library_reveal_bars_undo_after_matching_records() {
     );
 }
 
-/// CR 733.1 + CR 118.9: electing Force of Will's alternative cost pays its
+/// CR 734.1 + CR 118.9: electing Force of Will's alternative cost pays its
 /// life at once. That step records like the complete record, and canceling
 /// refunds the life.
 #[test]
@@ -633,7 +736,7 @@ fn an_alternative_cost_election_records_like_the_complete_record_and_cancel_refu
     assert_not_recorded(delta, "CastSpell");
 
     let delta = act_counted(&mut runner, GameAction::DecideOptionalCost { index: 0 });
-    assert_recorded(delta, "the alternative-cost election");
+    assert_inverses(delta, 2, "the alternative-cost election");
     assert_eq!(runner.life(P0), 19);
     assert!(matches!(
         runner.state().waiting_for,
@@ -652,7 +755,7 @@ fn an_alternative_cost_election_records_like_the_complete_record_and_cancel_refu
     ));
 }
 
-/// CR 733.1 + CR 702.51a: convoking Chord's three green pips with three green
+/// CR 734.1 + CR 702.51a: convoking Chord's three green pips with three green
 /// creatures on a real four-player board records like the complete record at
 /// every tap, with the shared deck pools left out, and canceling untaps them.
 #[test]
@@ -805,7 +908,7 @@ fn cast_manually(runner: &mut GameRunner, spell: ObjectId) -> CastUndoRecordCoun
     )
 }
 
-/// CR 601.2g + CR 733.1: with no cost paid, untapping a land reverses its mana
+/// CR 601.2g + CR 734.1: with no cost paid, untapping a land reverses its mana
 /// ability and records nothing. Pinning and unpinning pool mana record nothing
 /// either. Canceling is accepted, keeps the untap, and keeps the other land's
 /// legal mana activation.
@@ -855,7 +958,7 @@ fn untapping_a_land_before_any_cost_payment_records_nothing_and_cancel_keeps_it_
     assert!(reversal(runner.state()).is_some(), "the cast is still open");
     let untap_cost_mutations = reversal_flag(runner.state(), "cost_mutations");
 
-    // CR 733.1 + CR 733.2: the cancel is accepted and the spell returns to
+    // CR 734.1 + CR 734.2: the cancel is accepted and the spell returns to
     // hand. b stays untapped with its mana gone; a's activation is kept.
     runner
         .act(GameAction::CancelCast)
@@ -869,13 +972,13 @@ fn untapping_a_land_before_any_cost_payment_records_nothing_and_cancel_keeps_it_
     assert!(!state.objects[&c].tapped);
     assert_eq!(pool(state), vec![(a, ManaType::Red)]);
 
-    // CR 601.2g + CR 733.1: the untap reversed b's mana ability and paid no
+    // CR 601.2g + CR 734.1: the untap reversed b's mana ability and paid no
     // cost, so it recorded nothing.
     assert_not_recorded(untap, "UntapLandForMana");
     assert!(!untap_cost_mutations);
 }
 
-/// CR 733.1: after a painland's mana ability, untapping a basic land and
+/// CR 734.1: after a painland's mana ability, untapping a basic land and
 /// canceling keeps the land untapped with its mana gone, while the painland's
 /// own activation, and its damage, are kept.
 #[test]
@@ -914,7 +1017,7 @@ fn untapping_after_a_painland_activation_keeps_the_painland_and_its_damage() {
     assert!(!runner.state().objects[&m].tapped, "the untap ran");
     let untap_cost_mutations = reversal_flag(runner.state(), "cost_mutations");
 
-    // CR 733.1 + CR 733.2: the Mountain stays untapped and its mana stays out
+    // CR 734.1 + CR 734.2: the Mountain stays untapped and its mana stays out
     // of the pool; the Forge's activation and its damage stay.
     runner
         .act(GameAction::CancelCast)
@@ -928,12 +1031,12 @@ fn untapping_after_a_painland_activation_keeps_the_painland_and_its_damage() {
     assert_eq!(runner.life(P0), 19);
     assert_eq!(pool(runner.state()), vec![(forge, ManaType::Red)]);
 
-    // CR 601.2g + CR 733.1: the untap paid no cost, so it recorded nothing.
+    // CR 601.2g + CR 734.1: the untap paid no cost, so it recorded nothing.
     assert_not_recorded(untap, "UntapLandForMana");
     assert!(!untap_cost_mutations);
 }
 
-/// CR 733.1 + CR 702.51a: a land untapped before the first payment is not in
+/// CR 734.1 + CR 702.51a: a land untapped before the first payment is not in
 /// the inverse that payment begins. Canceling refunds the convoke tap and
 /// leaves the land untapped with its mana gone.
 #[test]
@@ -996,7 +1099,7 @@ fn untapping_before_a_convoke_payment_leaves_the_land_out_of_the_inverse() {
     assert!(runner.state().objects[&elves[0]].tapped);
     let convoke_cost_mutations = reversal_flag(runner.state(), "cost_mutations");
 
-    // CR 702.51a + CR 733.1: the convoke payment is refunded; the Forest,
+    // CR 702.51a + CR 734.1: the convoke payment is refunded; the Forest,
     // reversed before any payment, stays untapped with no mana back.
     runner
         .act(GameAction::CancelCast)
@@ -1009,7 +1112,7 @@ fn untapping_before_a_convoke_payment_leaves_the_land_out_of_the_inverse() {
     assert!(!state.objects[&forest].tapped);
     assert!(pool(state).is_empty());
 
-    // CR 601.2g + CR 733.1: the untap paid no cost, so it recorded nothing;
+    // CR 601.2g + CR 734.1: the untap paid no cost, so it recorded nothing;
     // the convoke tap is the first payment and starts the inverse.
     assert_not_recorded(untap, "UntapLandForMana");
     assert!(!untap_cost_mutations);
@@ -1193,11 +1296,11 @@ fn store_a_counter_event(
     (view.stored, state.waiting_for.clone())
 }
 
-/// CR 733.1: Bitter Triumph's 3 life opens the recorded inverse, and two Pentad Prism activations
-/// then remove counters inside its mana payment. Taking the life first is this engine's order, which
-/// the test relies on; CR 601.2g has mana abilities activated before costs are paid. While the cast
-/// is open the live state holds those removals beside the descriptor. The descriptor is gone at the
-/// next priority, and canceling instead puts the life, the counters and the spell back.
+/// CR 734.1: Bitter Triumph's discard is elected, and two Pentad Prism activations then remove
+/// counters inside its mana payment (CR 601.2g). While the cast is open the live state holds those
+/// removals beside the descriptor. The mana is spent before the discard is chosen. Canceling at that
+/// choice puts the mana, the counters and the spell back. Choosing the card instead finishes the
+/// cast, and the descriptor is gone at the next priority.
 #[test]
 fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
     let _reference = engine::game::CastUndoReferenceCheck::enable();
@@ -1213,8 +1316,8 @@ fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
     let prism = scenario.add_real_card(P0, "Pentad Prism", Zone::Battlefield, db);
     scenario.with_counter(prism, charge.clone(), 2);
     let triumph = scenario.add_real_card(P0, "Bitter Triumph", Zone::Hand, db);
-    // Another card, so the discard is a real alternative.
-    scenario.add_real_card(P0, "Forest", Zone::Hand, db);
+    // Two other cards, so the discard asks which one after the mana is spent.
+    let spare = [(); 2].map(|_| scenario.add_real_card(P0, "Forest", Zone::Hand, db));
     // The offer check doesn't count Pentad Prism's mana, so two Swamps make the cast legal.
     for _ in 0..2 {
         scenario.add_real_card(P0, "Swamp", Zone::Battlefield, db);
@@ -1233,9 +1336,11 @@ fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
         WaitingFor::OptionalCostChoice { .. }
     ));
     runner
-        .act(GameAction::DecideOptionalCost { index: 1 })
-        .expect("pay 3 life");
-    assert_eq!(runner.life(P0), 17);
+        .act(GameAction::DecideOptionalCost { index: 0 })
+        .expect("elect the discard");
+    assert!(spare
+        .iter()
+        .all(|id| runner.state().objects[id].zone == Zone::Hand));
 
     let ability_index = runner.state().objects[&prism]
         .abilities
@@ -1278,11 +1383,24 @@ fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
         removals = stored;
     }
 
+    runner
+        .act(GameAction::PassPriority)
+        .expect("spend the mana");
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::PayCost { .. }
+    ));
+    let paying = undo_view(runner.state());
+    assert_has_edits(paying.spell.as_ref(), "the discard choice");
+    assert!(paying.stored_on(&runner, "CounterRemoved", prism) >= removals);
     let mut canceled = GameRunner::from_state(runner.state().clone());
     canceled
         .act(GameAction::CancelCast)
         .expect("the cast can be canceled");
-    assert_eq!(canceled.life(P0), 20);
+    assert!(spare
+        .iter()
+        .all(|id| canceled.state().objects[id].zone == Zone::Hand));
+    assert_eq!(canceled.state().players[0].mana_pool.total(), 0);
     assert_eq!(counters(&canceled, prism, &charge), 2);
     assert_eq!(canceled.state().objects[&triumph].zone, Zone::Hand);
     assert_eq!(canceled.state().waiting_for, priority);
@@ -1294,13 +1412,16 @@ fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
     );
 
     runner
-        .act(GameAction::PassPriority)
+        .act(GameAction::SelectCards {
+            cards: vec![spare[0]],
+        })
         .expect("finish the payment");
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::Priority { .. }
     ));
     assert_eq!(runner.state().objects[&triumph].zone, Zone::Stack);
+    assert_eq!(runner.state().objects[&spare[0]].zone, Zone::Graveyard);
     let finished = undo_view(runner.state());
     finished.assert_no_descriptor("the next priority");
     assert!(
@@ -1309,7 +1430,7 @@ fn a_cast_that_removes_counters_ends_its_descriptor_at_the_next_priority() {
     );
 }
 
-/// CR 602.2b + CR 733.1: Kopala makes Triskelion's cost depend on its target, so the activation is
+/// CR 602.2b + CR 734.1: Kopala makes Triskelion's cost depend on its target, so the activation is
 /// open at the target choice, over a state that stores an older `CounterAdded`. Choosing Serra
 /// Angel locks the cost and removes the counter, and the descriptor is gone when that action
 /// returns.

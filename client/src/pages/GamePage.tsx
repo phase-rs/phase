@@ -82,8 +82,12 @@ import { audioManager } from "../audio/AudioManager.ts";
 import { useAudioContext } from "../audio/useAudioContext.ts";
 import { AnimationOverlay } from "../components/animation/AnimationOverlay.tsx";
 import { TriggerTagLayer } from "../components/animation/TriggerTagLayer.tsx";
+import { CardTurnLayer } from "../components/animation/CardTurnLayer.tsx";
+import { AttachLayer } from "../components/animation/AttachLayer.tsx";
+import { MeldPictureProbes } from "../components/animation/MeldPictureProbes.tsx";
 import { TargetsIllegalAnnouncer } from "../components/stack/TargetsIllegalAnnouncer.tsx";
 import { TargetsIllegalNoticeLayer } from "../components/stack/TargetsIllegalNoticeLayer.tsx";
+import { PreventionShieldLayer } from "../components/animation/PreventionShieldLayer.tsx";
 import { clearTargetsIllegalCues } from "../animation/targetsIllegalCues.ts";
 import { RevealOverlay } from "../components/animation/RevealOverlay.tsx";
 import { TurnBanner } from "../components/animation/TurnBanner.tsx";
@@ -142,6 +146,7 @@ import { SpliceOfferModal } from "../components/modal/SpliceOfferModal.tsx";
 import { CardChoiceModal } from "../components/modal/CardChoiceModal.tsx";
 import { retryRefusedPreviews } from "../game/previewRetry.ts";
 import { ChoiceModal } from "../components/modal/ChoiceModal.tsx";
+import { promptOccurrence } from "../viewmodel/promptOccurrence.ts";
 import { OptionalEffectModalContent } from "../components/modal/OptionalEffectModal.tsx";
 import { ResolutionOptionalPaymentModalContent } from "../components/modal/ResolutionOptionalPaymentModal.tsx";
 import { OptionalCostModalContent } from "../components/modal/OptionalCostModal.tsx";
@@ -431,7 +436,7 @@ export function GamePage() {
   const matchConfig = useMemo<MatchConfig>(
     () => ({
       match_type: matchParam?.toLowerCase() === "bo3" ? "Bo3" : "Bo1",
-      // CR 732.2a: combo (infinite-loop) detector opt-in carried from the local
+      // CR 733.2a: combo (infinite-loop) detector opt-in carried from the local
       // game-setup screen; immutable once the game starts (engine default Off).
       loop_detection: loopDetectionModeFromQuery(loopParam),
     }),
@@ -692,8 +697,7 @@ export function GamePage() {
         // Also the terminal surface for a native AI driver fault (the adapter
         // emits `aiDriverFault`, then this `error`): the game cannot continue.
         useMultiplayerStore.getState().showToast(event.message);
-        // Native engine sockets emit an error before close; the provider disposes
-        // that terminal adapter, so no reconnectFailed event follows.
+        // Native failures have no retry episode to publish the persistent banner.
         if (!isOnlineMode && !isGameOver()) {
           setReconnectState({ status: "failed" });
         }
@@ -711,7 +715,7 @@ export function GamePage() {
         });
         break;
     }
-  }, [gameId, navigate, joinCode, serverParam, isOnlineMode, t, handleTakebackEvent, markGameOver, isGameOver]);
+  }, [gameId, navigate, joinCode, serverParam, isOnlineMode, mode, t, handleTakebackEvent, markGameOver, isGameOver]);
 
   const handleP2PEvent = useCallback((event: P2PAdapterEvent) => {
     switch (event.type) {
@@ -960,6 +964,7 @@ export function GamePage() {
       launchAiSeats={location.state?.aiSeats}
       freshAiLaunch={navigationType === "PUSH" && locationState?.freshAiGameId === gameId}
       onWsEvent={routesWsEvents ? handleWsEvent : undefined}
+      onWatchFailed={() => navigate("/multiplayer", { replace: true })}
       onP2PEvent={routesP2PEvents ? handleP2PEvent : undefined}
       onReady={
         mode === "online" || mode === "spectate" || mode === "p2p-host" || mode === "p2p-join"
@@ -1273,6 +1278,9 @@ function GamePageContent({
   // Card-report picker is valid in a live, participating game (never spectate).
   const canReportCard = gameState != null && !isSpectatorMode;
   const canActForWaitingState = useCanActForWaitingState();
+  // `usePlayerId()` answers seat 0 for a watcher, so the pre-game and between-games prompts
+  // need this too. Not `useSpectatorMode()`: a knocked-out player still has their own.
+  const watching = mode === "spectate";
   const boardChoiceLayerActive = useMemo(() => {
     const choice = getBoardChoiceView(waitingFor, objects, gameState?.allows_cancel_cast);
     return canActForWaitingState && choice != null;
@@ -2270,17 +2278,19 @@ function GamePageContent({
           data-tap-through
         >
           <BoardInputGatedContext.Provider value={isReconnecting}>
-            <GameBoard
-              effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
-              oppHud={oppHud}
-              playerHud={slimBar ? undefined : playerHud}
-              commandUnderPilesFor={opponentDockPlayerId}
-              commandReserve={commandReserve}
-              commandInRail={slimBar && !isSpectatorMode}
-              onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
-              onViewZone={handleViewZone}
-              tableWashHost={tableWashHost}
-            />
+            {(!watching || reconnectState.status !== "failed" || gameState) && (
+              <GameBoard
+                effectiveMultiplayerBoardLayout={effectiveMultiplayerBoardLayout}
+                oppHud={oppHud}
+                playerHud={slimBar ? undefined : playerHud}
+                commandUnderPilesFor={opponentDockPlayerId}
+                commandReserve={commandReserve}
+                commandInRail={slimBar && !isSpectatorMode}
+                onKickPlayer={isP2PHost ? handleKickPlayer : undefined}
+                onViewZone={handleViewZone}
+                tableWashHost={tableWashHost}
+              />
+            )}
           </BoardInputGatedContext.Provider>
         </div>
 
@@ -2573,6 +2583,7 @@ function GamePageContent({
         // not offer Concede then, nor a draft exit that records a loss or leaves
         // the pod before the results screen has recorded the real result.
         gameOver={gameOver}
+        watching={watching}
         // Offered when the adapter carries takeback and this page renders its
         // takeback events, while the game is unfinished: the engine refuses a
         // takeback after the game has ended (`game/takeback.rs`).
@@ -2772,7 +2783,13 @@ function GamePageContent({
           <AnimationOverlay containerRef={containerRef} />
           {/* Committed triggered-ability tags on their battlefield sources */}
           <TriggerTagLayer />
+          {/* Transformed and turned-face-up cards turning over on the board */}
+          <CardTurnLayer />
+          {/* Attachments showing themselves on their host, then sinking behind it */}
+          <AttachLayer />
+          <MeldPictureProbes />
           <TargetsIllegalNoticeLayer />
+          <PreventionShieldLayer />
           <TargetsIllegalAnnouncer />
           {/* Multi-card top-of-library reveal (CR 701.20b), e.g. Lead the Stampede */}
           <RevealOverlay />
@@ -2914,7 +2931,7 @@ function GamePageContent({
                 <TopOrBottomModal />
               )}
 
-            {/* CR 702.140c + CR 730.2a: mutate spell controller chooses top/bottom */}
+            {/* CR 702.140c + CR 731.2a: mutate spell controller chooses top/bottom */}
             {waitingFor?.type === "MutateMergeChoice" &&
               canActForWaitingState && (
                 <MutateMergeModal />
@@ -2967,7 +2984,7 @@ function GamePageContent({
             />
           )}
 
-          {waitingFor?.type === "CompanionReveal" &&
+          {!watching && waitingFor?.type === "CompanionReveal" &&
             waitingFor.data.player === playerId && (
               <CompanionRevealPrompt
                 eligibleCompanions={waitingFor.data.eligible_companions}
@@ -2979,7 +2996,7 @@ function GamePageContent({
               they are in the pending set. Each player decides independently.
               Held back until the CR 103.1 starting-player contest finishes so the
               dice aren't hidden behind this modal. */}
-          {waitingFor?.type === "MulliganDecision" &&
+          {!watching && waitingFor?.type === "MulliganDecision" &&
             !startingContestActive &&
             (() => {
               const entry = waitingFor.data.pending.find(
@@ -3014,7 +3031,7 @@ function GamePageContent({
               );
             })()}
 
-          {waitingFor?.type === "MulliganDecision" &&
+          {!watching && waitingFor?.type === "MulliganDecision" &&
             !startingContestActive &&
             !waitingFor.data.pending.some((e) => e.player === playerId) && (
               <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -3027,7 +3044,7 @@ function GamePageContent({
               </div>
             )}
 
-          {waitingFor?.type === "OpeningHandBottomCards" &&
+          {!watching && waitingFor?.type === "OpeningHandBottomCards" &&
             (() => {
               const entry = waitingFor.data.pending.find(
                 (e) => e.player === playerId,
@@ -3043,7 +3060,7 @@ function GamePageContent({
               );
             })()}
 
-          {waitingFor?.type === "BetweenGamesSideboard" &&
+          {!watching && waitingFor?.type === "BetweenGamesSideboard" &&
             waitingFor.data.player === playerId &&
             (() => {
               const pool = deckPools?.find((p) => p.player === playerId);
@@ -3111,7 +3128,7 @@ function GamePageContent({
               />
             )}
 
-          {waitingFor?.type === "ChooseStartingPlayer" &&
+          {!watching && waitingFor?.type === "ChooseStartingPlayer" &&
             !startingContestActive &&
             !canActForWaitingState && (
               <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -4034,7 +4051,8 @@ export function GameOverScreen({
   const assignedSeat = useMultiplayerStore((s) => s.activePlayerId);
   const seatOrigin = seatSource(seatMode);
   const localSeat = seatOrigin === "seat-zero" ? PLAYER_ID : assignedSeat;
-  const seatKnown = localSeat !== null;
+  // A watcher's 255 is no seat either.
+  const seatKnown = localSeat !== null && localSeat !== SPECTATOR_PLAYER_ID;
   const activePlayerId = localSeat ?? PLAYER_ID;
 
   // Horde-aware: a seat with no life total shows its remaining library ("Library
@@ -4054,7 +4072,7 @@ export function GameOverScreen({
   const isVictory = isGameVictory(winner, localSeat, gameState?.derived);
   const isDraw = winner == null;
   // A winner is neither the victory nor the defeat of a client with no known seat, or of a spectator.
-  const outcomeUnknown = winner != null && (!seatKnown || localSeat === SPECTATOR_PLAYER_ID);
+  const outcomeUnknown = winner != null && !seatKnown;
 
   const turnCount = gameState?.turn_number ?? 0;
   const gameDuration = gameStartedAt
@@ -4836,12 +4854,6 @@ function SpellbookDraftModal() {
 
 // ── Optional Cost Choice Modal ──────────────────────────────────────────
 
-function optionalCostOccurrence(value: unknown): string | undefined {
-  if (typeof value === "string" && value.trim() && new TextEncoder().encode(value).length <= 256) {
-    return value;
-  }
-}
-
 export function OptionalCostModal() {
   const derived = useGameStore((s) => s.gameState?.derived);
   const opportunity = useGameStore((s) => s.viewerInteraction?.opportunities[0]?.interactionId);
@@ -4852,12 +4864,12 @@ export function OptionalCostModal() {
   if (waitingFor?.type !== "OptionalCostChoice") return null;
 
   // React coerces keys before the modal can reject a malformed presentation.
-  const id = optionalCostOccurrence(presentation?.interaction_id);
-  const opportunityId = optionalCostOccurrence(opportunity);
+  const id = promptOccurrence(presentation?.interaction_id);
+  const opportunityId = promptOccurrence(opportunity);
   const valid = id === presentation?.interaction_id && opportunityId === opportunity;
   return (
     <OptionalCostModalContent
-      key={id ?? opportunityId ?? optionalCostOccurrence(derived?.waiting_for_identity)}
+      key={id ?? opportunityId ?? promptOccurrence(derived?.waiting_for_identity)}
       waitingFor={waitingFor}
       presentation={valid ? presentation : undefined}
       opportunity={opportunity}
@@ -4906,6 +4918,7 @@ function OptionalEffectModal() {
   return (
     <OptionalEffectModalContent
       waitingFor={waitingFor}
+      submitter={derived?.unique_authorized_submitter}
       objects={objects}
       dispatch={dispatch}
       presentation={derived?.choice_presentation}
@@ -4942,7 +4955,7 @@ function TopOrBottomModal() {
   return <TopOrBottomChoiceModalContent waitingFor={waitingFor} objects={objects} dispatch={dispatch} />;
 }
 
-// ── Mutate Merge Choice Modal (CR 702.140c + CR 730.2a) ────────────────
+// ── Mutate Merge Choice Modal (CR 702.140c + CR 731.2a) ────────────────
 
 function MutateMergeModal() {
   const dispatch = useGameDispatch();
@@ -5740,7 +5753,10 @@ function MeldChoiceModal() {
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const waitingFor = useGameStore((s) => s.waitingFor);
+  const canActForWaitingState = useCanActForWaitingState();
   const objects = useGameStore((s) => s.gameState?.objects);
+
+  if (!canActForWaitingState) return null;
 
   if (waitingFor?.type === "MeldPairChoice") {
     const choices = waitingFor.data.choices;
@@ -5775,6 +5791,8 @@ function MeldChoiceModal() {
     return (
       <ChoiceModal
         title={t("gamePage.meld.chooseAttackTarget")}
+        // Several added tokens can each owe this choice; name the one it is for.
+        subtitle={waitingFor.type === "EntryAttackTargetChoice" ? objects?.[waitingFor.data.object_id]?.name : undefined}
         options={targets.map((target, index) => {
           const label = target.type === "Player"
             ? t("gamePage.meld.player", { id: target.data })

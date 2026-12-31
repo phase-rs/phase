@@ -55,7 +55,7 @@ test("draft worker initializers keep the selected finish", async ({ page }) => {
 });
 
 for (const kind of ["Premier", "Sealed"] as const) {
-  test(`P2P ${kind} launch shows the selected foil after real room attachment`, async ({ browser, page }) => {
+  test(`P2P ${kind} launch shows the selected foil after real room attachment`, { tag: kind === "Sealed" ? "@smoke" : [] }, async ({ browser, page }) => {
     test.setTimeout(240_000);
     const contexts = await Promise.all(Array.from({ length: 3 }, () => browser.newContext({ serviceWorkers: "block" })));
     try {

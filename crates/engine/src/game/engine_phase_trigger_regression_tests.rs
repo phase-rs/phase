@@ -1777,6 +1777,9 @@ fn attack_trigger_resolves_before_combat_damage_and_only_once() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![ajani, linden],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -1975,6 +1978,9 @@ fn lifelink_replacement_does_not_double_fire_life_gain_triggers() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![bat],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),
@@ -3073,6 +3079,7 @@ fn effect_zone_choice_handler_resolves_sacrifice_and_continuation() {
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     };
     state.park_ability_continuation(crate::types::game_state::PendingContinuation::new(
         Box::new(ResolvedAbility::new(
@@ -3156,6 +3163,7 @@ fn effect_zone_choice_handler_resolves_untap_selection() {
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     };
 
     let result = apply_as_current(
@@ -3214,6 +3222,7 @@ fn effect_zone_choice_up_to_respects_min_count() {
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     };
 
     let result = apply_as_current(&mut state, GameAction::SelectCards { cards: vec![] });
@@ -3453,6 +3462,7 @@ fn choose_one_of_controller_token_branch_ignores_faced_opponent() {
     let token_branch = AbilityDefinition::new(
         AbilityKind::Spell,
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "b_3_3_a_dalek_menace".to_string(),
             power: crate::types::ability::PtValue::Fixed(0),
@@ -5051,6 +5061,9 @@ fn declare_blockers_grants_ap_priority_when_no_legal_blockers() {
     state.waiting_for = WaitingFor::DeclareAttackers {
         player: PlayerId(0),
         valid_attacker_ids: vec![attacker],
+        declarer_valid_attacker_ids: vec![],
+        valid_attacker_ids_by_owner: Default::default(),
+        reopened_reason: None,
         valid_attack_targets: vec![AttackTarget::Player(PlayerId(1))],
         valid_attack_targets_by_attacker: None,
         attacker_constraints: Default::default(),

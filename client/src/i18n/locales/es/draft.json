@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "Curva de maná",
-    "bucketLabel": "Valor de maná {{bucket}}"
+    "bucketLabel": "Valor de maná {{bucket}}",
+    "bucketPreviewValue": "{{count}} ({{delta}} vista previa)"
   },
   "pickTimer": {
     "label": "Temporizador de elección",
@@ -118,7 +119,12 @@
     "draftedCardCount_many": "{{count}} cartas drafteadas por {{player}}",
     "draftedCardCount_other": "{{count}} cartas drafteadas por {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "El motor no admite completamente esta carta.",
+    "unknown": "El motor no tiene datos de reglas para esta carta."
+  },
   "setSelector": {
+    "supportNotice": "Algunas cartas aún no son totalmente compatibles. Se marcan con ! en tus sobres y en tu reserva.",
     "botDifficulty": "Dificultad de los bots",
     "pickEnhancements": {
       "label": "Usar la IA integrada con mejoras de selección de draft",
@@ -267,9 +273,24 @@
   "workspace": {
     "deckBar": "Mazo {{count}}",
     "locked": "Elección en curso.",
-    "shell": { "label": "Espacio de trabajo del mazo", "show": "Mostrar espacio de trabajo del mazo", "hide": "Ocultar espacio de trabajo del mazo", "title": "Construye tu mazo" },
-    "view": { "label": "Vista del espacio de trabajo", "board": "Tablero", "compact": "Compacta" },
-    "preview": { "label": "Vista previa de carta", "none": "Ninguna", "follow": "Seguir", "side": "Lateral", "shift": "Mayús" },
+    "shell": {
+      "label": "Espacio de trabajo del mazo",
+      "show": "Mostrar espacio de trabajo del mazo",
+      "hide": "Ocultar espacio de trabajo del mazo",
+      "title": "Construye tu mazo"
+    },
+    "view": {
+      "label": "Vista del espacio de trabajo",
+      "board": "Tablero",
+      "compact": "Compacta"
+    },
+    "preview": {
+      "label": "Vista previa de carta",
+      "none": "Ninguna",
+      "follow": "Seguir",
+      "side": "Lateral",
+      "shift": "Mayús"
+    },
     "count": {
       "deck_one": "Mazo ({{count}} carta)",
       "deck_few": "Mazo ({{count}} cartas)",
@@ -280,7 +301,9 @@
       "sideboard_many": "Reserva de cartas ({{count}} cartas)",
       "sideboard_other": "Reserva de cartas ({{count}} cartas)"
     },
-    "empty": { "sideboard": "No hay cartas en la reserva de cartas" },
+    "empty": {
+      "sideboard": "No hay cartas en la reserva de cartas"
+    },
     "sideboard": {
       "expand_one": "Mostrar reserva de cartas ({{count}} carta)",
       "expand_few": "Mostrar reserva de cartas ({{count}} cartas)",
@@ -315,7 +338,18 @@
     "inspector": { "rail": "Carta y mazo", "stats": "Estadísticas", "empty": "Pasa el cursor o enfoca una carta para examinarla." },
     "phoneLayout": { "tabs": "Pestañas", "drawer": "Cajón" },
     "drawer": { "label": "Mazo", "view": "Ver mazo", "done": "Listo" },
-    "picks": { "label": "Tus elecciones", "pending": "Leyendo tus elecciones...", "unavailable": "Las estadísticas de tus elecciones no están disponibles." },
+    "picks": {
+      "label": "Tus elecciones",
+      "pending": "Leyendo tus elecciones...",
+      "unavailable": "Las estadísticas de tus elecciones no están disponibles.",
+      "averageManaValue": "VM prom.",
+      "averageManaValueLabel": "Valor de maná promedio: {{value}}",
+      "averageManaValuePreview": "Valor de maná promedio: {{value}}, {{next}} con vista previa",
+      "stats": "Estadísticas",
+      "statsLabel": "Estadísticas de elecciones",
+      "previewHeading": "Vista previa con {{names}}",
+      "colorPreview": "{{color}}: {{count}} ({{delta}} vista previa)"
+    },
     "stacks": { "rail": "Resumen del mazo", "otherLands": "Otras tierras" },
     "filters": {
       "label": "Filtros",
@@ -334,11 +368,28 @@
       "swap": "Intercambiar agrupación y orden",
       "name": "Nombre",
       "none": "Ninguno",
-      "label": "Agrupar por", "group": "Agrupar", "cmc": "Valor de maná", "color": "Color", "rarity": "Rareza", "type": "Tipo"
+      "label": "Agrupar por",
+      "group": "Agrupar",
+      "cmc": "Valor de maná",
+      "color": "Color",
+      "rarity": "Rareza",
+      "type": "Tipo"
     },
-    "rows": { "label": "Filas del tablero", "one": "Una fila", "two": "Dos filas" },
-    "rowHeaders": { "creatures": "Criaturas", "nonCreatures": "No criaturas" },
-    "columns": { "label": "Columnas del tablero", "add": "Añadir columna", "removeFinal": "Quitar última columna", "removeHeader": "Quitar columna {{column}}" },
+    "rows": {
+      "label": "Filas del tablero",
+      "one": "Una fila",
+      "two": "Dos filas"
+    },
+    "rowHeaders": {
+      "creatures": "Criaturas",
+      "nonCreatures": "No criaturas"
+    },
+    "columns": {
+      "label": "Columnas del tablero",
+      "add": "Añadir columna",
+      "removeFinal": "Quitar última columna",
+      "removeHeader": "Quitar columna {{column}}"
+    },
     "headers": {
       "compact": "Encabezados",
       "show": "Mostrar encabezados",
@@ -354,9 +405,24 @@
       "inspect": "Inspeccionar {{card}}",
       "moveToZone": "Mover {{card}} a {{zone}}"
     },
-    "zone": { "deck": "Mazo", "sideboard": "Reserva de cartas" },
-    "drop": { "zone": "Soltar en esta zona", "column": "Soltar en esta columna", "row": "Soltar en esta fila" },
-    "drag": { "started": "Arrastrando {{card}}.", "target": "Soltar en {{zone}}, columna {{column}}.", "success": "Se eligió {{card}}.", "moved": "Se movió {{card}}.", "cancelled": "Elección cancelada.", "rejected": "No se pudo elegir {{card}} y se restauró.", "dispatchError": "No se pudo enviar {{card}}. Inténtalo de nuevo." },
+    "zone": {
+      "deck": "Mazo",
+      "sideboard": "Reserva de cartas"
+    },
+    "drop": {
+      "zone": "Soltar en esta zona",
+      "column": "Soltar en esta columna",
+      "row": "Soltar en esta fila"
+    },
+    "drag": {
+      "started": "Arrastrando {{card}}.",
+      "target": "Soltar en {{zone}}, columna {{column}}.",
+      "success": "Se eligió {{card}}.",
+      "moved": "Se movió {{card}}.",
+      "cancelled": "Elección cancelada.",
+      "rejected": "No se pudo elegir {{card}} y se restauró.",
+      "dispatchError": "No se pudo enviar {{card}}. Inténtalo de nuevo."
+    },
     "announcement": {
       "moved": "Se movió {{card}} a {{zone}}, columna {{column}}, posición {{position}}.",
       "movedToSurface": "Se movió {{card}} a {{zone}} ({{surface}}).",
@@ -404,6 +470,9 @@
     "addLands": "Añadir tierras",
     "snowCovered": "Nevadas",
     "autoLands": "Tierras automáticas",
+    "pips": "Símbolos",
+    "inDeck": "En el mazo",
+    "done": "Listo",
     "lands": "Tierras",
     "visualBuilder": "Constructor visual",
     "textBasedBuilder": "Constructor de texto",
@@ -412,12 +481,15 @@
     "deckStats": "Estadísticas del mazo",
     "manaColor": "Color de maná",
     "countInCost": "Cantidad en el coste",
+    "manaSources": "Fuentes",
+    "manaSourcesNote": "Fuentes cuenta las tierras según los colores que nombra su propia carta, incluidos cualquier color que puedas elegir y los colores sujetos a una condición (River of Tears). No cuenta el maná de habilidades disparadas (Crumbling Vestige) ni los colores que la carta deja en manos de otras cartas, de un comandante o de la partida (Reflecting Pool, Command Tower).",
     "type": "Tipo",
     "count": "Cantidad",
     "percent": "%",
     "basicLand": "Tierra básica",
     "total": "Total",
     "suggestDeck": "Sugerir mazo",
+    "deckSuggested": "Mazo sugerido",
     "submitDeck": "Enviar mazo",
     "validationTitle": "El mazo necesita atención",
     "submitFailed": "No se pudo enviar el mazo",
@@ -445,8 +517,7 @@
     "statisticsUnavailable": "Las estadísticas del mazo no están disponibles ahora — no se pudieron identificar algunas cartas.",
     "addCards": "Añadir cartas",
     "cards": "Cartas",
-    "queueReduced": "Ahora se pueden añadir menos copias, así que se redujo la selección. Revísala y vuelve a añadir.",
-    "queueRefused": "No se pudieron añadir algunas copias. El resto sigue en la selección.",
+    "addCardRefused": "No se pudo añadir esa copia.",
     "cardDetailsPending": "Cargando los detalles de las cartas: por ahora las tierras básicas nevadas aparecen con las demás.",
     "cardDataUnavailable": "No se pudieron cargar los detalles de las cartas, así que las estadísticas del mazo y Vaciar no están disponibles.",
     "retryCardData": "Reintentar",
@@ -551,7 +622,8 @@
     "addablesCustomOnly": "Solo personalizadas",
     "customAddableCards": "Cartas añadibles personalizadas",
     "customAddablePlaceholder": "Un nombre de carta por línea",
-    "startCubeDraft": "Empezar Cube Draft"
+    "startCubeDraft": "Empezar Cube Draft",
+    "wholeNumbersRequired": "Los asientos, sobres, tamaño de sobre y tamaño mínimo de mazo deben ser números enteros."
   },
   "formatPicker": {
     "title": "Tu mazo está listo",
@@ -802,6 +874,13 @@
   "lobby": {
     "title": "Sala de espera del pod de draft",
     "draftKind": "Draft {{kind}}",
+    "chaosSets": "Caótico ({{sets}})",
+    "packCount_one": "{{count, number}} sobre",
+    "packCount_few": "{{count, number}} sobres",
+    "packCount_many": "{{count, number}} sobres",
+    "packCount_other": "{{count, number}} sobres",
+    "pickClockTimed": "Elecciones cronometradas",
+    "pickClockUntimed": "Elecciones sin tiempo",
     "botSeat": "Bot",
     "waitingSeat": "Esperando...",
     "seatNumber": "Asiento {{number}}",

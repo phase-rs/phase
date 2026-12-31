@@ -57,7 +57,17 @@
   },
   "trigger_events": [
     {
-      "label": "Grizzly Bears dealt 2 combat damage to Player 1",
+      "event": {
+        "data": {
+          "amount": 2,
+          "kind": "Combat",
+          "recipient": {
+            "type": "Player"
+          },
+          "source": "Grizzly Bears"
+        },
+        "type": "DamageDealt"
+      },
       "object_id": 4,
       "player": 1
     }

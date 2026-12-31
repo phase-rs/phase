@@ -85,7 +85,8 @@
   },
   "manaCurve": {
     "title": "Curva del mana",
-    "bucketLabel": "Valore di mana {{bucket}}"
+    "bucketLabel": "Valore di mana {{bucket}}",
+    "bucketPreviewValue": "{{count}} ({{delta}} anteprima)"
   },
   "pickTimer": {
     "label": "Timer di scelta",
@@ -118,7 +119,12 @@
     "draftedCardCount_many": "{{count}} carte draftate da {{player}}",
     "draftedCardCount_other": "{{count}} carte draftate da {{player}}"
   },
+  "cardSupport": {
+    "unsupported": "Il motore non supporta completamente questa carta.",
+    "unknown": "Il motore non ha dati sulle regole per questa carta."
+  },
   "setSelector": {
+    "supportNotice": "Alcune carte non sono ancora completamente supportate. Sono contrassegnate con ! nelle buste e nel pool.",
     "botDifficulty": "Difficoltà bot",
     "pickEnhancements": {
       "label": "Usa l'IA integrata con miglioramenti alle scelte del draft",
@@ -267,9 +273,24 @@
   "workspace": {
     "deckBar": "Mazzo {{count}}",
     "locked": "Scelta in corso.",
-    "shell": { "label": "Area di costruzione", "show": "Mostra area di costruzione", "hide": "Nascondi area di costruzione", "title": "Costruisci il mazzo" },
-    "view": { "label": "Vista dell'area", "board": "Tabellone", "compact": "Compatta" },
-    "preview": { "label": "Anteprima carta", "none": "Nessuna", "follow": "Segui", "side": "Laterale", "shift": "Maiusc" },
+    "shell": {
+      "label": "Area di costruzione",
+      "show": "Mostra area di costruzione",
+      "hide": "Nascondi area di costruzione",
+      "title": "Costruisci il mazzo"
+    },
+    "view": {
+      "label": "Vista dell'area",
+      "board": "Tabellone",
+      "compact": "Compatta"
+    },
+    "preview": {
+      "label": "Anteprima carta",
+      "none": "Nessuna",
+      "follow": "Segui",
+      "side": "Laterale",
+      "shift": "Maiusc"
+    },
     "count": {
       "deck_one": "Mazzo ({{count}} carta)",
       "deck_few": "Mazzo ({{count}} carte)",
@@ -280,7 +301,9 @@
       "sideboard_many": "Pool ({{count}} carte)",
       "sideboard_other": "Pool ({{count}} carte)"
     },
-    "empty": { "sideboard": "Nessuna carta nel pool" },
+    "empty": {
+      "sideboard": "Nessuna carta nel pool"
+    },
     "sideboard": {
       "expand_one": "Mostra pool ({{count}} carta)",
       "expand_few": "Mostra pool ({{count}} carte)",
@@ -315,7 +338,18 @@
     "inspector": { "rail": "Carta e mazzo", "stats": "Statistiche", "empty": "Passa sopra o seleziona una carta per esaminarla." },
     "phoneLayout": { "tabs": "Schede", "drawer": "Cassetto" },
     "drawer": { "label": "Mazzo", "view": "Vedi mazzo", "done": "Fatto" },
-    "picks": { "label": "Le tue scelte", "pending": "Lettura delle tue scelte...", "unavailable": "Le statistiche delle tue scelte non sono disponibili." },
+    "picks": {
+      "label": "Le tue scelte",
+      "pending": "Lettura delle tue scelte...",
+      "unavailable": "Le statistiche delle tue scelte non sono disponibili.",
+      "averageManaValue": "VM med.",
+      "averageManaValueLabel": "Valore di mana medio: {{value}}",
+      "averageManaValuePreview": "Valore di mana medio: {{value}}, {{next}} con anteprima",
+      "stats": "Statistiche",
+      "statsLabel": "Statistiche delle scelte",
+      "previewHeading": "Anteprima con {{names}}",
+      "colorPreview": "{{color}}: {{count}} ({{delta}} anteprima)"
+    },
     "stacks": { "rail": "Riepilogo del mazzo", "otherLands": "Altre terre" },
     "filters": {
       "label": "Filtri",
@@ -334,11 +368,28 @@
       "swap": "Inverti raggruppamento e ordinamento",
       "name": "Nome",
       "none": "Nessuno",
-      "label": "Raggruppa per", "group": "Raggruppa", "cmc": "Valore di mana", "color": "Colore", "rarity": "Rarità", "type": "Tipo"
+      "label": "Raggruppa per",
+      "group": "Raggruppa",
+      "cmc": "Valore di mana",
+      "color": "Colore",
+      "rarity": "Rarità",
+      "type": "Tipo"
     },
-    "rows": { "label": "Righe del tabellone", "one": "Una riga", "two": "Due righe" },
-    "rowHeaders": { "creatures": "Creature", "nonCreatures": "Non creature" },
-    "columns": { "label": "Colonne del tabellone", "add": "Aggiungi colonna", "removeFinal": "Rimuovi ultima colonna", "removeHeader": "Rimuovi colonna {{column}}" },
+    "rows": {
+      "label": "Righe del tabellone",
+      "one": "Una riga",
+      "two": "Due righe"
+    },
+    "rowHeaders": {
+      "creatures": "Creature",
+      "nonCreatures": "Non creature"
+    },
+    "columns": {
+      "label": "Colonne del tabellone",
+      "add": "Aggiungi colonna",
+      "removeFinal": "Rimuovi ultima colonna",
+      "removeHeader": "Rimuovi colonna {{column}}"
+    },
     "headers": {
       "compact": "Intestazioni",
       "show": "Mostra intestazioni",
@@ -354,9 +405,24 @@
       "inspect": "Esamina {{card}}",
       "moveToZone": "Sposta {{card}} in {{zone}}"
     },
-    "zone": { "deck": "Mazzo", "sideboard": "Pool" },
-    "drop": { "zone": "Rilascia in questa zona", "column": "Rilascia in questa colonna", "row": "Rilascia in questa riga" },
-    "drag": { "started": "Trascinamento di {{card}}.", "target": "Rilascia in {{zone}}, colonna {{column}}.", "success": "{{card}} scelta.", "moved": "{{card}} spostata.", "cancelled": "Scelta annullata.", "rejected": "Impossibile scegliere {{card}}. È stata ripristinata.", "dispatchError": "Impossibile inviare {{card}}. Riprova." },
+    "zone": {
+      "deck": "Mazzo",
+      "sideboard": "Pool"
+    },
+    "drop": {
+      "zone": "Rilascia in questa zona",
+      "column": "Rilascia in questa colonna",
+      "row": "Rilascia in questa riga"
+    },
+    "drag": {
+      "started": "Trascinamento di {{card}}.",
+      "target": "Rilascia in {{zone}}, colonna {{column}}.",
+      "success": "{{card}} scelta.",
+      "moved": "{{card}} spostata.",
+      "cancelled": "Scelta annullata.",
+      "rejected": "Impossibile scegliere {{card}}. È stata ripristinata.",
+      "dispatchError": "Impossibile inviare {{card}}. Riprova."
+    },
     "announcement": {
       "moved": "{{card}} spostata in {{zone}}, colonna {{column}}, posizione {{position}}.",
       "movedToSurface": "{{card}} spostata in {{zone}} ({{surface}}).",
@@ -404,6 +470,9 @@
     "addLands": "Aggiungi terre",
     "snowCovered": "Innevate",
     "autoLands": "Terre automatiche",
+    "pips": "Simboli",
+    "inDeck": "Nel mazzo",
+    "done": "Fatto",
     "lands": "Terre",
     "visualBuilder": "Costruttore visivo",
     "textBasedBuilder": "Costruttore testuale",
@@ -412,12 +481,15 @@
     "deckStats": "Statistiche del mazzo",
     "manaColor": "Colore del mana",
     "countInCost": "Quantità nel costo",
+    "manaSources": "Fonti",
+    "manaSourcesNote": "Fonti conta le terre in base ai colori indicati dalla loro stessa carta, compresi ogni colore che potresti scegliere e i colori soggetti a una condizione (River of Tears). Non sono contati il mana delle abilità innescate (Crumbling Vestige) né i colori che una carta lascia determinare ad altre carte, a un comandante o alla partita (Reflecting Pool, Command Tower).",
     "type": "Tipo",
     "count": "Quantità",
     "percent": "%",
     "basicLand": "Terra base",
     "total": "Totale",
     "suggestDeck": "Suggerisci mazzo",
+    "deckSuggested": "Mazzo suggerito",
     "submitDeck": "Invia mazzo",
     "validationTitle": "Il mazzo richiede attenzione",
     "submitFailed": "Impossibile inviare il mazzo",
@@ -445,8 +517,7 @@
     "statisticsUnavailable": "Le statistiche del mazzo non sono disponibili al momento — alcune carte non sono state identificate.",
     "addCards": "Aggiungi carte",
     "cards": "Carte",
-    "queueReduced": "Ora si possono aggiungere meno copie, quindi la selezione è stata ridotta. Controllala e aggiungi di nuovo.",
-    "queueRefused": "Alcune copie non sono state aggiunte. Le altre restano selezionate.",
+    "addCardRefused": "Impossibile aggiungere questa copia.",
     "cardDetailsPending": "Caricamento dei dettagli delle carte: per ora le terre base innevate sono elencate con le altre.",
     "cardDataUnavailable": "Non è stato possibile caricare i dettagli delle carte, quindi le statistiche del mazzo e Svuota non sono disponibili.",
     "retryCardData": "Riprova",
@@ -551,7 +622,8 @@
     "addablesCustomOnly": "Solo personalizzate",
     "customAddableCards": "Carte aggiungibili personalizzate",
     "customAddablePlaceholder": "Un nome di carta per riga",
-    "startCubeDraft": "Avvia Cube Draft"
+    "startCubeDraft": "Avvia Cube Draft",
+    "wholeNumbersRequired": "Posti, buste, dimensione busta e dimensione minima del mazzo devono essere numeri interi."
   },
   "formatPicker": {
     "title": "Il tuo mazzo è pronto",
@@ -802,6 +874,13 @@
   "lobby": {
     "title": "Lobby del pod di draft",
     "draftKind": "Draft {{kind}}",
+    "chaosSets": "Chaos ({{sets}})",
+    "packCount_one": "{{count, number}} busta",
+    "packCount_few": "{{count, number}} buste",
+    "packCount_many": "{{count, number}} buste",
+    "packCount_other": "{{count, number}} buste",
+    "pickClockTimed": "Scelte a tempo",
+    "pickClockUntimed": "Scelte senza tempo",
     "botSeat": "Bot",
     "waitingSeat": "In attesa...",
     "seatNumber": "Posto {{number}}",

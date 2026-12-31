@@ -18,6 +18,30 @@ use crate::types::game_state::{GameState, PendingContinuation, WaitingFor};
 
 use crate::game::ability_utils::build_resolved_from_def_with_chain_root;
 
+/// CR 701.20a: the controller may reveal a matching card from their hand.
+pub(crate) fn eligible_cards(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    card_filter: &crate::types::ability::TargetFilter,
+) -> Vec<crate::types::identifiers::ObjectId> {
+    let controller = ability.controller;
+    let hand: Vec<_> = state
+        .players
+        .iter()
+        .find(|p| p.id == controller)
+        .map(|p| p.hand.iter().copied().collect())
+        .unwrap_or_default();
+
+    if matches!(card_filter, crate::types::ability::TargetFilter::Any) {
+        hand
+    } else {
+        let ctx = FilterContext::from_ability(ability);
+        hand.into_iter()
+            .filter(|&id| matches_target_filter(state, id, card_filter, &ctx))
+            .collect()
+    }
+}
+
 /// CR 701.20a: Resolve `Effect::RevealFromHand`.
 ///
 /// Flow:
@@ -45,21 +69,7 @@ pub fn resolve(
     let controller = ability.controller;
     let source_id = ability.source_id;
 
-    let hand: Vec<_> = state
-        .players
-        .iter()
-        .find(|p| p.id == controller)
-        .map(|p| p.hand.iter().copied().collect())
-        .unwrap_or_default();
-
-    let eligible: Vec<_> = if matches!(card_filter, crate::types::ability::TargetFilter::Any) {
-        hand
-    } else {
-        let ctx = FilterContext::from_ability(ability);
-        hand.into_iter()
-            .filter(|&id| matches_target_filter(state, id, &card_filter, &ctx))
-            .collect()
-    };
+    let eligible = eligible_cards(state, ability, &card_filter);
 
     // CR 701.20a: No eligible card to reveal → the "if you don't" branch fires.
     // This is equivalent to the player declining the optional reveal.
