@@ -553,9 +553,11 @@ pub(super) fn keep_spell(
         .decision
         .candidates
         .iter()
-        .filter_map(|c| match c.action {
-            GameAction::PlayLand { object_id, .. } => Some(object_id),
-            _ => None,
+        .filter_map(|c| {
+            let GameAction::PlayLand { object_id, .. } = c.action else {
+                return None;
+            };
+            Some(object_id)
         })
         .zip(&analysis.lands)
         .zip(&analysis.mana)

@@ -35981,9 +35981,11 @@ mod land_root_tests {
     fn cast_ids(actions: &[CandidateAction]) -> Vec<ObjectId> {
         actions
             .iter()
-            .filter_map(|c| match c.action {
-                GameAction::CastSpell { object_id, .. } => Some(object_id),
-                _ => None,
+            .filter_map(|c| {
+                let GameAction::CastSpell { object_id, .. } = c.action else {
+                    return None;
+                };
+                Some(object_id)
             })
             .collect()
     }
