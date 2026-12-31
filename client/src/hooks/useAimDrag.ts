@@ -24,6 +24,9 @@ interface AimOptions {
   readonly sameAsShown?: boolean;
 }
 
+/** Whether `accepts` took the point: only `false` and `null` refuse. */
+const accepted = (value: AimAcceptValue) => value !== false && value !== null;
+
 /** An arrow gesture, not a moving card. The drop uses pointerup, not the last sample. */
 export function useAimDrag(options: AimOptions) {
   const latest = useRef(options);
@@ -53,8 +56,10 @@ export function useAimDrag(options: AimOptions) {
     const fresh = () => {
       const game = useGameStore.getState();
       return latest.current.enabled && latest.current.identity === identity
-        && game.gameSessionGeneration === gameSessionGeneration && game.waitingFor === waitingFor
-        && game.viewerInteraction === viewerInteraction && game.pendingUndoId === null
+        && game.gameSessionGeneration === gameSessionGeneration
+        // A begun arrow's caller judges the decision itself, in `live`: equal re-issues keep it.
+        && (alreadyPast || (game.waitingFor === waitingFor && game.viewerInteraction === viewerInteraction))
+        && game.pendingUndoId === null
         && !useUiStore.getState().boardChoiceLayerActive && !document.hidden
         && (latest.current.live?.() ?? true);
     };
@@ -100,7 +105,7 @@ export function useAimDrag(options: AimOptions) {
         scroll.scrollTop += direction * 8;
         if (scroll.scrollTop !== previous) {
           shown = latest.current.accepts(pointer);
-          setLine({ from, to: pointer, valid: Boolean(shown) });
+          setLine({ from, to: pointer, valid: accepted(shown) });
         }
       }
       scrollFrame = requestAnimationFrame(scrollAtEdge);
@@ -108,7 +113,8 @@ export function useAimDrag(options: AimOptions) {
     const moved = (to: AimPoint) => movedPastPanStart({ x: to.x - from.x, y: to.y - from.y });
     const move = (e: PointerEvent) => {
       if (e.pointerId !== pointerId) return;
-      if (!fresh()) { cancel(); return; }
+      // A begun arrow is the primary button's: another button left down does not hold it.
+      if (!fresh() || (alreadyPast && !(e.buttons & 1))) { cancel(); return; }
       pointer = { x: e.clientX, y: e.clientY };
       if (owner === null) {
         if (!moved(pointer)) return;
@@ -119,14 +125,15 @@ export function useAimDrag(options: AimOptions) {
       }
       if (e.cancelable) e.preventDefault();
       shown = latest.current.accepts(pointer);
-      setLine({ from, to: pointer, valid: Boolean(shown) });
+      setLine({ from, to: pointer, valid: accepted(shown) });
     };
     const up = (e: PointerEvent) => {
       if (e.pointerId !== pointerId) return;
+      if (alreadyPast && e.button !== 0) { cancel(); return; }
       const to = { x: e.clientX, y: e.clientY };
       const crossed = owner !== null && (alreadyPast || moved(to));
       const value = crossed && fresh() ? latest.current.accepts(to) : null;
-      const submit = crossed && Boolean(value) && (!sameAsShown || value === shown);
+      const submit = crossed && accepted(value) && (!sameAsShown || value === shown);
       detach();
       if (!submit) { release(); return; }
       try {
@@ -168,7 +175,7 @@ export function useAimDrag(options: AimOptions) {
       useUiStore.getState().acquireCardGestureHold(owner, { hidesPreview: true });
       if (scroll) scrollFrame = requestAnimationFrame(scrollAtEdge);
       shown = latest.current.accepts(pointer);
-      setLine({ from, to: pointer, valid: Boolean(shown) });
+      setLine({ from, to: pointer, valid: accepted(shown) });
     }
     cancelRef.current = cancel;
     window.addEventListener("pointermove", move, { capture: true, passive: false });

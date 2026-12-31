@@ -576,7 +576,7 @@ export const PermanentCard = memo(function PermanentCard({
   const retainTouchPreview = useUiStore((s) => s.retainTouchPreview);
   const { handlers: clickHandlers, takePointerType } = useClickPointerType();
   const blockDragRef = useRef<BlockDragHandle | null>(null);
-  const startBlockDrag = (event: React.PointerEvent) => blockDragRef.current?.begin(event) ?? false;
+  const startBlockDrag = (event: React.PointerEvent) => blockDragRef.current?.begin(event);
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
     useCallback((pointerType: string) => {
       inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
@@ -1335,6 +1335,7 @@ export const PermanentCard = memo(function PermanentCard({
       ref={cardRef}
       data-object-id={objectId}
       data-permanent-card={objectId}
+      data-packed={packed ? "" : undefined}
       // Keep the host from recapturing a mouse press on the attachment's peek.
       // Touch already delivers the tap to the attachment, so leave its press alone.
       {...(isAttachment ? { [OWNS_TAP_ATTRIBUTE]: "mouse" } : {})}
@@ -1388,6 +1389,10 @@ export const PermanentCard = memo(function PermanentCard({
       {...clickHandlers}
       onClick={handleClick}
       {...longPressHandlers}
+      onPointerDown={(event) => {
+        blockDragRef.current?.arm(event);
+        longPressHandlers.onPointerDown(event);
+      }}
       onPointerEnter={handlePointerEnter}
       onPointerLeave={handlePointerLeave}
     >
@@ -1770,7 +1775,7 @@ export const PermanentCard = memo(function PermanentCard({
         </button>
       )}
       {controlGlow && <span key={controlGlow.key} aria-hidden data-live-mark="" className="control-glow" ref={controlGlow.start} style={controlGlow.style} />}
-      {canBlockNow && (coveredIds?.length ?? 0) <= 1 && (
+      {canBlockNow && !packed && !onPrimaryClickOverride && (
         <BlockDrag ref={blockDragRef} objectId={objectId} />
       )}
     </motion.div>

@@ -1,28 +1,22 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
+import type { GameObject, GameState, SubmitResult, WaitingFor } from "../../../adapter/types.ts";
 import { toggleBlock, type BlockRooms } from "../../../game/choiceDraft.ts";
-import { dispatchAction } from "../../../game/dispatch.ts";
+import { abandonPendingDispatches } from "../../../game/dispatch.ts";
+import { ATTACHMENT_CONTROL_ATTRIBUTE } from "../../../game/unTouch.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
+import { buildEngineAdapterMock } from "../../../test/factories/engineAdapterFactory.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { buildGameState, buildPlayers, declareBlockersWaitingForFactory } from "../../../test/factories/gameStateFactory.ts";
 import { seedBlockRooms, setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { ActionButton } from "../ActionButton.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
 import { markSeatReplay } from "../seatActivation.ts";
-
-vi.mock("../../../game/dispatch.ts", () => ({
-  dispatchAction: vi.fn(async () => undefined),
-  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
-  dispatchInteraction: vi.fn(),
-  dispatchResolveAll: vi.fn(),
-  dispatchPassTurnInteraction: vi.fn(),
-  reportActionError: vi.fn(),
-}));
 
 const queryMock = vi.hoisted(() => vi.fn((): Promise<unknown> => new Promise(() => {})));
 vi.mock("../../../adapter/wasm-adapter", () => ({
@@ -56,9 +50,9 @@ const ESCAPE = { key: "Escape", code: "Escape" };
 
 function blockObjects(): GameObject[] {
   return [
-    gameObjectFactory.creature(2, 2).onBattlefield().withId(BLOCKER).named("Blocker").ownedBy(0).build(),
-    gameObjectFactory.creature(2, 2).onBattlefield().withId(ATTACKER_A).named("Attacker A").ownedBy(1).build(),
-    gameObjectFactory.creature(2, 2).onBattlefield().withId(ATTACKER_B).named("Attacker B").ownedBy(1).build(),
+    gameObjectFactory.creature(2, 2).onBattlefield().withId(BLOCKER).named("Foriysian Brigade").ownedBy(0).build(),
+    gameObjectFactory.creature(2, 2).onBattlefield().withId(ATTACKER_A).named("Savannah Lions").ownedBy(1).build(),
+    gameObjectFactory.creature(2, 2).onBattlefield().withId(ATTACKER_B).named("Isamaru, Hound of Konda").ownedBy(1).build(),
   ];
 }
 
@@ -173,8 +167,6 @@ beforeEach(() => {
     removeListener: vi.fn(),
     dispatchEvent: vi.fn(),
   })) as unknown as typeof window.matchMedia;
-  vi.mocked(dispatchAction).mockReset();
-  vi.mocked(dispatchAction).mockResolvedValue(undefined);
   usePreferencesStore.setState({
     battlefieldCardDisplay: "full_card",
     showKeywordStrip: false,
@@ -203,6 +195,8 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  abandonPendingDispatches();
+  useGameStore.setState(useGameStore.getInitialState());
   delete (document as { elementFromPoint?: unknown }).elementFromPoint;
   vi.useRealTimers();
 });
@@ -422,124 +416,110 @@ describe("the drag swallows only its own click", () => {
     expect(useUiStore.getState().pendingBlocker).toBeNull();
 
     // The browser's click after pointerup lands on the source card.
-    // Red if useLongPress stops setting firedRef.current = true when onDrag
-    // returns true.
+    // Red if BlockDrag stops swallowing it.
     fireEvent.click(blocker, { detail: 1 });
     expect(clickHandler).not.toHaveBeenCalled();
 
-    // Red if PermanentCard's handleClick stops consuming firedRef.
+    // The same mouse's next press ends the watch: an ordinary click works.
     press(blocker);
     fireEvent.pointerUp(blocker, { ...mouse, clientX: 10, clientY: 10 });
     fireEvent.click(blocker, { detail: 1 });
     expect(clickHandler).toHaveBeenCalledExactlyOnceWith(BLOCKER);
   });
+
+  it("another pointer's tap and the keyboard pass while the drag's own click is still to come", () => {
+    setupBoard();
+    const clickHandler = vi.fn();
+    useUiStore.setState({ combatClickHandler: clickHandler });
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+    const click = (pointerId: number, detail: number) =>
+      fireEvent(blocker, new PointerEvent("click", { pointerId, detail, bubbles: true }));
+
+    press(blocker);
+    move(blocker, 40);
+    // A finger on the card ends the drag and takes its own tap.
+    const touch = { ...mouse, pointerId: 2, pointerType: "touch" };
+    act(() => { press(blocker, touch); });
+    act(() => { release(blocker, 10, 10, touch); });
+    act(() => { click(2, 1); });
+    expect(clickHandler).toHaveBeenCalledTimes(1);
+    act(() => { click(-1, 0); });
+    expect(clickHandler).toHaveBeenCalledTimes(2);
+    // Red if the swallow is a card-wide bit: the finger's press would have cleared it.
+    act(() => { click(1, 1); });
+    expect(clickHandler).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("declaring blockers while a drag is held", () => {
-  it("ends the drag when Confirm Blockers dispatches, and a rejected dispatch allows a retry", async () => {
-    setupBoard({ rooms: { [BLOCKER]: [2, 1] } });
-    const seeded = useUiStore.getState().blockOffer;
-    if (!seeded) throw new Error("offer not seeded");
-    toggleBlock(seeded, BLOCKER, ATTACKER_A);
-    renderBoard();
-    const blocker = cardEl(BLOCKER);
-    const attackerB = cardEl(ATTACKER_B);
-    stubUnder((x) => (x >= 150 ? attackerB : null));
-
-    let settle!: () => void;
-    vi.mocked(dispatchAction).mockImplementationOnce(() => new Promise<void>((resolve) => { settle = resolve; }));
-
-    press(blocker);
-    move(blocker, 40);
-    act(() => { move(window, 200); });
-    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
-    expect(mainLine()?.getAttribute("stroke")).toBe("#38bdf8");
-
-    // Red if dispatchBlockers does not set blockSubmissionOffer before dispatching:
-    // the held drag would stay live and the release below would stage ATTACKER_B.
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
-    expect(useUiStore.getState().blockSubmissionOffer).not.toBeNull();
-    expect(useUiStore.getState().pendingBlocker).toBeNull();
-    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
-      type: "DeclareBlockers",
-      data: { assignments: [[BLOCKER, ATTACKER_A]] },
+  function adapter() {
+    const next = buildGameState({
+      active_player: 1, phase: "CombatDamage", players: buildPlayers([{ id: 0 }, { id: 1 }]), priority_player: 1,
     });
+    const mock = buildEngineAdapterMock(next);
+    act(() => { useGameStore.setState({ adapter: mock, gameMode: "local" }); });
+    return mock;
+  }
 
-    act(() => { release(window, 200); });
-    expect(held(BLOCKER)).toEqual([ATTACKER_A]);
-    expect(useUiStore.getState().pendingBlocker).toBeNull();
-
-    // Red if dispatchBlockers no longer refuses a second send of the same offer.
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
-    expect(vi.mocked(dispatchAction)).toHaveBeenCalledTimes(1);
-
-    // Red if BlockDrag.begin stops refusing while the declaration is being sent.
-    press(blocker);
-    act(() => { move(blocker, 40); });
-    expect(useUiStore.getState().pendingBlocker).toBeNull();
-    expect(mainLine()).toBeNull();
-    expect(held(BLOCKER)).toEqual([ATTACKER_A]);
-
-    settle();
-    await waitFor(() => expect(useUiStore.getState().blockSubmissionOffer).toBeNull());
-
-    // Retry after the dispatch settles works.
-    press(blocker);
-    act(() => { move(blocker, 40); });
-    act(() => { move(window, 200); });
-    act(() => { release(window, 200); });
-    expect(held(BLOCKER)).toEqual([ATTACKER_A, ATTACKER_B]);
-  });
-
-  it("a rejected Confirm Blockers dispatch clears the flag so a retry works", async () => {
+  it.each([
+    { button: "Confirm Blockers (1)", staged: true },
+    { button: "Tap Again: Block with None", staged: false },
+  ])("ends a held drag on keyboard $button, and the failed declaration can be sent again", async ({ button, staged }) => {
     setupBoard({ rooms: { [BLOCKER]: [2, 1] } });
-    const seeded = useUiStore.getState().blockOffer;
-    if (!seeded) throw new Error("offer not seeded");
-    toggleBlock(seeded, BLOCKER, ATTACKER_A);
+    const { submitAction } = adapter();
+    let reject!: (error: Error) => void;
+    submitAction.mockReturnValueOnce(new Promise<SubmitResult>((_, fail) => { reject = fail; }));
+    const user = userEvent.setup();
+    if (staged) toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A);
     renderBoard();
     const blocker = cardEl(BLOCKER);
     stubUnder((x) => (x >= 150 ? cardEl(ATTACKER_B) : null));
+    const pairs = staged ? [[BLOCKER, ATTACKER_A]] : [];
+    const draft = staged ? [ATTACKER_A] : [];
+    if (!staged) fireEvent.click(screen.getByRole("button", { name: "Block with None" }), { detail: 0 });
 
-    vi.mocked(dispatchAction).mockRejectedValueOnce(new Error("rejected"));
-    fireEvent.click(screen.getByRole("button", { name: "Confirm Blockers (1)" }));
-    expect(useUiStore.getState().blockSubmissionOffer).not.toBeNull();
-    // Red if dispatchBlockers' finally does not clear blockSubmissionOffer.
-    await waitFor(() => expect(useUiStore.getState().blockSubmissionOffer).toBeNull());
-
-    press(blocker);
-    act(() => { move(blocker, 40); });
-    act(() => { move(window, 200); });
-    act(() => { release(window, 200); });
-    expect(held(BLOCKER)).toEqual([ATTACKER_A, ATTACKER_B]);
-  });
-
-  it("ends the drag when Block with None's second press dispatches a never-settling declaration", () => {
-    setupBoard({ rooms: { [BLOCKER]: [2, 1] } });
-    renderBoard();
-    const blocker = cardEl(BLOCKER);
-    const attackerA = cardEl(ATTACKER_A);
-    stubUnder((x) => (x >= 150 ? attackerA : null));
-
-    vi.mocked(dispatchAction).mockImplementationOnce(() => new Promise<void>(() => {}));
     press(blocker);
     move(blocker, 40);
     act(() => { move(window, 200); });
-    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
-
-    fireEvent.click(screen.getByRole("button", { name: "Block with None" }));
-    // Red if handleSkipConfirm's second "blockers" tap bypasses dispatchBlockers:
-    // the flag never rises and the held drag stays live.
-    fireEvent.click(screen.getByRole("button", { name: "Tap Again: Block with None" }));
-    expect(useUiStore.getState().blockSubmissionOffer).not.toBeNull();
+    expect(mainLine()?.getAttribute("stroke")).toBe("#38bdf8");
+    screen.getByRole("button", { name: button }).focus();
+    await user.keyboard("{Enter}");
+    expect(submitAction).toHaveBeenCalledExactlyOnceWith({ type: "DeclareBlockers", data: { assignments: pairs } }, 0);
+    // Red if dispatchBlockers does not mark the offer before it dispatches.
+    expect(mainLine()).toBeNull();
     expect(useUiStore.getState().pendingBlocker).toBeNull();
-    expect(vi.mocked(dispatchAction)).toHaveBeenCalledWith({
-      type: "DeclareBlockers",
-      data: { assignments: [] },
-    });
-
     act(() => { release(window, 200); });
-    expect(held(BLOCKER)).toEqual([]);
-    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    expect(held(BLOCKER)).toEqual(draft);
+
+    // Red if a press is armed while the declaration is being sent.
+    press(blocker);
+    act(() => { move(blocker, 40); });
+    expect(mainLine()).toBeNull();
+    act(() => { release(window, 40); });
+
+    // Red if dispatchBlockers' finally does not clear the mark.
+    await act(async () => { reject(new Error("Worker refused the declaration")); });
+    expect(held(BLOCKER)).toEqual(draft);
+    if (!staged) fireEvent.click(screen.getByRole("button", { name: "Block with None" }), { detail: 0 });
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: button }), { detail: 0 }); });
+    expect(submitAction).toHaveBeenCalledTimes(2);
+    expect(submitAction).toHaveBeenLastCalledWith({ type: "DeclareBlockers", data: { assignments: pairs } }, 0);
+  });
+
+  it("refuses a second send of the same offer while the first is out", async () => {
+    setupBoard({ rooms: { [BLOCKER]: [2, 1] } });
+    const { submitAction } = adapter();
+    submitAction.mockReturnValue(new Promise<SubmitResult>(() => {}));
+    toggleBlock(useUiStore.getState().blockOffer, BLOCKER, ATTACKER_A);
+    renderBoard();
+    const confirm = screen.getByRole("button", { name: "Confirm Blockers (1)" });
+
+    await act(async () => { fireEvent.click(confirm); });
+    // Red if dispatchBlockers stops returning early for the offer it is sending.
+    await act(async () => { fireEvent.click(confirm); });
+    expect(submitAction).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -547,7 +527,7 @@ describe("presses and pointers that never drag", () => {
   it("a press that starts on an attached card does not start the host's drag", () => {
     const host = gameObjectFactory.creature(2, 2).onBattlefield().withId(BLOCKER).named("Host").ownedBy(0)
       .params({ attachments: [ATTACHMENT] }).build();
-    const attachment = gameObjectFactory.artifact().onBattlefield().withId(ATTACHMENT).named("Sword").ownedBy(0)
+    const attachment = gameObjectFactory.artifact().onBattlefield().withId(ATTACHMENT).named("Bonesplitter").ownedBy(0)
       .params({ attached_to: { type: "Object", data: BLOCKER } }).build();
     setupBoard({
       prompt: blockerPrompt({
@@ -587,6 +567,79 @@ describe("presses and pointers that never drag", () => {
     expect(mainLine()).toBeNull();
     act(() => { release(window, 60, 10, pointer); });
     expect(held(BLOCKER)).toEqual([]);
+
+    // A tap still picks the blocker.
+    press(blocker, pointer);
+    fireEvent.pointerUp(blocker, { ...pointer, clientX: 10, clientY: 10 });
+    fireEvent.click(blocker, { detail: 1 });
+    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
+  });
+
+  it("does not start when the left button is already up at the threshold", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+
+    press(blocker);
+    // Red if BlockDrag.begin stops requiring the primary button.
+    fireEvent.pointerMove(blocker, { ...mouse, clientX: 40, clientY: 10, buttons: 2 });
+    expect(mainLine()).toBeNull();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
+  it.each([
+    { name: "another button's release", end: () => fireEvent.pointerUp(window, { ...mouse, button: 2, clientX: 200, clientY: 10 }) },
+    { name: "the left button lifting under another", end: () => fireEvent.pointerMove(window, { ...mouse, clientX: 200, clientY: 10, buttons: 2 }) },
+  ])("ends with nothing staged on $name", ({ end }) => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+
+    press(blocker);
+    move(blocker, 40);
+    act(() => { move(window, 200); });
+    // Red if useAimDrag stops checking the primary button, on the lift or on a move.
+    act(() => { end(); });
+    expect(mainLine()).toBeNull();
+    expect(held(BLOCKER)).toEqual([]);
+  });
+
+  it("a press made before the offer was live never drags", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+    const offer = useUiStore.getState().blockOffer;
+    act(() => { useUiStore.setState({ blockOffer: null }); });
+
+    press(blocker);
+    act(() => { useUiStore.setState({ blockOffer: offer }); });
+    // Red if BlockDrag.begin accepts a press it did not arm.
+    act(() => { move(blocker, 40); });
+    expect(mainLine()).toBeNull();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
+  it("debug mode takes the press, and ends a drag already held", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+
+    press(blocker);
+    move(blocker, 40);
+    expect(mainLine()).not.toBeNull();
+    // Red if BlockDrag's live() stops watching debug mode.
+    act(() => { useUiStore.setState({ debugInteractionMode: true }); });
+    expect(mainLine()).toBeNull();
+    press(blocker);
+    // Red if BlockDrag.arm stops refusing in debug mode.
+    act(() => { move(blocker, 40); });
+    expect(mainLine()).toBeNull();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+    act(() => { useUiStore.setState({ debugInteractionMode: false }); });
   });
 
   it("plain clicks still pick a blocker, stage a block, and remove it", () => {
@@ -637,11 +690,22 @@ describe("what ends a held drag from outside", () => {
     expectEndedWithNothingStaged();
   });
 
-  // Red if useAimDrag's fresh() stops watching the decision (waitingFor).
+  // Red if BlockDrag's live() stops asking whether the offer is still the decision's.
   it("a new decision", () => {
     startDrag();
-    act(() => { useGameStore.setState({ waitingFor: blockerPrompt() }); });
+    act(() => {
+      useGameStore.setState({ waitingFor: blockerPrompt({ valid_block_targets: { [BLOCKER]: [ATTACKER_B] } }) });
+    });
     expectEndedWithNothingStaged();
+  });
+
+  // Red if a begun arrow goes back to comparing the prompt by reference.
+  it("an equal re-issue of the prompt keeps the drag", () => {
+    startDrag();
+    act(() => { useGameStore.setState({ waitingFor: blockerPrompt() }); });
+    expect(mainLine()).not.toBeNull();
+    act(() => { release(window, 200); });
+    expect(held(BLOCKER)).toEqual([ATTACKER_A]);
   });
 
   // Red if useAimDrag no longer cancels its gesture on unmount.
@@ -686,8 +750,9 @@ describe("piles, exile ghosts and replayed presses", () => {
   });
 
   it("a press on an exile ghost does not drag its host", () => {
-    setupBoard({ objects: [...blockObjects(), gameObjectFactory.creature(1, 1).withId(500).ownedBy(1).build()] });
-    const gameState = useGameStore.getState().gameState as GameState;
+    setupBoard({ objects: [...blockObjects(), gameObjectFactory.creature(2, 2).withId(500).named("Grizzly Bears").ownedBy(1).build()] });
+    const gameState = useGameStore.getState().gameState;
+    if (!gameState) throw new Error("no game state");
     useGameStore.setState({
       gameState: { ...gameState, derived: { ...gameState.derived, linked_exile_ids: { [String(BLOCKER)]: [500] } } },
     });
@@ -697,8 +762,9 @@ describe("piles, exile ghosts and replayed presses", () => {
     stubUnder(() => cardEl(ATTACKER_A));
 
     press(ghost);
-    // Red if BlockDrag.begin stops refusing a press inside [data-exile-ghost].
-    act(() => { move(ghost, 40); });
+    // The host captured the pointer, so the move is the host's own.
+    // Red if BlockDrag.arm stops refusing a press inside [data-exile-ghost].
+    act(() => { move(cardEl(BLOCKER), 40); });
     expect(useUiStore.getState().pendingBlocker).toBeNull();
     expect(mainLine()).toBeNull();
   });
@@ -708,13 +774,65 @@ describe("piles, exile ghosts and replayed presses", () => {
     renderCards();
     const blocker = cardEl(BLOCKER);
     stubUnder(() => cardEl(ATTACKER_A));
-    const replayed = new PointerEvent("pointermove", { ...mouse, clientX: 40, clientY: 10, bubbles: true });
+    const replayed = new PointerEvent("pointerdown", { ...mouse, clientX: 10, clientY: 10, bubbles: true });
     markSeatReplay(replayed, replayed);
 
-    press(blocker);
-    // Red if BlockDrag.begin stops refusing a seat replay.
+    // Red if BlockDrag.arm stops refusing a seat replay.
     act(() => { fireEvent(blocker, replayed); });
+    act(() => { move(blocker, 40); });
     expect(useUiStore.getState().pendingBlocker).toBeNull();
     expect(mainLine()).toBeNull();
+  });
+
+  it.each(["pile", "row-total"] as const)("a counted %s face is neither a source nor a target", (kind) => {
+    setupBoard();
+    render(<>
+      <PermanentCard objectId={BLOCKER} />
+      <PermanentCard objectId={ATTACKER_A} countBadge={{ kind, value: 2 }} />
+    </>);
+    const blocker = cardEl(BLOCKER);
+    stubUnder(() => cardEl(ATTACKER_A));
+
+    press(blocker);
+    move(blocker, 40);
+    // Red if blockTargetAt stops refusing [data-packed].
+    act(() => { release(window, 200); });
+    expect(held(BLOCKER)).toEqual([]);
+
+    cleanup();
+    render(<PermanentCard objectId={BLOCKER} countBadge={{ kind, value: 2 }} />);
+    press(cardEl(BLOCKER));
+    // Red if PermanentCard mounts BlockDrag on a packed face.
+    act(() => { move(cardEl(BLOCKER), 40); });
+    expect(mainLine()).toBeNull();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
+  });
+
+  it("a drop on a card's own control stages nothing", () => {
+    setupBoard();
+    renderCards();
+    const blocker = cardEl(BLOCKER);
+    const fan = document.createElement("button");
+    fan.setAttribute(ATTACHMENT_CONTROL_ATTRIBUTE, "true");
+    cardEl(ATTACKER_A).append(fan);
+    stubUnder(() => fan);
+
+    press(blocker);
+    move(blocker, 40);
+    // Red if blockTargetAt stops refusing a card's controls.
+    act(() => { release(window, 200); });
+    expect(held(BLOCKER)).toEqual([]);
+  });
+
+  it("a card whose click is someone else's does not drag", () => {
+    setupBoard();
+    render(<PermanentCard objectId={BLOCKER} onPrimaryClickOverride={() => {}} />);
+    stubUnder(() => null);
+
+    press(cardEl(BLOCKER));
+    // Red if PermanentCard mounts BlockDrag under onPrimaryClickOverride.
+    act(() => { move(cardEl(BLOCKER), 40); });
+    expect(mainLine()).toBeNull();
+    expect(useUiStore.getState().pendingBlocker).toBeNull();
   });
 });

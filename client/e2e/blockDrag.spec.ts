@@ -60,21 +60,26 @@ function boardObject(key: Key, id: number, owner: number, overrides: Record<stri
   };
 }
 
-function blockState(seats: number) {
+// `exiled` is a creature card the blocker exiled: its ghost peeks out from behind the blocker.
+const EXILED = 500;
+
+function blockState(seats: number, exiled = false) {
   const objects = [
     boardObject("grizzly bears", BEARS, 0),
     boardObject("savannah lions", LIONS, 1, { tapped: true }),
   ];
   // Every other seat holds one untapped creature that is not in combat, so the 4-seat board is a real one.
   for (let seat = 2; seat < seats; seat++) objects.push(boardObject("llanowar elves", 300 + seat, seat));
+  if (exiled) objects.push(boardObject("llanowar elves", EXILED, 1, { zone: "Exile" }));
   return {
     ...nativeDefaults,
     rng_seed: 1, turn_number: 3, active_player: 1, phase: "DeclareBlockers",
     players: Array.from({ length: seats }, (_, id) => ({ ...nativePlayerDefaults, id, library: [], hand: [], graveyard: [] })),
     seat_order: Array.from({ length: seats }, (_, id) => id),
     objects: Object.fromEntries(objects.map((object) => [object.id, object])),
-    battlefield: objects.map((object) => object.id),
-    stack: [], exile: [], command_zone: [], next_object_id: 5000,
+    battlefield: objects.map((object) => object.id).filter((id) => id !== EXILED),
+    stack: [], exile: exiled ? [EXILED] : [], command_zone: [], next_object_id: 5000,
+    exile_links: exiled ? [{ exiled_id: EXILED, source_id: BEARS, kind: "TrackedBySource" }] : [],
     priority_player: 0, priority_passes: [],
     waiting_for: {
       type: "DeclareBlockers",
@@ -101,7 +106,7 @@ const spy = (page: Page) => page.evaluate(() => (window as unknown as { __engine
 const committedBlocks = async (page: Page) => (await spy(page)).blocks;
 const sortedPairs = (pairs: number[][]) => pairs.map(([blocker, attacker]) => [blocker, attacker]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
 
-async function loadPrompt(page: Page, seats: number) {
+async function loadPrompt(page: Page, seats: number, exiled = false) {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await page.addInitScript(() => {
     const seen: EngineSpy = { blocks: [] };
@@ -151,7 +156,7 @@ async function loadPrompt(page: Page, seats: number) {
   });
   await page.goto("/");
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
-  await page.getByRole("textbox").fill(JSON.stringify(blockState(seats)));
+  await page.getByRole("textbox").fill(JSON.stringify(blockState(seats, exiled)));
   await page.getByRole("button", { name: "Load", exact: true }).click();
 }
 
@@ -254,3 +259,32 @@ for (const seats of [2, 4]) {
     await expect(pickPrompt(page)).toBeVisible();
   });
 }
+
+test("desktop 1920x1080: a drag from the exiled card's ghost does not drag its host", async ({ page }) => {
+  await page.setViewportSize(VIEWPORT);
+  await loadPrompt(page, 2, true);
+  const ghost = card(page, BEARS).locator("[data-exile-ghost]");
+  await expect(ghost).toBeVisible();
+  // A point where the ghost shows from behind its host.
+  const from = await ghost.evaluate((element) => {
+    const box = element.getBoundingClientRect();
+    for (let y = box.top + 2; y < box.bottom; y += 4) {
+      for (let x = box.left + 2; x < box.right; x += 4) {
+        if (element.contains(document.elementFromPoint(x, y))) return { x, y };
+      }
+    }
+    return null;
+  });
+  if (!from) throw new Error("no part of the exile ghost is on screen");
+  const to = await centreOf(page, LIONS);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  await page.mouse.move(to.x, to.y, { steps: 12 });
+  await page.mouse.up();
+  await expect(confirm(page, 1)).toHaveCount(0);
+  await expect(pickPrompt(page)).toHaveCount(0);
+
+  // The host's own face still drags.
+  await drag(page, BEARS, LIONS);
+  await expect(confirm(page, 1)).toBeVisible();
+});

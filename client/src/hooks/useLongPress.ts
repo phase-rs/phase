@@ -24,7 +24,7 @@ interface UseLongPressOptions {
   /** Called instead of letting the hold keep waiting when a mouse press moves
    *  past the move threshold while its timer is still live. Returning true
    *  makes the click that ends this press swallowed, like a fired hold. */
-  onDrag?: (event: React.PointerEvent) => boolean;
+  onDrag?: (event: React.PointerEvent) => void;
 }
 
 /**
@@ -125,9 +125,7 @@ export function useLongPress(
       const dy = e.clientY - startPos.current.y;
       if (dx * dx + dy * dy > MOVE_THRESHOLD * MOVE_THRESHOLD) {
         clear();
-        if (e.pointerType === "mouse" && onDrag?.(e) === true) {
-          firedRef.current = true;
-        }
+        onDrag?.(e);
       }
     },
     [clear, onDrag],
