@@ -5634,10 +5634,9 @@ impl<'a> TargetingProtectionSource<'a> {
                 .or(ability.source_incarnation)
                 .map(|incarnation| (ability, incarnation))
         }) {
-            // CR 400.7: a hidden-zone source has no exit LKI here; read the
-            // live object (or latest exit record), as on base. The pre-payment
-            // activation record is not present on a stacked ability and is not
-            // consulted.
+            // The fallback is for a source with no exit record: one that left a
+            // library or the command zone, or one from a save written before hand
+            // exits were recorded.
             let (characteristics, name) =
                 match protection_source(state, Some(id), Some(incarnation)) {
                     ProtectionSourceRef::NameOnly => read_unpinned(),

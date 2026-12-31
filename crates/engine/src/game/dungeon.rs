@@ -57,6 +57,8 @@ pub struct RoomDefinition {
 pub struct DungeonDefinition {
     pub id: DungeonId,
     pub name: &'static str,
+    /// CR 205.3p: the card's dungeon types.
+    pub subtypes: &'static [&'static str],
     pub rooms: &'static [RoomDefinition],
 }
 
@@ -511,9 +513,34 @@ pub fn dungeon_sentinel_id(player: PlayerId) -> crate::types::identifiers::Objec
     crate::types::identifiers::ObjectId(DUNGEON_SENTINEL_BASE + player.0 as u64)
 }
 
+/// CR 309.4c + CR 113.7: the dungeon card `owner` owns in the command zone, as the
+/// source of its room abilities. The engine keeps no object for that card, so each
+/// room ability carries this record of it. With no mana cost, the card is colorless
+/// (CR 202.2b) and has mana value 0 (CR 202.3a).
+pub(crate) fn room_ability_source(
+    state: &GameState,
+    dungeon: DungeonId,
+    owner: PlayerId,
+) -> TriggerSourceContext {
+    let definition = get_definition(dungeon);
+    let mut card = GameObject::new(
+        dungeon_sentinel_id(owner),
+        CardId(0),
+        owner,
+        definition.name.to_string(),
+        Zone::Command,
+    );
+    card.card_types.core_types.push(CoreType::Dungeon);
+    card.card_types
+        .subtypes
+        .extend(definition.subtypes.iter().map(|name| name.to_string()));
+    crate::game::triggers::trigger_source_context_for_latch(state, &card)
+}
+
 // ─── Room Effects ───────────────────────────────────────────────────────────
 
 use crate::game::ability_utils::build_resolved_from_def;
+use crate::game::game_object::GameObject;
 use crate::parser::oracle_effect::parse_effect_chain;
 use crate::types::ability::{
     AbilityCondition, AbilityKind, AggregateFunction, CardPlayMode, CardTypeSetSource,
@@ -523,10 +550,10 @@ use crate::types::ability::{
     SearchSelectionConstraint, StaticDefinition, TargetFilter, TokenAttackDestination,
     TrackedAnaphorSource, TypeFilter, TypedFilter,
 };
-use crate::types::card_type::Supertype;
+use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
-use crate::types::game_state::TargetSelectionConstraint;
-use crate::types::identifiers::{ObjectId, TrackedSetId};
+use crate::types::game_state::{GameState, TargetSelectionConstraint, TriggerSourceContext};
+use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaColor;
 use crate::types::statics::StaticMode;
@@ -1544,6 +1571,7 @@ fn treasure_token() -> Effect {
 static LOST_MINE_OF_PHANDELVER: DungeonDefinition = DungeonDefinition {
     id: DungeonId::LostMineOfPhandelver,
     name: "Lost Mine of Phandelver",
+    subtypes: &[],
     rooms: &[
         // 0: Cave Entrance → {Goblin Lair, Mine Tunnels}
         RoomDefinition {
@@ -1595,6 +1623,7 @@ static LOST_MINE_OF_PHANDELVER: DungeonDefinition = DungeonDefinition {
 static DUNGEON_OF_THE_MAD_MAGE: DungeonDefinition = DungeonDefinition {
     id: DungeonId::DungeonOfTheMadMage,
     name: "Dungeon of the Mad Mage",
+    subtypes: &[],
     rooms: &[
         // 0: Yawning Portal → Dungeon Level
         RoomDefinition {
@@ -1658,6 +1687,7 @@ static DUNGEON_OF_THE_MAD_MAGE: DungeonDefinition = DungeonDefinition {
 static TOMB_OF_ANNIHILATION: DungeonDefinition = DungeonDefinition {
     id: DungeonId::TombOfAnnihilation,
     name: "Tomb of Annihilation",
+    subtypes: &[],
     rooms: &[
         // 0: Trapped Entry → {Veils of Fear, Oubliette}
         RoomDefinition {
@@ -1697,6 +1727,7 @@ static TOMB_OF_ANNIHILATION: DungeonDefinition = DungeonDefinition {
 static UNDERCITY: DungeonDefinition = DungeonDefinition {
     id: DungeonId::Undercity,
     name: "Undercity",
+    subtypes: &["Undercity"],
     rooms: &[
         // 0: Secret Entrance → {Forge, Lost Well}
         RoomDefinition {
@@ -1763,6 +1794,7 @@ static UNDERCITY: DungeonDefinition = DungeonDefinition {
 static BALDURS_GATE_WILDERNESS: DungeonDefinition = DungeonDefinition {
     id: DungeonId::BaldursGateWilderness,
     name: "Baldur's Gate Wilderness",
+    subtypes: &[],
     rooms: &[
         // Row 1 (top). Three doors: one over each second-row room.
         // 0: Crash Landing → {Goblin Camp, Emerald Grove, Auntie's Teahouse}
@@ -1968,6 +2000,31 @@ mod tests {
                 }
             }
             other => panic!("expected a GenericEffect grant, got {other:?}"),
+        }
+    }
+
+    /// CR 309.4c + CR 202.2b + CR 205.3p: a room ability's source is its dungeon card.
+    #[test]
+    fn room_ability_source_is_the_dungeon_card() {
+        let state = GameState::new_two_player(42);
+        for id in ALL_DUNGEONS {
+            let source = room_ability_source(&state, id, PlayerId(1));
+            assert_eq!(
+                source.identity.reference.object_id,
+                dungeon_sentinel_id(PlayerId(1))
+            );
+            assert_eq!(source.identity.expected_zone, Zone::Command);
+            assert_eq!(source.lki.name, get_definition(id).name);
+            assert_eq!(source.lki.card_types, [CoreType::Dungeon]);
+            let expected: &[&str] = if id == DungeonId::Undercity {
+                &["Undercity"]
+            } else {
+                &[]
+            };
+            assert_eq!(source.lki.subtypes, expected, "{id}");
+            assert!(source.lki.colors.is_empty(), "{id}");
+            assert_eq!(source.lki.mana_value, 0, "{id}");
+            assert_eq!(source.lki.controller, PlayerId(1));
         }
     }
 

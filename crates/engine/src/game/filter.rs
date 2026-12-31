@@ -8601,8 +8601,8 @@ pub(crate) fn source_subject_matches_filter(
 
 /// CR 400.7 + CR 608.2h: The exit last-known information recorded for one exact
 /// object incarnation, if any survives. `lki_by_incarnation` is written as an
-/// object leaves the battlefield, exile, or the stack, and rolls at step
-/// transitions, so a missing entry means no record survives — never that a
+/// object leaves the battlefield, exile, the stack, or a graveyard, or leaves a
+/// hand as the source of an ability, and rolls at step transitions, so a missing entry means no record survives — never that a
 /// later object at the same storage id may answer in the captured
 /// incarnation's place.
 pub(crate) fn exit_lki_for_incarnation(

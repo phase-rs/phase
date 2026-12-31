@@ -228,7 +228,8 @@ fn advance_to_room(
 /// prompt.
 ///
 /// Uses a synthetic ObjectId (dungeon sentinel) so the SBA (CR 704.5t) can
-/// identify pending room abilities when checking dungeon completion.
+/// identify pending room abilities when checking dungeon completion. The dungeon
+/// card's characteristics ride on the ability (`dungeon::room_ability_source`).
 fn queue_room_trigger(
     state: &mut GameState,
     player: PlayerId,
@@ -240,8 +241,9 @@ fn queue_room_trigger(
     let name = room_name(dungeon, room);
 
     // CR 309.4c: Build the room's actual effect from the dungeon definition.
-    let (room_ability, target_constraints) =
+    let (mut room_ability, target_constraints) =
         dungeon::room_effects(dungeon, room, source_id, player);
+    room_ability.set_trigger_source_recursive(dungeon::room_ability_source(state, dungeon, player));
 
     // CR 601.2d + CR 603.3d: dividing rooms (Baldur's Gate Wilderness
     // "Githyanki Crèche") announce their division while the trigger goes on
