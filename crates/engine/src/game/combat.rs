@@ -13849,16 +13849,38 @@ pub(crate) fn player_is_attacking_player(
     attacker_controller: PlayerId,
     defender: PlayerId,
 ) -> bool {
-    state.combat.as_ref().is_some_and(|combat| {
-        combat.attackers.iter().any(|info| {
+    live_attackers_of(state, defender).any(|info| {
+        state
+            .objects
+            .get(&info.object_id)
+            .is_some_and(|obj| obj.controller == attacker_controller)
+    })
+}
+
+/// CR 508.6 + CR 506.3 + CR 506.4: `defender` "is being attacked" iff some
+/// creature is attacking that player RIGHT NOW. Attacking a player's
+/// planeswalker or a battle they protect is not attacking that player
+/// (CR 506.3), and a creature removed from combat stops being an attacking
+/// creature (CR 506.4). This is the live relation read by
+/// `PlayerFilter::BeingAttacked`, never the declaration ledger behind
+/// `GameState::player_attacked_player_this_combat`.
+pub(crate) fn player_is_being_attacked(state: &GameState, defender: PlayerId) -> bool {
+    live_attackers_of(state, defender).next().is_some()
+}
+
+/// The attackers currently attacking `defender` directly: the attack target is
+/// read kind-preserving (CR 506.3), and an attacker no longer in play is
+/// skipped (CR 506.4). Shared by `player_is_attacking_player` and
+/// `player_is_being_attacked` so the two live relations cannot drift apart.
+fn live_attackers_of(state: &GameState, defender: PlayerId) -> impl Iterator<Item = &AttackerInfo> {
+    state
+        .combat
+        .iter()
+        .flat_map(|combat| combat.attackers.iter())
+        .filter(move |info| {
             attacked_player_for_target(info.attack_target) == Some(defender)
                 && is_attacker_in_play(state, info.object_id)
-                && state
-                    .objects
-                    .get(&info.object_id)
-                    .is_some_and(|obj| obj.controller == attacker_controller)
         })
-    })
 }
 
 /// CR 508.5 + CR 508.5a: Single authority for resolving the defending player a

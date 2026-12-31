@@ -2829,6 +2829,60 @@ fn extra_blockers_static_gated_on_trailing_as_long_as_condition() {
     );
 }
 
+/// CR 509.1c + CR 611.3a: a leading or trailing gate stays on the forced block.
+#[test]
+fn forced_block_static_keeps_its_gate() {
+    let gate = parse_static_condition("there are seven or more cards in your graveyard")
+        .expect("the threshold condition is readable");
+    let ungated = |text: &str| {
+        let def = parse_static_line(text).unwrap_or_else(|| panic!("should parse: {text}"));
+        assert_eq!(def.condition, None, "{text}");
+        def
+    };
+    let self_lure = ungated("All creatures able to block ~ do so.");
+    let host_lure = ungated("All creatures able to block enchanted creature do so.");
+    // Talruum Piper
+    let flying_lure = ungated("All creatures with flying able to block ~ do so.");
+    for (text, expected) in [
+        // Stone-Tongue Basilisk
+        (
+            "As long as there are seven or more cards in your graveyard, all creatures able to block ~ do so.",
+            &self_lure,
+        ),
+        // Seton's Desire
+        (
+            "As long as there are seven or more cards in your graveyard, all creatures able to block enchanted creature do so.",
+            &host_lure,
+        ),
+        // Synthetic word order; nearest printed: Stone-Tongue Basilisk.
+        (
+            "All creatures able to block ~ do so as long as there are seven or more cards in your graveyard.",
+            &self_lure,
+        ),
+        // Synthetic; nearest printed: Talruum Piper, which has no gate.
+        (
+            "As long as there are seven or more cards in your graveyard, all creatures with flying able to block ~ do so.",
+            &flying_lure,
+        ),
+    ] {
+        let def = parse_static_line(text).unwrap_or_else(|| panic!("should parse: {text}"));
+        assert_eq!(def.mode, expected.mode, "{text}");
+        assert_eq!(def.affected, expected.affected, "{text}");
+        assert_eq!(def.condition.as_ref(), Some(&gate), "{text}");
+    }
+
+    // Synthetic; nearest printed: Stone-Tongue Basilisk. An unreadable gate never leaves a forced
+    // block behind.
+    assert_eq!(
+        parse_static_line("All creatures able to block ~ do so as long as the omens are dire."),
+        None
+    );
+    assert!(!parse_static_line(
+        "As long as the omens are dire, all creatures able to block ~ do so."
+    )
+    .is_some_and(|def| matches!(def.mode, StaticMode::MustBeBlockedByAll { .. })));
+}
+
 #[test]
 fn extra_blockers_count_phrase_handles_hyphenated_and_any() {
     assert_eq!(
@@ -25220,6 +25274,83 @@ fn all_creature_types_grant_conjunct_in_every_position() {
             );
         }
     }
+}
+
+/// CR 205.1a + CR 105.3: a grant list that ends in "is a [color] <type>" with no
+/// "in addition to" replaces the creature types, and the colors if it names one.
+#[test]
+fn grant_list_ending_in_a_bare_type_replaces_the_creature_types() {
+    for (name, text, subtype, color) in [
+        (
+            "Nim Deathmantle",
+            "gets +2/+2, has intimidate, and is a black Zombie",
+            "Zombie",
+            Some(ManaColor::Black),
+        ),
+        (
+            "De-evolve",
+            "gets -4/-0, can't block, and is a Salamander.",
+            "Salamander",
+            None,
+        ),
+        (
+            "Werewolf Pack Leader",
+            "has base power and toughness 5/3, gains trample, and is a Werewolf",
+            "Werewolf",
+            None,
+        ),
+    ] {
+        let mods = parse_continuous_modifications(text);
+        let removal = mods.iter().position(|m| {
+            matches!(
+                m,
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Creature
+                }
+            )
+        });
+        let addition = mods.iter().position(
+            |m| matches!(m, ContinuousModification::AddSubtype { subtype: s } if s == subtype),
+        );
+        assert!(
+            removal.is_some() && removal < addition,
+            "{name}: the old creature types go first: {mods:?}"
+        );
+        let colors: Vec<_> = mods
+            .iter()
+            .filter_map(|m| match m {
+                ContinuousModification::SetColor { colors } => Some(colors.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            colors,
+            color
+                .map(|color| vec![color])
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "{name}: {mods:?}"
+        );
+    }
+    let additive = parse_continuous_modifications(
+        "gets +3/+1, has flying, and is a Demon in addition to its other types",
+    );
+    assert!(
+        !additive
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::RemoveAllSubtypes { .. })),
+        "Demonic Embrace: {additive:?}"
+    );
+    let counted = parse_continuous_modifications(
+        "loses all abilities and is a creature with power and toughness each equal to the number of loyalty counters on it.",
+    );
+    assert!(counted.contains(&ContinuousModification::RemoveAllAbilities));
+    assert!(
+        !counted
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::SetCardTypes { .. })),
+        "Spark Rupture: {counted:?}"
+    );
 }
 
 /// CR 205.1a + CR 613.1d: "loses all creature types" removes the creature
