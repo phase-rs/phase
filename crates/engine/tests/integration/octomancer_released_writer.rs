@@ -326,6 +326,49 @@ fn a_copied_gift_is_refused_when_the_step_starts_a_turn() {
     assert_ne!(entered.turn_number, board.turn_number, "the turn passed");
 }
 
+/// Kitnap returns to hand with its promise countered by Remand, then is cast without the gift. No
+/// copy is involved, so the older recording replays.
+#[test]
+fn a_gift_declined_on_the_second_cast_still_replays() {
+    let db = shared_card_db().expect("the integration card database");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        scenario.with_library_top(player, &["Card A", "Card B"]);
+    }
+    let kitnap = scenario.add_real_card(P0, "Kitnap", Zone::Hand, db);
+    let remand = scenario.add_real_card(P1, "Remand", Zone::Hand, db);
+    scenario.add_real_card(P1, "Grizzly Bears", Zone::Battlefield, db);
+    scenario.with_mana_pool(P0, pool(&[ManaType::Blue; 8]));
+    scenario.with_mana_pool(P1, pool(&[ManaType::Blue; 2]));
+    let board = scenario.build().state().clone();
+    let actions = [
+        (P0, cast_of(&board, kitnap)),
+        (P0, GameAction::DecideOptionalCost { index: 0 }),
+        (P0, GameAction::PassPriority),
+        (P1, cast_of(&board, remand)),
+        (P1, GameAction::PassPriority),
+        (P0, GameAction::PassPriority),
+        (P0, cast_of(&board, kitnap)),
+        (P0, GameAction::DecideOptionalCost { index: 1 }),
+        (P0, GameAction::PassPriority),
+        (P1, GameAction::PassPriority),
+    ];
+    for mut recording in recorded_from(&board, &actions) {
+        let promised = recording.seek(2).expect("the promise replays");
+        assert_eq!(promised.objects[&kitnap].gift_recipient, Some(P1));
+        let countered = recording.seek(6).expect("Remand replays");
+        assert_eq!(countered.objects[&kitnap].zone, Zone::Hand);
+        // Reach guard: the second cast still holds the first one's recipient.
+        let declined = recording.seek(8).expect("the second cast replays");
+        assert_eq!(declined.stack.len(), 1);
+        assert_eq!(declined.objects[&kitnap].gift_recipient, Some(P1));
+        let entered = recording.seek(10).expect("the entry replays");
+        assert_eq!(entered.objects[&kitnap].zone, Zone::Battlefield);
+        assert_eq!(entered.objects[&kitnap].gift_recipient, None);
+    }
+}
+
 /// The stack of `runner` resolved by one recorded Resolve All boundary, in the last format without
 /// the Octopus and in this one.
 fn resolved_all(mut runner: GameRunner) -> [Result<GameState, ReplayError>; 2] {

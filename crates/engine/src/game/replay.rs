@@ -1242,9 +1242,10 @@ impl GiftPromiseStep {
 /// it: a gift, or any additional cost paid (Crimestopper Sprite). The step that now drops the
 /// promise is refused, also when the copied abilities read no cost.
 ///
-/// Only that drop takes the recipient away in the journal. A turn start empties the journal, so
-/// in a step that starts a turn, any copy with a printed gift that entered from the stack without
-/// a promise is refused.
+/// Only that drop takes the recipient and the gift payment away in one edit: a countered spell
+/// that is cast again without the gift keeps the recipient of its first cast, but not the payment.
+/// A turn start empties the journal, so in a step that starts a turn, any copy with a printed gift
+/// that entered from the stack without a promise is refused.
 fn reject_pre_copied_gift_entry(
     before: Option<GiftPromiseStep>,
     state: &GameState,
@@ -1265,7 +1266,10 @@ fn reject_pre_copied_gift_entry(
                     if matches!(
                         &command.edit,
                         ObjectProvenanceEdit::Cast { old, new }
-                            if old.gift_recipient.is_some() && new.gift_recipient.is_none()
+                            if old.gift_recipient.is_some()
+                                && new.gift_recipient.is_none()
+                                && old.paid_gift()
+                                && !new.paid_gift()
                     )
             )
         });

@@ -932,15 +932,24 @@ impl CastStamp {
     /// enters as a copy of a permanent that's already on the battlefield, the gift isn't promised
     /// for that new permanent".
     pub(crate) fn forget_gift_promise(&mut self) {
-        let promised = additional_cost_instance_payment_count(
-            &self.additional_cost_payments,
-            AdditionalCostOrigin::Gift,
-        );
+        let promised = self.gift_payment_count();
         self.additional_cost_payments
             .retain(|payment| payment.origin != AdditionalCostOrigin::Gift);
         self.additional_cost_payment_count =
             self.additional_cost_payment_count.saturating_sub(promised);
         self.gift_recipient = None;
+    }
+
+    /// CR 702.174a: whether the gift was promised as the spell was cast.
+    pub(crate) fn paid_gift(&self) -> bool {
+        self.gift_payment_count() > 0
+    }
+
+    fn gift_payment_count(&self) -> u32 {
+        additional_cost_instance_payment_count(
+            &self.additional_cost_payments,
+            AdditionalCostOrigin::Gift,
+        )
     }
 
     pub fn of(object: &GameObject) -> Self {
