@@ -38,14 +38,6 @@ pub struct SeatAbsence {
     pub lapses_at: Instant,
 }
 
-impl SeatAbsence {
-    /// Full games wait briefly for a timely return to reach the session lock.
-    /// Admission and the advertised countdown still use `lapses_at`.
-    pub fn full_expiry_is_due(self, now: Instant) -> bool {
-        now >= self.lapses_at + FULL_EXPIRY_MARGIN
-    }
-}
-
 /// The whole seconds a countdown of `remaining` shows, rounded up.
 pub fn grace_seconds_left(remaining: Duration) -> u32 {
     remaining
@@ -297,8 +289,8 @@ impl ReconnectManager {
         })
     }
 
-    /// The reconnect deadline of a seat that left. Keep reporting it after
-    /// grace runs out so the table can show zero until the absence is resolved.
+    /// Until when the table waits for `player`, or `None` when the seat has no
+    /// record or has not attached yet.
     pub fn awaited_until(&self, game_code: &str, player: PlayerId) -> Option<Instant> {
         let key = format!("{}:{}", game_code, player.0);
         let info = self.disconnected.get(&key)?;
@@ -344,9 +336,6 @@ impl ReconnectManager {
             .retain(|_, info| info.game_code != game_code);
     }
 }
-
-/// Extra time for the Full expiry sweep, not extra reconnect grace.
-pub const FULL_EXPIRY_MARGIN: Duration = Duration::from_secs(5);
 
 impl Default for ReconnectManager {
     fn default() -> Self {
