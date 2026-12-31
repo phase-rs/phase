@@ -274,6 +274,13 @@ fn nonactive_controller_and_removed_source_keep_turn_order() {
     r.cast(swords).target_object(id).commit();
     pass_until_prompt(&mut r);
     assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+    let mut offers = GameRunner::from_state(r.state().clone());
+    vote(&mut offers, P0, 2);
+    vote(&mut offers, P1, 2);
+    assert_eq!(draws(&vote(&mut offers, P2, 2)), [P2, P2, P2]);
+    decide(&mut offers, P0, false);
+    decide(&mut offers, P1, false);
+    assert_complete(offers.state());
     vote(&mut r, P0, 1);
     vote(&mut r, P1, 0);
     assert_eq!(draws(&vote(&mut r, P2, 2)), [P0, P1, P2]);
