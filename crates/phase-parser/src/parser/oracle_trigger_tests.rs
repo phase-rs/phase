@@ -3816,20 +3816,13 @@ fn counter_recipients_and_counts(
         if let Effect::PutCounter { target, .. } = ability.effect.as_ref() {
             recipients.push(target.clone());
         }
-        let count = match ability.effect.as_ref() {
-            Effect::PutCounter { count, .. }
-            | Effect::Draw { count, .. }
-            | Effect::Surveil { count, .. }
-            | Effect::Token { count, .. } => Some(count),
-            _ => None,
-        };
         if let Some(QuantityExpr::Ref {
             qty:
                 QuantityRef::CountersOn {
                     scope,
                     counter_type,
                 },
-        }) = count
+        }) = ability.effect.count_expr()
         {
             counts.push((*scope, counter_type.clone()));
         }
