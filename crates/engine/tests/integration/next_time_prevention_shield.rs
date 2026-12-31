@@ -1902,11 +1902,11 @@ fn a_departed_source_keeps_the_name_it_had() {
     let mut runner = scenario.build();
     start_main_of(&mut runner, P1);
     let enter_as = |runner: &mut GameRunner, copied: ObjectId| {
-        for _ in 0..2 {
-            if let WaitingFor::OptionalEffectChoice { .. } = runner.state().waiting_for {
-                act(runner, GameAction::DecideOptionalEffect { accept: true });
-            }
-        }
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P1, .. }
+        ));
+        act(runner, GameAction::ChooseReplacement { index: 0 });
         assert!(matches!(
             &runner.state().waiting_for,
             WaitingFor::CopyTargetChoice { player: P1, valid_targets, .. }
