@@ -17,7 +17,7 @@ use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_till, take_while_m_n};
 use nom::character::complete::{alphanumeric1, digit1, space0, space1};
 use nom::combinator::{
-    all_consuming, cut, map, map_opt, map_res, not, opt, peek, recognize, value,
+    all_consuming, cut, map, map_opt, map_res, not, opt, peek, recognize, value, verify,
 };
 use nom::multi::{many0, separated_list1};
 use nom::sequence::{preceded, terminated};
@@ -41,6 +41,50 @@ pub type OracleError<'a> = nom::error::Error<&'a str>;
 pub type OracleResult<'a, O> = IResult<&'a str, O, OracleError<'a>>;
 
 // --- from parser/oracle_nom/primitives.rs ---
+
+/// The closing conjunction of a templated Oracle list: "or" or "and/or", with or
+/// without the Oxford comma. Not a CR construct.
+pub fn parse_or_list_closer(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        alt((tag(", and/or "), tag(" and/or "), tag(", or "), tag(" or "))),
+    )
+    .parse(input)
+}
+
+/// Templated Oracle list grammar, not a CR construct: a single leg, a two-leg
+/// "X or Y", or an Oxford-comma list "X, Y, ..., or Z" (the comma before the
+/// closing "or" is optional). Each leg is parsed by `leg`.
+///
+/// A list is closed only by an "or" or "and/or" leg, so an unclosed comma run ("a Demon,
+/// Zombies you control ...") is not read as a list: the result rolls back to
+/// the legs up to the last closing leg, or to the first leg, and the remainder
+/// starts at that point (the following ", " is left for the caller).
+pub fn parse_or_closed_list<'a, T, F>(mut leg: F) -> impl FnMut(&'a str) -> OracleResult<'a, Vec<T>>
+where
+    F: FnMut(&'a str) -> OracleResult<'a, T>,
+{
+    move |input: &'a str| {
+        let (mut rest, first) = leg(input)?;
+        let mut legs = vec![first];
+        let mut closed = (1usize, rest);
+        while let Ok((after_separator, closes)) =
+            alt((value(true, parse_or_list_closer), value(false, tag(", ")))).parse(rest)
+        {
+            let Ok((after_leg, next)) = leg(after_separator) else {
+                break;
+            };
+            legs.push(next);
+            rest = after_leg;
+            if closes {
+                closed = (legs.len(), rest);
+            }
+        }
+        let (count, end) = closed;
+        legs.truncate(count);
+        Ok((end, legs))
+    }
+}
 
 /// Parse a number from Oracle text: digit string OR English words (one through twenty).
 ///
@@ -849,7 +893,10 @@ pub fn parse_property_filter(input: &str) -> OracleResult<'_, FilterProp> {
             },
             terminated(
                 tag("blocked"),
-                peek(preceded(tag(" "), not(alt((tag("by"), tag("this turn")))))),
+                peek(alt((
+                    value((), tag(", ")),
+                    preceded(tag(" "), not(alt((tag("by"), tag("this turn"))))),
+                ))),
             ),
         ),
         value(FilterProp::Suspected, tag("suspected")),
@@ -1025,7 +1072,7 @@ pub fn starts_with_type_phrase_lead(text: &str) -> bool {
         || parse_supertype_prefix(text).is_ok()
         || parse_color_prefix(text).is_some()
         || parse_color_quality_prefix(text).is_some()
-        || parse_combat_status_prefix(text).is_some()
+        || parse_combat_status_group(text).is_ok()
         // CR 406.3: "face-up "/"face-down "/"exiled " are the exile-visibility
         // adjective run consumed by `parse_type_phrase_folding_unbound`'s
         // modifier loop. Recursing lets an article-led generic phrase
@@ -1152,50 +1199,46 @@ pub fn parse_leading_pt_designation(input: &str) -> Option<(i32, i32, usize)> {
     ))
 }
 
-/// CR 509.1h / CR 302.6 / CR 701.60b: Parse status prefixes from type phrases.
-/// Called in a loop to consume multiple prefixes (e.g. "unblocked attacking ").
-/// Handles combat status (attacking, unblocked), tap status (tapped, untapped),
-/// and designation status (suspected — CR 701.60b).
-///
-/// Delegates to `parse_property_filter` for the common property keywords,
-/// then handles "face-down " (hyphenated variant not in the nom combinator).
+/// CR 508.1k + CR 509.1g + CR 509.1h: distinguish attacking, blocking and
+/// blocked/unblocked. CR 110.5: tap and face status are independent of combat.
+/// Leave the separator to the caller so the same word can lead a list.
+fn parse_combat_status_word(input: &str) -> OracleResult<'_, FilterProp> {
+    alt((
+        verify(parse_property_filter, |prop| {
+            matches!(
+                prop,
+                FilterProp::BlockStatus { .. }
+                    | FilterProp::Attacking { defender: None, .. }
+                    | FilterProp::Blocking
+                    | FilterProp::Tapped
+                    | FilterProp::Untapped
+                    // CR 702.171b: saddled designation.
+                    | FilterProp::IsSaddled
+                    | FilterProp::ProtectorMatches { .. }
+                    | FilterProp::FaceDown
+                    // CR 701.27h: a transformed permanent has its back face up.
+                    | FilterProp::Transformed
+                    // CR 701.60b: suspected designation.
+                    | FilterProp::Suspected
+            )
+        }),
+        value(FilterProp::FaceDown, tag("face-down")),
+    ))
+    .parse(input)
+}
+
+/// Read one adjective for callers that handle their own separators.
 pub fn parse_combat_status_prefix(text: &str) -> Option<(FilterProp, usize)> {
-    // Try the shared nom property filter combinator for combat/tap status keywords.
-    // Filter to only the status properties relevant as type phrase prefixes.
-    if let Ok((rest, prop)) = parse_property_filter(text) {
-        if matches!(
-            prop,
-            FilterProp::BlockStatus { .. }
-                | FilterProp::Attacking { defender: None , .. }
-                | FilterProp::Blocking
-                | FilterProp::Tapped
-                | FilterProp::Untapped
-                // CR 702.171b: "saddled" designation as a type-phrase prefix
-                // ("saddled Mount", "saddled creature").
-                | FilterProp::IsSaddled
-                | FilterProp::ProtectorMatches { .. }
-                | FilterProp::FaceDown
-                // CR 701.27h: "transformed" is a battlefield designation that appears
-                // as an adjective prefix in type phrases ("transformed permanent",
-                // Mutagen Connoisseur).
-                | FilterProp::Transformed
-                // CR 701.60b: "suspected" is a battlefield designation that appears
-                // as an adjective prefix in type phrases ("suspected creatures").
-                | FilterProp::Suspected
-        ) {
-            // Must be followed by space (prefix, not standalone)
-            if let Ok((after_space, _)) = tag::<_, _, OracleError<'_>>(" ").parse(rest) {
-                return Some((prop, text.len() - after_space.len()));
-            }
-        }
-    }
+    let (rest, prop) = terminated(parse_combat_status_word, tag(" "))
+        .parse(text)
+        .ok()?;
+    Some((prop, text.len() - rest.len()))
+}
 
-    // Handle "face-down " (hyphenated variant not in the nom combinator).
-    if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("face-down ").parse(text) {
-        return Some((FilterProp::FaceDown, text.len() - rest.len()));
-    }
-
-    None
+/// Read one adjective or a closed list before a shared noun. The final space
+/// rejects the comma left behind when an unclosed list rolls back.
+pub fn parse_combat_status_group(input: &str) -> OracleResult<'_, Vec<FilterProp>> {
+    terminated(parse_or_closed_list(parse_combat_status_word), tag(" ")).parse(input)
 }
 
 /// CR 406.3: The exile-visibility adjective run that leads a type phrase naming

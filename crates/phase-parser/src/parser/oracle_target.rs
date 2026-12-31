@@ -55,9 +55,10 @@ use super::oracle_util::{
     SELF_REF_PARSE_ONLY_PHRASES, SELF_REF_TYPE_PHRASES,
 };
 use crate::types::text_grammar::{
-    parse_color_prefix, parse_color_quality_prefix, parse_core_type, parse_exile_visibility_prefix,
-    parse_leading_keyword_match, parse_leading_pt_designation, parse_supertype_word,
-    parse_token_suffix, separator_stops_keyword_list, starts_with_type_phrase_lead, KeywordMatch,
+    parse_color_prefix, parse_color_quality_prefix, parse_combat_status_group, parse_core_type,
+    parse_exile_visibility_prefix, parse_leading_keyword_match, parse_leading_pt_designation,
+    parse_supertype_word, parse_token_suffix, separator_stops_keyword_list,
+    starts_with_type_phrase_lead, KeywordMatch,
 };
 pub(crate) use crate::types::text_grammar::{
     parse_combat_status_prefix, parse_property_filter, parse_without_keyword_suffix,
@@ -3924,26 +3925,22 @@ fn match_and_or_connector(lower: &str) -> Option<usize> {
     .map(|(tail, _)| lower.len() - tail.len())
 }
 
-/// CR 508.1k / CR 509.1g / CR 509.1h: consume a run of status adjectives at `pos`. An "X or
-/// Y" pair ("attacking or blocking creature") is one property disjunction: an
-/// attacking creature OR a blocking creature, not both.
+/// CR 115.1a: a list before a single targeted noun offers alternatives for
+/// that target, e.g. attacking (CR 508.1k), blocking (CR 509.1g) or tapped
+/// (CR 110.5). Adjacent groups still conjoin, as in "unblocked attacking"
+/// (CR 509.1h).
 fn consume_status_prefix_run(
     lower: &str,
     pos: &mut usize,
     properties: &mut Vec<FilterProp>,
     disjunction_ranges: &mut Vec<(usize, usize)>,
 ) {
-    while let Some((prop, consumed)) = parse_combat_status_prefix(&lower[*pos..]) {
-        let disjunction_start = properties.len();
-        properties.push(prop);
-        *pos += consumed;
-        if let Ok((after_or, _)) = tag::<_, _, OracleError<'_>>("or ").parse(&lower[*pos..]) {
-            if let Some((next_prop, next_consumed)) = parse_combat_status_prefix(after_or) {
-                properties.push(next_prop);
-                disjunction_ranges.push((disjunction_start, 2));
-                *pos += "or ".len() + next_consumed;
-            }
+    while let Ok((rest, group)) = parse_combat_status_group(&lower[*pos..]) {
+        if group.len() > 1 {
+            disjunction_ranges.push((properties.len(), group.len()));
         }
+        properties.extend(group);
+        *pos = lower.len() - rest.len();
     }
 }
 
@@ -14829,7 +14826,7 @@ mod tests {
     use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
     use crate::types::ability::AttackerBlockStatus;
     use crate::types::ability::BlockPairDirection::{CandidateIsBlocker, Either, SubjectIsBlocker};
-    use crate::types::ability::{AbilityKind, Effect, PtStat, PtValueScope};
+    use crate::types::ability::{AbilityCondition, AbilityKind, Effect, PtStat, PtValueScope};
     use crate::types::counter::CounterType;
     use crate::types::keywords::Keyword;
     use crate::types::triggers::TriggerMode;
@@ -26916,6 +26913,156 @@ mod tests {
         // Postfix forms are handled elsewhere and must not be consumed.
         assert_eq!(parse_combat_status_prefix("blocked by a creature"), None);
         assert_eq!(parse_combat_status_prefix("blocked this turn"), None);
+    }
+
+    // SHAPE — CR 115.1a: one creature target. Attacking (CR 508.1k), blocking
+    // (CR 509.1g), and tapped (CR 110.5) each suffice independently.
+    fn sonar_strike_target() -> TargetFilter {
+        let statuses = [
+            FilterProp::Attacking {
+                scope: Default::default(),
+                defender: None,
+            },
+            FilterProp::Blocking,
+            FilterProp::Tapped,
+        ];
+        TargetFilter::Or {
+            filters: statuses
+                .into_iter()
+                .map(|status| TargetFilter::Typed(TypedFilter::creature().properties(vec![status])))
+                .collect(),
+        }
+    }
+
+    // No printed three-way status prefix has an article, shared modifier or
+    // non-Oxford spelling. These grammar probes combine Sonar Strike's list with
+    // Tactical Advantage's "Target blocking or blocked creature you control gets
+    // +2/+2 until end of turn." CR 509.1h distinguishes a blocked attacker
+    // from a blocking creature (CR 509.1g).
+    const BLOCKED_ALTERNATIVES: [FilterProp; 3] = [
+        FilterProp::BlockStatus {
+            status: AttackerBlockStatus::Blocked,
+        },
+        FilterProp::Blocking,
+        FilterProp::Tapped,
+    ];
+
+    #[test]
+    fn status_list_shares_the_creature_noun_and_modifiers() {
+        // SHAPE — CR 115.10a: the same description can occur without "target".
+        let expected = sonar_strike_target();
+        let (target, rest) = parse_target("target attacking, blocking, or tapped creature");
+        assert_eq!(target, expected);
+        assert_eq!(rest, "");
+        for phrase in [
+            "attacking, blocking, or tapped creature",
+            "an attacking, blocking, or tapped creature",
+        ] {
+            let (filter, rest) = parse_type_phrase_folding(phrase);
+            assert_eq!(filter, expected, "{phrase}");
+            assert_eq!(rest, "");
+        }
+
+        // CR 111.1 + CR 109.5: every branch excludes tokens and requires your control.
+        let (filter, rest) =
+            parse_type_phrase_folding("nontoken blocked, blocking or tapped creature you control");
+        assert_eq!(rest, "");
+        let TargetFilter::Or { filters } = filter else {
+            panic!("expected status alternatives, got {filter:?}");
+        };
+        assert_eq!(filters.len(), BLOCKED_ALTERNATIVES.len());
+        for (leg, status) in filters.iter().zip(BLOCKED_ALTERNATIVES) {
+            let typed = typed_leg(leg).expect("typed creature");
+            assert_eq!(typed.type_filters, [TypeFilter::Creature]);
+            assert_eq!(typed.controller, Some(ControllerRef::You));
+            assert_eq!(typed.properties, [FilterProp::NonToken, status]);
+        }
+    }
+
+    #[test]
+    fn status_list_requires_a_closer_and_complete_status_words() {
+        // SHAPE — "blocked" can lead the list without an Oxford comma.
+        let input = "blocked, blocking or tapped creature";
+        assert!(starts_with_type_phrase_lead(input));
+        let (mut pos, mut props, mut ranges) = (0, Vec::new(), Vec::new());
+        consume_status_prefix_run(input, &mut pos, &mut props, &mut ranges);
+        assert_eq!(&input[pos..], "creature");
+        assert_eq!(ranges, [(0, 3)]);
+        assert_eq!(props, BLOCKED_ALTERNATIVES);
+        for input in [
+            "blocked, blocking creature",
+            "blocked, blocking or tappedness creature",
+            "blocked, blocking or token creature",
+            "blocked by a creature",
+            "blocked this turn",
+        ] {
+            assert!(!starts_with_type_phrase_lead(input), "{input}");
+            let mut pos = 0;
+            consume_status_prefix_run(input, &mut pos, &mut props, &mut ranges);
+            assert_eq!(pos, 0, "{input}");
+            assert_eq!(props, BLOCKED_ALTERNATIVES, "{input}");
+            assert_eq!(ranges, [(0, 3)], "{input}");
+        }
+    }
+
+    #[test]
+    fn sonar_strike_gates_only_the_life_gain_on_a_controlled_bat() {
+        // SHAPE — CR 120.2b + CR 608.2c: the spell deals damage first.
+        let parsed = crate::parser::oracle::parse_oracle_text(
+            "Sonar Strike deals 4 damage to target attacking, blocking, or tapped creature. You gain 3 life if you control a Bat.",
+            "Sonar Strike",
+            &[],
+            &["Instant".into()],
+            &[],
+        );
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+        let [spell] = parsed.abilities.as_slice() else {
+            panic!("expected one spell, got {:?}", parsed.abilities);
+        };
+        assert_eq!(spell.kind, AbilityKind::Spell);
+        assert_eq!(spell.condition, None);
+        assert_eq!(
+            *spell.effect,
+            Effect::DealDamage {
+                amount: QuantityExpr::Fixed { value: 4 },
+                target: sonar_strike_target(),
+                damage_source: None,
+                excess: None,
+            }
+        );
+
+        // CR 109.5 + CR 115.10b + CR 119.3: "you" gains life without a target.
+        let gain = spell.sub_ability.as_deref().expect("life gain");
+        assert_eq!(
+            *gain.effect,
+            Effect::GainLife {
+                amount: QuantityExpr::Fixed { value: 3 },
+                player: TargetFilter::Controller,
+            }
+        );
+        // CR 109.2 + CR 205.3m + CR 608.2h: count Bat permanents at resolution.
+        let bats = TypedFilter::new(TypeFilter::Subtype("Bat".into()))
+            .controller(ControllerRef::You)
+            .properties(vec![FilterProp::InZone {
+                zone: Zone::Battlefield,
+            }]);
+        assert_eq!(
+            gain.condition,
+            Some(AbilityCondition::QuantityCheck {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount {
+                        filter: TargetFilter::Typed(bats)
+                    }
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            })
+        );
+        assert!(gain.sub_ability.is_none());
     }
 
     #[test]
