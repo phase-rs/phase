@@ -3473,9 +3473,8 @@ pub(crate) fn lower_protection_card_type(raw: &str) -> Option<ProtectionTarget> 
 ///
 /// The source of the damage or ability being tested is read as
 /// `ProtectionSourceRef::NameOnly` when it never sat on the battlefield and left
-/// no exit record — for example a Channel ability activated from its owner's
-/// hand and discarded as a cost (CR 400.7), which can still deal damage to a
-/// creature with protection. A negated subtype, a positive subtype, and a type
+/// no exit record (CR 400.7) — for example a card that left its owner's library,
+/// or a hand card in a save written before hand exits were recorded. A negated subtype, a positive subtype, and a type
 /// test compounded with a supertype (CR 205.4a) are all decided from that type
 /// line. A subtype is the worse case: a continuous effect (Changeling plus
 /// Maskwood Nexus) can give a hidden-zone card the type (CR 613.3), and the live
