@@ -108,10 +108,11 @@ use super::resolved_commands::{
     ResolvedInformationReplayInvariantError, ResolvedKeyEdit, ResolvedLoopDecisionCounter,
     ResolvedManaInsertCommand, ResolvedManaPoolEditCommand, ResolvedManaReplayInvariantError,
     ResolvedManaSpendCommand, ResolvedPlayerEdit, ResolvedPlayerEditCommand,
-    ResolvedPlayerEditReplayInvariantError, ResolvedPoolUnitEdit, ResolvedRandomDrawCommand,
-    ResolvedRandomDrawReplayInvariantError, ResolvedRngReplayInvariantError, ResolvedRowEdit,
-    ResolvedRowEditInvariantError, ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal,
-    ResolvedRulesJournalError, RulesExecutionNodeRef,
+    ResolvedPlayerEditReplayInvariantError, ResolvedPoolUnitEdit, ResolvedPromptTransition,
+    ResolvedRandomDrawCommand, ResolvedRandomDrawReplayInvariantError,
+    ResolvedRngReplayInvariantError, ResolvedRowEdit, ResolvedRowEditInvariantError,
+    ResolvedRowRewrite, ResolvedRulesCommand, ResolvedRulesJournal, ResolvedRulesJournalError,
+    RulesExecutionNodeRef,
 };
 use super::triggers::TriggerMode;
 use super::zones::{ChainReferentIntent, EtbTapState};
@@ -27588,6 +27589,16 @@ impl GameState {
         }
     }
 
+    /// CR 707.2: the values that the token copies of a paused creation will still copy.
+    pub(crate) fn unfinished_token_copies_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut CopyTokenSpec> {
+        self.liminal_entries
+            .values_mut()
+            .filter_map(|entry| entry.copy_resume.as_deref_mut())
+            .chain(self.resolution_stack.unfinished_token_copies_mut())
+    }
+
     /// CR 509.4 + CR 614.6 load migration: copy a pre-rewrite token event's
     /// blocking intent, controller, and source from its wrapper `spec` onto
     /// its `copy` payload.
@@ -44121,7 +44132,7 @@ fn is_untagged_serialized_modular_dies_transfer_trigger(
 }
 
 /// CR 702.82b: restores the keyword origin (`AbilityTag::Devour`) on the devour
-/// sacrifices of a save from before the origin existed (v0.57.0 to v0.153.0), and
+/// sacrifices of a save from before the origin existed (v0.57.0 to v0.154.0), and
 /// returns whether there were any. A sacrifice is the `execute` of an as-enters
 /// replacement, or that `execute` parked as a post-replacement continuation. Like
 /// Modular's, the origin is fully determined by the synthesized shape, and rehydration
@@ -44301,6 +44312,51 @@ fn restore_legacy_devours_in_progress(state: &mut GameState) {
                         .sacrificed_permanents_this_turn
                         .iter()
                         .any(|sacrificed| sacrificed.object_id == record.object_id)
+            })
+            .map(CostPaidObjectSnapshot::from_departure_record)
+            .collect();
+        if let Some(devour) = state.devour_record_mut(id) {
+            devour.devoured = devoured;
+        }
+    }
+
+    // A token copy is asked before it enters, so its entry does not tell the sacrifices of the
+    // tokens made with it apart. The first answer at a prompt of its own does.
+    let answered: Vec<(ObjectId, Vec<ObjectId>)> = state
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry.command.as_ref()? {
+            ResolvedRulesCommand::PromptTransition(command) => match &command.transition {
+                ResolvedPromptTransition::Answer {
+                    prompt:
+                        WaitingFor::EffectZoneChoice {
+                            source_id,
+                            effect_kind: crate::types::ability::EffectKind::Sacrifice,
+                            ..
+                        },
+                    answer: GameAction::SelectCards { cards },
+                } => Some((*source_id, cards.clone())),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    for (id, cards) in answered.into_iter().rev() {
+        let entered = state
+            .objects
+            .get(&id)
+            .is_some_and(|object| object.is_token && object.zone == Zone::Battlefield);
+        if !entered || devour_counters(state, id).is_empty() {
+            continue;
+        }
+        // CR 400.7: a card can have left before, as another object.
+        let devoured = cards
+            .iter()
+            .filter_map(|card| {
+                state.zone_changes_this_turn.iter().rfind(|record| {
+                    record.from_zone == Some(Zone::Battlefield) && record.object_id == *card
+                })
             })
             .map(CostPaidObjectSnapshot::from_departure_record)
             .collect();

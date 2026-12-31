@@ -25,6 +25,15 @@ choice nor the origin of the sacrifice it asks for.
 - voracious_dragon_helm_token_devour: Helm of the Host (6), equipped to Voracious
   Dragon (5), makes a copy (9). P0 is asked what the copy devours and controls one
   Raging Goblin (7).
+- voracious_dragon_saw_in_half_devour: Saw in Half (6) destroyed Voracious Dragon (5) and
+  makes two copies. P0 is asked what the first one (9) devours and controls two Raging
+  Goblins (7, 8). The second one's choice has not been offered.
+- second_voracious_dragon_saw_in_half_devour: the same game, where Cloudshift exiled and
+  returned 7 before Saw in Half was cast. The first copy (11) devoured 7. P0 is asked for
+  the second one (12).
+- voracious_dragon_twinflame_devour: Twinflame (7) copies two Voracious Dragons (5, 6; 6
+  was returned by Zombify and devoured nothing). P0 is asked what the first copy (12)
+  devours and controls two Raging Goblins (8, 9). The second copy is still to be made.
 
 GameScenario with public actions and the tag's integration database. No engine changes or
 edits to the serialized state. The writer captures the RNG position and serializes
@@ -84,6 +93,24 @@ Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_hel
   gzip SHA-256: cc8230e6deeecfa5acc5d4e06d7c1af5f09ade7ba7b77bab1d4e243bc8a7662f
   uncompressed JSON: 121128 bytes, SHA-256
     514fa616ab4224f54f1326174394e2443867955fed4286cf03a0163b5739aa22
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_saw_in_half_devour.json.gz
+  gzip size: 13833 bytes
+  gzip SHA-256: e7c02dd0f3340bd9b4312ebb097514f92f2ffa73f9aa24801f9c07f1004bdef8
+  uncompressed JSON: 155082 bytes, SHA-256
+    629b580c5fb5de352cc973d93d031ea127ddffc40941837417a48ef8e6bbbbaa
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/second_voracious_dragon_saw_in_half_devour.json.gz
+  gzip size: 24297 bytes
+  gzip SHA-256: 4a6f04ab32412f1264df22c1ab94e7c6717f2b3deaff2ae444bca7daeb353456
+  uncompressed JSON: 297400 bytes, SHA-256
+    93b622bb369e753f3458c14fcb950c48727ec87ced45abb1d28f1b26e7ef4ec9
+
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_twinflame_devour.json.gz
+  gzip size: 19140 bytes
+  gzip SHA-256: 0f51c470c5ed8e64cdcec54e52e8af3cc8d485f7be4ddcaa97e493a3f0e21371
+  uncompressed JSON: 332500 bytes, SHA-256
+    246ab6e3dede9eef57896b9e16fac5ea2bf00723a064a4fd5e5bc29af39bf3f5
 
 Generator source
 
@@ -263,4 +290,62 @@ fn generate_devour_v0_153_save_of_a_copy() {
     runner.advance_to_phase(Phase::BeginCombat);
     pass_until_prompt(&mut runner);
     write(&mut runner, "voracious_dragon_helm_token_devour");
+}
+
+#[test]
+fn generate_devour_v0_153_save_of_two_copies() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Saw in Half", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &[],
+    );
+    drop(runner.cast(ids[1]).target_object(ids[0]).commit());
+    pass_until_prompt(&mut runner);
+    write(&mut runner, "voracious_dragon_saw_in_half_devour");
+}
+
+#[test]
+fn generate_devour_v0_153_save_at_the_second_copys_choice() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Saw in Half", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Plains", Zone::Battlefield),
+            ("Cloudshift", Zone::Hand),
+        ],
+        &[],
+    );
+    runner.cast(ids[5]).target_object(ids[2]).resolve();
+    drop(runner.cast(ids[1]).target_object(ids[0]).commit());
+    pass_until_prompt(&mut runner);
+    sacrifice(&mut runner, vec![ids[2]]);
+    write(&mut runner, "second_voracious_dragon_saw_in_half_devour");
+}
+
+#[test]
+fn generate_devour_v0_153_save_of_copies_of_two_creatures() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Voracious Dragon", Zone::Graveyard),
+            ("Twinflame", Zone::Hand),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+            ("Zombify", Zone::Hand),
+        ],
+        &[],
+    );
+    cast(&mut runner, ids[5]);
+    sacrifice(&mut runner, vec![]);
+    assert_eq!(runner.state().objects[&ids[1]].zone, Zone::Battlefield);
+    runner.advance_until_stack_empty();
+    drop(runner.cast(ids[2]).target_objects(&ids[..2]).commit());
+    pass_until_prompt(&mut runner);
+    write(&mut runner, "voracious_dragon_twinflame_devour");
 }

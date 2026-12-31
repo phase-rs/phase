@@ -45,7 +45,7 @@ use crate::types::identifiers::{
     DiscardFrameId, LogicalZoneChangeGroupId, ObjectId, ObjectIncarnationRef, TrackedSetId,
 };
 use crate::types::player::PlayerId;
-use crate::types::proposed_event::ProposedEvent;
+use crate::types::proposed_event::{CopyTokenSpec, ProposedEvent};
 use crate::types::zones::{EtbTapState, Zone};
 
 /// The complete shipped draw authority carried by one `MultiDraw` frame.
@@ -3866,6 +3866,37 @@ impl ResolutionStack {
         self.frames.iter_mut().filter_map(|frame| match frame {
             ResolutionFrame::CounterAdditions(frame) => Some(frame),
             _ => None,
+        })
+    }
+
+    /// The copy payloads of every token batch a parked creation still owes, for load
+    /// migrations.
+    pub(crate) fn unfinished_token_copies_mut(
+        &mut self,
+    ) -> impl Iterator<Item = &mut CopyTokenSpec> {
+        self.frames.iter_mut().flat_map(|frame| match frame {
+            ResolutionFrame::CopyToken(creation) => creation
+                .remaining
+                .iter_mut()
+                .map(|batch| &mut *batch.copy)
+                .collect::<Vec<_>>(),
+            ResolutionFrame::CounterAdditions(queue) => queue
+                .completion
+                .iter_mut()
+                .flat_map(|completion| &mut completion.post_actions)
+                .flat_map(|action| match action {
+                    PendingCounterPostAction::ContinueTokenEventDelivery { delivery } => delivery
+                        .remaining
+                        .iter_mut()
+                        .filter_map(|positioned| positioned.batch.copy.as_deref_mut())
+                        .collect(),
+                    PendingCounterPostAction::ContinueLiminalCopyTokenBatch { copy, .. } => {
+                        vec![&mut **copy]
+                    }
+                    _ => Vec::new(),
+                })
+                .collect(),
+            _ => Vec::new(),
         })
     }
 

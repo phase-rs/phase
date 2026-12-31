@@ -162,6 +162,13 @@ fn sacrifice_prompt(runner: &GameRunner) -> (ObjectId, &[ObjectId]) {
     }
 }
 
+/// The permanent whose sacrifice prompt is open, with the Raging Goblins it offers.
+fn goblins_offered(runner: &GameRunner) -> (ObjectId, Vec<ObjectId>) {
+    let (source, offered) = sacrifice_prompt(runner);
+    let is_goblin = |id: &ObjectId| runner.state().objects[id].name == "Raging Goblin";
+    (source, offered.iter().copied().filter(is_goblin).collect())
+}
+
 /// Answer the open as-enters sacrifice choice of `source` with `victims`.
 fn sacrifice(runner: &mut GameRunner, source: ObjectId, victims: &[ObjectId]) {
     let (prompted, offered) = sacrifice_prompt(runner);
@@ -701,20 +708,21 @@ fn a_v0_153_0_save_at_the_devour_choice_counts_what_is_devoured() {
 
 /// Two Voracious Dragons that enter together, each devouring one Goblin after the load.
 /// The second one's choice had not been offered when the save was written, so its
-/// sacrifice is still a saved definition. The two tokens Saw in Half makes of a Dragon
-/// carry the saved text of its trigger as well (CR 707.2).
+/// sacrifice is still a saved definition. The tokens that Saw in Half makes of one Dragon and
+/// Twinflame of two carry the saved text of its trigger as well (CR 707.2).
 #[test]
 fn a_v0_153_0_save_counts_a_devour_choice_not_yet_offered() {
     for save in [
-        &include_bytes!(
-            "../fixtures/legacy_saves/v0_153_0/two_voracious_dragons_devour.json.gz"
-        )[..],
+        &include_bytes!("../fixtures/legacy_saves/v0_153_0/two_voracious_dragons_devour.json.gz")[..],
         &include_bytes!(
             "../fixtures/legacy_saves/v0_153_0/voracious_dragon_saw_in_half_devour.json.gz"
         )[..],
+        &include_bytes!(
+            "../fixtures/legacy_saves/v0_153_0/voracious_dragon_twinflame_devour.json.gz"
+        )[..],
     ] {
         let mut runner = restore_v0_153_0(save);
-        let (first, goblins) = sacrifice_prompt(&runner);
+        let (first, goblins) = goblins_offered(&runner);
         let [one, two] = goblins[..] else {
             panic!("two Raging Goblins to devour: {goblins:?}");
         };
@@ -728,30 +736,40 @@ fn a_v0_153_0_save_counts_a_devour_choice_not_yet_offered() {
 
 /// The same game saved at the second Dragon's choice, after the first one devoured its
 /// Goblin. With P1's Kalitas, Traitor of Ghet the first one devoured two Goblins, and a
-/// Zombie token entered after each.
+/// Zombie token entered after each. The copies that Saw in Half makes devour before they
+/// enter, and the first one's Goblin had left the battlefield before (Cloudshift).
 #[test]
 fn a_v0_153_0_save_counts_what_another_entrant_already_devoured() {
-    for (save, devoured) in [
+    for (save, first, devoured) in [
         (
             &include_bytes!(
                 "../fixtures/legacy_saves/v0_153_0/second_voracious_dragon_devour.json.gz"
             )[..],
+            ObjectId(6),
             &[ObjectId(8)][..],
         ),
         (
             &include_bytes!(
                 "../fixtures/legacy_saves/v0_153_0/second_voracious_dragon_devour_kalitas.json.gz"
             )[..],
+            ObjectId(6),
             &[ObjectId(8), ObjectId(9)][..],
+        ),
+        (
+            &include_bytes!(
+                "../fixtures/legacy_saves/v0_153_0/second_voracious_dragon_saw_in_half_devour.json.gz"
+            )[..],
+            ObjectId(11),
+            &[ObjectId(7)][..],
         ),
     ] {
         let mut runner = restore_v0_153_0(save);
-        let (second, goblins) = sacrifice_prompt(&runner);
+        let (second, goblins) = goblins_offered(&runner);
         let [last] = goblins[..] else {
             panic!("one Raging Goblin left to devour: {goblins:?}");
         };
         sacrifice(&mut runner, second, &[last]);
-        dragons_deal_damage(runner, [(ObjectId(6), devoured), (second, &[last])]);
+        dragons_deal_damage(runner, [(first, devoured), (second, &[last])]);
     }
 }
 

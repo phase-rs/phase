@@ -2818,7 +2818,7 @@ fn reread_token_triggers(
 }
 
 /// CR 614.12: a token whose entry waits on a choice is not on the battlefield yet, so its
-/// copied triggers are read again here, with the values the rest of its batch will copy.
+/// copied triggers are read again here, with the values that the tokens after it will copy.
 fn reread_entering_token_triggers(state: &mut GameState, db: &CardDatabase) -> bool {
     let mut changed = false;
     for entry in state.liminal_entries.values_mut() {
@@ -2828,16 +2828,16 @@ fn reread_entering_token_triggers(state: &mut GameState, db: &CardDatabase) -> b
                 changed = true;
             }
         }
-        if let Some(copy) = entry.copy_resume.as_deref_mut() {
-            let values = &mut copy.values;
-            if let Some(triggers) = reread_copied_triggers(
-                &values.trigger_definitions,
-                &values.trigger_printed_origins,
-                db,
-            ) {
-                values.trigger_definitions = triggers;
-                changed = true;
-            }
+    }
+    for copy in state.unfinished_token_copies_mut() {
+        let values = &mut copy.values;
+        if let Some(triggers) = reread_copied_triggers(
+            &values.trigger_definitions,
+            &values.trigger_printed_origins,
+            db,
+        ) {
+            values.trigger_definitions = triggers;
+            changed = true;
         }
     }
     changed
