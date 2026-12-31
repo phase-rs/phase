@@ -475,8 +475,10 @@ async fn run_background_reaper(
 /// committed. A live draft-bound game releases its lease before the commit
 /// and keeps the draft guard through the terminal's decision and artifact;
 /// every other started game's lease is held from its terminal's decision
-/// through its commit and failure branches, so a return either reaches it
-/// before the decision or is refused after it. Its two halves are extracted
+/// through its commit and failure branches, so a return into one either
+/// reaches it before the decision or waits until the attempt is over (a live
+/// draft-bound game keeps no such guarantee during its commit). Its two
+/// halves are extracted
 /// for the same stated reason [`reap_expired_disconnects`] is: the sweep and
 /// its regression tests must share the production code path, not a
 /// description of it.
@@ -8730,9 +8732,11 @@ fn a_seat_still_in_has_lapsed(
 /// bound to a live draft match: some binding recorded for its code
 /// ([`DraftBound`]) names the lease's Full lifetime. A retired or reused
 /// binding, naming another lifetime, counts as an ordinary game. The registry
-/// guard is released before the commit, so no other game guard is ever held
-/// and a return either reaches the lease before the decision or is refused
-/// after it.
+/// guard is released before the commit, so no other game guard is ever held.
+/// A return into an ordinary game either reaches the lease before the
+/// decision or waits until the commit attempt is over: after a committed
+/// terminal it is refused, and after a failed one it can be admitted. A live
+/// draft-bound game gives no such guarantee while its commit runs.
 ///
 /// A live draft-bound game takes the draft guard without waiting, is skipped
 /// for this tick when the draft is held, keeps that guard until the block that
