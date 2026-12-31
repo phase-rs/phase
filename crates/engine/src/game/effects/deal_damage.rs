@@ -22,7 +22,7 @@ use crate::game::quantity::{
     resolve_quantity_with_targets_and_recipient, resolve_quantity_with_targets_slice,
 };
 use crate::game::replacement::{self, ReplacementResult};
-use crate::game::targeting::{source_attachment_host_provenance, HostProvenance};
+use crate::game::targeting::source_attachment_host_as_last_existed;
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     names_resolution_chosen_recipient, quantity_expr_uses_recipient, AwaitedDamageRecipient,
@@ -6990,11 +6990,11 @@ fn remaining_damage_chain(
             | Effect::DamageEachPlayer { damage_source, .. } => damage_source.is_none(),
             _ => false,
         };
-    // CR 120.1 + CR 400.7 + CR 608.2h: a resumed portion for an event-bound
-    // damage dealer (`TriggeringSource` or `EventTarget`) carries the triggering
-    // event's pinned incarnation so a departed attacker/spell/damaged permanent
+    // CR 120.1 + CR 400.7 + CR 608.2h: a resumed portion for a dealer the clause
+    // names (`TriggeringSource`, `EventTarget` or `AttachedHost`) carries that
+    // dealer's pinned incarnation so a departed attacker/spell/damaged permanent/host
     // still resolves via its exit LKI after a replacement pause.
-    let event_dealer_incarnation = if own_source {
+    let named_dealer_incarnation = if own_source {
         None
     } else {
         match named_damage_dealer(&ability.effect) {
@@ -7018,6 +7018,11 @@ fn remaining_damage_chain(
                     .map(|pin| pin.incarnation)
                 })
             }
+            // CR 303.4b + CR 301.5a: the source's attachment host is bound by the
+            // attachment, not by an event.
+            Some(Some(DamageSource::AttachedHost)) => attached_damage_dealer(state, ability)
+                .filter(|host| host.object_id == damage_source_id)
+                .map(|host| host.incarnation),
             _ => None,
         }
     };
@@ -7034,7 +7039,7 @@ fn remaining_damage_chain(
         if own_source {
             node.source_incarnation = ability.source_incarnation;
             node.announced_source_incarnation = ability.announced_source_incarnation;
-        } else if let Some(incarnation) = event_dealer_incarnation {
+        } else if let Some(incarnation) = named_dealer_incarnation {
             node.source_incarnation = Some(incarnation);
         }
         node
@@ -7173,19 +7178,7 @@ pub fn attached_damage_dealer(
     if named_damage_dealer(&ability.effect) != Some(Some(DamageSource::AttachedHost)) {
         return None;
     }
-    match source_attachment_host_provenance(state, ability) {
-        HostProvenance::Live(host) => state
-            .objects
-            .get(&host.object_id)
-            .is_some_and(|object| object.is_phased_in())
-            .then_some(host),
-        HostProvenance::Departed { record, .. } => state
-            .zone_changes_this_turn
-            .get(record)?
-            .trigger_source_context()
-            .map(|context| context.identity.reference),
-        HostProvenance::Unknown => None,
-    }
+    source_attachment_host_as_last_existed(state, ability)
 }
 
 /// CR 608.2c: the node holding this clause's next instruction, when it is unconditional: a

@@ -3047,6 +3047,30 @@ pub(crate) fn source_attachment_host(
     source_attachment_host_provenance(state, ability).live()
 }
 
+/// CR 608.2h: the exact incarnation "enchanted/equipped X" names when its current or
+/// last known information is read: the live host, or the host as it left.
+///
+/// `None` when no host is provable, and when the host is phased out (CR 702.26b: it's
+/// treated as though it doesn't exist).
+pub(crate) fn source_attachment_host_as_last_existed(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<ObjectIncarnationRef> {
+    match source_attachment_host_provenance(state, ability) {
+        HostProvenance::Live(host) => state
+            .objects
+            .get(&host.object_id)
+            .is_some_and(|object| object.is_phased_in())
+            .then_some(host),
+        HostProvenance::Departed { record, .. } => state
+            .zone_changes_this_turn
+            .get(record)?
+            .trigger_source_context()
+            .map(|context| context.identity.reference),
+        HostProvenance::Unknown => None,
+    }
+}
+
 /// CR 301.5a + CR 301.5f + CR 303.4b + CR 115.10a: an untargeted "equipped
 /// creature" / "enchanted creature" recipient of a resolution-timed instruction
 /// is whatever the source is attached to as that instruction resolves. No target

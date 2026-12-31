@@ -9,6 +9,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -23,6 +24,16 @@ rest of those cards on the bottom of your library in any order.";
 /// P1 controls Call to the Kindred on Fyndhorn Elves (Elf Druid); `library`
 /// is P1's library, top first. The runner stops at P1's upkeep.
 fn kindred_at_upkeep(library: &[&str]) -> (GameRunner, Vec<ObjectId>) {
+    let (runner, library, _, _) = kindred_at_upkeep_holding(library, None);
+    (runner, library)
+}
+
+/// [`kindred_at_upkeep`] with `response` in P1's hand. Also returns Fyndhorn Elves and
+/// that card.
+fn kindred_at_upkeep_holding(
+    library: &[&str],
+    response: Option<&str>,
+) -> (GameRunner, Vec<ObjectId>, ObjectId, Option<ObjectId>) {
     let db =
         shared_card_db().expect("Call to the Kindred tests require the integration card database");
     let mut scenario = GameScenario::new();
@@ -36,6 +47,7 @@ fn kindred_at_upkeep(library: &[&str]) -> (GameRunner, Vec<ObjectId>) {
         .iter()
         .map(|name| scenario.add_real_card(P1, name, Zone::Library, db))
         .collect();
+    let response = response.map(|name| scenario.add_real_card(P1, name, Zone::Hand, db));
     let mut runner = scenario.build();
     runner.state_mut().all_creature_types =
         ["Elf", "Druid", "Shaman", "Goblin", "Berserker", "Warrior"]
@@ -43,7 +55,7 @@ fn kindred_at_upkeep(library: &[&str]) -> (GameRunner, Vec<ObjectId>) {
             .to_vec();
     attach::attach_to(runner.state_mut(), aura, host);
     runner.advance_to_phase(Phase::Upkeep);
-    (runner, library)
+    (runner, library, host, response)
 }
 
 fn library_of(runner: &GameRunner, player: PlayerId) -> Vec<ObjectId> {
@@ -145,6 +157,54 @@ fn accepted_look_puts_one_sharing_creature_and_bottoms_the_rest() {
     assert_eq!(after[..3], lib[5..]);
     // CR 401.4: the rest are arranged by their owner; only the set is pinned.
     assert_eq!(set(&after[3..]), set(&[goblin, mystic, forest, island]));
+}
+
+/// CR 608.2h: with the enchanted Elf blinked or bounced in response, the look still
+/// reads the creature types it had as it left.
+#[test]
+fn look_reads_the_departed_enchanted_creatures_types() {
+    for (response, mana, host_zone) in [
+        ("Cloudshift", ManaType::White, Zone::Battlefield),
+        ("Unsummon", ManaType::Blue, Zone::Hand),
+    ] {
+        let (mut runner, lib, host, spell) = kindred_at_upkeep_holding(&ELF_LOOK, Some(response));
+        assert_eq!(runner.state().stack.len(), 1, "the upkeep trigger waits");
+        let first = runner.state().objects[&host].incarnation;
+        runner.state_mut().players[1].mana_pool.add(ManaUnit::new(
+            mana,
+            ObjectId(0),
+            false,
+            vec![],
+        ));
+        runner.cast(spell.unwrap()).target_object(host).commit();
+        assert_eq!(runner.state().stack.len(), 2);
+        runner.resolve_top();
+        assert_eq!(runner.state().stack.len(), 1);
+        assert_eq!(runner.state().objects[&host].zone, host_zone);
+        assert_ne!(runner.state().objects[&host].incarnation, first);
+
+        let WaitingFor::DigChoice {
+            selectable_cards, ..
+        } = accept_look(&mut runner)
+        else {
+            panic!(
+                "the accepted look opens a DigChoice, got {:?}",
+                runner.state().waiting_for
+            );
+        };
+        assert_eq!(
+            set(&selectable_cards),
+            set(&[lib[0], lib[2]]),
+            "{response}: Llanowar Elves and Elvish Mystic share Elf with it"
+        );
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![lib[0]],
+            })
+            .expect("put Llanowar Elves");
+        assert_resolved(&runner);
+        assert_eq!(runner.state().objects[&lib[0]].zone, Zone::Battlefield);
+    }
 }
 
 /// CR 118.12 + CR 608.2c: putting no creature still moves all five looked-at

@@ -23,7 +23,7 @@ use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -83,6 +83,18 @@ fn resolve_top(runner: &mut GameRunner) -> Vec<GameEvent> {
         events.extend(runner.act(GameAction::PassPriority).expect("pass").events);
     }
     panic!("the top of the stack did not resolve");
+}
+
+/// Pass priority until something asks for another answer.
+fn resolve_top_to_prompt(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = Vec::new();
+    for _ in 0..8 {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
+            return events;
+        }
+        events.extend(runner.act(GameAction::PassPriority).expect("pass").events);
+    }
+    panic!("nothing asked for an answer");
 }
 
 /// Resolve everything on the stack, answering no prompt.
@@ -430,6 +442,32 @@ fn pain_for_all_departed_aura_reads_one_host_for_target_and_dealer() {
     }
 }
 
+/// Advance to P0's next upkeep, with its triggers on the stack or waiting to be ordered.
+fn to_next_upkeep(runner: &mut GameRunner) {
+    let turn = runner.state().turn_number;
+    for _ in 0..64 {
+        let state = runner.state();
+        let ordering = matches!(state.waiting_for, WaitingFor::OrderTriggers { .. });
+        if state.turn_number > turn
+            && state.active_player == P0
+            && state.phase == Phase::Upkeep
+            && (ordering || !state.stack.is_empty())
+        {
+            return;
+        }
+        match state.waiting_for {
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass");
+            }
+            WaitingFor::DeclareAttackers { .. } => {
+                runner.declare_attackers(&[]).expect("no attack");
+            }
+            ref other => panic!("unexpected prompt before the upkeep: {other:?}"),
+        }
+    }
+    panic!("P0's next upkeep was not reached");
+}
+
 /// P0's Enslave on P1's `creature`, with Enslave's trigger on the stack at P0's next
 /// upkeep. `extra` is put onto P0's battlefield and `response` into P0's hand.
 fn enslave_at_upkeep(
@@ -460,33 +498,14 @@ fn enslave_at_upkeep(
     );
     assert_eq!(runner.state().objects[&host].controller, P0);
 
-    let turn = runner.state().turn_number;
-    for _ in 0..64 {
-        let state = runner.state();
-        if state.turn_number > turn
-            && state.active_player == P0
-            && state.phase == Phase::Upkeep
-            && !state.stack.is_empty()
-        {
-            assert_eq!(state.stack.len(), 1);
-            assert!(matches!(
-                state.waiting_for,
-                WaitingFor::Priority { player: P0 }
-            ));
-            assert_eq!((runner.life(P0), runner.life(P1)), (20, 20));
-            return (runner, enslave, host, extra, response);
-        }
-        match state.waiting_for {
-            WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).expect("pass");
-            }
-            WaitingFor::DeclareAttackers { .. } => {
-                runner.declare_attackers(&[]).expect("no attack");
-            }
-            ref other => panic!("unexpected prompt before the upkeep: {other:?}"),
-        }
-    }
-    panic!("P0's next upkeep was not reached");
+    to_next_upkeep(&mut runner);
+    assert_eq!(runner.state().stack.len(), 1);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
+    assert_eq!((runner.life(P0), runner.life(P1)), (20, 20));
+    (runner, enslave, host, extra, response)
 }
 
 /// V8. CR 108.3 + CR 120.1: the enchanted creature deals the damage to its owner, so its
@@ -540,6 +559,45 @@ fn enslave_moved_onto_another_creature_damages_that_creatures_owner() {
         vec![(memnite, Some(memnite_incarnation), TargetRef::Player(P0), 1)]
     );
     assert_eq!((runner.life(P0), runner.life(P1)), (19, 20));
+}
+
+/// V8e. CR 603.3b: two Enslaves' triggers have the same text and different dealers, so
+/// their controller chooses their order.
+#[test]
+fn enslave_triggers_with_different_hosts_are_ordered_by_their_controller() {
+    let mut scenario = main_phase();
+    for player in [P0, P1] {
+        scenario.with_library_top(player, &["Island", "Island", "Island"]);
+    }
+    let hosts =
+        ["Hill Giant", "Memnite"].map(|name| printed(&mut scenario, P1, name, Zone::Battlefield));
+    let auras = [(); 2].map(|()| printed(&mut scenario, P0, "Enslave", Zone::Hand));
+    let mut runner = scenario.build();
+    for (aura, host) in auras.into_iter().zip(hosts) {
+        cast_at(&mut runner, P0, aura, &ENSLAVE_MANA, host);
+        settle(&mut runner);
+        assert_eq!(attached_to(&runner, aura), Some(AttachTarget::Object(host)));
+    }
+    to_next_upkeep(&mut runner);
+    let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for else {
+        panic!(
+            "expected the trigger order prompt, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!((*player, triggers.len()), (P0, 2));
+    runner
+        .act(GameAction::OrderTriggers { order: vec![0, 1] })
+        .expect("the order is legal");
+    let mut dealers: Vec<ObjectId> = hits(&settle(&mut runner))
+        .into_iter()
+        .map(|(source, ..)| source)
+        .collect();
+    dealers.sort();
+    let mut expected = hosts.to_vec();
+    expected.sort();
+    assert_eq!(dealers, expected);
+    assert_eq!(runner.life(P1), 18);
 }
 
 /// V9. CR 702.2b + CR 702.15b: Dizzying Gaze's damage has the enchanted creature's
@@ -693,6 +751,71 @@ fn pain_for_all_keeps_its_dealer_across_a_replacement_pause() {
         "3 doubled is 6, plus 2 is 8"
     );
     assert_eq!(runner.life(P1), 12);
+}
+
+/// V12b. CR 616.1 + CR 608.2h + CR 400.7: with several recipients, the share dealt after
+/// a pause still comes from the departed host, not from the object it returned as.
+///
+/// No printed card has this clause: Pain for All is the nearest, and its enters ability
+/// has one recipient.
+#[test]
+fn departed_host_deals_every_share_across_a_replacement_pause() {
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let giant = printed(&mut scenario, P0, "Hill Giant", Zone::Battlefield);
+    let furnace = printed(&mut scenario, P0, "Furnace of Rath", Zone::Battlefield);
+    printed(
+        &mut scenario,
+        P0,
+        "Torbran, Thane of Red Fell",
+        Zone::Battlefield,
+    );
+    let cloudshift = printed(&mut scenario, P0, "Cloudshift", Zone::Hand);
+    let mut aura = scenario.add_creature_to_hand(P0, "Shared Pain", 0, 0);
+    aura.as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text_with_keywords(
+            &["Enchant creature"],
+            "Enchant creature\nWhen this Aura enters, enchanted creature deals 1 damage to each opponent.",
+        );
+    let aura = aura.id();
+    let mut runner = scenario.build();
+    cast_at(&mut runner, P0, aura, &[], giant);
+    resolve_top(&mut runner);
+    assert_eq!(runner.state().stack.len(), 1, "the enters trigger waits");
+    let first = incarnation(&runner, giant);
+    respond(&mut runner, cloudshift, &[ManaType::White], giant);
+    assert_eq!(zone(&runner, giant), Zone::Battlefield);
+    assert_ne!(incarnation(&runner, giant), first);
+
+    let mut events = resolve_top_to_prompt(&mut runner);
+    let mut pauses = 0;
+    while let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for {
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == furnace)
+            .expect("Furnace of Rath applies");
+        events.extend(
+            runner
+                .act(GameAction::ChooseReplacement { index })
+                .expect("Furnace of Rath first")
+                .events,
+        );
+        pauses += 1;
+        assert!(pauses <= 2, "one prompt for each opponent at most");
+    }
+    assert!(pauses > 0, "reach guard: the damage paused");
+    assert_settled(&runner);
+    assert_eq!(
+        hits(&events),
+        vec![
+            (giant, Some(first), TargetRef::Player(P1), 4),
+            (giant, Some(first), TargetRef::Player(p2), 4),
+        ],
+        "1 doubled is 2, plus 2 is 4"
+    );
 }
 
 /// V13b. CR 400.7: a returned host is a new object, not the enchanted creature, so the

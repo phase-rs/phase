@@ -20,6 +20,7 @@
 //! shape (the `oracle_target.rs` unit tests pin the shape). Each negative is
 //! paired with a positive in the same test.
 
+use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -27,6 +28,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaType, ManaUnit};
@@ -550,4 +552,56 @@ fn due_diligence_target_that_became_the_departed_auras_host_is_illegal() {
             "grafted: {grafted}"
         );
     }
+}
+
+/// CR 301.5a + CR 608.2h and the card's ruling: once Blade of the Bloodchief has left,
+/// "equipped creature" is the creature it was attached to as it left, not the one it was
+/// on when its ability triggered.
+#[test]
+fn blade_of_the_bloodchief_departed_reads_its_last_equipped_creature() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let memnite = printed(&mut scenario, P0, "Memnite", Zone::Battlefield);
+    let vampire = printed(&mut scenario, P0, "Gifted Aetherborn", Zone::Battlefield);
+    let blade = printed(
+        &mut scenario,
+        P0,
+        "Blade of the Bloodchief",
+        Zone::Battlefield,
+    );
+    let victim = printed(&mut scenario, P1, "Grizzly Bears", Zone::Battlefield);
+    let bolt = printed(&mut scenario, P0, "Lightning Bolt", Zone::Hand);
+    let naturalize = printed(&mut scenario, P0, "Naturalize", Zone::Hand);
+    let mut runner = scenario.build();
+    attach_to(runner.state_mut(), blade, memnite);
+
+    let pool = &mut runner.state_mut().players[0].mana_pool;
+    pool.add(ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]));
+    runner.cast(bolt).target_object(victim).commit();
+    // The trigger takes the spell's place on the stack, so `resolve_top` would go on.
+    for _ in 0..4 {
+        if runner.state().objects[&victim].zone == Zone::Graveyard {
+            break;
+        }
+        runner.act(GameAction::PassPriority).expect("pass");
+    }
+    assert_eq!(runner.state().stack.len(), 1, "Blade's trigger waits");
+
+    attach_to(runner.state_mut(), blade, vampire);
+    cast_and_resolve_above_the_trigger(&mut runner, P0, naturalize, &[ManaType::Green; 2], blade);
+    assert_eq!(runner.state().objects[&blade].zone, Zone::Graveyard);
+
+    runner.advance_until_stack_empty();
+    let counters = |id: ObjectId| {
+        runner.state().objects[&id]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1)
+            .copied()
+            .unwrap_or(0)
+    };
+    assert_eq!(
+        (counters(memnite), counters(vampire)),
+        (0, 2),
+        "the last equipped creature is a Vampire"
+    );
 }

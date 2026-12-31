@@ -136358,7 +136358,8 @@ fn attachment_host_subject_deals_the_damage() {
             other_than(FilterProp::EnchantedBy)
         )]
     );
-    // The Equipment wording of the same clause.
+    // No printed Equipment has this clause; the nearest printed card is Pain for All.
+    // It covers the "equipped creature" half of the shared arm.
     assert_eq!(
         deal_damage_clauses(
             "When this Equipment enters, equipped creature deals damage equal to its power to any other target.",
