@@ -657,11 +657,14 @@ fn registered_warrior_direct_regoad_uses_each_goader_original_lifetime() {
         &FilterContext::neutral(),
     ));
 
-    runner.state_mut().priority_player = P0;
-    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    {
+        let state = runner.state_mut();
+        state.phase = Phase::Cleanup;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+    }
     // CR 701.15a: P1's direct designation ends at the start of P1's next turn.
-    engine::game::turns::start_next_turn(runner.state_mut(), &mut Vec::new());
-    engine::game::turns::execute_untap(runner.state_mut(), &mut Vec::new());
+    engine::game::turns::advance_phase(runner.state_mut(), &mut Vec::new());
     assert_eq!(runner.state().active_player, P1);
     assert!(runner.state().objects[&recipient].goaded_by.is_empty());
     assert!(!matches_target_filter(

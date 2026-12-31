@@ -2556,6 +2556,53 @@ fn collective_token_rider(def: &AbilityDefinition) -> bool {
     }
 }
 
+/// CR 608.2c + CR 118.12: `greater` is the difference payment gated by the exact
+/// complement of `lesser`'s "less than or equal to" comparison.
+fn is_greater_difference_payment_branch(
+    lesser: &AbilityDefinition,
+    greater: &AbilityDefinition,
+) -> bool {
+    let (
+        None,
+        None,
+        Some(AbilityCondition::QuantityCheck {
+            lhs,
+            comparator: Comparator::LE,
+            rhs,
+        }),
+        Some(AbilityCondition::QuantityCheck {
+            lhs: greater_lhs,
+            comparator: Comparator::GT,
+            rhs: greater_rhs,
+        }),
+    ) = (
+        &lesser.sub_ability,
+        &lesser.else_ability,
+        &lesser.condition,
+        &greater.condition,
+    )
+    else {
+        return false;
+    };
+    lhs == greater_lhs
+        && rhs == greater_rhs
+        && matches!(
+            *greater.effect,
+            Effect::PayCost {
+                scale: Some(QuantityExpr::Difference { .. }),
+                ..
+            }
+        )
+}
+
+/// The "Then shuffle" both branches end with.
+fn find_shuffle_tail(def: &AbilityDefinition) -> Option<&AbilityDefinition> {
+    if matches!(*def.effect, Effect::Shuffle { .. }) {
+        return Some(def);
+    }
+    def.sub_ability.as_deref().and_then(find_shuffle_tail)
+}
+
 #[cfg(test)]
 pub(crate) fn assemble_effect_chain(ir: &EffectChainIr) -> AbilityDefinition {
     assemble_effect_chain_with_provenance(ir).value
@@ -5652,6 +5699,15 @@ pub(crate) fn assemble_effect_chain_with_provenance(
                 chain = prev;
                 continue;
             }
+            // CR 608.2c + CR 707.5: "If it's greater" is the other branch of
+            // the preceding comparison, not a later step that compares again
+            // after the card has entered (possibly as a copy).
+            if is_greater_difference_payment_branch(&prev, &chain) {
+                prev.sub_ability = find_shuffle_tail(&chain).map(|tail| Box::new(tail.clone()));
+                prev.else_ability = Some(Box::new(chain));
+                chain = prev;
+                continue;
+            }
             // CR 608.2c: an independent sentence after an if/otherwise choice
             // resolves after either branch (for example, Wedding Announcement's
             // three-counter transform also follows its Human-token branch).
@@ -5974,8 +6030,8 @@ pub(crate) fn assemble_effect_chain_with_provenance(
     if let Some(ref continuation) = ir.repeat_until {
         result.repeat_until = Some(continuation.clone());
     }
-    // CR 608.2c: "If C, do A and repeat this process" — loop the chain while
-    // the repeat directive (a tail child of A's gated clause) is reached.
+    // CR 608.2c: "If C, do A and repeat this process" / "you may A. If you do,
+    // repeat this process" — loop the chain while the repeat directive is reached.
     if bind_repeat_directives(&mut result) && result.repeat_until.is_none() {
         result.repeat_until = Some(RepeatContinuation::WhileCondition {
             condition: Box::new(AbilityCondition::EffectOutcome {
@@ -6079,10 +6135,13 @@ fn bind_chosen_object_return(def: &mut AbilityDefinition) {
 /// assembled chain and report whether one survives (the root then loops on
 /// `EffectOutcomeSignal::RepeatDirectiveReached`).
 ///
-/// A directive is meaningful only as the TAIL child of a GATED clause: the gate
-/// is what decides whether the process repeats, and a gated sub is skipped
-/// together with its continuation children. An ungated parent or a directive
-/// with successors cannot express that, so the directive is replaced by an
+/// A directive is meaningful only as a TAIL child reached through a gate: either
+/// its parent clause is GATED (a gated sub is skipped together with its
+/// continuation children), or the directive itself carries the "if you do" of an
+/// OPTIONAL parent ("you may <A>. If you do, repeat this process."). The gate is
+/// what decides whether the process repeats. An ungated directive under an ungated
+/// parent, an "if you do" directive under an ungated mandatory parent, or a directive with
+/// successors cannot express that, so the directive is replaced by an
 /// `Effect::unimplemented` gap (fail closed: no loop is stamped, and coverage
 /// stays honest) rather than left to loop until a zone runs dry. Validation lives
 /// at assembly because an outer "if" scope is applied after the nested body parse.
@@ -6092,7 +6151,13 @@ pub(super) fn bind_repeat_directives(root: &mut AbilityDefinition) -> bool {
     loop {
         let gated = node.condition.is_some();
         let invalid = node.sub_ability.as_ref().is_some_and(|sub| {
-            sub.effect.is_repeat_directive() && (!gated || sub.sub_ability.is_some())
+            let self_gated = node.optional
+                && sub
+                    .condition
+                    .as_ref()
+                    .is_some_and(AbilityCondition::is_optional_effect_performed);
+            sub.effect.is_repeat_directive()
+                && (!(gated || self_gated) || sub.sub_ability.is_some())
         });
         if invalid {
             // Replace the invalid directive in place with an honest gap, keeping

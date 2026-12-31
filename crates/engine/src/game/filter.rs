@@ -11,8 +11,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::game::combat;
 use crate::game::crew_payment::CrewHistoryPair;
-use crate::game::game_object::GameObject;
 use crate::game::game_object::ObjectIncarnationRefExt;
+use crate::game::game_object::{CastOrigin, GameObject};
 use crate::game::keywords::HeldObject;
 use crate::game::players::LinkedExilePile;
 use crate::game::quantity::{
@@ -1002,6 +1002,7 @@ fn filter_prop_characteristic_reads_at(
         // right operand does not make the relation immutable.
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Owned { .. }
+        | FilterProp::CastFromZone { owner: Some(_), .. }
         // CR 302.6: reads the `summoning_sick` continuity flag, which layer 2
         // re-arms for every permanent whose controller changed (CR 613.1b).
         | FilterProp::ControlledContinuouslySinceTurnBegan
@@ -1052,7 +1053,7 @@ fn filter_prop_characteristic_reads_at(
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
+        | FilterProp::CastFromZone { owner: None, .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -3627,17 +3628,19 @@ fn player_filter_contains_input(
             false,
             None,
         ),
-        PlayerFilter::AnyOf { filters } => filters.iter().any(|f| {
-            player_filter_contains_input(
-                f,
-                predicate,
-                raw_reference,
-                scalar_filter,
-                population_leaf,
-                false,
-                None,
-            )
-        }),
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
+            filters.iter().any(|f| {
+                player_filter_contains_input(
+                    f,
+                    predicate,
+                    raw_reference,
+                    scalar_filter,
+                    population_leaf,
+                    false,
+                    None,
+                )
+            })
+        }
         PlayerFilter::Controller
         | PlayerFilter::Opponent
         | PlayerFilter::DefendingPlayer
@@ -3646,6 +3649,7 @@ fn player_filter_contains_input(
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -4246,7 +4250,8 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::MostPrevalentCreatureTypeIn {
             scope: controller, ..
         } => Some(controller),
-        FilterProp::HasAttachment { controller, .. }
+        FilterProp::CastFromZone { owner: controller, .. }
+        | FilterProp::HasAttachment { controller, .. }
         | FilterProp::HasAnyAttachmentOf { controller, .. }
         | FilterProp::NameMatchesAnyPermanent { controller }
         | FilterProp::Attacking {
@@ -4266,7 +4271,6 @@ fn declared_group_controller(prop: &mut FilterProp) -> Option<&mut ControllerRef
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { .. }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -8017,7 +8021,7 @@ fn record_property_threshold_reads_candidate(prop: &FilterProp) -> bool {
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::ControllerMatches { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _ }
+        | FilterProp::CastFromZone { .. }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -10947,7 +10951,7 @@ fn spell_record_matches_filter_unchecked(
                 spell_record_matches_type_filter(record, type_filter, all_creature_types)
             }) && properties
                 .iter()
-                .all(|prop| spell_record_matches_property(record, prop))
+                .all(|prop| spell_record_matches_property(record, prop, controller))
         }
         TargetFilter::Or { filters } => filters.iter().any(|inner| {
             spell_record_matches_filter_unchecked(record, inner, controller, all_creature_types)
@@ -11096,7 +11100,7 @@ pub fn spell_object_matches_filter_from_for(
     all_creature_types: &[String],
     fused: bool,
 ) -> bool {
-    let record = spell_cast_record_from_object_for(spell_obj, fused);
+    let record = spell_cast_record_from_object_for(spell_obj, origin_zone, fused);
     spell_object_matches_filter_inner(
         &record,
         origin_zone,
@@ -11208,7 +11212,8 @@ pub(super) fn spell_object_matches_filter_with_view(
     let Some(source_obj) = state.objects.get(&source_id) else {
         return false;
     };
-    let mut record = spell_cast_record_from_object_for(spell_obj, fused);
+    let mut record = spell_cast_record_from_object_for(spell_obj, origin_zone, fused);
+    record.from_zone_owner = state.sole_zone_owner(record.from_zone, record.from_zone_owner);
     if let Some(x) = announced_x {
         record.mana_value = spell_obj.spell_mana_value_with_announced_x(fused, x);
     }
@@ -11248,16 +11253,20 @@ pub(super) fn spell_object_matches_filter_with_view(
 /// Non-fuse-aware entry retained for existing tests; production reaches the
 /// projection through `spell_cast_record_from_object_for` with the fused hint.
 #[cfg(test)]
-fn spell_cast_record_from_object(spell_obj: &GameObject) -> SpellCastRecord {
-    spell_cast_record_from_object_for(spell_obj, false)
+fn spell_cast_record_from_object(spell_obj: &GameObject, origin_zone: Zone) -> SpellCastRecord {
+    spell_cast_record_from_object_for(spell_obj, origin_zone, false)
 }
 
 /// Fuse-aware sibling of [`spell_cast_record_from_object`]. `fused` selects the
 /// COMBINED-characteristics projection (CR 702.102b) for a pre-payment fused
 /// split spell whose `fused_split_spell` marker is not yet set; the non-`_for`
 /// entry delegates with `fused = false`.
-fn spell_cast_record_from_object_for(spell_obj: &GameObject, fused: bool) -> SpellCastRecord {
-    crate::game::restrictions::live_spell_cast_record_for(spell_obj, spell_obj.zone, fused)
+fn spell_cast_record_from_object_for(
+    spell_obj: &GameObject,
+    origin_zone: Zone,
+    fused: bool,
+) -> SpellCastRecord {
+    crate::game::restrictions::live_spell_cast_record_for(spell_obj, origin_zone, fused)
 }
 
 #[derive(Clone, Copy)]
@@ -11365,6 +11374,7 @@ fn spell_object_matches_filter_inner_unchecked(
                     zone,
                     licensed,
                     prop,
+                    source_controller,
                     all_creature_types,
                     context,
                 )
@@ -11655,6 +11665,7 @@ fn spell_object_matches_property(
     zone: Zone,
     licensed: Option<Zone>,
     prop: &FilterProp,
+    source_controller: PlayerId,
     all_creature_types: &[String],
     context: Option<SpellFilterContext<'_>>,
 ) -> bool {
@@ -11713,11 +11724,25 @@ fn spell_object_matches_property(
         FilterProp::InAnyZone { zones } => !record.from_outside_game && zones.contains(&zone),
         // CR 601.2a + CR 400.11: Recurse through this cast-origin evaluator so
         // `Not(InZone(Hand))` also admits casts from outside the game.
-        FilterProp::Not { prop: inner } => {
-            !spell_object_matches_property(record, zone, None, inner, all_creature_types, context)
-        }
+        FilterProp::Not { prop: inner } => !spell_object_matches_property(
+            record,
+            zone,
+            None,
+            inner,
+            source_controller,
+            all_creature_types,
+            context,
+        ),
         FilterProp::AnyOf { props } => props.iter().any(|inner| {
-            spell_object_matches_property(record, zone, None, inner, all_creature_types, context)
+            spell_object_matches_property(
+                record,
+                zone,
+                None,
+                inner,
+                source_controller,
+                all_creature_types,
+                context,
+            )
         }),
         FilterProp::Cmc { comparator, value } => {
             let threshold = match value {
@@ -11900,7 +11925,7 @@ fn spell_object_matches_property(
                 .and_then(|id| ctx.state.objects.get(&id))
                 .is_some_and(|spell| spell.is_represented_by_a_card())
         }),
-        _ => spell_record_matches_property(record, prop),
+        _ => spell_record_matches_property(record, prop, source_controller),
     }
 }
 
@@ -11951,7 +11976,11 @@ fn spell_record_matches_type_filter(
     }
 }
 
-fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) -> bool {
+fn spell_record_matches_property(
+    record: &SpellCastRecord,
+    prop: &FilterProp,
+    controller: PlayerId,
+) -> bool {
     match prop {
         FilterProp::WithKeyword { value } => record.keywords.iter().any(|k| k == value),
         FilterProp::HasKeywordKind { value } => record.keywords.iter().any(|k| k.kind() == *value),
@@ -11976,7 +12005,7 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
                 || record.core_types.contains(&CoreType::Artifact)
                 || record.subtypes.iter().any(|s| s == "Saga")
         }
-        FilterProp::NotHistoric => !spell_record_matches_property(record, &FilterProp::Historic),
+        FilterProp::NotHistoric => !spell_record_matches_property(record, &FilterProp::Historic, controller),
         FilterProp::ColorCount { comparator, count } => {
             comparator.evaluate(record.colors.len() as i32, i32::from(*count))
         }
@@ -12038,9 +12067,9 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
         // Disjunctive composite: recurse into inner props under the same snapshot.
         FilterProp::AnyOf { props } => props
             .iter()
-            .any(|p| spell_record_matches_property(record, p)),
+            .any(|p| spell_record_matches_property(record, p, controller)),
         // CR 608.2c: Logical negation — recurse under the same snapshot and invert.
-        FilterProp::Not { prop } => !spell_record_matches_property(record, prop),
+        FilterProp::Not { prop } => !spell_record_matches_property(record, prop, controller),
         // CR 111.1: Spell-cast records only track cast spells. Tokens are
         // permanents, so token identity is false and nontoken identity is true
         // for this snapshot shape.
@@ -12052,8 +12081,31 @@ fn spell_record_matches_property(record: &SpellCastRecord, prop: &FilterProp) ->
         // CR 601.2a + CR 400.11: a spell cast from a zone carries that
         // origin in its cast-time snapshot; an outside-the-game cast has no
         // zone and therefore cannot satisfy this predicate.
-        FilterProp::CastFromZone { zone } => {
-            !record.from_outside_game && record.from_zone == *zone
+        FilterProp::CastFromZone { zone, owner } => {
+            !record.from_outside_game
+                && record.from_zone == *zone
+                && match owner {
+                    None => true,
+                    Some(ControllerRef::You) => record.from_zone_owner.is_none_or(|o| o == controller),
+                    // The ordinal filter guard refuses other owners.
+                    Some(
+                        ControllerRef::Opponent
+                        | ControllerRef::ScopedPlayer
+                        | ControllerRef::TargetPlayer
+                        | ControllerRef::TargetOpponent
+                        | ControllerRef::ParentTargetController
+                        | ControllerRef::EventTargetController
+                        | ControllerRef::ParentTargetOwner
+                        | ControllerRef::DefendingPlayer { .. }
+                        | ControllerRef::ChosenPlayer { .. }
+                        | ControllerRef::DeclaredPlayer { .. }
+                        | ControllerRef::SourceChosenPlayer
+                        | ControllerRef::TriggeringPlayer
+                        | ControllerRef::EnchantedPlayer
+                        | ControllerRef::ActivePlayer
+                        | ControllerRef::SpecificPlayer { .. },
+                    ) => false,
+                }
         }
         FilterProp::CastThisTurn { .. } => false,
         FilterProp::WasPlayed => true,
@@ -13666,7 +13718,17 @@ fn matches_filter_prop(
         // CR 601.2a + CR 400.11 + CR 707.10: use the single cast-provenance
         // authority so stack ability context, object stamps, outside-game
         // spells, and uncast copies all share one origin interpretation.
-        FilterProp::CastFromZone { zone } => obj.cast_origin_zone() == Some(*zone),
+        FilterProp::CastFromZone { zone, owner } => {
+            obj.cast_origin_zone() == Some(*zone)
+                && owner.as_ref().is_none_or(|owner| {
+                    zone_axis_admits(
+                        state,
+                        Some(*zone),
+                        CastOrigin::effective(obj).zone_owner,
+                        |seat| owned_axis_admits(state, source, owner, seat),
+                    )
+                })
+        }
         // CR 601.2i + CR 707.10: cast provenance, not current control or origin
         // zone, identifies a cast; copies have no occurrence. The current-turn
         // journal lookup also rejects coordinates left over from earlier turns.
@@ -14469,6 +14531,14 @@ fn matches_filter_prop(
                         .iter()
                         .any(|t| matches!(t, TargetRef::Object(id) if *id == object_id))
                 })
+            } else if let (TargetFilter::EventTarget, Some(pin)) = (
+                reference.as_ref(),
+                source
+                    .ability
+                    .and_then(|a| a.context.triggering_spell_target),
+            ) {
+                // CR 608.2k + CR 400.7: A returned object is a different member.
+                pin == ObjectIncarnationRef::from_object(obj)
             } else if let TargetFilter::GrantingObject { bound } = **reference {
                 is_stamped_granter(obj, bound.or(source.granting_object))
             } else if matches!(**reference, TargetFilter::LastCreated) {
@@ -14764,15 +14834,32 @@ pub(crate) fn entry_targets_satisfy(
     if require_all {
         // CR 115.9c + CR 115.9b: exactly one different object or player was chosen,
         // and it still counts; a departed target is ignored, so it cannot be the "only" one.
-        match slots.split_first() {
-            Some((Some(first), rest)) => {
-                rest.iter().all(|slot| slot.as_ref() == Some(first)) && check(first)
-            }
-            _ => false,
-        }
+        only_counted_target(&slots).is_some_and(check)
     } else {
         slots.iter().flatten().any(check)
     }
+}
+
+/// CR 115.9c: Repeated positions may name the same current target.
+fn only_counted_target(slots: &[Option<TargetRef>]) -> Option<&TargetRef> {
+    let (Some(first), rest) = slots.split_first()? else {
+        return None;
+    };
+    rest.iter()
+        .all(|slot| slot.as_ref() == Some(first))
+        .then_some(first)
+}
+
+/// CR 115.9c: The one object a spell targets, when it targets nothing else.
+pub(crate) fn only_object_target(
+    state: &GameState,
+    entry: &crate::types::game_state::StackEntry,
+) -> Option<ObjectIncarnationRef> {
+    let slots = stack_entry_counted_targets(state, entry);
+    let TargetRef::Object(id) = only_counted_target(&slots)? else {
+        return None;
+    };
+    state.objects.get(id).map(ObjectIncarnationRef::from_object)
 }
 
 /// CR 115.9b: each chosen target of a stack entry, `None` when it is ignored —
@@ -15008,12 +15095,20 @@ fn zone_change_record_matches_property(
         // outside-game copy may carry its staging zone in `cast_from_zone`, but
         // CR 400.11 says outside the game is not a zone, so the typed
         // provenance must be `OutsideGame` and cannot satisfy `is_from`.
-        FilterProp::CastFromZone { zone } => {
+        // The record has the object's owner. It lacks the original zone owner
+        // for a cast card copy that became a permanent. No printed owner-scoped
+        // cast-origin filter reads such a zone-change record.
+        FilterProp::CastFromZone { zone, owner } => {
             let provenance = match record.trigger_source_context() {
                 Some(context) if context.created_outside_game => Some(CastProvenance::OutsideGame),
                 _ => record.cast_from_zone.map(CastProvenance::Zone),
             };
             provenance.is_some_and(|provenance| provenance.is_from(*zone))
+                && owner.as_ref().is_none_or(|owner| {
+                    zone_axis_admits(state, Some(*zone), record.owner, |seat| {
+                        owned_axis_admits(state, source, owner, seat)
+                    })
+                })
         }
 
         // -------- Group 2: source/event relational --------
@@ -19694,9 +19789,26 @@ mod tests {
                 blank(),
             ),
             (
-                FilterProp::CastFromZone { zone: Zone::Exile },
+                FilterProp::CastFromZone {
+                    zone: Zone::Exile,
+                    owner: None,
+                },
                 cast_from(Zone::Exile),
                 cast_from(Zone::Hand),
+            ),
+            (
+                FilterProp::CastFromZone {
+                    zone: Zone::Graveyard,
+                    owner: Some(ControllerRef::You),
+                },
+                SpellCastRecord {
+                    from_zone_owner: Some(PlayerId(0)),
+                    ..cast_from(Zone::Graveyard)
+                },
+                SpellCastRecord {
+                    from_zone_owner: Some(PlayerId(1)),
+                    ..cast_from(Zone::Graveyard)
+                },
             ),
             (
                 FilterProp::InZone { zone: Zone::Exile },
@@ -19757,6 +19869,10 @@ mod tests {
 
         let single_target = || typed(FilterProp::HasSingleTarget);
         let refused = vec![
+            typed(FilterProp::CastFromZone {
+                zone: Zone::Graveyard,
+                owner: Some(ControllerRef::Opponent),
+            }),
             single_target(),
             typed(FilterProp::IsChosenCreatureType {
                 chosen_by: ChosenCreatureTypeBy::Source,
@@ -21622,6 +21738,7 @@ mod tests {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -21686,7 +21803,8 @@ mod tests {
             );
 
         // Non-fused: front half only — MV 2, colors {U, B}. Neither filter matches.
-        let unfused = spell_cast_record_from_object(sc.state.objects.get(&breaking).unwrap());
+        let unfused =
+            spell_cast_record_from_object(sc.state.objects.get(&breaking).unwrap(), Zone::Hand);
         assert_eq!(
             unfused.mana_value, 2,
             "a non-fused split cast is projected with the front-half mana value (2)"
@@ -21704,7 +21822,8 @@ mod tests {
             .get_mut(&breaking)
             .unwrap()
             .fused_split_spell = true;
-        let fused = spell_cast_record_from_object(sc.state.objects.get(&breaking).unwrap());
+        let fused =
+            spell_cast_record_from_object(sc.state.objects.get(&breaking).unwrap(), Zone::Hand);
         assert_eq!(
             fused.mana_value, 8,
             "a fused split spell is projected with the COMBINED mana value (8), not the front half (2)"
@@ -21741,6 +21860,7 @@ mod tests {
             has_x_in_cost: true,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -21926,6 +22046,7 @@ mod tests {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -24606,6 +24727,7 @@ mod tests {
                 target_player: None,
                 selection_constraint: crate::types::ability::SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![crate::types::zones::Zone::Library],
             },
             vec![TargetRef::Object(entered)],
@@ -28754,7 +28876,7 @@ mod tests {
         );
         state.objects.get_mut(&id).unwrap().mana_cost = ManaCost::generic(1);
         let spell = &state.objects[&id];
-        let spell_record = spell_cast_record_from_object(spell);
+        let spell_record = spell_cast_record_from_object(spell, Zone::Hand);
         let zone_record = ZoneChangeRecord {
             departed_face_down: None,
             mana_value: 1,
@@ -29453,6 +29575,7 @@ mod tests {
             target_player: None,
             selection_constraint: crate::types::ability::SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![crate::types::zones::Zone::Library],
         };
         let json = serde_json::to_string(&search).unwrap();
@@ -30815,6 +30938,7 @@ mod tests {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -30829,6 +30953,7 @@ mod tests {
         assert!(spell_record_matches_property(
             &legendary_record,
             &FilterProp::Historic,
+            PlayerId(0),
         ));
 
         // Leg 2: non-legendary artifact spell.
@@ -30836,6 +30961,7 @@ mod tests {
         assert!(spell_record_matches_property(
             &artifact_record,
             &FilterProp::Historic,
+            PlayerId(0),
         ));
 
         // Leg 3: Saga spell (legendary enchantment subtype).
@@ -30847,6 +30973,7 @@ mod tests {
         assert!(spell_record_matches_property(
             &saga_record,
             &FilterProp::Historic,
+            PlayerId(0),
         ));
 
         // Negative: vanilla creature spell.
@@ -30854,6 +30981,7 @@ mod tests {
         assert!(!spell_record_matches_property(
             &vanilla_record,
             &FilterProp::Historic,
+            PlayerId(0),
         ));
     }
 
@@ -31483,6 +31611,7 @@ mod tests {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -33118,6 +33247,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::Attacking { .. }
             | FilterProp::ProtectorMatches { .. }
             | FilterProp::Owned { .. }
+            | FilterProp::CastFromZone { owner: Some(_), .. }
             | FilterProp::HasAttachment { .. }
             | FilterProp::HasAnyAttachmentOf { .. }
             | FilterProp::MostPrevalentCreatureTypeIn { .. }
@@ -33138,7 +33268,7 @@ mod characteristic_read_classification_tests {
             | FilterProp::TopmostInGraveyard { .. }
             | FilterProp::ControllerMatches { .. }
             | FilterProp::WasPlayed
-            | FilterProp::CastFromZone { .. }
+            | FilterProp::CastFromZone { owner: None, .. }
             | FilterProp::Blocking
             | FilterProp::BlockingSource
             | FilterProp::CombatRelation { .. }
@@ -33330,6 +33460,10 @@ mod characteristic_read_classification_tests {
         let props = [
             FilterProp::CastThisTurn {
                 caster: ControllerRef::You,
+            },
+            FilterProp::CastFromZone {
+                zone: Zone::Graveyard,
+                owner: Some(ControllerRef::You),
             },
             FilterProp::Attacking {
                 scope: Default::default(),
@@ -33695,7 +33829,11 @@ mod declared_group_binder_tests {
                 caster: with.clone(),
             },
             FilterProp::NameMatchesAnyPermanent {
-                controller: Some(with),
+                controller: Some(with.clone()),
+            },
+            FilterProp::CastFromZone {
+                zone: Zone::Graveyard,
+                owner: Some(with),
             },
         ]
     }

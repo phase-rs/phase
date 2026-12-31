@@ -727,6 +727,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         next_extra_phase_id,
         last_added_phase_ids,
         turn_direction,
+        current_added_combat,
         current_combat_attacker_restriction,
         current_combat_attacker_restriction_source,
         seat_order,
@@ -763,6 +764,8 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         game_record: _,
         // Display-only: the game's damage per card. No rule reads it.
         damage_tally: _,
+        // Display-only: what brought each player closer to a loss. No rule reads it.
+        loss_notes: _,
         game_number,
         current_starting_player,
         next_game_chooser,
@@ -998,6 +1001,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         pending_trigger_construction_priority_recipient,
         active_accepted_triggered_mana_node,
         mana_subresolution_depth,
+        unasked_mana_tail,
         // A debug witness reset at action entry, never part of state equality.
         trigger_construction_finisher_ran_this_action: _,
         // Execution-local: `resolve_chain_body` sets it for one step and restores it after.
@@ -1093,6 +1097,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         resolving_modal_instruction, extra_turns, extra_turn_sequence_anchor, turns_to_skip,
         pending_combat_phase_skips, combat_phase_skip_next_turn, scheduled_turn_controls,
         extra_phases, extra_phase_resume, next_extra_phase_id, last_added_phase_ids, turn_direction,
+        current_added_combat,
         current_combat_attacker_restriction, current_combat_attacker_restriction_source, seat_order,
         format_config, fixed_team_seed_remainder, eliminated_players, commander_damage, debug_mode,
         debug_permitted,
@@ -1150,7 +1155,7 @@ fn compare(a: &GameState, b: &GameState, first: bool) -> Vec<RepetitionField> {
         last_discover_value, cost_payment_failed_flag, current_triggered_mana_override,
         pending_cost_move_resume, pending_deferred_life_cost_resume, pending_triggered_mana_resume,
         pending_trigger_construction_priority_recipient, active_accepted_triggered_mana_node,
-        mana_subresolution_depth, pending_discard_for_cost, pending_cast,
+        mana_subresolution_depth, unasked_mana_tail, pending_discard_for_cost, pending_cast,
         legacy_unrouted_pending_casts, in_flight_spell_trigger_carrier, announcement_event_scope,
         planar_deck, planar_controller, scheme_deck, archenemy, horde_wave_remaining,
         horde_wave_nontokens_remaining, horde_turn_index, horde_postcombat_activation_queue,
@@ -3200,6 +3205,7 @@ impl AdvanceOperands for SpellCastRecord {
             has_x_in_cost: _,
             has_adventure: _,
             from_zone: _,
+            from_zone_owner: _,
             from_outside_game: _,
             cast_variant: _,
             was_kicked: _,
@@ -4513,6 +4519,7 @@ impl AdvanceOperands for SpellContext {
             attach_target_bindings: _,
             target_damage_source: _,
             triggering_spell,
+            triggering_spell_target,
             source_ability_provenance: _,
             announced_this_ability: _,
             copied_face: _,
@@ -4538,6 +4545,7 @@ impl AdvanceOperands for SpellContext {
         alt_cost_grant_source.operands(f);
         chain_root_targets.operands(f);
         triggering_spell.operands(f);
+        triggering_spell_target.operands(f);
         linked_exile_reader.operands(f);
         pending_choice_member.operands(f);
         for tapped in cost_tapped_permanents.iter_mut().flatten() {

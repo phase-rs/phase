@@ -159,8 +159,9 @@ pub(crate) enum StateKind {
     /// `StaticCondition::AnyPlayerAttackedYouLastTurn` (last-turn snapshot).
     /// Ledgers are turn-immutable during resolution, so sibling triggers
     /// resolving in the same turn cannot change what they read. Combat removal
-    /// is also observed by `AttackedPlayerOrPlaneswalker`'s live combat read,
-    /// so combat removal conflicts with that reader. Never the `Other`
+    /// is also observed by `AttackedPlayerOrPlaneswalker`'s and
+    /// `PlayerFilter::BeingAttacked`'s live combat reads, so combat removal
+    /// conflicts with those readers. Never the `Other`
     /// catch-all, which conflicts with every read.
     TurnStructure,
     /// Unclassifiable — conflicts with everything (fail-closed).
@@ -2338,6 +2339,7 @@ fn legacy_duration(x: &Duration) -> bool {
         | Duration::Permanent
         | Duration::UntilNextTurnOf { .. }
         | Duration::UntilEndOfNextTurnOf { .. }
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::UntilNextStepOf { .. } => false,
     }
@@ -2533,7 +2535,9 @@ fn legacy_player_filter(x: &PlayerFilter) -> bool {
             exclude,
             relation: _,
         } => legacy_player_filter(exclude),
-        PlayerFilter::AnyOf { filters } => filters.iter().any(legacy_player_filter),
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
+            filters.iter().any(legacy_player_filter)
+        }
         // The damage-source narrowing is a nested object population.
         PlayerFilter::OpponentDealtDamage { source, .. } => {
             source.as_deref().is_some_and(legacy_target_filter)
@@ -2560,6 +2564,7 @@ fn legacy_player_filter(x: &PlayerFilter) -> bool {
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -2731,6 +2736,7 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         } => legacy_controller_ref(controller),
         FilterProp::Attacking { defender: c , .. }
         | FilterProp::AttackedThisTurn { defender: c }
+        | FilterProp::CastFromZone { zone: _, owner: c }
         | FilterProp::HasAttachment { controller: c, .. }
         | FilterProp::HasAnyAttachmentOf { controller: c, .. }
         | FilterProp::NameMatchesAnyPermanent { controller: c } => {
@@ -2766,7 +2772,6 @@ fn legacy_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -3055,6 +3060,7 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         } => member_bound_controller_ref(controller),
         FilterProp::Attacking { defender: c , .. }
         | FilterProp::AttackedThisTurn { defender: c }
+        | FilterProp::CastFromZone { zone: _, owner: c }
         | FilterProp::HasAttachment { controller: c, .. }
         | FilterProp::HasAnyAttachmentOf { controller: c, .. }
         | FilterProp::NameMatchesAnyPermanent { controller: c } => {
@@ -3119,7 +3125,6 @@ fn member_bound_filter_prop(p: &FilterProp) -> bool {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::BlockStatus { .. }
@@ -3397,8 +3402,8 @@ fn legacy_effect(x: &Effect) -> bool {
         | Effect::TargetOnly { target }
         | Effect::Suspect { target, .. }
         | Effect::Unsuspect { target, .. }
-        | Effect::PhaseOut { target }
-        | Effect::PhaseIn { target }
+        | Effect::PhaseOut { target, .. }
+        | Effect::PhaseIn { target, .. }
         // Both scopes' `target` (announced or population filter) can carry a tag;
         // `scope` itself is a tag-free enum.
         | Effect::BecomePrepared { target, .. }
@@ -4658,7 +4663,7 @@ fn filter_prop_operand_reads(prop: &FilterProp) -> RwProfile {
         | FilterProp::ControllerChoseLabel { .. }
         | FilterProp::TopmostInGraveyard { .. }
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _ }
+        | FilterProp::CastFromZone { zone: _, owner: _ }
         | FilterProp::CastThisTurn { .. }
         | FilterProp::Attacking { .. }
         | FilterProp::Blocking
@@ -5301,9 +5306,10 @@ fn rw_duration(x: &Duration) -> RwProfile {
         // module has no read/write walker for (delayed-trigger conditions are
         // not walked either).
         | Duration::UntilEvent { .. }
-        // CR 611.2a + CR 500.7: a turn identity, not player scope or
-        // condition — reads the global `current_extra_turn`, neither
-        // member-bound nor event-live.
+        // CR 611.2a + CR 500.7 + CR 500.8: a turn or combat identity, not
+        // player scope or condition — reads the global `current_extra_turn`
+        // or `current_added_combat`, neither member-bound nor event-live.
+        | Duration::UntilEndOfAddedCombat { .. }
         | Duration::UntilEndOfGrantedTurn { .. }
         | Duration::Permanent => RwProfile::empty(),
         Duration::UntilNextTurnOf { player, .. }
@@ -6177,6 +6183,7 @@ fn rw_effect(
             (p, None)
         }
         Effect::SearchLibrary {
+            zone_selection: _,
             source_zones: _,
             filter: _,
             count,
@@ -6378,7 +6385,7 @@ fn rw_effect(
             p.merge(rw_target_filter(partner_filter));
             (p, None)
         }
-        Effect::PhaseOut { target } => obj_membership_scope(target, chain_root),
+        Effect::PhaseOut { target, scope: _ } => obj_membership_scope(target, chain_root),
         Effect::MadnessCast { cost: _ } => {
             let mut p = ext_write(StateKind::SetMembership);
             p.writes_external.set(StateKind::StackShape);
@@ -8622,7 +8629,7 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
             exclude,
             relation: _,
         } => rw_player_filter(exclude),
-        PlayerFilter::AnyOf { filters } => {
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => {
             let mut p = RwProfile::empty();
             for f in filters {
                 p.merge(rw_player_filter(f));
@@ -8637,6 +8644,20 @@ fn rw_player_filter(x: &PlayerFilter) -> RwProfile {
         // like `ControllerRef::EnchantedPlayer`) and reads this-combat attack
         // declarations against it ⇒ member-bound (refuse batch-T1).
         PlayerFilter::OpponentAttackingEnchantedPlayer => member_bound_read(),
+        // CR 506.3 + CR 506.4: "players being attacked" reads
+        // `state.combat.attackers`, which `Effect::RemoveFromCombat` writes
+        // (`TurnStructure`), and each attacker's battlefield and creature status
+        // (an attacker that leaves the battlefield stops attacking). No per-source
+        // anchor (not member-bound) and no bound event.
+        PlayerFilter::BeingAttacked => {
+            let mut p = reads_board_of(StateKind::TurnStructure);
+            p.merge(board_membership_read(&TargetFilter::Typed(
+                TypedFilter::new(TypeFilter::Creature).properties(vec![FilterProp::InZone {
+                    zone: Zone::Battlefield,
+                }]),
+            )));
+            p
+        }
         // CR 603.10a + CR 608.2h: reads the per-resolution tracked object set and
         // its cause stamps — a look-back referent keyed on specific members (and
         // their LKI) ⇒ member-bound, refuse batch-T1. The inner filter is
@@ -11892,6 +11913,7 @@ mod tests {
     }
     fn search_own() -> Effect {
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
             filter: creature(),
             count: qfix(1),
@@ -12240,6 +12262,53 @@ mod attacked_referent_classification_tests {
                 }
             ),
             "distinct-event siblings: one's damage can remove the other's recipient"
+        );
+    }
+
+    /// CR 506.3 + CR 506.4: "players being attacked" is a live combat read —
+    /// `combat.attackers` (`TurnStructure`, written by `RemoveFromCombat`) plus
+    /// each attacker's battlefield membership — with no per-source anchor and no
+    /// bound event.
+    #[test]
+    fn being_attacked_rw_profile() {
+        let read = rw_player_filter(&PlayerFilter::BeingAttacked);
+        assert!(
+            read.reads_board.turn_structure,
+            "reads combat.attackers, which RemoveFromCombat writes"
+        );
+        assert!(
+            read.reads_board.set_membership,
+            "an attacker leaving the battlefield stops attacking"
+        );
+        assert!(
+            !read.reads_member_bound(),
+            "no per-source anchor, unlike OAEP"
+        );
+        assert!(!read.reads_event_live, "no bound triggering event");
+
+        // Contrast: OAEP's per-source AttachedTo anchor makes it member-bound.
+        assert!(
+            rw_player_filter(&PlayerFilter::OpponentAttackingEnchantedPlayer).reads_member_bound()
+        );
+    }
+
+    /// CR 102.1 + CR 608.2c: an intersection reads what any member reads, so its
+    /// profile is the union (merge) of the members' profiles.
+    #[test]
+    fn all_of_rw_profile_is_the_union_of_members() {
+        let read = rw_player_filter(&PlayerFilter::AllOf {
+            filters: vec![PlayerFilter::Controller, PlayerFilter::BeingAttacked],
+        });
+        assert!(
+            read.reads_board.turn_structure && read.reads_board.set_membership,
+            "the BeingAttacked member's combat reads must survive the intersection"
+        );
+
+        // Contrast: the Controller member alone reads no combat structure.
+        assert!(
+            !rw_player_filter(&PlayerFilter::Controller)
+                .reads_board
+                .turn_structure
         );
     }
 }

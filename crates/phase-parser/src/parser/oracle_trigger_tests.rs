@@ -1676,7 +1676,7 @@ fn becomes_target_event_object_binds_immediate_card_bodies() {
             execute.effect
         );
         let target = match execute.effect.as_ref() {
-            Effect::PhaseOut { target }
+            Effect::PhaseOut { target, .. }
             | Effect::Pump { target, .. }
             | Effect::PumpAll { target, .. }
             | Effect::PutCounter { target, .. } => target,
@@ -1947,6 +1947,75 @@ fn becomes_target_nonreferential_delayed_payload_is_preserved() {
     assert!(matches!(effect.effect.as_ref(), Effect::Draw { .. }));
 }
 
+/// CR 115.10a + CR 702.26a + CR 603.7c: the trigger mass walkers delegate to
+/// the shared `mass_population_filter` authority, so a scope-All PhaseOut's
+/// population filter is rebound/detected exactly like the other mass families,
+/// while a plain All population is not mistaken for an event reference.
+#[test]
+fn phase_out_scope_all_participates_in_trigger_mass_walkers() {
+    // rebind_parent_target_to_event_target_in_effect
+    let mut all_parent = Effect::PhaseOut {
+        target: TargetFilter::ParentTarget,
+        scope: EffectScope::All,
+    };
+    rebind_parent_target_to_event_target_in_effect(&mut all_parent);
+    assert_eq!(
+        all_parent,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTarget,
+            scope: EffectScope::All,
+        }
+    );
+    let mut single_parent = Effect::PhaseOut {
+        target: TargetFilter::ParentTarget,
+        scope: EffectScope::Single,
+    };
+    rebind_parent_target_to_event_target_in_effect(&mut single_parent);
+    assert_eq!(
+        single_parent,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTarget,
+            scope: EffectScope::Single,
+        },
+        "Single PhaseOut is still visited through each_target_filter_mut"
+    );
+    let mut all_plain = Effect::PhaseOut {
+        target: TargetFilter::Typed(TypedFilter::creature()),
+        scope: EffectScope::All,
+    };
+    let before = all_plain.clone();
+    rebind_parent_target_to_event_target_in_effect(&mut all_plain);
+    assert_eq!(all_plain, before);
+
+    // rebind_parent_target_controller_in_effect
+    let mut all_controller = Effect::PhaseOut {
+        target: TargetFilter::ParentTargetController,
+        scope: EffectScope::All,
+    };
+    rebind_parent_target_controller_in_effect(&mut all_controller);
+    assert_eq!(
+        all_controller,
+        Effect::PhaseOut {
+            target: TargetFilter::EventTargetController,
+            scope: EffectScope::All,
+        }
+    );
+
+    // effect_contains_event_target
+    assert!(effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::EventTarget,
+        scope: EffectScope::All,
+    }));
+    assert!(effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::EventTarget,
+        scope: EffectScope::Single,
+    }));
+    assert!(!effect_contains_event_target(&Effect::PhaseOut {
+        target: TargetFilter::Typed(TypedFilter::creature()),
+        scope: EffectScope::All,
+    }));
+}
+
 #[test]
 fn teferis_veil_delayed_trigger_keeps_non_event_target_binding() {
     let parsed = parse_oracle_text(
@@ -1964,7 +2033,8 @@ fn teferis_veil_delayed_trigger_keeps_non_event_target_binding() {
     assert!(matches!(
         effect.effect.as_ref(),
         Effect::PhaseOut {
-            target: TargetFilter::TriggeringSource
+            target: TargetFilter::TriggeringSource,
+            scope: EffectScope::Single,
         }
     ));
 }
@@ -15335,7 +15405,7 @@ fn trigger_opponent_casts_from_anywhere_other_than_hand() {
 fn trigger_you_cast_a_spell_from_your_graveyard() {
     let def = parse_trigger_line(
         "Whenever you cast a spell from your graveyard, draw a card.",
-        "Test Card",
+        "Secrets of the Dead",
     );
     assert_eq!(def.mode, TriggerMode::SpellCast);
     assert_eq!(def.valid_target, Some(TargetFilter::Controller));
@@ -15343,6 +15413,97 @@ fn trigger_you_cast_a_spell_from_your_graveyard() {
         def.spell_cast_origin,
         OriginConstraint::Equals(Zone::Graveyard)
     );
+    assert_eq!(
+        def.valid_card,
+        Some(TargetFilter::Typed(TypedFilter::card().properties(vec![
+            FilterProp::CastFromZone {
+                zone: Zone::Graveyard,
+                owner: Some(ControllerRef::You),
+            },
+        ])))
+    );
+}
+
+#[test]
+fn cast_trigger_origin_preserves_the_zone_owner() {
+    for (phrase, zone, owner) in [
+        ("your library", Zone::Library, Some(ControllerRef::You)),
+        ("any library", Zone::Library, None),
+        ("a graveyard", Zone::Graveyard, None),
+        ("a player's graveyard", Zone::Graveyard, None),
+        (
+            "an opponent's graveyard",
+            Zone::Graveyard,
+            Some(ControllerRef::Opponent),
+        ),
+        (
+            "an opponent’s graveyard",
+            Zone::Graveyard,
+            Some(ControllerRef::Opponent),
+        ),
+    ] {
+        let def = parse_trigger_line(
+            &format!("Whenever you cast a spell from {phrase}, draw a card."),
+            "Test Card",
+        );
+        assert_eq!(def.mode, TriggerMode::SpellCast, "{phrase}");
+        assert_eq!(
+            def.spell_cast_origin,
+            OriginConstraint::Equals(zone),
+            "{phrase}"
+        );
+        assert_eq!(
+            def.valid_card,
+            owner.map(
+                |owner| TargetFilter::Typed(TypedFilter::card().properties(vec![
+                    FilterProp::CastFromZone {
+                        zone,
+                        owner: Some(owner)
+                    },
+                ]))
+            ),
+            "{phrase}"
+        );
+    }
+    let ownerless =
+        cast_trigger("you cast a spell from anywhere other than a graveyard or any library");
+    assert_eq!(ownerless.mode, TriggerMode::SpellCast);
+    assert_eq!(
+        ownerless.spell_cast_origin,
+        OriginConstraint::OneOf(vec![
+            Zone::Hand,
+            Zone::Battlefield,
+            Zone::Stack,
+            Zone::Exile,
+            Zone::Command,
+        ])
+    );
+    for phrase in [
+        "a hand",
+        "any hand",
+        "an opponent's hand",
+        "their graveyard",
+        "their library",
+        "anywhere other than your graveyard",
+        "anywhere other than a graveyard or your library",
+    ] {
+        assert_unread_clause(&format!("you cast a spell from {phrase}"));
+    }
+}
+
+/// Synthetic lines: no printed trigger says "whenever you play a card from your
+/// graveyard", or joins playing a land to casting from your graveyard.
+#[test]
+fn play_card_trigger_refuses_an_owned_origin_before_land_dispatch() {
+    assert_unread_clause("you play a card from your graveyard");
+    assert_unread_clause("you play a land or cast a spell from your graveyard");
+
+    let def = parse_trigger_line(
+        "Whenever you play a card from exile, draw a card.",
+        "Test Card",
+    );
+    assert_eq!(def.mode, TriggerMode::PlayCard);
+    assert_eq!(def.spell_cast_origin, OriginConstraint::Equals(Zone::Exile));
 }
 
 /// CR 205.3a + CR 601.2: "Whenever you cast an Aura, Equipment, or Vehicle
@@ -42041,6 +42202,126 @@ fn septic_rats_defending_player_poisoned_gates_the_pump() {
     assert_eq!(execute.duration, Some(Duration::UntilEndOfTurn));
 }
 
+/// Norn's Decree, second trigger: "Whenever a player attacks, if one or more
+/// players being attacked are poisoned, the attacking player draws a card."
+/// CR 603.4: the guard hoists as an intervening-if over the live attacked
+/// population (CR 508.6) intersected with the poisoned predicate (CR 122.1f);
+/// "the attacking player" is the player who declared the attack — the
+/// triggering player (CR 506.2 + CR 508.3d).
+/// Before the fix the whole clause stayed `Unimplemented{unparsed_condition}`.
+#[test]
+fn norns_decree_attack_trigger_hoists_poisoned_attacked_player_condition() {
+    let def = parse_trigger_line(
+        "Whenever a player attacks, if one or more players being attacked are poisoned, the attacking player draws a card.",
+        "Norn's Decree",
+    );
+    assert_eq!(def.mode, TriggerMode::Attacks);
+    assert_eq!(
+        def.condition,
+        Some(TriggerCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::AllOf {
+                        filters: vec![
+                            PlayerFilter::BeingAttacked,
+                            PlayerFilter::PlayerAttribute {
+                                relation: PlayerRelation::All,
+                                attr: Box::new(QuantityRef::PlayerCounter {
+                                    kind: PlayerCounterKind::Poison,
+                                    scope: CountScope::ScopedPlayer,
+                                }),
+                                comparator: Comparator::GE,
+                                value: Box::new(QuantityExpr::Fixed { value: 1 }),
+                            },
+                        ],
+                    },
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        }),
+        "the guard must hoist as the poisoned-attacked-player count, got {:?}",
+        def.condition
+    );
+    let execute = def.execute.as_ref().expect("should have execute");
+    assert_eq!(
+        *execute.effect,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::TriggeringPlayer,
+        },
+        "the attacking player draws"
+    );
+    assert!(!has_unimplemented(execute));
+}
+
+/// CR 506.2 + CR 508.3d: only an attack head rebinds "the attacking player"
+/// to the declaring player. A damage-done head also sets the triggering-player
+/// scope (that player is the damaged one), so "the attacking player" there
+/// keeps its event-context reading, the damage source's controller. No
+/// printed card has this shape; it pins the boundary of Norn's Decree's
+/// binding.
+#[test]
+fn attacking_player_keeps_source_controller_after_damage_done_head() {
+    let def = parse_trigger_line(
+        "Whenever ~ deals combat damage to a player, the attacking player draws a card.",
+        "Test Source",
+    );
+    let execute = def.execute.as_ref().expect("should have execute");
+    assert_eq!(
+        *execute.effect,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::TriggeringSourceController,
+        },
+        "a damage head is not an attack head"
+    );
+}
+
+/// Norn's Decree, first trigger: "Whenever one or more creatures an opponent
+/// controls deal combat damage to you, that opponent gets a poison counter."
+/// CR 120.1 + CR 510.2 + CR 603.2c: the simultaneous combat damage is one
+/// batched event and "that opponent" is the controller of the creatures that
+/// dealt it (`ParentTargetController`), not the defending player.
+#[test]
+fn norns_decree_batched_damage_trigger_binds_that_opponent_to_source_controller() {
+    let def = parse_trigger_line(
+        "Whenever one or more creatures an opponent controls deal combat damage to you, that opponent gets a poison counter.",
+        "Norn's Decree",
+    );
+    assert_eq!(def.mode, TriggerMode::DamageDoneOnceByController);
+    assert!(def.batched);
+    assert_eq!(def.valid_target, Some(TargetFilter::Controller));
+    let execute = def.execute.as_ref().expect("should have execute");
+    assert_eq!(
+        *execute.effect,
+        Effect::GivePlayerCounter {
+            counter_kind: PlayerCounterKind::Poison,
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::ParentTargetController,
+        },
+        "\"that opponent\" is the damage sources' controller"
+    );
+    assert_eq!(
+        relative_player_scope_for_condition(
+            "whenever one or more creatures an opponent controls deal combat damage to you"
+        ),
+        Some(ControllerRef::ParentTargetController)
+    );
+    // Hostile: batched heads whose sources are not opponent-controlled, or
+    // whose recipient is not "you", introduce no damage-source controller.
+    for cond in [
+        "whenever one or more pirates you control deal damage to your opponents",
+        "whenever one or more creatures you control deal combat damage to a player",
+    ] {
+        assert_ne!(
+            relative_player_scope_for_condition(cond),
+            Some(ControllerRef::ParentTargetController),
+            "{cond:?} must not bind the damage-source controller"
+        );
+    }
+}
+
 /// Siege Dragon: "Whenever this creature attacks, if defending player
 /// controls no Walls, it deals 2 damage to each creature without flying
 /// that player controls." A before/after parse-diff audit of every printed
@@ -56189,6 +56470,7 @@ fn nth_spell_triggers_refuse_unread_words_and_keep_printed_filters() {
                         TargetFilter::Typed(TypedFilter::new(spell_type).properties(vec![
                             FilterProp::CastFromZone {
                                 zone: Zone::Graveyard,
+                                owner: Some(ControllerRef::You),
                             },
                         ]))
                     })
@@ -56338,7 +56620,10 @@ fn nth_spell_triggers_refuse_filters_the_cast_history_cannot_answer() {
         ),
         (
             "spell from exile",
-            FilterProp::CastFromZone { zone: Zone::Exile },
+            FilterProp::CastFromZone {
+                zone: Zone::Exile,
+                owner: None,
+            },
         ),
         (
             "creature spell with flying",
@@ -57206,4 +57491,71 @@ fn dying_object_mana_value_positive_gate_ne_zero_respects_signedness() {
         None,
         "signed power != 0 can be negative and must not bind EventContextAmount"
     );
+}
+
+// CR 608.2k + CR 707.10d: The cast target supplies the exclusion.
+#[test]
+fn precursor_full_oracle_binds_the_only_golem() {
+    let text =
+        "When this creature enters, create two 3/3 colorless Golem artifact creature tokens.\n\
+        Whenever a player casts an instant or sorcery spell that targets only a single Golem, \
+        that player copies that spell for each other Golem that spell could target. \
+        Each copy targets a different one of those Golems.";
+    let parse = |text: &str| {
+        parse_oracle_text(
+            text,
+            "Precursor Golem",
+            &[],
+            &["Artifact".into(), "Creature".into()],
+            &["Golem".into()],
+        )
+    };
+    let parsed = parse(text);
+    assert_eq!(parsed.triggers.len(), 2);
+    let trigger = &parsed.triggers[1];
+    assert_eq!(trigger.mode, TriggerMode::SpellCast);
+    let execute = trigger.execute.as_deref().unwrap();
+    assert!(execute.sub_ability.is_none());
+    assert!(matches!(
+        *execute.effect,
+        Effect::CopySpell {
+            target: TargetFilter::TriggeringSource,
+            copier: Some(ControllerRef::TriggeringPlayer),
+            retarget: CopyRetargetPermission::RetargetEachCopyToIterationMember,
+            ..
+        }
+    ));
+    let Some(QuantityExpr::Ref {
+        qty:
+            QuantityRef::ObjectCount {
+                filter: TargetFilter::Typed(population),
+            },
+    }) = &execute.repeat_for
+    else {
+        panic!("missing copy population")
+    };
+    assert_eq!(
+        population.type_filters,
+        [TypeFilter::Subtype("Golem".into())]
+    );
+    assert_eq!(population.controller, None);
+    assert_eq!(
+        population.properties,
+        [
+            FilterProp::CouldBeTargetedByTriggeringSpell,
+            FilterProp::DistinctFrom {
+                reference: Box::new(TargetFilter::EventTarget)
+            },
+        ]
+    );
+
+    // Unprinted grammar negative based on Precursor Golem.
+    let mismatch = parse(&text.replace("those Golems", "those Elves"));
+    let head = mismatch.triggers[1].execute.as_deref().unwrap();
+    assert_eq!(head.effect, execute.effect);
+    assert_eq!(head.repeat_for, execute.repeat_for);
+    assert!(matches!(
+        *head.sub_ability.as_deref().unwrap().effect,
+        Effect::Unimplemented { .. }
+    ));
 }

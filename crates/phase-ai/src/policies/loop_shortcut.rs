@@ -104,8 +104,9 @@ impl TacticalPolicy for LoopShortcutPolicy {
     ) -> Option<f32> {
         // A hard-veto backstop for the CR 733.2a shortcut protocol: a pure state-machine policy
         // with no deck signal (mirrors `XCastGatePolicy` / `SelfCostValuePolicy`). `verdict`
-        // short-circuits on one enum-discriminant compare for every non-shortcut candidate, so the
-        // unconditional activation costs nothing in the search inner loop.
+        // leaves every non-shortcut candidate after the session's check for a taken loop and one
+        // enum-discriminant compare, so the unconditional activation costs little in the search
+        // inner loop.
         // activation-constant: unconditional Reject backstop; all gating lives in `verdict`.
         Some(1.0)
     }
@@ -114,7 +115,12 @@ impl TacticalPolicy for LoopShortcutPolicy {
         let na = || PolicyVerdict::neutral(PolicyReason::new("loop_shortcut_na"));
         // (see `cycles_to_proposer_elimination` below for the CR 704 self-cost predicate)
 
-        // Cheapest possible gate FIRST (one enum-discriminant compare): every `ActivateAbility`
+        // The seat still holds what the loop it took gave it, so more is worth nothing now.
+        if (ctx.context.session).repeats_declared_loop(ctx.state, &ctx.candidate.action) {
+            return PolicyVerdict::reject(PolicyReason::new("loop_shortcut_repeats_a_taken_loop"));
+        }
+
+        // Cheap gate before the offer arms (one enum-discriminant compare): every `ActivateAbility`
         // candidate in the game runs this. It is also this policy's contribution to NaN safety —
         // `DeclineShortcut` exits here, so the policy can never reject BOTH candidates.
         // (`softmax_select_pairs` also self-heals on an all-`-inf` vector via its
@@ -575,12 +581,21 @@ mod tests {
     }
 
     fn verdict_for(state: &GameState, candidate: &CandidateAction) -> PolicyVerdict {
+        verdict_in(&AiSession::empty().into(), state, candidate)
+    }
+
+    fn verdict_in(
+        session: &std::sync::Arc<AiSession>,
+        state: &GameState,
+        candidate: &CandidateAction,
+    ) -> PolicyVerdict {
         let config = create_config(AiDifficulty::Medium, Platform::Native);
         let decision = AiDecisionContext {
             waiting_for: state.waiting_for.clone(),
             candidates: vec![declare(IterationCount::Fixed(1)), decline()],
         };
-        let context = crate::context::AiContext::empty(&config.weights);
+        let mut context = crate::context::AiContext::empty(&config.weights);
+        context.session = session.clone();
         LoopShortcutPolicy.verdict(&PolicyContext {
             state,
             decision: &decision,
@@ -2919,6 +2934,936 @@ mod tests {
         );
         for (difficulty, seed, action) in every_answer(&state) {
             assert_eq!(action, Some(declare.clone()), "{difficulty:?} seed {seed}");
+        }
+    }
+
+    /// Boards of real cards on which the AI takes a loop and is asked about it again. One session
+    /// per game; the AI answers every offer, and each "may" is checked against the policy.
+    mod taken_loops {
+        use super::*;
+        use crate::search::choose_action_with_session;
+        use crate::test_support::shared_integration_card_db;
+        use engine::ai_support::legal_actions;
+        use engine::analysis::loop_check::ShortcutResponse;
+        use engine::game::effects::attach::attach_to;
+        use engine::game::scenario::{GameRunner, GameScenario};
+        use engine::game::scenario_db::GameScenarioDbExt;
+        use engine::types::ability::AbilityKind;
+        use engine::types::game_state::{CastPaymentMode, LoopDetectionMode, ManaChoice};
+        use engine::types::mana::ManaType;
+        use engine::types::phase::Phase;
+        use std::collections::HashMap;
+        use std::sync::Arc;
+        use Zone::{Battlefield, Hand};
+
+        type Cards<'a> = &'a [(&'static str, Zone, usize)];
+        /// How much the hand-played seats want an action; the first of the best is played.
+        type Wish<'a> = &'a dyn Fn(&GameState, &GameAction) -> i32;
+
+        const TAKEN_ONCE: [&str; 4] = ["take", "yes", "decline", "no"];
+        const TAKEN_AGAIN: [&str; 5] = ["yes", "take", "yes", "decline", "no"];
+        const LEFT_ALONE: [&str; 3] = ["yes", "decline", "no"];
+
+        struct Game {
+            run: GameRunner,
+            ai: Arc<AiSession>,
+            ids: HashMap<(PlayerId, &'static str), Vec<ObjectId>>,
+            /// What an unbounded offer's count is cut to, so that a take is short.
+            count: Option<u32>,
+        }
+
+        impl Game {
+            /// P0's main phase with `seats[n]`'s cards for player `n`.
+            fn new(seats: &[Cards]) -> Self {
+                let db = shared_integration_card_db();
+                let mut scenario = GameScenario::new_n_player(seats.len() as u8, 7);
+                scenario.at_phase(Phase::PreCombatMain);
+                let mut ids = HashMap::<_, Vec<_>>::new();
+                for (seat, cards) in (0..).map(PlayerId).zip(seats) {
+                    scenario.with_library_top(seat, &["Swamp"; 12]);
+                    for &(name, zone, copies) in *cards {
+                        let mut add = || scenario.add_real_card(seat, name, zone, db);
+                        ids.entry((seat, name))
+                            .or_default()
+                            .extend((0..copies).map(|_| add()));
+                    }
+                }
+                let mut run = scenario.build();
+                run.state_mut().loop_detection = LoopDetectionMode::Interactive;
+                Self {
+                    ai: AiSession::arc_from_game(run.state()),
+                    run,
+                    ids,
+                    count: Some(3),
+                }
+            }
+
+            fn id(&self, name: &'static str) -> ObjectId {
+                self.ids[&(P0, name)][0]
+            }
+
+            fn foe(&self, name: &'static str) -> ObjectId {
+                self.ids[&(P1, name)][0]
+            }
+
+            fn state(&self) -> &GameState {
+                self.run.state()
+            }
+
+            fn named(&self, name: &str) -> Vec<ObjectId> {
+                let state = self.state();
+                (state.battlefield.iter().copied())
+                    .filter(|id| state.objects[id].name == name)
+                    .collect()
+            }
+
+            fn attach(&mut self, attachment: ObjectId, host: ObjectId) {
+                attach_to(self.run.state_mut(), attachment, host);
+            }
+
+            fn act(&mut self, action: GameAction) {
+                self.run.act(action).expect("a legal action");
+            }
+
+            fn cast(&mut self, id: ObjectId) {
+                self.act(GameAction::CastSpell {
+                    object_id: id,
+                    card_id: self.state().objects[&id].card_id,
+                    targets: vec![],
+                    payment_mode: CastPaymentMode::Auto,
+                });
+            }
+
+            fn activate(&mut self, id: ObjectId, ability_index: usize) {
+                self.act(GameAction::ActivateAbility {
+                    source_id: id,
+                    ability_index,
+                    payment_mode: CastPaymentMode::Auto,
+                });
+            }
+
+            fn answer(&mut self, wish: Wish) {
+                let state = self.state();
+                let best = (legal_actions(state).into_iter())
+                    .filter(|action| {
+                        use GameAction::{CancelCast, Concede, PassPriority};
+                        !matches!(action, PassPriority | CancelCast | Concede { .. })
+                    })
+                    .rev()
+                    .max_by_key(|action| wish(state, action));
+                self.act(best.unwrap_or(GameAction::PassPriority));
+            }
+
+            /// Plays by hand until `stop`, an empty stack or the end of the game.
+            fn until(&mut self, wish: Wish, stop: impl Fn(&GameState) -> bool) {
+                for _ in 0..300 {
+                    match &self.state().waiting_for {
+                        _ if stop(self.state()) => return,
+                        WaitingFor::GameOver { .. } => return,
+                        WaitingFor::Priority { .. } if self.state().stack.is_empty() => return,
+                        WaitingFor::Priority { .. } => {
+                            self.run.pass_holding_team().expect("passing priority");
+                        }
+                        _ => self.answer(wish),
+                    }
+                }
+                panic!("the play does not stop");
+            }
+
+            fn reach_offer(&mut self, wish: Wish) {
+                self.until(wish, is_offer);
+                assert!(is_offer(self.state()));
+            }
+
+            /// Passes until P0 may act above something on the stack.
+            fn reach_response(&mut self, wish: Wish) {
+                let ours = WaitingFor::Priority { player: P0 };
+                self.until(wish, |state| state.waiting_for == ours);
+                assert!(!self.state().stack.is_empty());
+            }
+
+            /// P1 casts `spell` with the next priority it gets, choosing by `choose`.
+            fn foe_casts(&mut self, spell: &'static str, wish: Wish, choose: Wish) {
+                loop {
+                    match &self.state().waiting_for {
+                        WaitingFor::Priority { player } if *player == P1 => break,
+                        WaitingFor::Priority { .. } => self.act(GameAction::PassPriority),
+                        _ => self.answer(wish),
+                    }
+                }
+                self.cast(self.foe(spell));
+                while !matches!(self.state().waiting_for, WaitingFor::Priority { .. }) {
+                    self.answer(choose);
+                }
+            }
+
+            /// Casts `id` from hand or activates its first ability, giving up `victim` for its cost.
+            fn spend(&mut self, id: ObjectId, victim: ObjectId, target: Option<ObjectId>) {
+                let index = (self.state().objects[&id].abilities.iter())
+                    .position(|ability| ability.kind == AbilityKind::Activated);
+                match index {
+                    Some(index) => self.activate(id, index),
+                    None => self.cast(id),
+                }
+                while !matches!(
+                    self.state().waiting_for,
+                    WaitingFor::Priority { .. } | WaitingFor::LoopShortcut { .. }
+                ) {
+                    self.answer(&|_, action| match action {
+                        GameAction::SelectCards { cards } => i32::from(*cards == [victim]),
+                        action => i32::from(aims_at(action).is_some() && aims_at(action) == target),
+                    });
+                }
+            }
+
+            /// Whether the policy rejects `action` as a repetition of a loop the AI took.
+            fn rejects(&self, action: GameAction) -> bool {
+                let candidate = CandidateAction {
+                    action,
+                    ..declare(IterationCount::Fixed(1))
+                };
+                let verdict = verdict_in(&self.ai, self.state(), &candidate);
+                kind_of(&verdict) == "loop_shortcut_repeats_a_taken_loop"
+            }
+
+            /// Plays by hand to the next offer or "may" of `asked`, and applies the AI's answer: at
+            /// an offer its own, at a "may" its "no", or a "yes" when the policy lets it say yes.
+            fn ask(&mut self, wish: Wish, asked: &[ObjectId]) -> Option<&'static str> {
+                self.until(wish, |state| match &state.waiting_for {
+                    WaitingFor::LoopShortcut { .. } => true,
+                    WaitingFor::OptionalEffectChoice { source_id, .. } => asked.contains(source_id),
+                    _ => false,
+                });
+                let unbounded = is_unbounded(self.state());
+                let count = match &mut self.run.state_mut().waiting_for {
+                    WaitingFor::LoopShortcut { schema, .. } => {
+                        if let (true, Some(count)) = (unbounded, self.count) {
+                            schema.iteration_count = IterationCount::Fixed(count);
+                        }
+                        Some(schema.iteration_count.clone())
+                    }
+                    WaitingFor::OptionalEffectChoice { .. } => None,
+                    _ => return None,
+                };
+                assert_eq!(self.state().waiting_for.acting_player(), Some(P0));
+                let yes = GameAction::DecideOptionalEffect { accept: true };
+                let rejected = self.rejects(match &count {
+                    Some(count) => declare(count.clone()).action,
+                    None => yes.clone(),
+                });
+                if count.is_none() && !rejected {
+                    self.act(yes);
+                    return Some("yes");
+                }
+                let answer = choose_action_with_session(
+                    self.state(),
+                    P0,
+                    &create_config(AiDifficulty::VeryEasy, Platform::Native),
+                    &mut SmallRng::seed_from_u64(1),
+                    &self.ai,
+                )
+                .expect("an answer");
+                let said = match &answer {
+                    GameAction::DeclareShortcut { count: taken, .. } => {
+                        assert!(!unbounded || Some(taken) == count.as_ref(), "{taken:?}");
+                        "take"
+                    }
+                    GameAction::DeclineShortcut => "decline",
+                    GameAction::DecideOptionalEffect { accept: false } => "no",
+                    other => panic!("{other:?}"),
+                };
+                assert_eq!(rejected, said != "take", "{said} is the policy's answer");
+                self.act(answer);
+                while let WaitingFor::RespondToShortcut { .. } = self.state().waiting_for {
+                    let response = ShortcutResponse::Accept;
+                    self.act(GameAction::RespondToShortcut { response });
+                }
+                Some(said)
+            }
+
+            /// The answers until the stack is empty or the game is over; more than eight is a loop
+            /// that does not stop.
+            fn play_on(&mut self, wish: Wish, asked: &[ObjectId]) -> Vec<&'static str> {
+                (std::iter::from_fn(|| self.ask(wish, asked)).take(9)).collect()
+            }
+
+            fn offer_has_source(&self, name: &'static str) -> bool {
+                certificate_of(self.state())
+                    .period_objects
+                    .sources
+                    .contains(&self.id(name))
+            }
+
+            fn won(&self) -> bool {
+                self.state().waiting_for == WaitingFor::GameOver { winner: Some(P0) }
+            }
+        }
+
+        fn is_offer(state: &GameState) -> bool {
+            matches!(state.waiting_for, WaitingFor::LoopShortcut { .. })
+        }
+
+        fn is_unbounded(state: &GameState) -> bool {
+            is_offer(state)
+                && (certificate_of(state).per_cycle.as_ref())
+                    .is_some_and(|signature| signature.bounding().is_none())
+        }
+
+        fn aims_at(action: &GameAction) -> Option<ObjectId> {
+            match action {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Object(id)),
+                } => Some(*id),
+                _ => None,
+            }
+        }
+
+        fn no(_: &GameState, action: &GameAction) -> i32 {
+            i32::from(*action == GameAction::DecideOptionalEffect { accept: false })
+        }
+
+        /// Yes to every "may", and every target from `aim`.
+        fn yes(aim: &[ObjectId]) -> impl Fn(&GameState, &GameAction) -> i32 {
+            let aim = aim.to_vec();
+            move |_, action| match action {
+                GameAction::DecideOptionalEffect { accept: true } => 1,
+                action => i32::from(aims_at(action).is_some_and(|id| aim.contains(&id))),
+            }
+        }
+
+        /// Yes to every "may", and each source's trigger at its own target.
+        fn aimed(aims: &[(ObjectId, ObjectId)]) -> impl Fn(&GameState, &GameAction) -> i32 {
+            let aims = aims.to_vec();
+            move |state, action| match (&state.waiting_for, aims_at(action)) {
+                (
+                    WaitingFor::TriggerTargetSelection {
+                        source_id: Some(from),
+                        ..
+                    },
+                    Some(id),
+                ) => i32::from(aims.contains(&(*from, id))),
+                _ => yes(&[])(state, action),
+            }
+        }
+
+        /// `wish`, with `source`'s trigger on top of those that trigger with it, and `accept` for
+        /// its "may".
+        fn on_top(
+            source: ObjectId,
+            accept: bool,
+            wish: impl Fn(&GameState, &GameAction) -> i32,
+        ) -> impl Fn(&GameState, &GameAction) -> i32 {
+            move |state, action| match (&state.waiting_for, action) {
+                (
+                    WaitingFor::OrderTriggers { triggers, .. },
+                    GameAction::OrderTriggers { order },
+                ) => i32::from(order.last().map(|at| triggers[*at].source_id) == Some(source)),
+                (
+                    WaitingFor::OptionalEffectChoice { source_id, .. },
+                    GameAction::DecideOptionalEffect { accept: said },
+                ) if *source_id == source => i32::from(*said == accept),
+                _ => wish(state, action),
+            }
+        }
+
+        /// Every counter goes on `fed`, and only `oak` makes Squirrels.
+        fn feeding(oak: ObjectId, fed: ObjectId) -> impl Fn(&GameState, &GameAction) -> i32 {
+            on_top(oak, true, move |state: &GameState, action: &GameAction| {
+                i32::from(aims_at(action) == Some(fed)) + no(state, action)
+            })
+        }
+
+        /// Scurry Oak + Ivy Lane Denizen at their first offer, a second Oak beside them, with
+        /// `p0` and `p1` in play or in hand; and the Oak the loop feeds.
+        fn oaks(p0: Cards, p1: Cards) -> (Game, ObjectId) {
+            let cards = [
+                &[
+                    ("Ivy Lane Denizen", Battlefield, 1),
+                    ("Scurry Oak", Hand, 2),
+                    ("Forest", Battlefield, 14),
+                ][..],
+                p0,
+            ];
+            let mut game = Game::new(&[&cards.concat(), p1]);
+            let [fed, other, ..] = game.ids[&(P0, "Scurry Oak")][..] else {
+                unreachable!()
+            };
+            game.cast(fed);
+            game.until(&no, is_offer);
+            game.cast(other);
+            game.reach_offer(&yes(&[fed]));
+            (game, fed)
+        }
+
+        /// P1's Essence Warden gains life for each Squirrel; that life is not P0's to hold.
+        #[test]
+        fn a_loop_taken_in_full_is_declined_until_its_count_is_higher() {
+            let (mut game, oak) = oaks(&[], &[("Essence Warden", Battlefield, 1)]);
+            let wish = yes(&[oak]);
+            assert_eq!(game.ask(&wish, &[oak]), Some("take"));
+            game.run.state_mut().players[1].life = 10;
+            for expected in ["yes", "decline"] {
+                assert_eq!(game.ask(&wish, &[oak]), Some(expected));
+            }
+            game.count = Some(4);
+            game.reach_offer(&wish);
+            assert_eq!(game.ask(&wish, &[oak]), Some("take"));
+        }
+
+        /// Basalt Monolith + Power Artifact, at the count the engine offers.
+        #[test]
+        fn a_mana_loop_is_taken_again_only_once_its_mana_is_spent() {
+            let mut game = Game::new(&[
+                &[
+                    ("Basalt Monolith", Battlefield, 1),
+                    ("Power Artifact", Battlefield, 1),
+                    ("Darksteel Colossus", Hand, 1),
+                ],
+                &[],
+            ]);
+            game.count = None;
+            let monolith = game.id("Basalt Monolith");
+            game.attach(game.id("Power Artifact"), monolith);
+            let marks = [ResourceAxis::Mana(P0, ManaType::Colorless)];
+            game.run.state_mut().mark_unbounded_loop(P0, &marks, &[]);
+            let abilities =
+                [true, false].map(|mana| activated_ability(game.state(), monolith, mana));
+            let reach_offer = |game: &mut Game| {
+                while !is_offer(game.state()) {
+                    let tapped = game.state().objects[&monolith].tapped;
+                    game.activate(monolith, abilities[usize::from(tapped)]);
+                    game.until(&no, is_offer);
+                }
+            };
+            for expected in ["take", "decline", "decline"] {
+                reach_offer(&mut game);
+                assert_eq!(game.ask(&no, &[]), Some(expected));
+            }
+            game.cast(game.id("Darksteel Colossus"));
+            game.until(&no, is_offer);
+            reach_offer(&mut game);
+            assert_eq!(game.ask(&no, &[]), Some("take"));
+        }
+
+        /// Activates `steps` in turn until the loop is offered.
+        fn activate_until_offered(game: &mut Game, steps: &[(ObjectId, usize)], wish: Wish) {
+            for &(id, ability) in steps.iter().cycle().take(24) {
+                game.activate(id, ability);
+                game.until(wish, is_offer);
+                if is_offer(game.state()) {
+                    return;
+                }
+            }
+            panic!("no offer");
+        }
+
+        #[test]
+        fn each_of_two_oaks_is_taken_once() {
+            let (mut game, first) = oaks(&[], &[]);
+            let second = game.ids[&(P0, "Scurry Oak")][1];
+            assert_eq!(game.ask(&yes(&[first]), &[]), Some("take"));
+
+            // The second Oak's loop is offered before its "may", so its "may" is asked on a copy.
+            let taken = game.state().clone();
+            game.reach_offer(&yes(&[second]));
+            game.act(GameAction::DeclineShortcut);
+            assert_eq!(game.ask(&yes(&[second]), &[second]), Some("yes"));
+            game.run = GameRunner::from_state(taken);
+
+            for (oak, expected) in [(second, "take"), (first, "decline"), (second, "decline")] {
+                game.reach_offer(&yes(&[oak]));
+                assert_eq!(game.ask(&no, &[]), Some(expected));
+            }
+        }
+
+        #[test]
+        fn a_loop_is_taken_again_after_its_tokens_are_spent() {
+            let (mut game, oak) = oaks(&[("Ashnod's Altar", Battlefield, 1)], &[]);
+            game.count = Some(8);
+            let wish = yes(&[oak]);
+            assert_eq!(game.ask(&wish, &[oak]), Some("take"));
+            for _ in 0..5 {
+                game.reach_response(&wish);
+                let squirrel = game.named("Squirrel")[0];
+                game.spend(game.id("Ashnod's Altar"), squirrel, None);
+                if is_offer(game.state()) {
+                    game.act(GameAction::DeclineShortcut);
+                }
+            }
+            assert_eq!(game.ask(&wish, &[oak]), Some("yes"));
+            game.reach_offer(&wish);
+            assert_eq!(game.ask(&wish, &[oak]), Some("take"));
+        }
+
+        #[test]
+        fn a_may_of_a_card_outside_the_loop_is_answered_yes() {
+            let (mut game, oak) = oaks(
+                &[("Grazing Gladehart", Battlefield, 1), ("Island", Hand, 1)],
+                &[],
+            );
+            assert_eq!(game.play_on(&yes(&[oak]), &[oak]), TAKEN_ONCE);
+            let island = game.id("Island");
+            game.act(GameAction::PlayLand {
+                object_id: island,
+                card_id: game.state().objects[&island].card_id,
+            });
+            let gladehart = game.id("Grazing Gladehart");
+            assert_eq!(game.ask(&no, &[gladehart]), Some("yes"));
+        }
+
+        /// Neighborhood Guardian pumps one Grizzly Bears. When P1 destroys it, the loop can pump the
+        /// other.
+        #[test]
+        fn a_loop_is_taken_again_after_an_opponents_play() {
+            for (murdered, expected) in [(false, &LEFT_ALONE[..]), (true, &TAKEN_AGAIN[..])] {
+                let (mut game, oak) = oaks(
+                    &[
+                        ("Neighborhood Guardian", Battlefield, 1),
+                        ("Grizzly Bears", Battlefield, 2),
+                    ],
+                    &[("Murder", Hand, 1), ("Swamp", Battlefield, 3)],
+                );
+                let [first, second] = game.ids[&(P0, "Grizzly Bears")][..] else {
+                    unreachable!()
+                };
+                let (denizen, guardian) = (
+                    game.id("Ivy Lane Denizen"),
+                    game.id("Neighborhood Guardian"),
+                );
+                let at = |bears| aimed(&[(denizen, oak), (guardian, bears)]);
+                game.act(GameAction::DeclineShortcut);
+                game.reach_offer(&at(first));
+                assert_eq!(game.ask(&at(first), &[oak]), Some("take"));
+                if murdered {
+                    game.foe_casts("Murder", &at(first), &yes(&[first]));
+                }
+                let next = if murdered { second } else { first };
+                assert_eq!(game.play_on(&at(next), &[oak]), expected);
+            }
+        }
+
+        /// Restoration Angel and Felidar Guardian return each other, each a new object every time.
+        #[test]
+        fn a_may_that_chose_a_target_is_answered_yes() {
+            let mut game = Game::new(&[
+                &[
+                    ("Restoration Angel", Battlefield, 1),
+                    ("Soul Warden", Battlefield, 1),
+                    ("Acid Web Spider", Battlefield, 1),
+                    ("Felidar Guardian", Hand, 1),
+                    ("Plains", Battlefield, 4),
+                ],
+                &[],
+            ]);
+            let (angel, guardian) = (game.id("Restoration Angel"), game.id("Felidar Guardian"));
+            let (warden, spider) = (game.id("Soul Warden"), game.id("Acid Web Spider"));
+            let at = |blinked| {
+                let aims = [(guardian, angel), (angel, blinked)];
+                on_top(warden, true, aimed(&aims))
+            };
+            game.cast(guardian);
+            for expected in ["take", "decline"] {
+                assert_eq!(game.ask(&at(guardian), &[]), Some(expected));
+            }
+            // The Angel returns Acid Web Spider instead, which ends the loop.
+            let said = game.play_on(&at(spider), &[guardian, angel]);
+            assert_eq!(said, ["yes", "yes"]);
+        }
+
+        /// Each payoff becomes a source of the Oak loop, cast after the AI's last "no".
+        #[test]
+        fn a_payoff_the_ai_casts_makes_another_loop() {
+            for payoffs in [&["Essence Warden", "Impact Tremors"][..], &["Beck"][..]] {
+                let (mut game, oak) = oaks(
+                    &[
+                        ("Essence Warden", Hand, 1),
+                        ("Impact Tremors", Hand, 1),
+                        ("Beck", Hand, 1),
+                        ("Mountain", Battlefield, 1),
+                        ("Island", Battlefield, 1),
+                        ("Llanowar Elves", Hand, 1),
+                    ],
+                    &[],
+                );
+                let wish = yes(&[oak]);
+                assert_eq!(game.play_on(&wish, &[oak]), TAKEN_ONCE);
+                for payoff in payoffs {
+                    game.cast(game.id(payoff));
+                    if *payoff != "Essence Warden" {
+                        assert_eq!(game.play_on(&wish, &[oak]), [""; 0]);
+                        game.cast(game.id("Llanowar Elves"));
+                    }
+                    assert_eq!(game.ask(&wish, &[oak]), Some("yes"), "{payoff}");
+                    game.reach_offer(&wish);
+                    assert!(game.offer_has_source(payoff));
+                    assert_eq!(game.play_on(&wish, &[oak])[0], "take", "{payoff}");
+                }
+                assert_eq!(game.won(), payoffs.contains(&"Impact Tremors"));
+            }
+        }
+
+        #[test]
+        fn a_creature_the_ai_casts_does_not_bring_the_loop_back() {
+            let (mut game, oak) = oaks(
+                &[
+                    ("Llanowar Elves", Hand, 1),
+                    ("Elvish Mystic", Hand, 1),
+                    ("Grizzly Bears", Hand, 2),
+                ],
+                &[],
+            );
+            let wish = yes(&[oak]);
+            assert_eq!(game.play_on(&wish, &[oak]), TAKEN_ONCE);
+            for name in ["Llanowar Elves", "Elvish Mystic", "Grizzly Bears"] {
+                for id in game.ids[&(P0, name)].clone() {
+                    game.cast(id);
+                    let said = game.play_on(&wish, &[oak]);
+                    assert!(said.contains(&"decline"), "{name}: {said:?}");
+                    assert!(!said.contains(&"take"), "{name}: {said:?}");
+                    assert_eq!(said.last(), Some(&"no"), "{name}: {said:?}");
+                }
+            }
+        }
+
+        /// Two Oaks make the same Squirrels and are fed in turn: one spent allows one take, not two.
+        #[test]
+        fn a_take_moves_the_other_loops_up_too() {
+            let (mut game, first) = oaks(
+                &[
+                    ("Viscera Seer", Battlefield, 1),
+                    ("Llanowar Elves", Hand, 2),
+                    ("Elvish Mystic", Hand, 1),
+                ],
+                &[],
+            );
+            let second = game.ids[&(P0, "Scurry Oak")][1];
+            let elves = game.ids[&(P0, "Llanowar Elves")].clone();
+            assert_eq!(game.play_on(&yes(&[first]), &[first, second]), TAKEN_ONCE);
+            game.cast(elves[0]);
+            assert_eq!(game.play_on(&yes(&[second]), &[first, second]), TAKEN_AGAIN);
+
+            let squirrel = game.named("Squirrel")[0];
+            game.spend(game.id("Viscera Seer"), squirrel, None);
+            let in_turn = |state: &GameState, action: &GameAction| {
+                let squirrels = (state.battlefield.iter())
+                    .filter(|id| state.objects[id].name == "Squirrel")
+                    .count();
+                yes(&[[first, second][squirrels % 2]])(state, action)
+            };
+            assert_eq!(game.play_on(&in_turn, &[first, second]), [""; 0]);
+            game.cast(elves[1]);
+            assert_eq!(game.play_on(&in_turn, &[first, second]), TAKEN_AGAIN);
+            game.cast(game.id("Elvish Mystic"));
+            assert_eq!(game.play_on(&in_turn, &[first, second]), LEFT_ALONE);
+        }
+
+        /// Imposing Sovereign's tapped Squirrels are still held; Glare of Subdual's are used.
+        #[test]
+        fn tapped_tokens_are_held_unless_a_play_tapped_them() {
+            let (mut game, oak) = oaks(&[], &[("Imposing Sovereign", Battlefield, 1)]);
+            assert_eq!(game.play_on(&yes(&[oak]), &[oak]), TAKEN_ONCE);
+
+            let (mut game, oak) = oaks(
+                &[("Glare of Subdual", Battlefield, 1)],
+                &[("Grizzly Bears", Battlefield, 1)],
+            );
+            let wish = yes(&[oak]);
+            assert_eq!(game.ask(&wish, &[oak]), Some("take"));
+            game.reach_response(&wish);
+            let squirrel = game.named("Squirrel")[0];
+            let bears = game.foe("Grizzly Bears");
+            game.spend(game.id("Glare of Subdual"), squirrel, Some(bears));
+            assert_eq!(game.play_on(&wish, &[oak]), TAKEN_AGAIN);
+        }
+
+        #[test]
+        fn a_loop_is_taken_again_in_a_later_step() {
+            let (mut game, oak) = oaks(&[("Luminarch Aspirant", Battlefield, 1)], &[]);
+            let wish = yes(&[oak]);
+            assert_eq!(game.play_on(&wish, &[oak]), TAKEN_ONCE);
+            while game.state().phase == Phase::PreCombatMain {
+                game.run.pass_holding_team().expect("passing priority");
+            }
+            assert_eq!(game.play_on(&wish, &[oak]), TAKEN_AGAIN);
+        }
+
+        /// Sanctum Weaver under Umbral Mantle makes white mana, then blue.
+        #[test]
+        fn a_loop_that_raises_another_axis_is_another_loop() {
+            let mut game = Game::new(&[
+                &[
+                    ("Sanctum Weaver", Battlefield, 1),
+                    ("Umbral Mantle", Battlefield, 1),
+                    ("Ajani's Welcome", Battlefield, 5),
+                ],
+                &[],
+            ]);
+            let weaver = game.id("Sanctum Weaver");
+            game.attach(game.id("Umbral Mantle"), weaver);
+            for (wanted, expected) in [
+                (ManaType::White, "take"),
+                (ManaType::White, "decline"),
+                (ManaType::White, "decline"),
+                (ManaType::Blue, "take"),
+            ] {
+                let choice = ManaChoice::SingleColor(wanted);
+                activate_until_offered(&mut game, &[(weaver, 0), (weaver, 1)], &|_, action| {
+                    i32::from(
+                        matches!(action, GameAction::ChooseManaColor { choice: made, .. }
+                        if *made == choice),
+                    )
+                });
+                assert_eq!(game.ask(&no, &[]), Some(expected), "{wanted:?}");
+            }
+        }
+
+        /// Nim Deathmantle's payment is what returns Grave Titan after the take.
+        #[test]
+        fn a_take_that_ends_inside_a_repetition_is_finished() {
+            let mut game = Game::new(&[
+                &[
+                    ("Nim Deathmantle", Battlefield, 1),
+                    ("Ashnod's Altar", Battlefield, 1),
+                    ("Grave Titan", Battlefield, 1),
+                    ("Grizzly Bears", Battlefield, 2),
+                ],
+                &[],
+            ]);
+            let (mantle, altar) = (game.id("Nim Deathmantle"), game.id("Ashnod's Altar"));
+            let titan = game.id("Grave Titan");
+            let wish = yes(&[]);
+            for _ in 0..5 {
+                let mut fodder = [game.named("Zombie"), game.named("Grizzly Bears")].concat();
+                fodder.truncate(2);
+                for victim in fodder.into_iter().chain([titan]) {
+                    game.spend(altar, victim, None);
+                    if victim != titan && is_offer(game.state()) {
+                        game.act(GameAction::DeclineShortcut);
+                    }
+                }
+                game.until(&wish, is_offer);
+                if is_offer(game.state()) {
+                    break;
+                }
+            }
+            assert_eq!(game.ask(&wish, &[mantle]), Some("take"));
+            assert_eq!(game.state().objects[&titan].zone, Zone::Graveyard);
+            assert_eq!(game.ask(&wish, &[mantle]), Some("yes"));
+            game.until(&wish, is_offer);
+            assert_eq!(game.state().objects[&titan].zone, Battlefield);
+        }
+
+        /// The loop answers Mentor of the Meek's payment no; three lands are left to pay it.
+        #[test]
+        fn a_may_the_loop_answers_no_stays_open() {
+            let mut game = Game::new(&[
+                &[
+                    ("Mentor of the Meek", Battlefield, 1),
+                    ("Ivy Lane Denizen", Battlefield, 1),
+                    ("Forest", Battlefield, 9),
+                    ("Scurry Oak", Hand, 2),
+                ],
+                &[],
+            ]);
+            let (oak, mentor) = (game.id("Scurry Oak"), game.id("Mentor of the Meek"));
+            let wish = on_top(mentor, false, yes(&[oak]));
+            game.cast(oak);
+            game.until(&no, is_offer);
+            game.cast(game.ids[&(P0, "Scurry Oak")][1]);
+            game.reach_offer(&wish);
+            let said = game.play_on(&wish, &[oak, mentor]);
+            assert_eq!(said, ["take", "yes", "yes", "yes", "no"]);
+        }
+
+        /// The loop answers Aether Charge no the first time and yes the second. With a third player
+        /// alive, the second offer names no winner, and the loop goes on by hand after it is taken.
+        #[test]
+        fn an_offer_that_eliminates_a_player_is_not_a_repetition() {
+            let start = |third: &[Cards]| {
+                let ours: Cards = &[
+                    ("Ivy Lane Denizen", Battlefield, 1),
+                    ("Herd Baloth", Battlefield, 1),
+                    ("Aether Charge", Battlefield, 1),
+                    ("Forest", Battlefield, 1),
+                    ("Llanowar Elves", Hand, 1),
+                ];
+                let mut game = Game::new(&[&[ours, &[]], third].concat());
+                game.cast(game.id("Llanowar Elves"));
+                game
+            };
+            let charged = |game: &Game, accept| {
+                let baloth = game.id("Herd Baloth");
+                on_top(game.id("Aether Charge"), accept, yes(&[baloth]))
+            };
+            let third: &[Cards] = &[&[("Leyline of Sanctity", Battlefield, 1)]];
+            for third in [&[], third] {
+                let mut game = start(third);
+                assert_eq!(game.ask(&charged(&game, false), &[]), Some("take"));
+                game.reach_offer(&charged(&game, true));
+                assert!(!is_unbounded(game.state()));
+                assert!(!game.rejects(declare(IterationCount::Fixed(3)).action));
+                if third.is_empty() {
+                    assert_eq!(game.ask(&no, &[]), Some("take"));
+                    assert!(game.won());
+                }
+            }
+
+            let mut game = start(third);
+            game.run.state_mut().players[1].life = 40;
+            let (wish, baloth) = (charged(&game, true), game.id("Herd Baloth"));
+            game.reach_offer(&wish);
+            if let WaitingFor::LoopShortcut { schema, .. } = &mut game.run.state_mut().waiting_for {
+                schema.iteration_count = IterationCount::Fixed(2);
+            }
+            assert_eq!(game.ask(&wish, &[]), Some("take"));
+            assert_eq!(game.ask(&wish, &[baloth]), Some("yes"));
+            game.reach_offer(&wish);
+            game.act(GameAction::DeclineShortcut);
+            assert_eq!(game.ask(&wish, &[baloth]), Some("yes"));
+        }
+
+        /// P1's Charismatic Conqueror asks once per Squirrel whether it is tapped.
+        #[test]
+        fn an_opponents_question_inside_the_loop_stays_open() {
+            let conqueror = &[("Charismatic Conqueror", Battlefield, 1)];
+            let (mut game, oak) = oaks(&[], conqueror);
+            let conqueror = game.foe("Charismatic Conqueror");
+            let wish = yes(&[oak]);
+            let vampires = game.named("Vampire").len();
+            assert_eq!(
+                game.play_on(&wish, &[oak, conqueror]),
+                ["take", "yes", "yes", "decline", "yes", "no"]
+            );
+            assert_eq!(game.named("Vampire").len(), vampires);
+        }
+
+        /// Lys Alana Huntmaster's Elf restarts the loop while the Elf spell that made it waits.
+        fn huntmaster(p0: Cards, p1: Cards) -> (Game, ObjectId) {
+            let ours = [&[("Lys Alana Huntmaster", Battlefield, 1)][..], p0].concat();
+            let (mut game, oak) = oaks(&ours, p1);
+            assert_eq!(game.play_on(&yes(&[oak]), &[oak]), TAKEN_ONCE);
+            (game, oak)
+        }
+
+        /// With two Squirrels spent, the loop is offered above the spell. With Peregrin Took, each
+        /// Elf and each Squirrel comes with a Food, so one repetition makes two tokens.
+        #[test]
+        fn a_payoff_counts_as_cast_once_it_has_resolved() {
+            for (other, spent, above) in [
+                ("Ashnod's Altar", 0, &["no"][..]),
+                ("Ashnod's Altar", 2, &LEFT_ALONE[..]),
+                ("Peregrin Took", 0, &["no"][..]),
+            ] {
+                let (mut game, oak) =
+                    huntmaster(&[("Essence Warden", Hand, 1), (other, Battlefield, 1)], &[]);
+                let wish = yes(&[oak]);
+                for _ in 0..spent {
+                    let squirrel = game.named("Squirrel")[0];
+                    game.spend(game.id(other), squirrel, None);
+                    if is_offer(game.state()) {
+                        game.act(GameAction::DeclineShortcut);
+                    }
+                }
+                let warden = game.id("Essence Warden");
+                game.cast(warden);
+                for said in above {
+                    assert_eq!(game.ask(&wish, &[oak]), Some(*said), "{other} {spent}");
+                }
+                assert_eq!(game.state().objects[&warden].zone, Zone::Stack);
+                assert_eq!(game.ask(&wish, &[oak]), Some("yes"), "{other} {spent}");
+                game.reach_offer(&wish);
+                assert!(game.offer_has_source("Essence Warden"));
+                assert_eq!(
+                    game.play_on(&wish, &[oak]),
+                    ["take", "no"],
+                    "{other} {spent}"
+                );
+            }
+        }
+
+        /// One Mazirek trigger puts a counter on every creature, which uses up the whole allowance.
+        #[test]
+        fn a_loop_mazirek_restarts_stays_refused() {
+            let (mut game, oak) = oaks(
+                &[
+                    ("Mazirek, Kraul Death Priest", Battlefield, 1),
+                    ("Swamp", Battlefield, 4),
+                    ("Village Rites", Hand, 4),
+                    ("Llanowar Elves", Hand, 1),
+                ],
+                &[],
+            );
+            let wish = feeding(oak, oak);
+            game.count = Some(9);
+            assert_eq!(game.play_on(&wish, &[oak]), TAKEN_ONCE);
+            let mut rites = game.ids[&(P0, "Village Rites")].clone().into_iter();
+            for uses in [1, 1, 2] {
+                for id in rites.by_ref().take(uses) {
+                    let squirrel = game.named("Squirrel")[0];
+                    game.spend(id, squirrel, None);
+                }
+                assert_eq!(game.play_on(&wish, &[oak]), vec!["no"; uses]);
+            }
+            game.cast(game.id("Llanowar Elves"));
+            assert_eq!(game.play_on(&wish, &[oak]), ["no"]);
+        }
+
+        /// Sacrificing Essence Warden makes Mazirek restart the loop, which gains no more life.
+        #[test]
+        fn a_loop_that_lost_a_payoff_stops_at_what_it_still_makes() {
+            for casts in [false, true] {
+                let (mut game, oak) = oaks(
+                    &[
+                        ("Mazirek, Kraul Death Priest", Battlefield, 1),
+                        ("Ashnod's Altar", Battlefield, 1),
+                        ("Essence Warden", Battlefield, 1),
+                        ("Elvish Mystic", Hand, 1),
+                    ],
+                    &[],
+                );
+                let wish = feeding(oak, oak);
+                assert_eq!(game.play_on(&wish, &[oak]), TAKEN_ONCE);
+                if casts {
+                    game.cast(game.id("Elvish Mystic"));
+                    let mazirek = game.id("Mazirek, Kraul Death Priest");
+                    game.until(&feeding(oak, mazirek), |_| false);
+                }
+                let held = game.named("Squirrel").len();
+                game.spend(game.id("Ashnod's Altar"), game.id("Essence Warden"), None);
+                let said = game.play_on(&wish, &[oak]);
+                assert_eq!(said.last(), Some(&"no"), "{said:?}");
+                assert!(game.state().stack.is_empty());
+                assert!(game.named("Squirrel").len() <= held + 2, "{said:?}");
+            }
+        }
+
+        /// Essence Warden is countered; Wings of Velis Vel resolves.
+        #[test]
+        fn a_spell_that_adds_nothing_brings_the_loop_back_at_most_once() {
+            for spell in ["Essence Warden", "Wings of Velis Vel"] {
+                let (mut game, oak) = huntmaster(
+                    &[
+                        (spell, Hand, 1),
+                        ("Island", Battlefield, 1),
+                        ("Llanowar Elves", Hand, 1),
+                        ("Elvish Mystic", Hand, 1),
+                    ],
+                    &[("Essence Scatter", Hand, 1), ("Island", Battlefield, 2)],
+                );
+                let wish = yes(&[oak]);
+                let mut said = vec![];
+                for name in [spell, "Llanowar Elves", "Elvish Mystic"] {
+                    let cast = game.id(name);
+                    game.cast(cast);
+                    if name == "Essence Warden" {
+                        game.foe_casts("Essence Scatter", &wish, &yes(&[cast]));
+                    }
+                    said.extend(game.play_on(&wish, &[oak]));
+                }
+                assert_eq!(game.state().objects[&game.id(spell)].zone, Zone::Graveyard);
+                let takes = said.iter().filter(|said| **said == "take").count();
+                assert_eq!((takes, said.last()), (1, Some(&"no")), "{spell}: {said:?}");
+            }
         }
     }
 }

@@ -5227,6 +5227,7 @@ fn record_one_spell_cast_this_turn(state: &mut GameState, player: PlayerId) {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -13401,6 +13402,7 @@ fn self_cost_reduction_applies_from_graveyard() {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -13419,6 +13421,7 @@ fn self_cost_reduction_applies_from_graveyard() {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -23574,6 +23577,7 @@ fn self_return_to_hand_cost_only_offers_source() {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![crate::types::zones::Zone::Library],
                 },
             )
@@ -32656,6 +32660,7 @@ fn first_qualified_spell_reducer_only_applies_to_first_matching_spell() {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -32779,6 +32784,7 @@ fn first_x_spell_reducer_uses_x_filter_dynamic_counter_count_and_first_gate() {
             has_x_in_cost: true,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -32861,6 +32867,7 @@ fn opponent_first_noncreature_tax_uses_caster_history() {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,
@@ -45126,6 +45133,7 @@ fn generous_ent_forestcycling_legal_when_creature_cast_is_unaffordable() {
                 target_player: None,
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![crate::types::zones::Zone::Library],
             },
         )
@@ -52682,7 +52690,7 @@ fn valgavoth_alternative_cost_zeroes_mana_but_additional_keeps_it() {
 mod flash_timing_grant_seam {
     use super::*;
     use crate::game::effects::effect::resolve as resolve_effect;
-    use crate::game::turns::execute_untap;
+    use crate::game::turns::{advance_phase, execute_untap};
     use crate::game::zones::move_to_zone;
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{Duration, PlayerScope, ResolvedAbility, StaticDefinition};
@@ -52841,11 +52849,13 @@ mod flash_timing_grant_seam {
         );
     }
 
-    /// (c) The grant expires at the grantee's next untap step (CR 611.2a:
-    /// `UntilNextTurnOf { Controller }`). It survives the opponent's untap
-    /// step and is pruned on the controller's.
+    /// (c) The grant expires at the grantee's next turn start (CR 611.2a:
+    /// `UntilNextTurnOf { Controller }` is pruned by `finish_enter_phase` at
+    /// natural Untap entry, after the outgoing cleanup's mana drain). It
+    /// survives the opponent's turn and the opponent's untap step and is pruned
+    /// when the controller's next turn begins.
     #[test]
-    fn grant_expires_at_grantee_next_untap() {
+    fn grant_expires_at_grantee_next_turn() {
         let mut state = setup_game_at_main_phase();
         let teferi = teferi_on_battlefield(&mut state, PlayerId(0));
         let sorcery = sorcery_in_hand(&mut state, PlayerId(0), CardId(701));
@@ -52853,22 +52863,39 @@ mod flash_timing_grant_seam {
         grant_teferi_flash(&mut state, PlayerId(0), teferi);
         assert!(sorcery_has_flash(&state, PlayerId(0), sorcery));
 
-        // Opponent (P1) untap step first — the P0-controlled grant survives.
-        state.active_player = PlayerId(1);
+        // P1's turn begins through the committed cleanup→Untap boundary: the
+        // P0-controlled grant survives.
         let mut events = Vec::new();
+        state.phase = Phase::Cleanup;
+        advance_phase(&mut state, &mut events);
+        assert_eq!(
+            state.active_player,
+            PlayerId(1),
+            "reach guard: P1's turn began"
+        );
+        assert!(
+            sorcery_has_flash(&state, PlayerId(0), sorcery),
+            "grant must survive the opponent's turn beginning"
+        );
         execute_untap(&mut state, &mut events);
         assert!(
             sorcery_has_flash(&state, PlayerId(0), sorcery),
             "grant must survive the opponent's untap step"
         );
 
-        // P0's own untap step — the grant expires (CR 611.2a / CR 514.2).
-        state.active_player = PlayerId(0);
+        // P0's next turn begins: natural Untap entry's `finish_enter_phase`
+        // prunes the UntilNextTurnOf grant after the cleanup drain.
         let mut events = Vec::new();
-        execute_untap(&mut state, &mut events);
+        state.phase = Phase::Cleanup;
+        advance_phase(&mut state, &mut events);
+        assert_eq!(
+            state.active_player,
+            PlayerId(0),
+            "reach guard: P0's next turn began"
+        );
         assert!(
             state.transient_continuous_effects.is_empty(),
-            "the UntilNextTurnOf grant must be pruned at the controller's untap step"
+            "the UntilNextTurnOf grant must be pruned when the controller's next turn begins"
         );
         assert!(
             !sorcery_has_flash(&state, PlayerId(0), sorcery),
@@ -55466,6 +55493,7 @@ fn convoke_query_before_record_unaffected_by_snapshot() {
             has_x_in_cost: false,
             has_adventure: false,
             from_zone: Zone::Hand,
+            from_zone_owner: None,
             cast_variant: crate::types::game_state::CastingVariant::Normal,
             was_kicked: false,
             spell_object_id: None,

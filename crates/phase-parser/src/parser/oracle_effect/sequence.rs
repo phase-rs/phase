@@ -490,6 +490,9 @@ fn has_conditional_search_result_destination(lower: &str) -> bool {
                     tag("into your hand"),
                 ),
             ),
+            // CR 608.2c: the complementary "if it's greater" branch gives the
+            // same found card a second, paid route (Transmute Artifact).
+            value((), tag(". if it's greater, ")),
         ))
         .parse(input)
     }
@@ -4599,6 +4602,12 @@ fn parse_terminal_repeat_process_directive(input: &str) -> OracleResult<'_, ()> 
 
 /// Inner implementation operating on pre-lowercased input.
 fn starts_bare_and_clause_lower(s: &str) -> bool {
+    // CR 119.7 + CR 119.8 + CR 608.2c: "<instruction> and <possessor> life
+    // total(s) can't/cannot change" is two instructions; the second is a
+    // subject-predicate life-lock clause, not a continuation of the first.
+    if super::subject::starts_life_lock_clause(s) {
+        return true;
+    }
     // CR 118.14 + CR 609.4b: "<cast grant> and they may spend mana as though it
     // were mana of any color to cast that spell" (Curse of Hospitality) — the
     // mana rider joined without a comma is the same conjunct the comma path cuts
@@ -5888,13 +5897,7 @@ fn severed_prefix_end(body: &str, sub: &[ClauseChunk], ctx: &ParseContext) -> Op
         return None;
     }
     let whole = super::parse_effect_clause(body, &mut ctx.clone());
-    // G5 — `Effect::Unimplemented` IS NOT EVIDENCE, whole-body side.
-    // `placeholder_parsed_clause` yields `Effect::Unimplemented { description: None }`,
-    // so two different bodies reaching it compare EQUAL. "The parser did not understand
-    // the body" is not evidence of prefix consumption — decline.
-    if matches!(whole.effect, Effect::Unimplemented { .. }) {
-        return None;
-    }
+    let whole_is_unimplemented = matches!(whole.effect, Effect::Unimplemented { .. });
     (0..sub.len() - 1).find_map(|k| {
         let end = chunk_end_offset(body, sub, k)?;
         let head = body.get(..end)?;
@@ -5907,9 +5910,31 @@ fn severed_prefix_end(body: &str, sub: &[ClauseChunk], ctx: &ParseContext) -> Op
         {
             return None; // CR 608.2c
         }
-        let pre = super::parse_effect_clause(head, &mut ctx.clone());
-        if !same_consumption(&pre, &whole) {
-            return None;
+        // CR 119.7 + CR 119.8 + CR 611.2a + CR 608.2c: a complete life-lock head
+        // followed by separately chunked instructions (Flare of Fortitude:
+        // "your life total can't change, and permanents you control gain
+        // hexproof and indestructible") cannot rely on same_consumption: the
+        // all-consuming life-lock parser rejects the whole body, so its
+        // whole-body parse is a different fallback reading or Unimplemented.
+        // Recover the head only when the head itself is a complete life-lock
+        // clause; the recovered-conjunct guard below still requires every tail
+        // chunk to be a separately parseable instruction. Direct
+        // parse_effect_clause keeps rejecting trailing text ("their life total
+        // can't change and draw a card") because try_parse_life_lock_clause
+        // remains all-consuming.
+        let head_is_complete_life_lock = super::subject::is_complete_life_lock_clause(head, ctx);
+        if !head_is_complete_life_lock {
+            // G5 — `Effect::Unimplemented` IS NOT EVIDENCE, whole-body side.
+            // `placeholder_parsed_clause` yields `Effect::Unimplemented { description: None }`,
+            // so two different bodies reaching it compare EQUAL. "The parser did not
+            // understand the body" is not evidence of prefix consumption — decline.
+            if whole_is_unimplemented {
+                return None;
+            }
+            let pre = super::parse_effect_clause(head, &mut ctx.clone());
+            if !same_consumption(&pre, &whole) {
+                return None;
+            }
         }
         // G5 — same rule, recovered-conjunct side. LAST because it is the only guard
         // that costs a parse per conjunct: reached only where the boundary would
@@ -11959,7 +11984,7 @@ pub(super) fn parse_followup_continuation_ast_with_provenance(
             Some(ContinuationAst::ChooseFromExile { count, chooser })
         }
         Effect::ChangeZone {
-            origin: Some(Zone::Library),
+            origin: None | Some(Zone::Library),
             destination: Zone::Hand,
             ..
         } if matches!(
@@ -13194,6 +13219,32 @@ mod tests {
     use crate::parser::oracle::parse_oracle_text;
     use crate::types::ability::{QuantityExpr, SearchSelectionConstraint, ZoneChoiceChooser};
 
+    /// CR 608.2c: the "put it into your hand" of a search clause is one move, also when the
+    /// search looks through several zones.
+    #[test]
+    fn restated_put_into_your_hand_after_a_search_is_one_move() {
+        for text in [
+            "Destroy target creature. You may search your library and/or graveyard for a card named Liliana, Death Mage, reveal it, and put it into your hand. If you search your library this way, shuffle.",
+            "Search your library for a card, put that card into your hand, then shuffle.",
+        ] {
+            let parsed = super::super::parse_effect_chain(text, AbilityKind::Spell);
+            let mut node = Some(&parsed);
+            let (mut searches, mut hand_moves) = (0, 0);
+            while let Some(def) = node {
+                match &*def.effect {
+                    Effect::SearchLibrary { .. } => searches += 1,
+                    Effect::ChangeZone {
+                        destination: Zone::Hand,
+                        ..
+                    } => hand_moves += 1,
+                    _ => {}
+                }
+                node = def.sub_ability.as_deref();
+            }
+            assert_eq!((searches, hand_moves), (1, 1), "{text:?}: {parsed:?}");
+        }
+    }
+
     #[test]
     fn comma_and_splits_only_a_complete_phase_grant_inside_a_condition() {
         let head = "If you pay, untap all creatures you control";
@@ -13306,6 +13357,72 @@ mod tests {
         assert!(has_conditional_search_result_destination(
             "search your library for a creature or land card and reveal it. put it onto the battlefield tapped if it's a land card. then shuffle."
         ), "the existing trailing type tail does not require otherwise");
+        assert!(has_conditional_search_result_destination(
+            "search your library for an artifact card. if that card's mana value is less than or equal to the sacrificed artifact's mana value, put it onto the battlefield. if it's greater, you may pay {x}, where x is the difference. then shuffle."
+        ), "a complementary greater branch owns the other outcome");
+    }
+
+    /// SHAPE: CR 608.2c + CR 608.2g: the greater branch is gated, its payment
+    /// is the difference, and both riders stay inside that gate.
+    #[test]
+    fn difference_payment_is_gated_scaled_and_keeps_its_riders() {
+        let parsed = super::super::parse_effect_chain(
+            "Sacrifice an artifact. If you do, search your library for an artifact card. If that card's mana value is less than or equal to the sacrificed artifact's mana value, put it onto the battlefield. If it's greater, you may pay {X}, where X is the difference. If you do, put it onto the battlefield. If you don't, put it into its owner's graveyard. Then shuffle.",
+            AbilityKind::Spell,
+        );
+        let free = parsed
+            .sub_ability
+            .as_deref()
+            .and_then(|search| search.sub_ability.as_deref())
+            .expect("sacrifice, search, free put");
+        assert!(
+            matches!(
+                &free.condition,
+                Some(AbilityCondition::QuantityCheck {
+                    comparator: Comparator::LE,
+                    ..
+                })
+            ),
+            "no ungated default put: {parsed:?}"
+        );
+        let tail = free.sub_ability.as_deref().expect("shuffle after free put");
+        assert!(matches!(tail.effect.as_ref(), Effect::Shuffle { .. }));
+        assert!(tail.sub_ability.is_none());
+
+        let mut nodes = vec![free.else_ability.as_deref().expect("greater branch")];
+        while let Some(next) = nodes.last().and_then(|node| node.sub_ability.as_deref()) {
+            nodes.push(next);
+        }
+        assert_eq!(nodes.len(), 4, "pay, put, graveyard, shuffle: {parsed:?}");
+        let Some(AbilityCondition::QuantityCheck { comparator, .. }) = &nodes[0].condition else {
+            panic!("greater gate: {parsed:?}");
+        };
+        assert_eq!(*comparator, Comparator::GT);
+        assert!(nodes[0].optional);
+        assert!(matches!(
+            nodes[0].effect.as_ref(),
+            Effect::PayCost {
+                scale: Some(QuantityExpr::Difference { .. }),
+                ..
+            }
+        ));
+        for rider in &nodes[1..3] {
+            assert!(
+                matches!(&rider.condition, Some(AbilityCondition::And { conditions }) if conditions.len() == 2),
+                "{rider:?}"
+            );
+        }
+        assert!(matches!(nodes[3].effect.as_ref(), Effect::Shuffle { .. }));
+        for unbound in [
+            "You may pay {X}, where X is the difference.",
+            "Draw a card. If it's greater, you may pay {1}.",
+        ] {
+            let parsed = super::super::parse_effect_chain(unbound, AbilityKind::Spell);
+            assert!(
+                crate::parser::oracle::has_unimplemented(&parsed),
+                "{parsed:?}"
+            );
+        }
     }
 
     /// SHAPE: negatives have a real search head and a retained legitimate
@@ -13337,6 +13454,8 @@ mod tests {
             "put a counter onto the battlefield. otherwise, put it into your hand",
             "put it into your hand. otherwise, put it into your hand",
             "otherwise, put it into your hand",
+            "if you control an artifact, put it onto the battlefield. then shuffle",
+            "put it onto the battlefield. if you do, you gain 1 life",
             "put the card onto the battlefield. otherwise, put the card into your hand",
         ] {
             assert!(!has_conditional_search_result_destination(text), "{text}");
@@ -19760,6 +19879,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Graveyard, Zone::Library],
         };
         let result = parse_followup_continuation_ast(
@@ -19784,6 +19904,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Graveyard, Zone::Library],
         };
         let result = parse_followup_continuation_ast(
@@ -19803,6 +19924,7 @@ mod tests {
             target_player: None,
             selection_constraint: SearchSelectionConstraint::None,
             split: None,
+            zone_selection: Default::default(),
             source_zones: vec![Zone::Library],
         };
         assert_eq!(
@@ -22478,6 +22600,40 @@ mod leading_duration_guard_tests_7923 {
             .len(),
             1,
             "a serial-list subject is one clause"
+        );
+    }
+
+    /// CR 611.2a: the leading-duration conjunct guard fires only when the
+    /// conjunct actually opens with a parseable leading duration.
+    #[test]
+    fn leading_duration_window_guard_requires_a_leading_window() {
+        assert!(starts_leading_duration_conjunct(
+            "and until your next turn, your life total can't change"
+        ));
+        assert!(!starts_leading_duration_conjunct(
+            "and your life total can't change"
+        ));
+    }
+
+    /// CR 608.2c + CR 119.7 + CR 119.8: a windowless near-miss life-lock
+    /// conjunct ("can't be changed") is not cut by the leading-duration guard
+    /// and is not a life-lock clause; the genuine windowed positive still splits.
+    #[test]
+    fn windowless_near_miss_life_lock_conjunct_stays_one_chunk() {
+        assert_eq!(
+            split_clause_sequence(
+                "all permanents you control phase out, and their life total can't be changed"
+            )
+            .len(),
+            1
+        );
+        assert_eq!(
+            split_clause_sequence(
+                "all permanents you control phase out, and until your next turn, your life \
+                 total can't change"
+            )
+            .len(),
+            2
         );
     }
 }

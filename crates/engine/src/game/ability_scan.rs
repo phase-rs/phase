@@ -2012,6 +2012,7 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
         Effect::SearchLibrary {
             // Source zones, reveal flag and the destination split (zones + fixed
             // count/tap selector) are leaf values.
+            zone_selection: _,
             source_zones: _,
             filter,
             count,
@@ -2172,12 +2173,12 @@ fn scan_effect(x: &Effect, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_quantity_expr(count, mode));
             acc
         }
-        Effect::PhaseOut { target } => {
+        Effect::PhaseOut { target, scope: _ } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
         }
-        Effect::PhaseIn { target } => {
+        Effect::PhaseIn { target, scope: _ } => {
             let mut acc = Axes::NONE;
             acc = acc.or(scan_target_filter(target, target_ctx, mode));
             acc
@@ -6709,9 +6710,10 @@ fn scan_duration(x: &Duration, mode: ScanMode) -> Axes<'_> {
             acc
         }
         Duration::UntilHostLeavesPlay => Axes::NONE,
-        // CR 611.2a + CR 500.7: a resolved turn identity, no filter or
-        // quantity read (follows the `AtBeginningOfGrantedTurn` precedent).
-        Duration::UntilEndOfGrantedTurn { turn: _ } => Axes::NONE,
+        // CR 611.2a + CR 500.7 + CR 500.8: a resolved turn or combat identity,
+        // no filter or quantity read (follows the `AtBeginningOfGrantedTurn` precedent).
+        Duration::UntilEndOfGrantedTurn { turn: _ }
+        | Duration::UntilEndOfAddedCombat { entry: _ } => Axes::NONE,
         // CR 611.2b: payload-free, exactly like `UntilHostLeavesPlay` — the
         // controller it is measured against lives on the carrier.
         Duration::WhileControllingHost => Axes::NONE,
@@ -7048,7 +7050,6 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         | FilterProp::NonToken
         | FilterProp::RepresentedByCard
         | FilterProp::WasPlayed
-        | FilterProp::CastFromZone { zone: _ }
         | FilterProp::Blocking
         | FilterProp::BlockingSource
         | FilterProp::CombatRelation { .. }
@@ -7193,6 +7194,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         FilterProp::ProtectorMatches { controller } => scan_controller_ref(controller),
         FilterProp::CastThisTurn { caster } => scan_controller_ref(caster),
         FilterProp::Owned { controller } => scan_controller_ref(controller),
+        FilterProp::CastFromZone { owner, .. } => owner.as_ref().map_or(Axes::NONE, scan_controller_ref),
         FilterProp::AttachedTo { to: AttachmentReferent::Player { player } } => scan_controller_ref(player),
         FilterProp::HasAttachment { controller, .. } => {
             controller.as_ref().map_or(Axes::NONE, scan_controller_ref)
@@ -7320,6 +7322,13 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
         // AttachedTo host. Neither is an event-context or projected-growth
         // resource, matching the `OpponentAttacked` / `DefendingPlayer` arms.
         PlayerFilter::OpponentAttackingEnchantedPlayer => Axes::NONE,
+        // CR 506.4 + CR 603.3b: a live combat population a sibling resolving first
+        // can change (remove from combat, destroy an attacker), mirroring
+        // TargetFilter::AttackedPlayerOrPlaneswalker without its event read.
+        PlayerFilter::BeingAttacked => Axes {
+            sibling: SiblingReads::Any,
+            ..Axes::NONE
+        },
         PlayerFilter::All => Axes::NONE,
         PlayerFilter::AllExcept {
             exclude,
@@ -7329,7 +7338,7 @@ fn scan_player_filter(x: &PlayerFilter, mode: ScanMode) -> Axes<'_> {
             acc = acc.or(scan_player_filter(exclude, mode));
             acc
         }
-        PlayerFilter::AnyOf { filters } => filters
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .fold(Axes::NONE, |acc, f| acc.or(scan_player_filter(f, mode))),
         // CR 115.1: a declared-target read, the same read as
@@ -11171,6 +11180,12 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         // `resolved_battlefield_population_ids`) and shields every member ⇒ census.
         // scope:Single relaxes in the single-object group below.
         | Effect::Regenerate { scope: EffectScope::All, .. }
+        // CR 702.26a + CR 115.10a: mass phase-out/phase-in (scope:All) iterates
+        // `battlefield_phased_in_ids()` / `state.battlefield` and applies to every
+        // matching object ⇒ census. scope:Single relaxes in the single-object group
+        // below. Exhaustive over EffectScope = {Single, All}.
+        | Effect::PhaseOut { scope: EffectScope::All, .. }
+        | Effect::PhaseIn { scope: EffectScope::All, .. }
         | Effect::RemoveFromCombat { scope: EffectScope::All, .. }
         // ── DUAL-MODE MASS-BATTLEFIELD RESOLVERS: each has a resolver mode that, when
         // the ability carries NO explicit object target, enumerates the battlefield (or
@@ -11183,10 +11198,6 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         // `scan_effect` arm routes its filter through this `target_ctx` (BecomeCopy is
         // `Axes::CONSERVATIVE` today, so its tag is defense-in-depth parity with
         // PumpAll). Pinned by `census_tag_set_is_exactly_enumerated`.
-        //   CR 702.26 (Phasing): `phase_out.rs` mass "phase out/in each permanent you
-        //     control" iterates `battlefield_phased_in_ids()` / `state.battlefield`.
-        | Effect::PhaseOut { .. }
-        | Effect::PhaseIn { .. }
         //   CR 611.2c (continuous-effect affected set fixed at inception): `gain_
         //     activated_abilities.rs` grants to EACH matching battlefield object
         //     ("each Horror you control"); `become_copy.rs` copies onto a mass
@@ -11270,6 +11281,16 @@ fn effect_target_ctx(e: &Effect, mode: ScanMode) -> FilterReadContext {
         | Effect::PairWith { .. }
         | Effect::Destroy { .. }
         | Effect::Regenerate {
+            scope: EffectScope::Single,
+            ..
+        }
+        // CR 702.26a + CR 115.10a: scope:Single phase-out/phase-in selects one
+        // announced/context permanent (a2); scope:All censuses above.
+        | Effect::PhaseOut {
+            scope: EffectScope::Single,
+            ..
+        }
+        | Effect::PhaseIn {
             scope: EffectScope::Single,
             ..
         }
@@ -11587,14 +11608,11 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         // new `effect_target_ctx` LiveBoardCensus members. Each has a resolver mode that,
         // absent an explicit object target, enumerates the battlefield and applies to
         // EVERY matching object (scales with growth). No static discriminator ⇒ whole
-        // variant censuses, fail-closed. CR 702.26 (PhaseOut/PhaseIn phasing mass);
-        // CR 611.2c + CR 707.2 (GainActivated/BecomeCopy mass continuous-effect set);
-        // CR 708.2 (TurnFaceUp/TurnFaceDown mass face-up/down via
-        // resolved_battlefield_object_ids); CR 701.10 (MultiplyCounter mass counter
-        // doubling). Cross-checked byte-identical with effect_target_ctx by
-        // census_partition_agrees_with_effect_target_ctx.
-        | Effect::PhaseOut { .. }
-        | Effect::PhaseIn { .. }
+        // variant censuses, fail-closed. CR 611.2c + CR 707.2 (GainActivated/BecomeCopy
+        // mass continuous-effect set); CR 708.2 (TurnFaceUp/TurnFaceDown mass
+        // face-up/down via resolved_battlefield_object_ids); CR 701.10
+        // (MultiplyCounter mass counter doubling). Cross-checked byte-identical with
+        // effect_target_ctx by census_partition_agrees_with_effect_target_ctx.
         | Effect::GainActivatedAbilitiesOfTarget { .. }
         | Effect::BecomeCopy { .. }
         // CR 707.2c (Metamorphic Alteration): parity with the `effect_target_ctx`
@@ -11635,6 +11653,16 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         // CR 701.19a + CR 115.10a: mass regeneration (scope:All) enumerates the
         // battlefield population; parity with the effect_target_ctx member.
         | Effect::Regenerate {
+            scope: EffectScope::All,
+            ..
+        }
+        // CR 702.26a + CR 115.10a: mass phase-out/phase-in (scope:All) enumerates
+        // the battlefield population; parity with the effect_target_ctx member.
+        | Effect::PhaseOut {
+            scope: EffectScope::All,
+            ..
+        }
+        | Effect::PhaseIn {
             scope: EffectScope::All,
             ..
         }
@@ -11729,6 +11757,16 @@ fn effect_census_role(e: &Effect) -> CensusRole {
         | Effect::PairWith { .. }
         | Effect::Destroy { .. }
         | Effect::Regenerate {
+            scope: EffectScope::Single,
+            ..
+        }
+        // CR 702.26a + CR 115.10a: scope:Single phase-out/phase-in selects one
+        // announced/context permanent; scope:All censuses above.
+        | Effect::PhaseOut {
+            scope: EffectScope::Single,
+            ..
+        }
+        | Effect::PhaseIn {
             scope: EffectScope::Single,
             ..
         }
@@ -15642,6 +15680,12 @@ mod tests {
             // CR 701.19a + CR 115.10a: mass regeneration, scope-gated on
             // `EffectScope::All`.
             "Regenerate",
+            // CR 702.26a + CR 115.10a: mass phase-out/phase-in, scope-gated on
+            // `EffectScope::All` in the census `|`-chain; the scope:Single arms
+            // sit past the census terminator in the relax group and are NOT
+            // scanned here.
+            "PhaseIn",
+            "PhaseOut",
             "RemoveFromCombat",
             // CR 122.1 + CR 115.10a: mass counter removal (scope:All) enumerates the
             // battlefield population (`counters::counter_removal_targets` via
@@ -15679,8 +15723,6 @@ mod tests {
             "Double",
             "GainActivatedAbilitiesOfTarget",
             "MultiplyCounter",
-            "PhaseIn",
-            "PhaseOut",
             "TurnFaceDown",
             "TurnFaceUp",
         ];
@@ -16121,11 +16163,18 @@ mod tests {
         use crate::types::ability::GrantedAbilityScope;
         use ScanMode::LoopFirewall;
         let f = || TargetFilter::Typed(TypedFilter::creature());
+        let scope = || crate::types::ability::EffectScope::All;
         // One instance per new census variant. The payload is irrelevant to the verdict
         // (both oracles match on the variant, not the fields) — the point is the variant.
         let cases: Vec<Effect> = vec![
-            Effect::PhaseOut { target: f() },
-            Effect::PhaseIn { target: f() },
+            Effect::PhaseOut {
+                target: f(),
+                scope: scope(),
+            },
+            Effect::PhaseIn {
+                target: f(),
+                scope: scope(),
+            },
             Effect::GainActivatedAbilitiesOfTarget {
                 target: f(),
                 recipient: f(),
@@ -16173,6 +16222,30 @@ mod tests {
                 effect_census_role(e),
                 CensusRole::Census,
                 "effect_census_role must census: {e:?}"
+            );
+        }
+        // CR 702.26a + CR 115.10a: Single-scope phase-out/phase-in selects one
+        // announced/context permanent and relaxes in both oracles; a revert that
+        // censuses the whole variant flips these assertions.
+        for e in [
+            Effect::PhaseOut {
+                target: f(),
+                scope: crate::types::ability::EffectScope::Single,
+            },
+            Effect::PhaseIn {
+                target: f(),
+                scope: crate::types::ability::EffectScope::Single,
+            },
+        ] {
+            assert_eq!(
+                effect_target_ctx(&e, LoopFirewall),
+                FilterReadContext::SnapshotOrEvent,
+                "effect_target_ctx must relax Single phase-out/phase-in: {e:?}"
+            );
+            assert_eq!(
+                effect_census_role(&e),
+                CensusRole::Relax(RelaxReason::BoundedOrNoPopulation),
+                "effect_census_role must relax Single phase-out/phase-in: {e:?}"
             );
         }
     }
@@ -16271,8 +16344,8 @@ mod tests {
             (
                 "phase_out.rs",
                 true,
-                "PhaseOut/PhaseIn: targets-empty -> battlefield_phased_in_ids / \
-                 state.battlefield mass scan (CR 702.26)",
+                "PhaseOut/PhaseIn: scope:All -> battlefield_phased_in_ids / \
+                 state.battlefield mass scan (CR 702.26a + CR 115.10a)",
             ),
             (
                 "pump.rs",
@@ -18708,6 +18781,44 @@ mod attacked_referent_scan_tests {
                 mode,
             );
             assert!(!none.event && !none.sibling.is_read(), "contrast: {mode:?}");
+        }
+    }
+
+    /// CR 506.4 + CR 603.3b: "players being attacked" is a live combat
+    /// population; a sibling trigger resolving first can remove an attacker from
+    /// combat and change it. No bound event is read (unlike
+    /// AttackedPlayerOrPlaneswalker) and no projected player resource.
+    #[test]
+    fn being_attacked_scan_axes() {
+        for mode in [ScanMode::Conservative, ScanMode::LoopFirewall] {
+            let axes = scan_player_filter(&PlayerFilter::BeingAttacked, mode);
+            assert!(
+                axes.sibling.is_read() && !axes.event && !axes.projected,
+                "{mode:?}"
+            );
+            let inert = scan_player_filter(&PlayerFilter::Controller, mode);
+            assert!(
+                !inert.sibling.is_read() && !inert.event && !inert.projected,
+                "contrast: {mode:?}"
+            );
+        }
+    }
+
+    /// CR 102.1 + CR 608.2c: an intersection reads what any member reads, so its
+    /// scan axes are the union of the members' axes.
+    #[test]
+    fn all_of_scan_axes_are_the_union_of_members() {
+        let attacked_controller = PlayerFilter::AllOf {
+            filters: vec![PlayerFilter::Controller, PlayerFilter::BeingAttacked],
+        };
+        let controller_only = PlayerFilter::AllOf {
+            filters: vec![PlayerFilter::Controller],
+        };
+        for mode in [ScanMode::Conservative, ScanMode::LoopFirewall] {
+            let axes = scan_player_filter(&attacked_controller, mode);
+            assert!(axes.sibling.is_read(), "{mode:?}");
+            let inert = scan_player_filter(&controller_only, mode);
+            assert!(!inert.sibling.is_read(), "contrast: {mode:?}");
         }
     }
 }
