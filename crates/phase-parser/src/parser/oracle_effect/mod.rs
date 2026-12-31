@@ -19256,7 +19256,7 @@ fn quantity_ref_reads_chain_local_result(reference: &QuantityRef) -> bool {
         | QuantityRef::CountersOn { .. }
         | QuantityRef::CountersOnObjects { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -29034,7 +29034,7 @@ fn parent_population_amount_is_plain(amount: &QuantityExpr) -> bool {
             | QuantityRef::CountersOn { .. }
             | QuantityRef::CountersOnObjects { .. }
             | QuantityRef::PlayerCounter { .. }
-            | QuantityRef::TargetControllerCounter { .. }
+            | QuantityRef::SinglePlayerCounter { .. }
             | QuantityRef::Power { .. }
             | QuantityRef::BasePower { .. }
             | QuantityRef::Intensity { .. }
@@ -58046,8 +58046,8 @@ fn parse_effect_chain_ir_body(
         // effect always resolves and the `ClampMin { minimum: 0 }` makes the
         // already-at-or-above-`N` case a zero no-op (CR 107.1b; the resolver
         // no-ops at amount 0). The count reads the chosen TARGET player's
-        // counters via `QuantityRef::TargetControllerCounter`, bound at
-        // resolution by `parent_target_controller`.
+        // counters via `QuantityRef::SinglePlayerCounter` scoped to the parent
+        // target, bound at resolution by `parent_target_controller`.
         {
             let chunk_lower = normalized_text.to_ascii_lowercase();
             if let Some((kind, threshold, target)) =
@@ -58058,7 +58058,13 @@ fn parse_effect_chain_ir_body(
                         inner: Box::new(QuantityExpr::Multiply {
                             factor: -1,
                             inner: Box::new(QuantityExpr::Ref {
-                                qty: QuantityRef::TargetControllerCounter { kind },
+                                qty: QuantityRef::SinglePlayerCounter {
+                                    kind,
+                                    player: PlayerScope::ParentObjectTarget {
+                                        possession:
+                                            crate::types::ability::PossessionAxis::Controller,
+                                    },
+                                },
                             }),
                         }),
                         offset: threshold,
@@ -64446,7 +64452,12 @@ fn parse_effect_chain_ir_body(
             }
             // CR 608.2c + CR 109.5: a reveal choice is the controller's only when the
             // consuming instruction addresses the controller ("you" / imperative).
-            if let Some(ContinuationAst::RevealHandFilter { binding, .. }) = &followup_continuation
+            if let Some(ContinuationAst::RevealHandFilter {
+                binding,
+                card_filter,
+                choice_optional,
+                ..
+            }) = &followup_continuation
             {
                 let binding = *binding;
                 let reveal_is_player_scoped = non_absorbed
@@ -64456,6 +64467,25 @@ fn parse_effect_chain_ir_body(
                     RevealChoiceBinding::RevealedThisWay => true,
                     RevealChoiceBinding::FromIt => reveal_is_player_scoped,
                 };
+                // CR 701.20a + CR 608.2c: "you choose one of them/those" after one
+                // player's hand reveal names exactly the cards that reveal showed,
+                // still in the hand. An optional choice is made by the reveal
+                // itself, which publishes no set for this step to read.
+                if card_filter.is_none()
+                    && !*choice_optional
+                    && !reveal_is_player_scoped
+                    && is_tracked_pool_choice(&clause.effect)
+                {
+                    if let Effect::ChooseFromZone {
+                        zone,
+                        candidate_source,
+                        ..
+                    } = &mut clause.effect
+                    {
+                        *zone = Zone::Hand;
+                        *candidate_source = ZoneChoiceCandidateSource::Tracked;
+                    }
+                }
                 if gated
                     && reveal_choice_consumer_actor(
                         &text,

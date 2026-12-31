@@ -260,6 +260,7 @@ mod fan_out_pause_this_way;
 mod fangorn_tree_shepherd;
 mod faramir_chosen_player_delayed_trigger;
 mod farideh_fireball_die_branch_selection;
+mod fatal_grudge_shared_type_edict;
 mod fateful_handoff_target_mana_value_draw;
 mod fathom_seer_morph;
 mod fathom_trawl_revealed_population;
