@@ -98,10 +98,8 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
 
   const arm = useCallback((event: ReactPointerEvent) => {
     armed.current = null;
-    const ui = useUiStore.getState();
-    const offer = ui.blockOffer;
-    if (event.pointerType !== "mouse" || event.button !== 0 || seatReplayOf(event.nativeEvent)) return;
-    if (ui.debugInteractionMode || blockOfferIsSubmitting(offer) || !isLiveBlockOffer(offer)) return;
+    const offer = useUiStore.getState().blockOffer;
+    if (!offer || event.pointerType !== "mouse" || event.button !== 0 || seatReplayOf(event.nativeEvent)) return;
     // Read the target now: once the card captures the pointer, every move is its own.
     const target = event.target instanceof Element ? event.target : null;
     if (!target || target.closest(PERMANENT_CARD) !== event.currentTarget || target.closest(EXILE_GHOST)) return;
