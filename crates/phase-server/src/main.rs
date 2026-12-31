@@ -8774,6 +8774,7 @@ async fn prepare_disconnect_terminals(
             };
             (session, artifact)
         };
+        let game_code = game_code.clone();
         let key = artifact.key.clone();
         let retained = artifact.clone();
         match prepare_full_terminal_with_commit_status(game_db, artifact).await {
@@ -47593,7 +47594,7 @@ mod issue_4548_full_create_tests {
                 );
                 assert!(
                     !app.sessions.lock().await.contains_game(&room.code),
-                    "the return changed no seat"
+                    "the ended game is removed"
                 );
             })
             .await;
