@@ -5,7 +5,7 @@ import type { GameAction, WaitingFor } from "../../../adapter/types.ts";
 import { VoteChoiceModal } from "../VoteChoiceModal.tsx";
 
 vi.mock("../../../stores/multiplayerStore.ts", () => ({
-  getPlayerDisplayName: (seat: number) => ["Ada", "Lin", "Sam"][seat],
+  getPlayerDisplayName: (seat: number) => ["Ada", "Lin", "Sam", "Sam"][seat],
 }));
 
 const dispatch = vi.fn<(action: GameAction) => void>();
@@ -46,6 +46,24 @@ describe("VoteChoiceModal", () => {
     expect(dispatch).toHaveBeenCalledWith({
       type: "SubmitVoteCandidate",
       data: { candidate_index: 1 },
+    });
+  });
+
+  it("tells players with the same name apart by seat", () => {
+    const data = {
+      ...objectVote(),
+      candidate_objects: [],
+      candidate_players: [3, 0, 2],
+      options: ["Player 4", "Player 1", "Player 3"],
+    };
+    render(<VoteChoiceModal data={data} />);
+    expect(screen.getByRole("button", { name: "Ada" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Sam · Seat 3" })).toBeEnabled();
+    fireEvent.click(screen.getByRole("button", { name: "Sam · Seat 4" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+    expect(dispatch).toHaveBeenCalledWith({
+      type: "SubmitVoteCandidate",
+      data: { candidate_index: 0 },
     });
   });
 

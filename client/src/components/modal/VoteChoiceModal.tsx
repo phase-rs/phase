@@ -34,6 +34,16 @@ export function VoteChoiceModal({ data }: { data: VoteChoice["data"] }) {
   const dispatch = useGameDispatch();
   const [selected, setSelected] = useState<number | null>(null);
   const subjectName = getPlayerDisplayName(data.player, undefined, "seat");
+  const playerNames = (data.candidate_players ?? []).map((seat) =>
+    getPlayerDisplayName(seat, undefined, "seat"),
+  );
+  // Two players can share a name, such as two AI players of one difficulty.
+  const playerLabel = (index: number, seat: number) => {
+    const name = playerNames[index];
+    return playerNames.indexOf(name) === playerNames.lastIndexOf(name)
+      ? name
+      : `${name} · ${t("player.seat", { seat: seat + 1 })}`;
+  };
   const isCandidateVote = data.candidate_objects.length > 0 || !!data.candidate_players?.length;
   // The engine names the candidates that can no longer be voted for.
   const isWithdrawn = (index: number) => data.withdrawn_candidates?.includes(index) ?? false;
@@ -72,7 +82,7 @@ export function VoteChoiceModal({ data }: { data: VoteChoice["data"] }) {
           const seat = data.candidate_players?.[index];
           const label = seat === undefined
             ? data.option_labels[index] ?? option
-            : getPlayerDisplayName(seat, undefined, "seat");
+            : playerLabel(index, seat);
           const tally = data.tallies[index] ?? 0;
           const isSelected = selected === index;
           return (
