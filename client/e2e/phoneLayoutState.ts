@@ -16,7 +16,7 @@ const envelope = readJson("../../fixtures/adapter-contract/state_update.json");
 const nativeDefaults = Object.fromEntries(Object.entries((envelope.data as { state: object }).state));
 const nativeObjectDefaults = readJson("../../fixtures/adapter-contract/game_object.json");
 const nativePlayerDefaults = Object.fromEntries(Object.entries((nativeDefaults.players as object[])[0]));
-const targetSave = readJson("./fixtures/gameChromeTargetSave.json") as { state: { waiting_for: { data: { pending_cast: object } } } };
+const targetSave = readJson("./fixtures/gameChromeTargetSave.json") as { state: { stack: object[]; waiting_for: { data: { pending_cast: object } } } };
 // Two saves the engine wrote (see each .provenance), loaded as they are where a case checks what the engine does with
 // a tap: a four-seat Free-for-All choosing Lightning Bolt's target, and a Planechase game paused on Susan Foreman's
 // planar-deck choice.
@@ -214,6 +214,18 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
 /** Load a scene through the shipped Load Game State UI and wait for the board. */
 export async function openScene(page: Page, scene: PhoneScene, seats: number, layout: "auto" | "split" = "auto", preferences: object = {}): Promise<void> {
   await openSave(page, JSON.stringify(sceneState(scene, seats)), layout, preferences);
+}
+
+/** The four-seat target scene with the cast's Lightning Bolt really in hand and on the stack, so Cancel returns it. */
+export async function openPayableTargetScene(page: Page): Promise<void> {
+  const state = sceneState("target", 4) as ReturnType<typeof buildState>["state"] & {
+    objects: Record<number, object>; players: { hand: number[] }[];
+  };
+  // The save the pending cast comes from casts object 1, card 14; it takes the place of the scene's Bolt in hand.
+  delete state.objects[900];
+  state.objects[1] = objectFor("lightning bolt", 1, 0, "Hand", { card_id: 14 });
+  state.players[0].hand[0] = 1;
+  await openSave(page, JSON.stringify({ ...state, stack: targetSave.state.stack, has_pending_cast: true }));
 }
 
 /** One pass from resolving a real creature spell whose entrance asks for a target. */
