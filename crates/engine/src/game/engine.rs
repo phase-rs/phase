@@ -29189,6 +29189,9 @@ mod stage2_injector_tests {
     /// `game/derived_views.rs::graveyard_return` reads the filtered and the authoritative
     /// optional prompt, as `resolution_payment` does, to name the returning card. It only
     /// describes the prompt, so this adds two readers and no producer: `4 / 19 / 53`.
+    ///
+    /// `game/derived_views.rs::library_search` checks the filtered and the authoritative
+    /// prompt in one loop, adding one reader and no producer: `4 / 20 / 53`.
     #[test]
     fn the_cr_603_5_prompt_census_is_pinned_so_a_fifth_producer_is_a_counted_event() {
         /// Every `.rs` under the crate's `src`.
@@ -29231,7 +29234,7 @@ mod stage2_injector_tests {
 
         assert_eq!(
             producers.len() + readers.len() + in_test.len(),
-            76,
+            77,
             "CR 603.5 prompt census drifted. A new PRODUCER must have its recipient bound \
              somewhere — the mint's conjunct (a) covers exactly ONE of them. A new READER is \
              the benign case (U4's own consumption arm was one).\n\
@@ -29239,9 +29242,9 @@ mod stage2_injector_tests {
         );
         assert_eq!(
             (producers.len(), readers.len(), in_test.len()),
-            (4, 19, 53),
+            (4, 20, 53),
             "the partition, not just the total: four PRODUCTION producers (including scoped \
-             search's offer_acceptance), 19 PRODUCTION \
+             search's offer_acceptance), 20 PRODUCTION \
              readers (including choice_presentation and acceptance_offer, resolution_payment's \
              and graveyard_return's filtered and authoritative reads, the two optional-subject \
              projection reads, the two \
