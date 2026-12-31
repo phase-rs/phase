@@ -3,9 +3,19 @@
 //! The delayed end-step effect is part of the same "each player" ability as
 //! the immediate hand exile and draw. Its quantity and target references must
 //! retain the player being iterated when the delayed trigger resolves.
+//!
+//! Also covers CR 406.3 for the cards that exile a whole hand face down.
 
-use engine::game::scenario::{GameScenario, P0, P1};
-use engine::types::ability::{AbilityDefinition, Effect, QuantityExpr, QuantityRef, TargetFilter};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::visibility::{
+    filter_events_for_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
+};
+use engine::types::ability::{
+    AbilityDefinition, Effect, QuantityExpr, QuantityRef, TargetFilter, TargetRef,
+};
+use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
+use engine::types::game_state::{GameState, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -68,15 +78,124 @@ fn find_delayed_ability(ability: &AbilityDefinition) -> Option<&AbilityDefinitio
         })
 }
 
+/// A seat that is not in the game.
+const UNSEATED: PlayerId = PlayerId(9);
+
+/// CR 406.3: each card is face down in exile and no viewer, owner included,
+/// is shown it.
+fn assert_hidden_in_exile(state: &GameState, cards: &[ObjectId]) {
+    assert!(!cards.is_empty());
+    for id in cards {
+        let real = &state.objects[id];
+        assert_eq!(real.zone, Zone::Exile, "{}", real.name);
+        assert!(real.face_down, "{} is face up", real.name);
+        assert_ne!(real.name, HIDDEN_CARD_NAME);
+        for viewer in [P0, P1, UNSEATED] {
+            assert_eq!(
+                filter_state_for_viewer(state, viewer).objects[id].name,
+                HIDDEN_CARD_NAME,
+                "{} shown to {viewer:?}",
+                real.name
+            );
+        }
+    }
+}
+
+/// The cards are back in `owner`'s hand, face up and private to that player.
+fn assert_returned(state: &GameState, owner: PlayerId, cards: &[ObjectId]) {
+    let opponent = if owner == P0 { P1 } else { P0 };
+    for id in cards {
+        let real = &state.objects[id];
+        assert_eq!(real.zone, Zone::Hand, "{}", real.name);
+        assert!(!real.face_down);
+        assert_eq!(
+            filter_state_for_viewer(state, owner).objects[id].name,
+            real.name
+        );
+        assert_eq!(
+            filter_state_for_viewer(state, opponent).objects[id].name,
+            HIDDEN_CARD_NAME
+        );
+    }
+}
+
+fn hand(scenario: &mut GameScenario, player: PlayerId, count: usize) -> Vec<ObjectId> {
+    (0..count)
+        .map(|index| scenario.add_card_to_hand(player, &format!("{player:?} original {index}")))
+        .collect()
+}
+
+fn libraries(scenario: &mut GameScenario) {
+    for index in 0..40 {
+        scenario.add_card_to_library_top(P0, &format!("P0 library {index}"));
+        scenario.add_card_to_library_top(P1, &format!("P1 library {index}"));
+    }
+}
+
+/// Answer prompts and pass priority until `done` holds with an empty stack.
+fn drive(runner: &mut GameRunner, done: impl Fn(&GameState) -> bool) {
+    for _ in 0..200 {
+        let action = match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                if runner.state().stack.is_empty() && done(runner.state()) {
+                    return;
+                }
+                GameAction::PassPriority
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                runner.advance_until_stack_empty();
+                continue;
+            }
+            WaitingFor::DiscardChoice { cards, count, .. }
+            | WaitingFor::EffectZoneChoice { cards, count, .. } => GameAction::SelectCards {
+                cards: cards.into_iter().take(count).collect(),
+            },
+            WaitingFor::OptionalEffectChoice { .. } => {
+                GameAction::DecideOptionalEffect { accept: true }
+            }
+            WaitingFor::TargetSelection { .. } | WaitingFor::TriggerTargetSelection { .. } => {
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                }
+            }
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("driver action");
+    }
+    panic!("condition never reached: {:?}", runner.state().phase);
+}
+
+fn drive_to(runner: &mut GameRunner, turn: u32, phase: Phase) {
+    drive(runner, |state| {
+        state.turn_number == turn && state.phase == phase
+    });
+}
+
 #[test]
 fn memory_jar_delayed_discard_stays_scoped_to_each_player() {
+    assert_jar_scenario("Memory Jar");
+}
+
+#[test]
+fn magus_of_the_jar_hides_and_returns_each_hand() {
+    assert_jar_scenario("Magus of the Jar");
+}
+
+fn assert_jar_scenario(name: &str) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
 
-    let jar = scenario
-        .add_creature_from_oracle(P0, "Memory Jar", 0, 0, MEMORY_JAR_ORACLE)
-        .as_artifact()
-        .id();
+    let jar = if name == "Memory Jar" {
+        scenario
+            .add_creature_from_oracle(P0, name, 0, 0, MEMORY_JAR_ORACLE)
+            .as_artifact()
+            .id()
+    } else {
+        let oracle = MEMORY_JAR_ORACLE.replace("artifact", "creature");
+        scenario
+            .add_creature_from_oracle(P0, name, 3, 3, &oracle)
+            .id()
+    };
 
     let p0_hand: Vec<_> = (0..7)
         .map(|index| scenario.add_card_to_hand(P0, &format!("P0 original {index}")))
@@ -134,7 +253,27 @@ fn memory_jar_delayed_discard_stays_scoped_to_each_player() {
         }
     ));
 
-    runner.activate(jar, 0).pay_with(&[jar]).resolve();
+    let outcome = runner.activate(jar, 0).pay_with(&[jar]).resolve();
+    let originals: Vec<_> = p0_hand.iter().chain(p1_hand.iter()).copied().collect();
+    let moved_original = |event: &GameEvent| {
+        matches!(event, GameEvent::ZoneChanged { object_id, to: Zone::Exile, .. }
+            if originals.contains(object_id))
+    };
+    assert!(outcome.events().iter().any(moved_original));
+    for viewer in [P0, P1] {
+        assert!(
+            !filter_events_for_viewer(outcome.events(), runner.state(), viewer)
+                .iter()
+                .any(moved_original)
+        );
+    }
+    assert_hidden_in_exile(runner.state(), &originals);
+    for (viewer, draws) in [(P0, &p0_draws), (P1, &p1_draws)] {
+        let seen = filter_state_for_viewer(runner.state(), viewer);
+        for id in draws {
+            assert_eq!(seen.objects[id].name, runner.state().objects[id].name);
+        }
+    }
 
     assert_eq!(runner.state().delayed_triggers.len(), 1);
     for object in p0_hand.iter().chain(p1_hand.iter()) {
@@ -147,6 +286,8 @@ fn memory_jar_delayed_discard_stays_scoped_to_each_player() {
     runner.advance_to_end_step();
     runner.advance_until_stack_empty();
 
+    assert_returned(runner.state(), P0, &p0_hand);
+    assert_returned(runner.state(), P1, &p1_hand);
     for object in &p0_hand {
         assert_eq!(object_zone(&runner, *object), Zone::Hand);
         assert!(!graveyard_contains(&runner, P0, *object));
@@ -169,4 +310,293 @@ fn memory_jar_delayed_discard_stays_scoped_to_each_player() {
         p0_draws.len() + 1
     );
     assert_eq!(runner.state().players[1].graveyard.len(), p1_draws.len());
+}
+
+fn add_jar(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_creature_from_oracle(player, "Memory Jar", 0, 0, MEMORY_JAR_ORACLE)
+        .as_artifact()
+        .id()
+}
+
+#[test]
+fn memory_jar_returns_nothing_to_a_player_who_had_no_hand() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let jar = add_jar(&mut scenario, P0);
+    let p0_hand = hand(&mut scenario, P0, 3);
+    libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.activate(jar, 0).pay_with(&[jar]).resolve();
+    assert_hidden_in_exile(runner.state(), &p0_hand);
+    let turn = runner.state().turn_number;
+    drive_to(&mut runner, turn, Phase::End);
+
+    assert_returned(runner.state(), P0, &p0_hand);
+    assert_eq!(runner.state().players[0].hand.len(), 3);
+    assert!(runner.state().players[1].hand.is_empty());
+    assert_eq!(runner.state().players[1].graveyard.len(), 7);
+}
+
+#[test]
+fn two_memory_jars_each_return_their_own_exiled_cards() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let first = add_jar(&mut scenario, P0);
+    let second = add_jar(&mut scenario, P0);
+    let p0_hand = hand(&mut scenario, P0, 3);
+    libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.activate(first, 0).pay_with(&[first]).resolve();
+    let first_draws: Vec<_> = runner.state().players[0].hand.iter().copied().collect();
+    runner.activate(second, 0).pay_with(&[second]).resolve();
+    assert_hidden_in_exile(runner.state(), &p0_hand);
+    assert_hidden_in_exile(runner.state(), &first_draws);
+    let second_draws: Vec<_> = runner.state().players[0].hand.iter().copied().collect();
+    let turn = runner.state().turn_number;
+    drive_to(&mut runner, turn, Phase::End);
+
+    // The later trigger discards what the earlier one returned, so exactly one
+    // of the two exiled sets ends up in hand.
+    let in_zone = |ids: &[ObjectId], zone| ids.iter().all(|id| object_zone(&runner, *id) == zone);
+    let kept_original = in_zone(&p0_hand, Zone::Hand) && in_zone(&first_draws, Zone::Graveyard);
+    let kept_first_draws = in_zone(&first_draws, Zone::Hand) && in_zone(&p0_hand, Zone::Graveyard);
+    assert!(kept_original != kept_first_draws);
+    assert!(in_zone(&second_draws, Zone::Graveyard));
+}
+
+#[test]
+fn memory_jar_activated_by_the_nonactive_player_hides_both_hands() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let jar = add_jar(&mut scenario, P1);
+    let p0_hand = hand(&mut scenario, P0, 2);
+    let p1_hand = hand(&mut scenario, P1, 2);
+    libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.act(GameAction::PassPriority).expect("pass to P1");
+    runner.activate(jar, 0).pay_with(&[jar]).resolve();
+    let originals: Vec<_> = p0_hand.iter().chain(p1_hand.iter()).copied().collect();
+    assert_hidden_in_exile(runner.state(), &originals);
+    let turn = runner.state().turn_number;
+    drive_to(&mut runner, turn, Phase::End);
+
+    assert_returned(runner.state(), P0, &p0_hand);
+    assert_returned(runner.state(), P1, &p1_hand);
+}
+
+fn cast_ignorant_bliss() -> (GameRunner, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bliss = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Ignorant Bliss",
+            true,
+            "Exile all cards from your hand face down. At the beginning of the next end step, return those cards to your hand, then draw a card.",
+        )
+        .id();
+    let originals = hand(&mut scenario, P0, 3);
+    libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.cast(bliss).resolve();
+    (runner, originals)
+}
+
+#[test]
+fn ignorant_bliss_hides_the_hand() {
+    let (runner, originals) = cast_ignorant_bliss();
+
+    assert_hidden_in_exile(runner.state(), &originals);
+}
+
+#[test]
+#[ignore = "the delayed return leaves the cards in exile, face down or not"]
+fn ignorant_bliss_returns_the_hand_at_the_end_step() {
+    let (mut runner, originals) = cast_ignorant_bliss();
+    let turn = runner.state().turn_number;
+    drive_to(&mut runner, turn, Phase::End);
+
+    assert_returned(runner.state(), P0, &originals);
+}
+
+#[test]
+fn bottled_cloister_hides_the_hand_until_the_controllers_upkeep() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_creature_from_oracle(
+            P0,
+            "Bottled Cloister",
+            0,
+            0,
+            "At the beginning of each opponent's upkeep, exile all cards from your hand face down.\nAt the beginning of your upkeep, return all cards you own exiled with this artifact to your hand, then draw a card.",
+        )
+        .as_artifact();
+    let originals = hand(&mut scenario, P0, 3);
+    libraries(&mut scenario);
+    let mut runner = scenario.build();
+    let turn = runner.state().turn_number;
+
+    drive_to(&mut runner, turn + 1, Phase::Upkeep);
+    assert_hidden_in_exile(runner.state(), &originals);
+    drive_to(&mut runner, turn + 2, Phase::Upkeep);
+
+    assert_returned(runner.state(), P0, &originals);
+}
+
+/// Duplicity and Moonring Mirror: the upkeep swap brings the older face-down
+/// cards to hand and leaves the newly exiled hand hidden.
+fn assert_hand_swap(runner: &mut GameRunner, originals: &[ObjectId]) {
+    let turn = runner.state().turn_number;
+    drive_to(runner, turn + 1, Phase::Upkeep);
+    let pile: Vec<_> = runner.state().exile.iter().copied().collect();
+    assert_hidden_in_exile(runner.state(), &pile);
+    let in_hand: Vec<_> = runner.state().players[0].hand.iter().copied().collect();
+    assert!(originals.iter().all(|id| in_hand.contains(id)));
+
+    drive_to(runner, turn + 2, Phase::Upkeep);
+
+    let newly_exiled: Vec<_> = runner.state().exile.iter().copied().collect();
+    assert!(!newly_exiled.is_empty());
+    assert!(originals.iter().any(|id| newly_exiled.contains(id)));
+    assert_hidden_in_exile(runner.state(), &newly_exiled);
+    assert_returned(runner.state(), P0, &pile);
+}
+
+#[test]
+fn duplicity_keeps_swapped_hands_hidden() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let duplicity = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Duplicity",
+            false,
+            "When this enchantment enters, exile the top five cards of your library face down.\nAt the beginning of your upkeep, you may exile all cards from your hand face down. If you do, put all other cards you own exiled with this enchantment into your hand.\nAt the beginning of your end step, discard a card.\nWhen you lose control of this enchantment, put all cards exiled with this enchantment into their owner's graveyard.",
+        )
+        .as_enchantment()
+        .id();
+    let originals = hand(&mut scenario, P0, 3);
+    libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.cast(duplicity).resolve();
+    drive(&mut runner, |_| true);
+    assert_eq!(runner.state().exile.len(), 5);
+    // The end-step trigger discards one original before the swap.
+    let turn = runner.state().turn_number;
+    drive_to(&mut runner, turn, Phase::End);
+    let kept: Vec<_> = runner.state().players[0].hand.iter().copied().collect();
+    assert_eq!(kept.len(), 2);
+    assert!(kept.iter().all(|id| originals.contains(id)));
+
+    assert_hand_swap(&mut runner, &kept);
+}
+
+#[test]
+fn moonring_mirror_keeps_swapped_hands_hidden() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario
+        .add_creature_from_oracle(
+            P0,
+            "Moonring Mirror",
+            0,
+            0,
+            "Whenever you draw a card, exile the top card of your library face down.\nAt the beginning of your upkeep, you may exile all cards from your hand face down. If you do, put all other cards you own exiled with this artifact into your hand.",
+        )
+        .as_artifact();
+    let originals = hand(&mut scenario, P0, 3);
+    libraries(&mut scenario);
+    let mut runner = scenario.build();
+    // The first upkeep swaps with an empty pile, so drive past it: the draw on
+    // that turn is what stocks the pile for the next upkeep.
+    let turn = runner.state().turn_number;
+    drive_to(&mut runner, turn + 2, Phase::PreCombatMain);
+    let pile: Vec<_> = runner
+        .state()
+        .exile
+        .iter()
+        .copied()
+        .filter(|id| !originals.contains(id))
+        .collect();
+    assert_hidden_in_exile(runner.state(), &originals);
+    assert_hidden_in_exile(runner.state(), &pile);
+    let drawn: Vec<_> = runner.state().players[0].hand.iter().copied().collect();
+    assert_eq!(drawn.len(), 1);
+
+    drive_to(&mut runner, turn + 4, Phase::Upkeep);
+
+    assert_hidden_in_exile(runner.state(), &drawn);
+    assert_returned(runner.state(), P0, &originals);
+    assert_returned(runner.state(), P0, &pile);
+}
+
+fn resolve_induced_amnesia() -> (GameRunner, ObjectId, ObjectId, Vec<ObjectId>) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let amnesia = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Induced Amnesia",
+            false,
+            "When this enchantment enters, target player exiles all cards from their hand face down, then draws that many cards.\nWhen this enchantment is put into a graveyard from the battlefield, return the exiled cards to their owner's hand.",
+        )
+        .as_enchantment()
+        .id();
+    let destroy = scenario
+        .add_spell_to_hand_from_oracle(P0, "Test Removal", true, "Destroy target enchantment.")
+        .id();
+    let originals = hand(&mut scenario, P1, 3);
+    libraries(&mut scenario);
+    let mut runner = scenario.build();
+
+    runner.cast(amnesia).target_player(P1).resolve();
+    drive(&mut runner, |_| true);
+    (runner, amnesia, destroy, originals)
+}
+
+#[test]
+fn induced_amnesia_hides_the_hand_and_draws_that_many() {
+    let (runner, _, _, originals) = resolve_induced_amnesia();
+
+    assert_hidden_in_exile(runner.state(), &originals);
+    assert_eq!(runner.state().players[1].hand.len(), originals.len());
+}
+
+#[test]
+#[ignore = "the graveyard trigger leaves the cards in exile, face down or not"]
+fn induced_amnesia_graveyard_trigger_returns_the_hand() {
+    let (mut runner, amnesia, destroy, originals) = resolve_induced_amnesia();
+
+    runner.cast(destroy).target_object(amnesia).resolve();
+    drive(&mut runner, |_| true);
+
+    assert_eq!(object_zone(&runner, amnesia), Zone::Graveyard);
+    assert_returned(runner.state(), P1, &originals);
+}
+
+#[test]
+fn suppress_hides_the_targeted_hand() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let suppress = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Suppress",
+            false,
+            "Target player exiles all cards from their hand face down. At the beginning of the end step of that player's next turn, that player returns those cards to their hand.",
+        )
+        .id();
+    let originals = hand(&mut scenario, P1, 3);
+    let mut runner = scenario.build();
+
+    runner.cast(suppress).target_player(P1).resolve();
+
+    assert_hidden_in_exile(runner.state(), &originals);
 }

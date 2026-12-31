@@ -1681,6 +1681,14 @@ fn damage_card_a_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `memory_jar_delayed_end_step.rs`.
+#[test]
+fn jar_census_rows_are_retired() {
+    for key in ["memory jar", "magus of the jar"] {
+        assert_released_census_row_retired(key, MisparseClass::DroppedQualifier);
+    }
+}
+
 /// Runtime witnesses live in `census_release_massacre_girl.rs`.
 #[test]
 fn massacre_girl_census_row_is_retired() {
