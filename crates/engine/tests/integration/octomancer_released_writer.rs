@@ -21,7 +21,8 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::{GameAction, ResolveAllConsentDecision, ResolveAllScope};
 use engine::types::game_state::{
-    AutoPassMode, CastPaymentMode, GameState, TurnBoundary, WaitingFor,
+    AutoPassMode, AutoPassRequest, CastPaymentMode, FirstPass, GameState, PriorityPassingMode,
+    TurnBoundary, WaitingFor,
 };
 use engine::types::keywords::{GiftKind, GiftToken};
 use engine::types::mana::{ManaType, ManaUnit};
@@ -188,54 +189,141 @@ fn an_older_recording_of_another_gift_still_replays() {
     }
 }
 
-/// Mystic Reflection makes a promised Scrapshooter enter as a copy of `donor`. Earlier formats
-/// then gave the copied permanent's gift, for Octomancer a card before v0.146.0.
-#[test]
-fn a_promised_spell_that_entered_as_a_copy_is_refused_only_if_the_copy_has_gift() {
+/// P0 holds Scrapshooter after a Mystic Reflection has resolved for each of `donors`: "The next
+/// time one or more creatures or planeswalkers enter this turn, they enter as copies of the
+/// chosen creature."
+fn reflected_board(donors: &[&str]) -> (GameRunner, ObjectId) {
     let db = shared_card_db().expect("the integration card database");
-    for (donor, refused) in [
-        ("Scrapshooter", true),
-        ("Octomancer", true),
-        ("Grizzly Bears", false),
-    ] {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        scenario.with_library_top(P1, &["Card A", "Card B"]);
-        let shooter = scenario.add_real_card(P0, "Scrapshooter", Zone::Hand, db);
-        let reflection = scenario.add_real_card(P0, "Mystic Reflection", Zone::Hand, db);
-        let target = scenario.add_real_card(P0, donor, Zone::Battlefield, db);
-        scenario.with_mana_pool(
-            P0,
-            pool(&[[ManaType::Blue; 6], [ManaType::Green; 6]].concat()),
-        );
-        let mut runner = scenario.build();
-        runner.cast(reflection).target_object(target).resolve();
-        let board = runner.state().clone();
-        assert!(board.stack.is_empty());
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        scenario.with_library_top(player, &["Card A", "Card B"]);
+    }
+    let shooter = scenario.add_real_card(P0, "Scrapshooter", Zone::Hand, db);
+    let reflections: Vec<_> = donors
+        .iter()
+        .map(|donor| {
+            (
+                scenario.add_real_card(P0, "Mystic Reflection", Zone::Hand, db),
+                scenario.add_real_card(P0, donor, Zone::Battlefield, db),
+            )
+        })
+        .collect();
+    scenario.with_mana_pool(
+        P0,
+        pool(&[[ManaType::Blue; 12], [ManaType::Green; 12]].concat()),
+    );
+    let mut runner = scenario.build();
+    for (reflection, donor) in reflections {
+        runner.cast(reflection).target_object(donor).resolve();
+    }
+    assert!(runner.state().stack.is_empty());
+    (runner, shooter)
+}
 
-        let actions = [
-            (P0, cast_of(&board, shooter)),
-            (P0, GameAction::DecideOptionalCost { index: 0 }),
-            (P0, GameAction::PassPriority),
-            (P1, GameAction::PassPriority),
-        ];
-        let [mut older, mut current] = recorded_from(&board, &actions);
-        for recording in [&mut older, &mut current] {
-            let cast = recording.seek(3).expect("the cast replays");
-            assert_eq!(cast.objects[&shooter].gift_recipient, Some(P1));
+fn assert_copy_refused<T>(result: Result<T, ReplayError>, at: u32) {
+    match result {
+        Err(ReplayError::Desync { index, message }) => {
+            assert_eq!(index, at);
+            assert!(message.contains("entered as a copy"), "{message}");
         }
-        let entered = current.seek(4).expect("a current recording replays");
+        Err(error) => panic!("expected the copy refusal, got {error:?}"),
+        Ok(_) => panic!("expected the copy refusal, but it replayed"),
+    }
+}
+
+/// Replays `actions`, whose last step has the copy enter. The older recording is refused there.
+fn assert_older_copy_refused(
+    board: &GameState,
+    actions: &[(PlayerId, GameAction)],
+    shooter: ObjectId,
+) -> GameState {
+    let last = actions.len() as u32;
+    let [mut older, mut current] = recorded_from(board, actions);
+    let entered = current.seek(last).expect("a current recording replays");
+    assert_eq!(entered.objects[&shooter].zone, Zone::Battlefield);
+    assert!(entered.stack.is_empty(), "no gift trigger");
+    older.seek(last - 1).expect("the prefix replays");
+    assert_copy_refused(older.seek(last), last - 1);
+    entered.clone()
+}
+
+/// A declined gift leaves nothing to drop, so that recording replays.
+#[test]
+fn a_promised_spell_that_entered_as_a_copy_is_refused() {
+    for donor in ["Scrapshooter", "Octomancer", "Grizzly Bears"] {
+        let (runner, shooter) = reflected_board(&[donor]);
+        let board = runner.state();
+        let actions = |index| {
+            [
+                (P0, cast_of(board, shooter)),
+                (P0, GameAction::DecideOptionalCost { index }),
+                (P0, GameAction::PassPriority),
+                (P1, GameAction::PassPriority),
+            ]
+        };
+        let entered = assert_older_copy_refused(board, &actions(0), shooter);
         assert_eq!(entered.objects[&shooter].name, donor);
-        assert!(entered.stack.is_empty(), "{donor}: no gift trigger");
-        match older.seek(4) {
-            Ok(_) => assert!(!refused, "{donor} is refused"),
-            Err(ReplayError::Desync { index: 3, message }) => {
-                assert!(refused, "{donor} replays: {message}");
-                assert!(message.contains("entered as a copy"), "{message}");
-            }
-            Err(error) => panic!("{donor}: {error:?}"),
+
+        for mut declined in recorded_from(board, &actions(1)) {
+            let entered = declined.seek(4).expect("a declined gift replays");
+            assert_eq!(entered.objects[&shooter].name, donor);
         }
     }
+}
+
+/// CR 616.1f: the entry waits for the order of two copies, so the spell has left the stack before
+/// the step in which it enters.
+#[test]
+fn a_copied_gift_is_refused_after_the_entry_paused() {
+    let (runner, shooter) = reflected_board(&["Scrapshooter", "Scrapshooter"]);
+    let actions = [
+        (P0, cast_of(runner.state(), shooter)),
+        (P0, GameAction::DecideOptionalCost { index: 0 }),
+        (P0, GameAction::PassPriority),
+        (P1, GameAction::PassPriority),
+        (P0, GameAction::ChooseReplacement { index: 0 }),
+    ];
+    assert_older_copy_refused(runner.state(), &actions, shooter);
+}
+
+/// Both players pass automatically, so the promise and the entry are one step.
+#[test]
+fn a_copied_gift_is_refused_when_the_promise_also_resolves() {
+    let (runner, shooter) = reflected_board(&["Scrapshooter"]);
+    let board = runner.state();
+    let pick = |player| {
+        GameAction::pick_priority_passing_mode(board, player, PriorityPassingMode::AutoPass)
+    };
+    let actions = [
+        (P0, pick(P0)),
+        (P1, pick(P1)),
+        (P0, cast_of(board, shooter)),
+        (P0, GameAction::DecideOptionalCost { index: 0 }),
+    ];
+    assert_older_copy_refused(board, &actions, shooter);
+}
+
+/// The step also passes the turn, which empties the journal.
+#[test]
+fn a_copied_gift_is_refused_when_the_step_starts_a_turn() {
+    let (runner, shooter) = reflected_board(&["Scrapshooter"]);
+    let board = runner.state();
+    let pick = GameAction::pick_priority_passing_mode(board, P1, PriorityPassingMode::AutoPass);
+    let pass_the_turn = GameAction::SetAutoPass {
+        mode: AutoPassRequest::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+            first_pass: FirstPass::Unconditional,
+        },
+    };
+    let actions = [
+        (P1, pick),
+        (P0, cast_of(board, shooter)),
+        (P0, GameAction::DecideOptionalCost { index: 0 }),
+        (P0, pass_the_turn),
+    ];
+    let entered = assert_older_copy_refused(board, &actions, shooter);
+    assert_ne!(entered.turn_number, board.turn_number, "the turn passed");
 }
 
 /// The stack of `runner` resolved by one recorded Resolve All boundary, in the last format without
@@ -291,21 +379,10 @@ fn resolved_all(mut runner: GameRunner) -> [Result<GameState, ReplayError>; 2] {
     })
 }
 
-/// The Mystic Reflection entry of the test above, inside a batch.
+/// The copy enters inside a batch.
 #[test]
 fn a_resolve_all_batch_with_a_copied_gift_is_refused() {
-    let db = shared_card_db().expect("the integration card database");
-    let mut scenario = GameScenario::new();
-    scenario.at_phase(Phase::PreCombatMain);
-    let shooter = scenario.add_real_card(P0, "Scrapshooter", Zone::Hand, db);
-    let reflection = scenario.add_real_card(P0, "Mystic Reflection", Zone::Hand, db);
-    let target = scenario.add_real_card(P0, "Scrapshooter", Zone::Battlefield, db);
-    scenario.with_mana_pool(
-        P0,
-        pool(&[[ManaType::Blue; 6], [ManaType::Green; 6]].concat()),
-    );
-    let mut runner = scenario.build();
-    runner.cast(reflection).target_object(target).resolve();
+    let (mut runner, shooter) = reflected_board(&["Scrapshooter"]);
     let cast = cast_of(runner.state(), shooter);
     runner.act(cast).expect("cast Scrapshooter");
     runner
@@ -317,10 +394,5 @@ fn a_resolve_all_batch_with_a_copied_gift_is_refused() {
     let current = current.expect("a current batch replays");
     assert_eq!(current.objects[&shooter].zone, Zone::Battlefield);
     assert!(current.stack.is_empty(), "no gift trigger");
-    match older {
-        Err(ReplayError::Desync { index: 0, message }) => {
-            assert!(message.contains("entered as a copy"), "{message}");
-        }
-        other => panic!("expected a refusal, got {:?}", other.map(|s| s.waiting_for)),
-    }
+    assert_copy_refused(older, 0);
 }

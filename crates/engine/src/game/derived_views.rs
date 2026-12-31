@@ -4168,7 +4168,7 @@ fn stack_entry_is_spell(state: &GameState, id: ObjectId) -> bool {
 /// Reusing `matches_target_filter` (rather than special-casing the
 /// `SpecificObject` filter copy effects usually carry) keeps the projection
 /// correct for any filter shape a future copy effect might use.
-fn object_has_copy_effect(state: &GameState, object_id: ObjectId) -> bool {
+pub(crate) fn object_has_copy_effect(state: &GameState, object_id: ObjectId) -> bool {
     let merge_layer_effect_id = state
         .objects
         .get(&object_id)

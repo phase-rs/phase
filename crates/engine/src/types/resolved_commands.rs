@@ -17,10 +17,10 @@ use crate::game::perf_counters;
 use crate::game::triggers::{ConsumedTriggerEventOccurrence, PendingTriggerContext};
 
 use super::ability::{
-    AdditionalCostInstancePayment, CastTimingPermission, CastVariantPaid, ChosenAttribute,
-    CoinFlipResult, ContinuousModification, CopiableValues, CostPaidObjectSnapshot,
-    GameRestriction, KickerVariant, ReplacementDefinition, ResolvedAbility, ThisWayCause,
-    TriggerDefinitionRef,
+    additional_cost_instance_payment_count, AdditionalCostInstancePayment, AdditionalCostOrigin,
+    CastTimingPermission, CastVariantPaid, ChosenAttribute, CoinFlipResult, ContinuousModification,
+    CopiableValues, CostPaidObjectSnapshot, GameRestriction, KickerVariant, ReplacementDefinition,
+    ResolvedAbility, ThisWayCause, TriggerDefinitionRef,
 };
 use super::actions::GameAction;
 use super::card::TokenImageRef;
@@ -927,6 +927,22 @@ pub struct CastStamp {
 }
 
 impl CastStamp {
+    /// CR 607.2i + CR 607.5: drops the gift promised for the spell. The gift abilities a permanent
+    /// copies are linked only to each other. Octomancer ruling, 2024-07-26: "If a card or token
+    /// enters as a copy of a permanent that's already on the battlefield, the gift isn't promised
+    /// for that new permanent".
+    pub(crate) fn forget_gift_promise(&mut self) {
+        let promised = additional_cost_instance_payment_count(
+            &self.additional_cost_payments,
+            AdditionalCostOrigin::Gift,
+        );
+        self.additional_cost_payments
+            .retain(|payment| payment.origin != AdditionalCostOrigin::Gift);
+        self.additional_cost_payment_count =
+            self.additional_cost_payment_count.saturating_sub(promised);
+        self.gift_recipient = None;
+    }
+
     pub fn of(object: &GameObject) -> Self {
         Self {
             cast_from_zone: object.cast_from_zone,

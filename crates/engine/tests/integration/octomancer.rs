@@ -633,6 +633,7 @@ fn a_promised_spell_that_enters_as_a_copy_gives_no_gift() {
         let mut scenario = main_phase(2);
         let shooter = scenario.add_real_card(P0, "Scrapshooter", Zone::Hand, card_db());
         scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, card_db());
+        let sword = scenario.add_real_card(P1, "Starforged Sword", Zone::Battlefield, card_db());
         let reflection = donor.map(|name| {
             (
                 scenario.add_real_card(P0, "Mystic Reflection", Zone::Hand, card_db()),
@@ -672,5 +673,56 @@ fn a_promised_spell_that_enters_as_a_copy_gives_no_gift() {
         assert_eq!(token_count(&runner), 0, "{donor:?}: no Octopus");
         let drawn = runner.state().players[1].hand.len() - hand;
         assert_eq!(drawn, usize::from(donor.is_none()), "{donor:?}: the gift");
+        assert_eq!(
+            runner.state().objects[&sword].zone == Zone::Graveyard,
+            donor.is_none(),
+            "{donor:?}: \"if the gift was promised\""
+        );
+    }
+}
+
+/// CR 616.1f: two Mystic Reflections stop the entry for their order, so the resolution is saved
+/// and completed after the entry. The promise stays dropped.
+#[test]
+fn a_promise_does_not_come_back_after_the_copies_are_ordered() {
+    for choice in [0, 1] {
+        let mut scenario = main_phase(2);
+        let shooter = scenario.add_real_card(P0, "Scrapshooter", Zone::Hand, card_db());
+        let sword = scenario.add_real_card(P1, "Starforged Sword", Zone::Battlefield, card_db());
+        let reflections: Vec<_> = (0..2)
+            .map(|_| {
+                (
+                    scenario.add_real_card(P0, "Mystic Reflection", Zone::Hand, card_db()),
+                    scenario.add_real_card(P0, "Scrapshooter", Zone::Battlefield, card_db()),
+                )
+            })
+            .collect();
+        scenario.with_mana_pool(
+            P0,
+            pool(&[[ManaType::Blue; 12], [ManaType::Green; 12]].concat()),
+        );
+        let mut runner = scenario.build();
+        for (reflection, target) in reflections {
+            cast(&mut runner, reflection, None, &[target]);
+            all_pass(&mut runner);
+        }
+        let hand = runner.state().players[1].hand.len();
+
+        cast(&mut runner, shooter, Some(P1), &[]);
+        all_pass(&mut runner);
+        let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for else {
+            panic!("the order of the two copies is asked");
+        };
+        assert_eq!(candidates.len(), 2);
+        runner
+            .act(GameAction::ChooseReplacement { index: choice })
+            .expect("order the copies");
+        assert_eq!(runner.state().objects[&shooter].zone, Zone::Battlefield);
+        while !runner.state().stack.is_empty() {
+            all_pass(&mut runner);
+        }
+        assert_settled(&runner);
+        assert_eq!(runner.state().objects[&sword].zone, Zone::Battlefield);
+        assert_eq!(runner.state().players[1].hand.len(), hand);
     }
 }

@@ -52,7 +52,9 @@ use crate::types::replay::{
     SUPPLEMENTARY_DECK_RESTART_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
 };
 use crate::types::resolution::{PendingCoinFlipKind, ResolutionFrame};
-use crate::types::resolved_commands::{ResolvedFrameTransition, ResolvedRulesCommand};
+use crate::types::resolved_commands::{
+    ObjectProvenanceEdit, ResolvedFrameTransition, ResolvedRulesCommand,
+};
 use crate::types::triggers::{TriggerEventKey, TriggerMode};
 use crate::types::zones::Zone;
 
@@ -60,6 +62,7 @@ use super::casting::activated_ability_definitions;
 use super::deck_loading::{
     load_and_hydrate_decks, resolve_deck_list, resolve_deck_list_with_accepted_registrations,
 };
+use super::derived_views::object_has_copy_effect;
 use super::effects::cast_copy_of_card::departed_player_had_card_to_copy;
 use super::effects::copy_spell::{copied_no_linked_card, exiled_card_copies};
 use super::effects::flip_coin::pays_wins_together;
@@ -71,7 +74,6 @@ use super::engine::{
     start_game_with_starting_player, EngineError, ResolveAllReadyAccess,
 };
 use super::game_object::GameObject;
-use super::keywords::effective_gift_kind;
 use super::match_flow::game_on_board;
 use super::trigger_index::keys_from_trigger_def;
 use super::{players, priority, turn_control};
@@ -465,7 +467,7 @@ impl ReplayPlayer {
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
-            let gifts_before = PromisedGiftStep::capture(self.log.format_version, &state);
+            let gifts_before = GiftPromiseStep::capture(self.log.format_version, &state);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
                     index: recorded.seq,
@@ -571,7 +573,7 @@ impl ReplayPlayer {
                 recorded.seq,
             )?;
             reject_pre_octopus_gift_offer(self.log.format_version, &state, recorded.seq)?;
-            reject_pre_copied_gift_entry(gifts_before, &state, recorded.seq)?;
+            reject_pre_copied_gift_entry(gifts_before, &state, &applied.events, recorded.seq)?;
             let after_action_count = start_idx + offset as u32 + 1;
             for boundary in self
                 .log
@@ -600,7 +602,7 @@ impl ReplayPlayer {
                 let targetless_rerun = TargetlessRerun::capture(self.log.format_version, &state);
                 let stack_exit_before =
                     StackExitReplayStep::capture(self.log.format_version, &state);
-                let gifts_before = PromisedGiftStep::capture(self.log.format_version, &state);
+                let gifts_before = GiftPromiseStep::capture(self.log.format_version, &state);
                 let fast_forward = resolve_all_ready_prefix(&mut state, boundary.requester)
                     .map_err(|error| ReplayError::Desync {
                         index: recorded.seq,
@@ -653,7 +655,12 @@ impl ReplayPlayer {
                     recorded.seq,
                 )?;
                 reject_pre_octopus_gift_offer(self.log.format_version, &state, recorded.seq)?;
-                reject_pre_copied_gift_entry(gifts_before, &state, recorded.seq)?;
+                reject_pre_copied_gift_entry(
+                    gifts_before,
+                    &state,
+                    &fast_forward.events,
+                    recorded.seq,
+                )?;
             }
         }
         Ok(state)
@@ -1213,53 +1220,81 @@ fn reject_pre_octopus_gift_offer(
     Ok(())
 }
 
-/// The spells on the stack whose gift was promised, before a step of a recording made before
-/// `OCTOPUS_GIFT_FORMAT_VERSION`.
-struct PromisedGiftStep(Vec<ObjectId>);
+/// Facts captured before a step of a recording made before `OCTOPUS_GIFT_FORMAT_VERSION`, to find
+/// the gift promises the step itself dropped.
+struct GiftPromiseStep {
+    /// Length of the resolved-rules journal. It holds the current turn only.
+    journal_len: usize,
+    turn_number: u32,
+}
 
-impl PromisedGiftStep {
+impl GiftPromiseStep {
     fn capture(format_version: Option<u32>, state: &GameState) -> Option<Self> {
-        (format_version? < OCTOPUS_GIFT_FORMAT_VERSION).then(|| {
-            Self(
-                state
-                    .stack
-                    .iter()
-                    .map(|entry| entry.id)
-                    .filter(|id| {
-                        state
-                            .objects
-                            .get(id)
-                            .is_some_and(|spell| spell.gift_recipient.is_some())
-                    })
-                    .collect(),
-            )
+        (format_version? < OCTOPUS_GIFT_FORMAT_VERSION).then(|| Self {
+            journal_len: state.resolved_rules_journal.entries().len(),
+            turn_number: state.turn_number,
         })
     }
 }
 
 /// CR 607.2i: before `OCTOPUS_GIFT_FORMAT_VERSION`, a spell with a promised gift that entered as
-/// a copy of another permanent with gift (Scrapshooter under Mystic Reflection) gave that
-/// permanent's gift. It gives none now. A copy of Octomancer is refused too, because releases
-/// before v0.146.0 gave a card for it.
+/// a copy (Scrapshooter under Mystic Reflection) kept the promise, and the copied abilities read
+/// it: a gift, or any additional cost paid (Crimestopper Sprite). The step that now drops the
+/// promise is refused, also when the copied abilities read no cost.
+///
+/// Only that drop takes the recipient away in the journal. A turn start empties the journal, so
+/// in a step that starts a turn, any copy with a printed gift that entered from the stack without
+/// a promise is refused.
 fn reject_pre_copied_gift_entry(
-    before: Option<PromisedGiftStep>,
+    before: Option<GiftPromiseStep>,
     state: &GameState,
+    events: &[GameEvent],
     index: u32,
 ) -> Result<(), ReplayError> {
-    let Some(PromisedGiftStep(promised)) = before else {
+    let Some(before) = before else {
         return Ok(());
     };
-    let changed = promised.into_iter().any(|id| {
-        state.objects.get(&id).is_some_and(|permanent| {
-            permanent.zone == Zone::Battlefield && permanent.gift_recipient.is_none()
-        }) && effective_gift_kind(state, id).is_some()
-    });
-    if changed {
+    let dropped = state
+        .resolved_rules_journal
+        .entries_since(before.journal_len)
+        .iter()
+        .any(|entry| {
+            matches!(
+                &entry.command,
+                Some(ResolvedRulesCommand::ObjectProvenance(command))
+                    if matches!(
+                        &command.edit,
+                        ObjectProvenanceEdit::Cast { old, new }
+                            if old.gift_recipient.is_some() && new.gift_recipient.is_none()
+                    )
+            )
+        });
+    let dropped_across_turns = state.turn_number != before.turn_number
+        && events.iter().any(|event| {
+            let GameEvent::ZoneChanged {
+                object_id,
+                from: Some(Zone::Stack),
+                to: Zone::Battlefield,
+                ..
+            } = event
+            else {
+                return false;
+            };
+            state.objects.get(object_id).is_some_and(|permanent| {
+                permanent.zone == Zone::Battlefield
+                    && permanent.gift_recipient.is_none()
+                    && permanent
+                        .base_keywords
+                        .iter()
+                        .any(|keyword| matches!(keyword, Keyword::Gift(_)))
+            }) && object_has_copy_effect(state, *object_id)
+        });
+    if dropped || dropped_across_turns {
         return Err(ReplayError::Desync {
             index,
             message: format!(
                 "recording predates replay format version {OCTOPUS_GIFT_FORMAT_VERSION}: a \
-                 permanent that entered as a copy gave the gift promised for its own spell \
+                 permanent that entered as a copy kept the gift promised for its own spell \
                  (CR 607.2i)"
             ),
         });

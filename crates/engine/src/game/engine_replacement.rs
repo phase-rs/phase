@@ -10173,6 +10173,11 @@ pub(crate) fn apply_pending_spell_resolution(
             .additional_cost_payments
             .clone_from(&ctx.additional_cost_payments);
         stamp.convoked_creatures.clone_from(&ctx.convoked_creatures);
+        // CR 607.2i: a spell that entered as a copy after the pause has already lost its
+        // promised gift; `ctx` still holds the payment. A promised gift always has a recipient.
+        if stamp.gift_recipient.is_none() {
+            stamp.forget_gift_promise();
+        }
     });
     if let Some(obj) = state.objects.get_mut(&ctx.object_id) {
         crate::database::synthesis::ensure_paid_offspring_etb_copy_triggers(obj);

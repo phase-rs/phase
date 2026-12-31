@@ -13,11 +13,10 @@ use crate::game::object_reads::Reader;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::game::zones;
 use crate::types::ability::{
-    additional_cost_instance_payment_count, AdditionalCostInstancePayment, AdditionalCostOrigin,
-    AttachCardinality, AttachSelection, CastTimingPermission, CharacteristicSetRef,
-    ChosenAttribute, CostPaidObjectSnapshot, DigRestSplitScope, Duration, Effect, EffectKind,
-    ExileConcealment, KickerVariant, LibraryPosition, LibraryShuffleMode, ResolvedAbility,
-    StaticDefinition, TargetFilter, TargetRef, ThisWayCause,
+    AdditionalCostInstancePayment, AttachCardinality, AttachSelection, CastTimingPermission,
+    CharacteristicSetRef, ChosenAttribute, CostPaidObjectSnapshot, DigRestSplitScope, Duration,
+    Effect, EffectKind, ExileConcealment, KickerVariant, LibraryPosition, LibraryShuffleMode,
+    ResolvedAbility, StaticDefinition, TargetFilter, TargetRef, ThisWayCause,
 };
 use crate::types::counter::CounterType;
 use crate::types::events::{ConjuredCardAudience, ConjuredCardName, GameEvent};
@@ -12910,25 +12909,6 @@ pub(crate) fn turn_face_down_before_battlefield_entry(
     Some(prior_face_down)
 }
 
-/// CR 607.2i + CR 607.5: the gift abilities a permanent copies are linked only to each other, so
-/// they don't see the gift promised for the spell that became it. Octomancer ruling, 2024-07-26:
-/// "If a card or token enters as a copy of a permanent that's already on the battlefield, the
-/// gift isn't promised for that new permanent".
-fn forget_gift_promise(state: &mut GameState, object_id: ObjectId) {
-    zones::stamp_cast(state, object_id, |stamp| {
-        let promised = additional_cost_instance_payment_count(
-            &stamp.additional_cost_payments,
-            AdditionalCostOrigin::Gift,
-        );
-        stamp
-            .additional_cost_payments
-            .retain(|payment| payment.origin != AdditionalCostOrigin::Gift);
-        stamp.additional_cost_payment_count =
-            stamp.additional_cost_payment_count.saturating_sub(promised);
-        stamp.gift_recipient = None;
-    });
-}
-
 /// CR 708.3 + CR 608.2c + CR 614.12a + CR 707.2: what a battlefield entry installs on the new
 /// object right after the move, from what the entry event carries: the face-down profile
 /// (turned face down before it enters) and, right after it, the chain-referent publish its
@@ -12990,7 +12970,12 @@ pub(crate) fn install_battlefield_entry_characteristics(
     // ETB counters/triggers run so the permanent is observed as the copied
     // object as it enters, without overwriting its printed/base identity.
     if let Some(copy) = enter_as_copy {
-        forget_gift_promise(state, object_id);
+        // CR 607.2i: the copied abilities don't see the gift promised for the spell.
+        zones::stamp_cast(
+            state,
+            object_id,
+            crate::types::resolved_commands::CastStamp::forget_gift_promise,
+        );
         let payload = crate::game::effects::become_copy::PrecomputedCopyValues {
             source_id: copy.source_id,
             controller: copy.controller,
