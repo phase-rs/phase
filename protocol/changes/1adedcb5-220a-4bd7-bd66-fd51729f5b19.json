@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "Serialize transient granted-ability effect ids for linked-exile pair identity (CR 607.5)"
+}

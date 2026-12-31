@@ -218,6 +218,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         copied_room_halves: _,
         layer1_name_origin: _,
         granted_abilities_from: _,
+        transient_granted_ability_effects: _,
         layer1_copy_effect: _,
         linked_color: _,
         base_name_origin: _,

@@ -19,7 +19,7 @@
 use crate::support::shared_card_db;
 use engine::game::game_object::ExileSupplier;
 use engine::game::players::linked_exile_cards_for_source;
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, AbilityDefinition, AbilityProvenance, Effect};
 use engine::types::actions::GameAction;
@@ -70,6 +70,34 @@ fn ability_index_by_definition(
 
 fn red_mana() -> ManaUnit {
     ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![])
+}
+
+fn blue_mana() -> ManaUnit {
+    ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])
+}
+
+fn advance_to_next_own_main(runner: &mut GameRunner) {
+    let start_turn = runner.state().turn_number;
+    for _ in 0..32 {
+        let state = runner.state();
+        if state.turn_number > start_turn
+            && state.active_player == P0
+            && state.phase == Phase::PreCombatMain
+        {
+            return;
+        }
+        if matches!(state.waiting_for, WaitingFor::DeclareAttackers { .. }) {
+            runner.declare_attackers(&[]).expect("declare no attacks");
+        } else if state.phase == Phase::PreCombatMain {
+            runner.advance_to_phase(Phase::End);
+        } else {
+            runner.advance_to_phase(Phase::PreCombatMain);
+        }
+    }
+    panic!(
+        "never reached P0's next main phase: {:?}",
+        runner.state().waiting_for
+    );
 }
 
 #[test]
@@ -403,4 +431,147 @@ fn necrotic_ooze_acquired_chemister_ability_reads_only_its_own_exiled_pair() {
         Zone::Exile,
         "Nourish was exiled by a different acquired pair and stays exiled"
     );
+}
+
+#[test]
+fn quicksilver_successive_grants_keep_their_own_linked_piles() {
+    let db = shared_card_db().expect("the integration card fixture");
+    let is_graveyard_exile = |definition: &AbilityDefinition| {
+        matches!(
+            &*definition.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Exile,
+                ..
+            }
+        )
+    };
+
+    for reacquire in [false, true] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                red_mana(),
+                red_mana(),
+                red_mana(),
+                red_mana(),
+                red_mana(),
+                red_mana(),
+            ],
+        );
+        let quicksilver =
+            scenario.add_real_card(P0, "Quicksilver Elemental", Zone::Battlefield, db);
+        let chemister = scenario
+            .add_creature_from_oracle(P0, "Izzet Chemister", 1, 3, CHEMISTER_ORACLE)
+            .with_mana_cost(ManaCost::generic(3))
+            .id();
+        let divination = scenario.add_real_card(P0, "Divination", Zone::Graveyard, db);
+        for index in 0..4 {
+            scenario.add_card_to_library_top(P0, &format!("Filler {index}"));
+            scenario.add_card_to_library_top(P1, &format!("P1 Filler {index}"));
+        }
+        let mut runner = scenario.build();
+
+        let gain_ability = ability_index(&runner, quicksilver, |effect, _| {
+            matches!(effect, Effect::GainActivatedAbilitiesOfTarget { .. })
+        });
+        runner
+            .activate(quicksilver, gain_ability)
+            .target_object(chemister)
+            .resolve();
+        assert!(
+            runner.state().objects[&quicksilver]
+                .abilities
+                .iter()
+                .any(|definition| matches!(&*definition.effect, Effect::CastFromZone { .. })),
+            "reach: the first grant gives Quicksilver Chemister's abilities"
+        );
+        let first_exile = ability_index_by_definition(&runner, quicksilver, |definition| {
+            is_graveyard_exile(definition)
+                && matches!(definition.cost, Some(AbilityCost::Composite { .. }))
+        });
+        runner
+            .activate(quicksilver, first_exile)
+            .target_object(divination)
+            .resolve();
+        assert_eq!(zone_of(&runner, divination), Zone::Exile);
+
+        if reacquire {
+            advance_to_next_own_main(&mut runner);
+            for _ in 0..3 {
+                runner.state_mut().players[0].mana_pool.add(blue_mana());
+            }
+            for _ in 0..6 {
+                runner.state_mut().players[0].mana_pool.add(red_mana());
+            }
+            assert!(
+                !runner.state().objects[&quicksilver]
+                    .abilities
+                    .iter()
+                    .any(|definition| matches!(&*definition.effect, Effect::CastFromZone { .. })),
+                "reach: the first grant expired at cleanup"
+            );
+            let next_gain = ability_index(&runner, quicksilver, |effect, _| {
+                matches!(effect, Effect::GainActivatedAbilitiesOfTarget { .. })
+            });
+            runner
+                .activate(quicksilver, next_gain)
+                .target_object(chemister)
+                .resolve();
+        }
+
+        runner
+            .state_mut()
+            .objects
+            .get_mut(&quicksilver)
+            .expect("Quicksilver")
+            .tapped = false;
+        let cast_ability = ability_index(&runner, quicksilver, |effect, _| {
+            matches!(effect, Effect::CastFromZone { .. })
+        });
+        let outcome = runner.activate(quicksilver, cast_ability).resolve();
+        let offer = match outcome.final_waiting_for() {
+            WaitingFor::CastOffer {
+                kind:
+                    CastOfferKind::FreeCastWindow {
+                        candidates,
+                        remaining_casts,
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(*remaining_casts, None);
+                Some(candidates.clone())
+            }
+            WaitingFor::Priority { .. } => None,
+            other => panic!("unexpected waiting state after the cast ability: {other:?}"),
+        };
+
+        if reacquire {
+            assert!(
+                offer.is_none(),
+                "CR 607.5: the later acquisition must not read the earlier acquisition's exile;                  offer = {offer:?}"
+            );
+            assert_eq!(zone_of(&runner, divination), Zone::Exile);
+        } else {
+            assert_eq!(
+                offer,
+                Some(vec![divination]),
+                "positive control: the same acquisition's cast ability offers its own exile"
+            );
+            runner
+                .act(GameAction::FreeCastWindowChoice {
+                    selection: Some(divination),
+                })
+                .expect("same-acquisition exile is free-castable");
+            assert_eq!(zone_of(&runner, divination), Zone::Stack);
+            runner.advance_until_stack_empty();
+            assert_eq!(zone_of(&runner, divination), Zone::Graveyard);
+        }
+    }
 }

@@ -815,6 +815,22 @@ pub(crate) fn activation_exile_supplier(
             .into(),
         )),
         AbilityProvenance::Granted => {
+            // CR 607.5: a transient grant occurrence (Quicksilver Elemental /
+            // Grell Philosopher) is its own acquisition. An earlier grant that
+            // has expired, and the later grant that replaces it, receive
+            // distinct layer-effect ids and therefore distinct pair identities.
+            if let Some(effect_id) = source
+                .transient_granted_ability_effects
+                .get(&ability_index)
+                .copied()
+            {
+                return Some(ExileSupplier::GrantedFrom {
+                    recipient: creator,
+                    origin: crate::game::game_object::GrantedExileOrigin::TransientEffect(
+                        effect_id,
+                    ),
+                });
+            }
             let definition = source.abilities.get(ability_index)?;
             if let Some(provider) = definition
                 .granting_object
