@@ -19,7 +19,7 @@ use crate::game::quantity::{
     counter_count_from_map, quantity_expr_characteristic_reads_at, resolve_quantity,
     resolve_quantity_with_ctx, QuantityContext,
 };
-use crate::game::targeting::{DeclaredSlotBinding, SlotReferent};
+use crate::game::targeting::{DeclaredSlotBinding, HostProvenance, SlotReferent};
 use crate::types::ability::AttackRelationReading;
 use crate::types::ability::{
     filter_contains, filter_grammar_any, filter_prop_grammar_any, player_filter_grammar_any,
@@ -536,10 +536,13 @@ pub(crate) fn affected_filter_requires_attachment_relation(filter: &TargetFilter
 
 /// CR 301.5f + CR 303.4: `filter`, evaluated from `source_id`, provably rejects
 /// `object_id` — it requires an attachment relation and `object_id` has none
-/// with anything. The object matcher's `EquippedBy`/`EnchantedBy` arms admit an
+/// with anything. With no resolving ability in context (the layer pass, the
+/// only caller), the object matcher's `EquippedBy`/`EnchantedBy` arms admit an
 /// object only when the source is attached to it, or when the source is
 /// unattached and the object carries an attachment; no layer writes either
-/// fact. `false` means "cannot prove", never "admits".
+/// fact. A resolving ability reads its host through
+/// `targeting::source_attachment_host` instead, so this proof does not cover it.
+/// `false` means "cannot prove", never "admits".
 pub(crate) fn attachment_relation_rejects(
     state: &GameState,
     filter: &TargetFilter,
@@ -12470,6 +12473,7 @@ pub(crate) struct SourceContext<'a> {
     /// CR 301.5f + CR 303.4: Whether the source is an attachment-capable subtype.
     /// Disambiguates `attached_to == None`: an unattached Equipment/Aura matches
     /// nothing, while a non-attachment source triggers "has any" fallback semantics.
+    /// Read through `names_own_host`.
     pub(crate) source_is_aura: bool,
     pub(crate) source_is_equipment: bool,
     pub(crate) saddled_by: Vec<ObjectIncarnationRef>,
@@ -12708,6 +12712,62 @@ fn attached_to_source_referent(
     )
 }
 
+impl SourceContext<'_> {
+    /// CR 301.5f + CR 303.4m: whether "enchanted X" (`Aura`) or "equipped X"
+    /// (`Equipment`), read from this source, refers to the one object the source is
+    /// attached to. Otherwise it describes every object with an Aura or Equipment
+    /// attached (Hateful Eidolon, Resistance Reunited).
+    fn names_own_host(&self, kind: &AttachmentKind) -> bool {
+        self.attached_to.is_some()
+            || match kind {
+                AttachmentKind::Aura => self.source_is_aura,
+                AttachmentKind::Equipment => self.source_is_equipment,
+            }
+    }
+}
+
+/// CR 301.5f + CR 303.4m: whether `filter`, read by the resolving ability in `ctx`, is
+/// restricted to the ability's own host, so it refers to one object and not to a
+/// population. `TargetFilter::contains_source_attachment_host` answers for the shape
+/// alone; which of the two readings applies depends on the source.
+pub(crate) fn refers_to_source_host(
+    state: &GameState,
+    filter: &TargetFilter,
+    ctx: &FilterContext<'_>,
+) -> bool {
+    if !filter.contains_source_attachment_host() {
+        return false;
+    }
+    let source = source_context_from_filter(
+        state,
+        ctx.source_id,
+        ctx.source_controller,
+        ctx.ability,
+        ctx.trigger_source,
+        ctx.recipient_id,
+        ctx.triggering_object,
+        ctx.granting_object,
+    );
+    [AttachmentKind::Aura, AttachmentKind::Equipment]
+        .iter()
+        .any(|kind| filter.contains_attachment_host_of(kind) && source.names_own_host(kind))
+}
+
+/// CR 303.4b + CR 301.5a + CR 608.2h: the object the source's "enchanted/equipped X"
+/// names. While the source's own ability resolves, the host authority answers, so a
+/// source that moved (as a cost or in response) still names its host and a host that
+/// left and returned is a new object (CR 400.7). With no resolving ability (a static,
+/// or matching a trigger's event) the source context's own attachment answers.
+fn source_host_object(state: &GameState, source: &SourceContext<'_>) -> Option<ObjectId> {
+    match source.ability {
+        Some(ability) if ability.source_id == source.id => {
+            crate::game::targeting::source_attachment_host(state, ability)
+                .map(|host| host.object_id)
+        }
+        _ => source.attached_to.and_then(|host| host.as_object()),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn source_context_from_filter<'a>(
     state: &GameState,
@@ -12810,8 +12870,19 @@ fn source_context_from_filter<'a>(
             source_obj.map_or_else(Vec::new, |source| source.convoked_creatures.clone()),
         )
     };
-    let source_is_aura = source_is_aura_or_bestow(&lki.subtypes, &lki.keywords);
-    let source_is_equipment = lki.subtypes.iter().any(|subtype| subtype == "Equipment");
+    // CR 113.7a + CR 608.2h: a resolving ability whose source has left reads what the
+    // source was as it left. A Sculpting Steel that was a copy of Wings of Hubris is no
+    // longer an Equipment in the graveyard, but "equipped creature" still means its own.
+    let as_it_left = ability
+        .and_then(|_| ability_source_incarnation(state, trigger_source, ability, source_id))
+        .and_then(|left| exit_lki_for_incarnation(state, left.object_id, left.incarnation));
+    let (source_is_aura, source_is_equipment) = {
+        let source = as_it_left.unwrap_or(&lki);
+        (
+            source_is_aura_or_bestow(&source.subtypes, &source.keywords),
+            source.subtypes.iter().any(|subtype| subtype == "Equipment"),
+        )
+    };
     let chosen_creature_type = lki
         .chosen_attributes
         .iter()
@@ -14278,13 +14349,11 @@ fn matches_filter_prop(
         // dies"), `FilterProp` means "has at least one Aura attached". An Aura
         // that exists but is unattached matches nothing.
         FilterProp::EnchantedBy => {
-            if source.attached_to.is_some() {
+            if source.names_own_host(&AttachmentKind::Aura) {
                 // CR 303.4: An Aura attached to a player never matches an object
                 // filter ("enchanted creature"); only Object hosts qualify.
-                source.attached_to.and_then(|t| t.as_object()) == Some(object_id)
-            } else if source.source_is_aura {
-                // CR 303.4: Unattached Aura — no creature is "enchanted by" it.
-                false
+                // Unattached Aura — no creature is "enchanted by" it.
+                source_host_object(state, source) == Some(object_id)
             } else {
                 phased_in_attachments(state, obj)
                     .any(|att| attachment_kind_matches(att, &AttachmentKind::Aura))
@@ -14295,14 +14364,12 @@ fn matches_filter_prop(
         // attached" for non-Equipment trigger sources. Unattached Equipment
         // matches nothing.
         FilterProp::EquippedBy => {
-            if source.attached_to.is_some() {
+            if source.names_own_host(&AttachmentKind::Equipment) {
                 // CR 301.5: Equipment can attach only to creatures (objects), so
                 // a Player host is structurally impossible here — but routing
                 // through `as_object` is the typed way to express that.
-                source.attached_to.and_then(|t| t.as_object()) == Some(object_id)
-            } else if source.source_is_equipment {
                 // CR 301.5f: Unattached Equipment — no creature is "equipped by" it.
-                false
+                source_host_object(state, source) == Some(object_id)
             } else {
                 phased_in_attachments(state, obj)
                     .any(|att| attachment_kind_matches(att, &AttachmentKind::Equipment))
@@ -15702,16 +15769,14 @@ fn zone_change_record_matches_property(
         // attachment (or attached) can only name its own host, which a departed
         // record is not.
         FilterProp::EnchantedBy => {
-            source.attached_to.is_none()
-                && !source.source_is_aura
+            !source.names_own_host(&AttachmentKind::Aura)
                 && record
                     .attachments
                     .iter()
                     .any(|attachment| attachment.kind == crate::types::ability::AttachmentKind::Aura)
         }
         FilterProp::EquippedBy => {
-            source.attached_to.is_none()
-                && !source.source_is_equipment
+            !source.names_own_host(&AttachmentKind::Equipment)
                 && record.attachments.iter().any(|attachment| {
                     attachment.kind == crate::types::ability::AttachmentKind::Equipment
                 })
@@ -16307,6 +16372,10 @@ pub(super) fn incarnation_shared_quality_values(
 /// snapshot. Mirrors `lki_shared_quality_values` — both are snapshots, so
 /// both read plain (already-effective) colors and mana value rather than
 /// the live object's split-card/X-aware accessors.
+///
+/// CR 613.3 + CR 702.73a: a permanent's recorded subtypes already carry its
+/// changeling types, or their loss to a later effect (Amoeboid Changeling), so its
+/// keyword adds none.
 fn record_shared_quality_values(
     record: &ZoneChangeRecord,
     quality: &SharedQuality,
@@ -16321,7 +16390,11 @@ fn record_shared_quality_values(
             core_types: &record.core_types,
             subtypes: &record.subtypes,
             colors: &record.colors,
-            keywords: &record.keywords,
+            keywords: if record.from_zone == Some(Zone::Battlefield) {
+                &[]
+            } else {
+                &record.keywords
+            },
         },
         quality,
         all_creature_types,
@@ -16618,6 +16691,31 @@ fn object_shares_quality_with_reference_filter(
         return parent_target_shared_quality_values(state, source, quality).is_some_and(|values| {
             object_shares_quality_values(obj, quality, &values, &state.all_creature_types)
         });
+    }
+
+    // CR 608.2h: "shares a creature type with it" (Crown of Vigor) only reads
+    // the resolving ability's host. A host that left the battlefield or phased out
+    // (CR 702.26b: treated as though it does not exist) answers with its last known
+    // information; a phased-out object keeps it, frozen as it phased out.
+    let host_ability = source.ability.filter(|ability| {
+        ability.source_id == source.id && reference_filter.contains_source_attachment_host()
+    });
+    if let Some(ability) = host_ability {
+        let values =
+            match crate::game::targeting::source_attachment_host_provenance(state, ability) {
+                HostProvenance::Live(host) => state.objects.get(&host.object_id).map(|host| {
+                    object_shared_quality_values(host, quality, &state.all_creature_types)
+                }),
+                HostProvenance::Departed { record, .. } => Some(record_shared_quality_values(
+                    &state.zone_changes_this_turn[record],
+                    quality,
+                    &state.all_creature_types,
+                )),
+                HostProvenance::Unknown => None,
+            };
+        if let Some(values) = values {
+            return object_shares_quality_values(obj, quality, &values, &state.all_creature_types);
+        }
     }
 
     let event_context_references =

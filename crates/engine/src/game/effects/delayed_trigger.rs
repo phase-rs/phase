@@ -1,9 +1,9 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    AbilityDefinition, DelayedTriggerCondition, DelayedTriggerKind, Effect, EffectError,
-    EffectKind, ManaProduction, PtValue, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter,
-    TargetRef,
+    generic_effect_application_filter, AbilityDefinition, ControllerRef, DelayedTriggerCondition,
+    DelayedTriggerKind, Effect, EffectError, EffectKind, ManaProduction, PtValue, QuantityExpr,
+    QuantityRef, ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::counter::CounterType;
@@ -1112,6 +1112,18 @@ pub fn resolve(
         && effect_references_last_created(&delayed_ability.effect)
     {
         rebind_last_created_to_parent_target(&mut delayed_ability.effect);
+    } else if snapshot_targets.is_empty()
+        && matches!(
+            delayed_ability.effect.target_filter(),
+            Some(TargetFilter::ParentTarget)
+        )
+        && untargeted_host_referent(state, ability).is_some_and(|referent| referent.is_empty())
+    {
+        // CR 400.7 + CR 609.3: "it" names the source's host, and no live host is provable
+        // (Wings of Hubris, its creature blinked in response). Keep the trigger, but not its
+        // instruction: firing with no referent would look the host up again by storage id and
+        // could sacrifice the returned creature, a new object.
+        delayed_ability.effect = Effect::NoOp;
     }
 
     // CR 603.7a + CR 608.2c: the payload fires as its own root, where the creating chain's
@@ -1257,6 +1269,25 @@ pub fn resolve(
         delayed_ability.set_ability_controller_recursive(
             ability.original_controller.unwrap_or(ability.controller),
         );
+    }
+    // CR 109.5 + CR 701.21a: a phase-delayed "Sacrifice it" is told to "you", who can't
+    // sacrifice a permanent another player controls (Arms Race). Name that actor beside the
+    // pinned object, as the parser does for the printed form "its controller sacrifices it"
+    // (Cauldron Dance). `You` is read as the ability resolves, so a copy instructs the player
+    // who controls the copy (CR 707.10).
+    if creation_time_provenance {
+        if let Effect::Sacrifice {
+            target: target @ (TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. }),
+            ..
+        } = &mut delayed_ability.effect
+        {
+            *target = TargetFilter::And {
+                filters: vec![
+                    target.clone(),
+                    TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You)),
+                ],
+            };
+        }
     }
     // CR 603.7e: the delayed ability has the same source, so the same card.
     let copied_face = crate::game::token_presets::token_face(state, ability).cloned();
@@ -1662,19 +1693,21 @@ fn concretize_event_subject_leaves(filter: &mut TargetFilter) {
 }
 
 /// CR 603.7c + CR 608.2c: the parent referent a DELAYED trigger snapshots at creation.
-/// Tiers 1–4 are the shared chain authority (`targeting::parent_chain_referents`); tier 5 —
-/// the creation event's `TriggeringSource` — is DELAYED-TRIGGER-SPECIFIC and deliberately
-/// lives only here (the fallback for slotless parents, where "it" genuinely names the event
-/// source; #5901's Depthshaker Titan is why tier 4 must short-circuit it).
+/// Tiers 1–4 are the shared chain authority (`targeting::parent_chain_referents`). Tier 5 is
+/// the source's host, for an untargeted host instruction ([`untargeted_host_referent`]).
+/// Tier 6 is the creation event's `TriggeringSource` (the fallback for slotless parents, where
+/// "it" genuinely names the event source; #5901's Depthshaker Titan is why tier 4 must
+/// short-circuit it). Tiers 5 and 6 are DELAYED-TRIGGER-SPECIFIC and deliberately live only here.
 ///
-/// DO NOT hoist tier 5 into `parent_chain_referents`, and DO NOT unify this function with
+/// DO NOT hoist tiers 5 and 6 into `parent_chain_referents`, and DO NOT unify this function with
 /// `effects::bind_detached_continuation_to_parent` — see that function's note.
 ///
 /// CR 400.7 + CR 603.7e: the delayed ability's source is the creating ability's source, so an
 /// own-source referent the creating ability can no longer find is not snapshotted.
 fn parent_target_snapshot(state: &GameState, ability: &ResolvedAbility) -> Vec<TargetRef> {
-    let referents =
-        crate::game::targeting::parent_chain_referents(state, ability).unwrap_or_else(|| {
+    let referents = crate::game::targeting::parent_chain_referents(state, ability)
+        .or_else(|| untargeted_host_referent(state, ability))
+        .unwrap_or_else(|| {
             crate::game::targeting::affected_event_context_target(
                 state,
                 ability,
@@ -1691,6 +1724,40 @@ fn parent_target_snapshot(state: &GameState, ability: &ResolvedAbility) -> Vec<T
             .unwrap_or_default()
         });
     crate::game::targeting::admit_inferred_source_referents(state, ability, referents)
+}
+
+/// CR 608.2c + CR 303.4b + CR 301.5a: the referent of "it" after a root instruction that affects
+/// the source's host without targeting it: Wings of Hubris, "Equipped creature can't be blocked
+/// this turn. Sacrifice it at the beginning of the next end step." `None` when the root is not
+/// such an instruction; empty when it is but no host is provable, so "it" names nothing.
+fn untargeted_host_referent(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Option<Vec<TargetRef>> {
+    let root = crate::game::targeting::resolving_root_ability(state, ability);
+    let Effect::GenericEffect {
+        static_abilities,
+        target,
+        ..
+    } = &root.effect
+    else {
+        return None;
+    };
+    let ctx = crate::game::filter::FilterContext::from_ability(root);
+    static_abilities
+        .iter()
+        .any(|static_def| {
+            generic_effect_application_filter(target.as_ref(), static_def.affected.as_ref())
+                .is_some_and(|affected| {
+                    crate::game::filter::refers_to_source_host(state, affected, &ctx)
+                })
+        })
+        .then(|| {
+            crate::game::targeting::source_attachment_host(state, root)
+                .map(|host| TargetRef::Object(host.object_id))
+                .into_iter()
+                .collect()
+        })
 }
 
 /// CR 608.2b + CR 603.7c: latch unavailable creation referents without deleting

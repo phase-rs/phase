@@ -284,7 +284,8 @@ pub(crate) fn is_live_object_rule_effect(modification: &ContinuousModification) 
 
 /// CR 611.2c + CR 400.7: single admission authority for the resolved-rule arms of
 /// `bind_transient_effect` that keep `affected` INTACT on one TCE so later objects
-/// can qualify (the `MustAttackAwayFromSource` arm and the live-object-rule arm).
+/// can qualify (the `MustAttackAwayFromSource`, bare `CantBeBlocked` and
+/// live-object-rule arms).
 ///
 /// The question is "does `affected` DESCRIBE objects, or REFER to particular
 /// ones?". A description stays live: a battlefield class (`Typed`), a stack
@@ -297,8 +298,23 @@ pub(crate) fn is_live_object_rule_effect(modification: &ContinuousModification) 
 /// falls through to its incarnation-binding arm, so a blinked recipient is a new
 /// object that the rule no longer reaches (CR 400.7). `is_context_ref` subsumes
 /// `generic_effect_affected_uses_inherited_targets`.
-fn affected_keeps_live_filter(affected: &TargetFilter) -> bool {
+///
+/// "Equipped creature" / "enchanted creature" is a reference too when the source is the
+/// Equipment or Aura itself (CR 301.5f + CR 303.4m): which creature that is, is
+/// determined once, as the effect is applied (CR 608.2h). Wings of Hubris is in the
+/// graveyard by then, so a live filter would find no creature at all. From any other
+/// source the same filter describes every equipped or enchanted creature and stays live.
+fn affected_keeps_live_filter(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    affected: &TargetFilter,
+) -> bool {
     !affected.is_context_ref()
+        && !filter::refers_to_source_host(
+            state,
+            affected,
+            &filter::FilterContext::from_ability(ability),
+        )
 }
 
 /// CR 116.2c: single install point for this module. Threads the (optional)
@@ -674,7 +690,7 @@ fn bind_transient_effect(
         )
     }) {
         if let Some(affected) = static_def.affected.clone() {
-            if affected_keeps_live_filter(&affected) {
+            if affected_keeps_live_filter(state, ability, &affected) {
                 install_transient(
                     state,
                     end_permission,
@@ -713,7 +729,11 @@ fn bind_transient_effect(
     // SelfRef`) grants name no enumerable population and fall through to
     // their existing arms, as do the `CantBeBlockedBy` /
     // `CantBeBlockedExceptBy` family (whose opponent-relative members keep
-    // their own live read in `combat.rs`). The positive form is
+    // their own live read in `combat.rs`). The source's own host (Wings of
+    // Hubris: "Equipped creature can't be blocked this turn") has a
+    // population's shape but refers to one creature, so
+    // `affected_keeps_live_filter` sends it to the broadcast arm, which binds
+    // that creature. The positive form is
     // load-bearing for SelfRef in particular: the inherited-targets guard
     // does NOT list SelfRef, so a negated guard would install the self
     // grant intact and bypass the dedicated self-reference installer
@@ -729,7 +749,9 @@ fn bind_transient_effect(
         )
     }) {
         if let Some(affected) = static_def.affected.clone() {
-            if affected.names_enumerable_population() {
+            if affected.names_enumerable_population()
+                && affected_keeps_live_filter(state, ability, &affected)
+            {
                 // CR 611.2c: a broadcast definition mixing bare evasion with
                 // characteristic/keyword grants (Glaring Spotlight: "Creatures
                 // you control gain hexproof until end of turn and can't be
@@ -790,8 +812,8 @@ fn bind_transient_effect(
     // CR 400.7) and `SelfRef` (Exert) with a `CantUntap` modification included,
     // so a blinked recipient is not matched by storage id.
     if let Some(mut affected) = static_def.affected.clone() {
-        if affected_keeps_live_filter(&affected)
-            && modifications.iter().any(is_live_object_rule_effect)
+        if modifications.iter().any(is_live_object_rule_effect)
+            && affected_keeps_live_filter(state, ability, &affected)
         {
             // CR 608.2h + CR 611.2c: only the object set stays live. The player
             // in "creatures and lands target opponent controls" (Exhaustion) is
@@ -2411,7 +2433,7 @@ mod tests {
     use crate::game::zones::create_object;
     use crate::types::ability::{
         BasicLandType, ChoiceValue, ChosenSubtypeKind, ContinuousModification, ControllerRef,
-        Duration, QuantityExpr, QuantityRef, StaticDefinition, TargetFilter, TargetRef,
+        Duration, FilterProp, QuantityExpr, QuantityRef, StaticDefinition, TargetFilter, TargetRef,
         TypedFilter,
     };
     use crate::types::card_type::{CoreType, SubtypeSet};
@@ -2429,6 +2451,26 @@ mod tests {
     /// its incarnation-binding arm.
     #[test]
     fn live_filter_admission_keeps_descriptions_and_binds_references() {
+        let mut state = GameState::new_two_player(42);
+        let mut read_from = |name: &str, subtype: Option<&str>| {
+            let source = create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(0),
+                name.to_string(),
+                Zone::Battlefield,
+            );
+            let subtypes = &mut state.objects.get_mut(&source).unwrap().card_types.subtypes;
+            subtypes.extend(subtype.map(str::to_string));
+            ResolvedAbility::new(Effect::NoOp, vec![], source, PlayerId(0))
+        };
+        let plain = read_from("Resistance Reunited", None);
+        let aura = read_from("Crown of Fury", Some("Aura"));
+        let equipment = read_from("Wings of Hubris", Some("Equipment"));
+        let keeps = |ability: &ResolvedAbility, affected: &TargetFilter| {
+            affected_keeps_live_filter(&state, ability, affected)
+        };
+
         let you = || TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You));
         let descriptions = [
             // Veil of Summer: "Spells you control can't be countered this turn."
@@ -2443,7 +2485,7 @@ mod tests {
         ];
         for affected in &descriptions {
             assert!(
-                affected_keeps_live_filter(affected),
+                keeps(&plain, affected),
                 "{affected:?} describes objects and must stay live"
             );
         }
@@ -2457,8 +2499,35 @@ mod tests {
         ];
         for affected in &references {
             assert!(
-                !affected_keeps_live_filter(affected),
+                !keeps(&plain, affected),
                 "{affected:?} refers to a resolution-local object and must bind"
+            );
+        }
+
+        // CR 301.5f + CR 303.4m: "equipped/enchanted creature" refers to one creature
+        // when read from an Equipment/Aura and describes a population otherwise.
+        let with = |prop| TargetFilter::Typed(TypedFilter::creature().properties(vec![prop]));
+        let equipped = with(FilterProp::EquippedBy);
+        let enchanted = with(FilterProp::EnchantedBy);
+        // Synthetic: no printed card parses to an `And` with a host leg. Resistance
+        // Reunited's "Equipped creatures you control" is one `Typed` filter.
+        let both_legs = TargetFilter::And {
+            filters: vec![equipped.clone(), you()],
+        };
+        for (source, affected, stays_live) in [
+            (&plain, &equipped, true),
+            (&plain, &enchanted, true),
+            (&equipment, &equipped, false),
+            (&equipment, &both_legs, false),
+            (&equipment, &enchanted, true),
+            (&aura, &enchanted, false),
+            (&aura, &equipped, true),
+        ] {
+            assert_eq!(
+                keeps(source, affected),
+                stays_live,
+                "{affected:?} read from {}",
+                state.objects[&source.source_id].name
             );
         }
     }
@@ -6178,7 +6247,7 @@ mod tests {
     // ── Issue #444: in-effect "if" gate on GenericEffect StaticDefinitions ──
 
     use crate::game::layers::evaluate_layers;
-    use crate::types::ability::{FilterProp, StaticCondition};
+    use crate::types::ability::StaticCondition;
     use crate::types::keywords::Keyword as Kw;
 
     /// Build a creature on `player`'s battlefield, optionally with an intrinsic

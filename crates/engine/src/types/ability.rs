@@ -4215,9 +4215,8 @@ pub struct ResolvedAbility {
     /// For an activated ability this is the epoch the source had as the ability
     /// was put on the stack, after its costs were paid — the reference point the
     /// source-reconstruction consumers (Embalm/Eternalize/Encore copy sources,
-    /// aura and equipment host references, craft returns) look the source up
-    /// by. The announcement epoch is a separate field
-    /// (`announced_source_incarnation`).
+    /// craft returns) look the source up by. The announcement epoch is a
+    /// separate field (`announced_source_incarnation`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_incarnation: Option<u64>,
     /// CR 400.7 + CR 602.2a: Exact source incarnation captured at an

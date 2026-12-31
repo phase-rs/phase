@@ -2361,7 +2361,8 @@ pub(crate) fn resolved_targets_with(
 ///
 /// Returns `None` when the chain names NO referent at all. That is a distinct fact from
 /// tier 4's `Some(vec![])`, and the two callers answer it differently:
-///   * `effects::delayed_trigger::parent_target_snapshot` falls back to the creation event's
+///   * `effects::delayed_trigger::parent_target_snapshot` falls back to the source's host after
+///     an untargeted host instruction (Wings of Hubris), then to the creation event's
 ///     `TriggeringSource` (CR 603.7c — "exile it at end of turn" on a slotless dies trigger).
 ///   * `effects::bind_detached_continuation_to_parent` does NOT: a `ParentTarget` anaphor in a
 ///     prevention rider names the parent's CHOSEN target, and if nothing was chosen the anaphor
@@ -2958,19 +2959,6 @@ pub(crate) fn resolved_object_ids_for_filter(
     resolved_object_ids_for_filter_with_context(state, ability, filter, &ctx)
 }
 
-/// CR 400.7 + CR 113.7a: the exact incarnation of the ability's source it was
-/// created from — the trigger's observed source, else the incarnation an
-/// activated ability captured, else (a spell) the current object.
-fn captured_source_ref(
-    state: &GameState,
-    ability: &ResolvedAbility,
-) -> Option<ObjectIncarnationRef> {
-    match &ability.trigger_source {
-        Some(source) => Some(source.identity.reference),
-        None => ability.source_ref(state),
-    }
-}
-
 /// What the source's attachment relationship provably says about the object
 /// its "enchanted/equipped X" names ([`source_attachment_host_provenance`]).
 pub(crate) enum HostProvenance {
@@ -3000,6 +2988,11 @@ impl HostProvenance {
 /// source is, or was, attached to; anything else is `Unknown` and the
 /// instruction does nothing (fail closed).
 ///
+/// The captured source incarnation ([`super::filter::ability_source_incarnation`])
+/// is, for an activated ability, the one announced, before its costs are paid
+/// (CR 602.2a, CR 601.2h). So an Aura sacrificed to pay (Stamina, Crown of Vigor)
+/// is read from its departure record.
+///
 /// - The captured source incarnation is on the battlefield: the battlefield
 ///   object its own live attachment edge points at. Either end leaving the
 ///   battlefield severs that edge (`zones::sever_battlefield_attachment_graph_on_exit`),
@@ -3026,7 +3019,12 @@ pub(crate) fn source_attachment_host_provenance(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> HostProvenance {
-    let Some(source) = captured_source_ref(state, ability) else {
+    let Some(source) = super::filter::ability_source_incarnation(
+        state,
+        ability.trigger_source.as_ref(),
+        Some(ability),
+        ability.source_id,
+    ) else {
         return HostProvenance::Unknown;
     };
     let live_source = state.objects.get(&source.object_id).filter(|object| {

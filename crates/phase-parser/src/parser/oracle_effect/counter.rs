@@ -1291,15 +1291,6 @@ pub(super) fn try_parse_remove_counter(lower: &str, ctx: &mut ParseContext) -> O
     // `resolve_remove_counter_from_target` cannot apply; the shared recipient
     // resolver keeps its anaphor guards and reports what it left unconsumed.
     let (target, remainder) = resolve_counter_target_with_remainder(target_text, ctx);
-    // CR 301.5a + CR 303.4b: a population lead ("from all equipped creatures",
-    // "from each enchanted creature") names every creature an Equipment or Aura
-    // is attached to, not the source's one host. `EquippedBy` / `EnchantedBy`
-    // resolve against the source's own attachment when the source is attached
-    // (CR 301.5f / CR 303.4m), so neither scope models that population: refuse
-    // it, so the clause stays an honest `Effect::unimplemented`.
-    if source == RemovalSource::Mass && target.contains_source_attachment_host() {
-        return None;
-    }
     // CR 608.2k + CR 201.5 + CR 303.4b: an anaphor ("from it", "from that
     // creature"), a self-reference ("from ~") or the source's attachment host
     // ("from enchanted creature") is bound by the resolver's context tiers,
@@ -2217,7 +2208,7 @@ mod tests {
     use super::*;
     use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
     use crate::types::ability::{
-        AbilityKind, ContinuousModification, Duration, TargetChoiceTiming,
+        AbilityKind, AttachmentKind, ContinuousModification, Duration, TargetChoiceTiming,
     };
     use crate::types::keywords::Keyword;
     use crate::types::statics::StaticMode;
@@ -5329,19 +5320,20 @@ mod tests {
 
     /// CR 301.5a + CR 303.4b: a population lead over attachment hosts ("all
     /// equipped creatures") names every equipped creature, not the source's one
-    /// host, so it must not collapse to a single attachment-host removal. It is
-    /// refused (honest `Unimplemented`); the bare "enchanted creature" recipient
+    /// host, so it is a mass removal; the bare "enchanted creature" recipient
     /// still names the source's host as a single removal.
     #[test]
-    fn mass_attachment_host_population_is_refused_not_single() {
-        for (text, recipient) in [
+    fn mass_attachment_host_population_is_mass_not_single() {
+        for (text, recipient, kind) in [
             (
                 "remove all counters from all equipped creatures",
                 "all equipped creatures",
+                AttachmentKind::Equipment,
             ),
             (
                 "remove a +1/+1 counter from each enchanted creature",
                 "each enchanted creature",
+                AttachmentKind::Aura,
             ),
         ] {
             assert_eq!(
@@ -5349,24 +5341,17 @@ mod tests {
                 RemovalSource::Mass,
                 "REACH-GUARD: {recipient} classifies as a population"
             );
-            let (target, remainder) =
-                resolve_counter_target_with_remainder(recipient, &mut default_ctx());
-            assert!(
-                target.contains_source_attachment_host() && remainder.trim().is_empty(),
-                "REACH-GUARD: {recipient} resolves to an attachment host: {target:?} / {remainder:?}"
+            let Some(Effect::RemoveCounter { target, scope, .. }) = remove_counter(text) else {
+                panic!("{text}: must parse");
+            };
+            assert_eq!(scope, CounterRemovalScope::All, "{text}");
+            assert_eq!(
+                target,
+                TargetFilter::Typed(TypedFilter::creature().properties(vec![
+                    crate::parser::oracle_target::attachment_kinds_filter_prop(vec![kind], None)
+                ])),
+                "{text}"
             );
-            assert_eq!(remove_counter(text), None, "{text}");
-
-            let clause = format!("{}{}.", text[..1].to_uppercase(), &text[1..]);
-            let refused = super::super::parse_effect_chain(
-                &clause,
-                crate::types::ability::AbilityKind::Spell,
-            );
-            assert!(
-                parsed_effects_of_kind(&refused, "RemoveCounter").is_empty(),
-                "{clause}: no RemoveCounter may be emitted, got {refused:#?}"
-            );
-            assert_gap_names_clause(&parsed_effects_of_kind(&refused, "Unimplemented"), text);
         }
 
         // Control: the source's own host stays a single removal.

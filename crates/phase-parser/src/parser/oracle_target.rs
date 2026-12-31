@@ -1615,8 +1615,9 @@ fn parse_target_with_referent<'a>(
 
     // "all " + type phrase
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("all ").parse(lower.as_str()) {
-        let (filter, rest) =
+        let (mut filter, rest) =
             parse_type_phrase_folding_with_ctx(&text[lower.len() - rest.len()..], ctx);
+        read_attachment_adjective_as_population(&mut filter);
         return (filter, rest, syntax);
     }
 
@@ -2539,8 +2540,9 @@ fn parse_target_with_referent<'a>(
 
     // "each " + type phrase
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("each ").parse(lower.as_str()) {
-        let (filter, rest) =
+        let (mut filter, rest) =
             parse_type_phrase_folding_with_ctx(&text[lower.len() - rest.len()..], ctx);
+        read_attachment_adjective_as_population(&mut filter);
         return (filter, rest, syntax);
     }
 
@@ -3976,6 +3978,95 @@ fn parse_type_phrase_folding_with_referent<'a>(
     );
     exclude_parent_target_from_its_controllers_others(&mut filter);
     (filter, rest)
+}
+
+/// CR 301.5f + CR 303.4m: "equipped creature" names the source's own host, but after a
+/// universal quantifier ("each equipped creature", Hemlock Vial) it is every creature with
+/// an Equipment, even when the source is itself an Equipment (Bludgeon Brawl). `parse_target`
+/// and the subject parser, which consume "all" and "each", apply this to the phrase after it.
+pub(crate) fn read_attachment_adjective_as_population(filter: &mut TargetFilter) {
+    match filter {
+        TargetFilter::Typed(typed) => {
+            for kind in [AttachmentKind::Aura, AttachmentKind::Equipment] {
+                let host = kind.host_prop();
+                let population = attachment_kinds_filter_prop(vec![kind], None);
+                for prop in typed.properties.iter_mut().filter(|prop| **prop == host) {
+                    *prop = population.clone();
+                }
+            }
+        }
+        TargetFilter::Or { filters } | TargetFilter::And { filters } => filters
+            .iter_mut()
+            .for_each(read_attachment_adjective_as_population),
+        // The set's own noun is the recipient ("each equipped creature ... this way").
+        TargetFilter::TrackedSetFiltered { filter, .. } => {
+            read_attachment_adjective_as_population(filter);
+        }
+        // Not recipients: the filter nested here is an exclusion ("other than enchanted
+        // creature"), a player's qualification or a damage source, so the quantifier
+        // says nothing about a host it names.
+        TargetFilter::Not { .. }
+        | TargetFilter::PlayerMatching { .. }
+        | TargetFilter::ChosenDamageSource { .. } => {}
+        // No filter nested. Lists every variant, so a new one does not compile until it
+        // is classified here.
+        TargetFilter::None
+        | TargetFilter::Any
+        | TargetFilter::Player
+        | TargetFilter::Controller
+        | TargetFilter::SourceController
+        | TargetFilter::Opponent
+        | TargetFilter::SelfRef
+        | TargetFilter::SourceOrPaired
+        | TargetFilter::StackAbility { .. }
+        | TargetFilter::StackSpell
+        | TargetFilter::SpecificObject { .. }
+        | TargetFilter::SpecificPlayer { .. }
+        | TargetFilter::PlayerWhoChoseLabel { .. }
+        | TargetFilter::Neighbor { .. }
+        | TargetFilter::ScopedPlayer
+        | TargetFilter::AttachedTo
+        | TargetFilter::LastCreated
+        | TargetFilter::LastRevealed
+        | TargetFilter::LastZoneChanged
+        | TargetFilter::CostPaidObject
+        | TargetFilter::AmassedArmy
+        | TargetFilter::ChosenCard
+        | TargetFilter::TrackedSet { .. }
+        | TargetFilter::ChoiceResult
+        | TargetFilter::ChoiceAssignment { .. }
+        | TargetFilter::ExiledBySource
+        | TargetFilter::ExiledCardByIndex { .. }
+        | TargetFilter::TriggeringSpellController
+        | TargetFilter::TriggeringSpellOwner
+        | TargetFilter::TriggeringSourceController
+        | TargetFilter::EventTargetController
+        | TargetFilter::TriggeringPlayer
+        | TargetFilter::TriggeringSource
+        | TargetFilter::CastingSpell
+        | TargetFilter::EventTarget
+        | TargetFilter::ParentTarget
+        | TargetFilter::ParentTargetSlot { .. }
+        | TargetFilter::DeclaredPlayer { .. }
+        | TargetFilter::ParentTargetController
+        | TargetFilter::ParentTargetOwner
+        | TargetFilter::SourceChosenPlayer
+        | TargetFilter::OriginalController
+        | TargetFilter::OriginalSource
+        | TargetFilter::PostReplacementSourceController
+        | TargetFilter::PostReplacementDamageSource
+        | TargetFilter::PostReplacementDamageTarget
+        | TargetFilter::PostReplacementDamageTargetOwner
+        | TargetFilter::ControllerAndControlledPermanents { .. }
+        | TargetFilter::DefendingPlayer { .. }
+        | TargetFilter::AttackedPlayerOrPlaneswalker
+        | TargetFilter::HasChosenName
+        | TargetFilter::Named { .. }
+        | TargetFilter::Owner
+        | TargetFilter::GrantingObject { .. }
+        | TargetFilter::AffectedObjectOwner
+        | TargetFilter::AllPlayers => {}
+    }
 }
 
 /// CR 608.2c + CR 109.4: "<target> …. Each other creature that player
@@ -11738,7 +11829,7 @@ fn parse_other_than_exclusion(input: &str) -> OracleResult<'_, FilterProp> {
                 ),
                 |(kinds, _, _)| match kinds.as_slice() {
                     [kind] => Some(FilterProp::Not {
-                        prop: Box::new(attachment_host_filter_prop(kind)),
+                        prop: Box::new(kind.host_prop()),
                     }),
                     _ => None,
                 },
@@ -11774,17 +11865,6 @@ fn parse_attached_host_noun(input: &str) -> OracleResult<'_, ()> {
         ),
     )
     .parse(input)
-}
-
-/// CR 303.4b + CR 301.5a: the source-relative host predicate for one attachment
-/// kind — the object an Aura enchants / the creature an Equipment equips.
-/// Contrast `attachment_kinds_filter_prop`, which builds the attachment-PRESENCE
-/// predicate (`HasAttachment`) for the same kinds.
-fn attachment_host_filter_prop(kind: &AttachmentKind) -> FilterProp {
-    match kind {
-        AttachmentKind::Aura => FilterProp::EnchantedBy,
-        AttachmentKind::Equipment => FilterProp::EquippedBy,
-    }
 }
 
 pub(crate) fn attachment_kinds_filter_prop(
@@ -17844,6 +17924,34 @@ mod tests {
             );
             assert_eq!(rest, " that isn't blocking it");
             assert_eq!(filter, unbound);
+        }
+    }
+
+    /// CR 301.5f + CR 303.4m: "equipped creature" can name the source's host, but a
+    /// universally quantified one is every creature with an Equipment (Hemlock Vial's
+    /// "Each equipped creature", Estrid's "each enchanted permanent").
+    #[test]
+    fn a_universal_quantifier_makes_the_attachment_adjective_a_population() {
+        let population = |kind| attachment_kinds_filter_prop(vec![kind], None);
+        for (text, expected) in [
+            ("equipped creature", FilterProp::EquippedBy),
+            ("enchanted permanent", FilterProp::EnchantedBy),
+            (
+                "each equipped creature",
+                population(AttachmentKind::Equipment),
+            ),
+            (
+                "all equipped creatures",
+                population(AttachmentKind::Equipment),
+            ),
+            ("each enchanted permanent", population(AttachmentKind::Aura)),
+        ] {
+            let (filter, rest) = parse_target_with_ctx(text, &mut ParseContext::default());
+            assert_eq!(rest, "", "{text}");
+            let TargetFilter::Typed(typed) = &filter else {
+                panic!("{text}: {filter:?}");
+            };
+            assert_eq!(typed.properties, vec![expected], "{text}");
         }
     }
 

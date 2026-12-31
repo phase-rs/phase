@@ -43204,8 +43204,8 @@ pub(crate) fn record_activation_announcement(
     // rather than the moved object's cleared state. The capture goes to its own
     // field: `source_incarnation` keeps the as-placed epoch for the consumers
     // that reconstruct the source as it was put on the stack (Embalm-family
-    // copy sources, host references, craft returns). An existing capture is
-    // never overwritten: the earliest announcement wins.
+    // copy sources, craft returns). An existing capture is never overwritten:
+    // the earliest announcement wins.
     if ability.announced_source_incarnation.is_none() {
         ability.set_announced_source_incarnation_recursive(
             state
