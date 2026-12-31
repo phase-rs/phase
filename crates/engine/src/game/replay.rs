@@ -489,6 +489,7 @@ impl ReplayPlayer {
                 });
             }
             reject_legacy_unrevealed_sheets(self.log.format_version, &state, recorded.seq)?;
+            reject_incompatible_draw_order(self.log.format_version, &state, recorded.seq)?;
             if open_vote(&state) != vote_before {
                 reject_incompatible_vote_prompt(self.log.format_version, &state, recorded.seq)?;
             }
@@ -614,6 +615,7 @@ impl ReplayPlayer {
                         message: format!("Resolve All boundary is not reproducible: {error}"),
                     })?;
                 reject_incompatible_vote_prompt(self.log.format_version, &state, recorded.seq)?;
+                reject_incompatible_draw_order(self.log.format_version, &state, recorded.seq)?;
                 reject_pre_exile_card_copy_recording(
                     self.log.format_version,
                     &fast_forward.events,
@@ -697,6 +699,23 @@ fn open_vote(state: &GameState) -> Option<ObjectId> {
     };
     let resolving = state.resolving_stack_entry.as_ref();
     Some(resolving.map_or(source_id, |entry| entry.id))
+}
+
+fn reject_incompatible_draw_order(
+    version: Option<u32>,
+    state: &GameState,
+    index: u32,
+) -> Result<(), ReplayError> {
+    if version.is_some_and(|v| v < PLAYER_VOTE_FORMAT_VERSION)
+        && super::effects::choose::pending_scoped_team_order(state)
+            .is_some_and(|leg| matches!(leg.effect, Effect::Draw { .. }))
+    {
+        return Err(ReplayError::Desync {
+            index,
+            message: format!("recording predates replay format version {PLAYER_VOTE_FORMAT_VERSION}: teammates now choose their draw order"),
+        });
+    }
+    Ok(())
 }
 
 /// Earlier formats lacked player votes and started secret votes with the
@@ -5046,6 +5065,94 @@ mod tests {
         }
     }
 
+    fn last_team_pass(runner: &mut GameRunner) -> (GameState, ReplayLog) {
+        runner.pass_holding_team().unwrap();
+        // Leave only the representative's pass for the replay boundary.
+        let representative = runner.state().priority_player;
+        for teammate in players::teammates(runner.state(), representative) {
+            apply(runner.state_mut(), teammate, GameAction::PassPriority).unwrap();
+        }
+        record_steps(
+            runner.state(),
+            &[(representative, GameAction::PassPriority)],
+        )
+    }
+
+    #[test]
+    fn scoped_draw_order_replay_stops_only_at_a_new_decision() {
+        use crate::types::mana::{parse_mtgjson_mana_cost, ManaColor};
+        const MERCY: &str = "Each player chooses a creature type. Destroy all creatures that aren't of a type chosen this way. They can't be regenerated.";
+        for (n, name, text) in [
+            (4, "Prosperity", "Each player draws X cards."),
+            (2, "Prosperity", "Each player draws X cards."),
+            (4, "Harsh Mercy", MERCY),
+        ] {
+            let p = PlayerId(0);
+            let format = if n == 4 {
+                FormatConfig::two_headed_giant()
+            } else {
+                FormatConfig::standard()
+            };
+            let mut s = GameScenario::new_with_format(format, n, 5);
+            s.at_phase(Phase::PreCombatMain);
+            for seat in (0..n).map(PlayerId) {
+                s.add_land_to_library_top(seat, "Island");
+            }
+            let mut spell = s.add_spell_to_hand_from_oracle(p, name, false, text);
+            let id = spell.id();
+            let mut r = if name == "Prosperity" {
+                spell.with_mana_cost(parse_mtgjson_mana_cost("{X}{U}"));
+                for _ in 0..2 {
+                    s.add_basic_land(p, ManaColor::Blue);
+                }
+                let mut r = s.build();
+                r.cast(id).x(1).commit();
+                r
+            } else {
+                let mut r = s.build();
+                r.cast(id).commit();
+                r
+            };
+            let (live, pass) = last_team_pass(&mut r);
+            if n == 4 {
+                assert!(matches!(
+                    live.waiting_for,
+                    WaitingFor::NamedChoice {
+                        purpose: Some(
+                            crate::types::game_state::NamedChoicePurpose::PerPlayerChoiceOrder
+                        ),
+                        ..
+                    }
+                ));
+            } else {
+                assert!(live.players.iter().all(|p| p.hand.len() == 1));
+            }
+            let boundary = resolve_all_with_a_boundary(&r);
+            if n == 4 && name == "Prosperity" {
+                let mut ready = boundary.0.clone();
+                let grant = &boundary.1.actions[0];
+                apply(&mut ready, grant.actor, grant.action.clone()).unwrap();
+                let result =
+                    resolve_all_ready_prefix(&mut ready, r.state().priority_player).unwrap();
+                assert_eq!(result.items_resolved, 0);
+                assert_eq!(result.waiting_for, live.waiting_for);
+                assert!(ready.players.iter().all(|p| p.hand.is_empty()));
+            }
+            for (initial, log) in [(r.state().clone(), pass), boundary] {
+                let current = replay_at(&initial, &log, PLAYER_VOTE_FORMAT_VERSION).unwrap();
+                assert_eq!(current.waiting_for, live.waiting_for);
+                let old = replay_at(&initial, &log, PLAYER_VOTE_FORMAT_VERSION - 1);
+                if n == 4 && name == "Prosperity" {
+                    assert!(
+                        matches!(old, Err(ReplayError::Desync { index: 0, message }) if message.contains("draw order"))
+                    );
+                } else {
+                    assert_eq!(old.unwrap().waiting_for, live.waiting_for);
+                }
+            }
+        }
+    }
+
     #[test]
     fn legacy_secret_vote_refuses_team_order_at_opening_on_pass_and_resolve_all() {
         for (format, direction) in [
@@ -5061,15 +5168,8 @@ mod tests {
             let mut runner = scenario.build();
             runner.state_mut().turn_direction = direction;
             runner.cast(spell).commit();
-            runner.pass_holding_team().unwrap();
-            // Legacy Resolve All auto-passes only its requester. Leave the
-            // second team's representative holding the final pass.
-            let representative = runner.state().priority_player;
-            for teammate in players::teammates(runner.state(), representative) {
-                apply(runner.state_mut(), teammate, GameAction::PassPriority).unwrap();
-            }
+            let (live, log) = last_team_pass(&mut runner);
             let before = runner.state().clone();
-            let (live, log) = record_steps(&before, &[(representative, GameAction::PassPriority)]);
             assert!(open_vote(&live).is_some());
             let boundary = resolve_all_with_a_boundary(&runner);
             for (initial, mut log) in [(before, log), boundary] {

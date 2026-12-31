@@ -7805,14 +7805,13 @@ fn bind_parent_chain_context(
     // CR 101.4b: only the scoped producer legs publish seat answers. A later
     // ordinary choice cannot inherit that authority from the parent.
     let child_table_quality_choice_seat = child.context.table_quality_choice_seat;
-    let child_table_quality_choice_team =
-        std::mem::take(&mut child.context.table_quality_choice_team);
+    let child_pending_team_seats = std::mem::take(&mut child.context.pending_team_seats);
     let copy_result = child.context.forwarded_result_context.take();
     child.context = parent.context.clone();
     if child.effect.specified_copy_target() == Some(CopyTargetReferent::LastCreated) {
         child.context.forwarded_result_context = copy_result;
     }
-    child.context.table_quality_choice_team = child_table_quality_choice_team;
+    child.context.pending_team_seats = child_pending_team_seats;
     child.context.table_quality_choice_seat = child_table_quality_choice_seat;
     child.context.revealed_cards_by_player = child_revealed_cards_by_player;
     // Unscoped handoffs can lead into an already-bound player iteration.
@@ -28299,6 +28298,31 @@ pub(crate) fn settle_discard_result_for_player_scope_seat(
     }
 }
 
+/// CR 608.2c + CR 701.9a: a single discard instruction over several
+/// targets leaves one receipt for the following instruction.
+fn targeted_player_legs<'a>(
+    state: &mut GameState,
+    template: &'a ResolvedAbility,
+    players: &[PlayerId],
+) -> impl Fn(PlayerId) -> ResolvedAbility + 'a {
+    let discard = template.sub_ability.is_none()
+        && is_discard_effect(&template.effect)
+        && template.context.discard_cause == DiscardCause::Effect;
+    if discard {
+        state.settled_discards_this_way = Some(Box::default());
+        begin_player_scope_discard_accumulation(state, template.source_id, players);
+    }
+    move |player| {
+        let mut leg = template.clone();
+        leg.set_unpinned_targets(vec![TargetRef::Player(player)]);
+        leg.multi_target = None;
+        if discard {
+            leg.scoped_player = Some(player);
+        }
+        leg
+    }
+}
+
 /// CR 608.2c + CR 608.2f + CR 101.4: arm the partial receipt published when
 /// a player-scope discard fan-out pauses before `remaining_seats`' discards.
 /// Later seat completions append to the same receipt until those seats have
@@ -34475,9 +34499,7 @@ fn resolve_chain_body(
         return Ok(ResolutionProgress::Complete);
     }
 
-    if let Some(prompt) =
-        choose::table_quality_team_order_prompt(state, &ability.context.table_quality_choice_team)
-    {
+    if let Some(prompt) = choose::scoped_team_order_prompt(state, ability) {
         append_to_pending_continuation(state, Some(Box::new(ability.clone())));
         super::public_state::sync_waiting_for(state, &prompt);
         return Ok(ResolutionProgress::Waiting);
@@ -34734,10 +34756,9 @@ fn resolve_chain_body(
                 }
                 return Ok(progress);
             }
+            let bind_target = targeted_player_legs(state, &per_target, &fanout_players);
             for (i, pid) in fanout_players.iter().enumerate() {
-                let mut narrowed = per_target.clone();
-                narrowed.set_unpinned_targets(vec![TargetRef::Player(*pid)]);
-                narrowed.multi_target = None;
+                let narrowed = bind_target(*pid);
                 let seat_events_start = events.len();
                 progress = resolve_ability_chain_step(state, &narrowed, events, depth + 1)?;
                 // CR 608.2c: the narrowed seat resolves WITHOUT the detached
@@ -34771,10 +34792,7 @@ fn resolve_chain_body(
                     let remaining = &fanout_players[i + 1..];
                     let mut tail = after_fanout.clone();
                     for &remaining_pid in remaining.iter().rev() {
-                        let mut remaining_narrowed = per_target.clone();
-                        remaining_narrowed
-                            .set_unpinned_targets(vec![TargetRef::Player(remaining_pid)]);
-                        remaining_narrowed.multi_target = None;
+                        let mut remaining_narrowed = bind_target(remaining_pid);
                         if let Some(prev) = tail {
                             super::ability_utils::append_to_sub_chain(
                                 &mut remaining_narrowed,
@@ -34925,7 +34943,7 @@ fn resolve_chain_body(
         let table_quality_choice = (*scope == PlayerFilter::All)
             .then(|| choose::per_player_quality_choice(ability))
             .flatten();
-        let quality_groups = if table_quality_choice.is_some()
+        let mut order_groups = if table_quality_choice.is_some()
             && state.format_config.topology().has_shared_team_turns()
         {
             let anchor = crate::game::players::explicit_apnap_anchor(
@@ -34940,12 +34958,12 @@ fn resolve_chain_body(
         } else {
             Vec::new()
         };
-        let apnap = if quality_groups.is_empty() {
+        let apnap = if order_groups.is_empty() {
             crate::game::players::apnap_order_from(state, ability.starting_with.clone(), controller)
         } else {
-            quality_groups.iter().flatten().copied().collect()
+            order_groups.iter().flatten().copied().collect()
         };
-        let matching_players = player_scope_members(state, scope, ability, apnap);
+        let mut matching_players = player_scope_members(state, scope, ability, apnap);
         if let Some(choice_type) = table_quality_choice {
             choose::clear_player_quality_choices(state, Some(choice_type));
         }
@@ -35314,6 +35332,13 @@ fn resolve_chain_body(
                 SimultaneousTokenOutcome::NotApplicable => {}
             }
         }
+        let draws = draw::plan_team_draws(
+            state,
+            &scoped_template,
+            after_scope.as_deref(),
+            &mut matching_players,
+            &mut order_groups,
+        );
         // When the compound path completed, the legs below are skipped via an
         // empty seat list (the shared clause publication below still runs
         // over the compound span). This keeps the legacy loop untouched.
@@ -35325,9 +35350,15 @@ fn resolve_chain_body(
         let bind_seat = |seat| {
             let mut leg = bind_scoped_seat(&scoped_template, controller, seat);
             leg.context.table_quality_choice_seat = table_quality_choice.map(|_| seat);
-            // CR 805.6: each group's first leg opens the team-order prompt
-            // before any teammate receives a quality prompt.
-            leg.context.table_quality_choice_team = quality_groups
+            if let Effect::Draw { count, .. } = &mut leg.effect {
+                if let Some(draw) = draws.iter().find(|draw| draw.player == seat) {
+                    *count = QuantityExpr::Fixed {
+                        value: draw.count as i32,
+                    };
+                }
+            }
+            // CR 805.6: only the first leg asks the team to choose.
+            leg.context.pending_team_seats = order_groups
                 .iter()
                 .find(|group| group.len() > 1 && group.first() == Some(&seat))
                 .cloned()
@@ -39453,7 +39484,9 @@ fn resolve_chain_body(
         // CR 118.12 + CR 608.2c: a paused PayCost resolver installs the full
         // remaining-cost continuation itself so later sub-costs stay before
         // the original rider after the choice resolves.
-        if continuation_installed_by_this_effect && matches!(ability.effect, Effect::PayCost { .. })
+        // A vote also parks its own tail, even when a team orders voters first.
+        if continuation_installed_by_this_effect
+            && matches!(ability.effect, Effect::PayCost { .. } | Effect::Vote { .. })
         {
             return Ok(progress);
         }

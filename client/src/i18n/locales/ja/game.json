@@ -2621,7 +2621,7 @@
     "title": "対戦相手を選択",
     "subtitle": "選択を行う対戦相手を選択",
     "orderTitle": "次のプレイヤーを選択",
-    "orderSubtitle": "次に誰の選択を処理するか選んでください。",
+    "orderSubtitle": "次のプレイヤーを選んでください。",
     "substituteTitle": "プレイヤーを選択",
     "substituteSubtitle": "この選択を行うプレイヤーを選択"
   },

@@ -15,6 +15,7 @@ use crate::types::game_state::{
     GameState, PendingDrawDelivery,
 };
 use crate::types::identifiers::ObjectId;
+use crate::types::player::PlayerId;
 use crate::types::proposed_event::{AppliedReplacementKey, DrawEventStage, ProposedEvent};
 use crate::types::statics::StaticMode;
 #[cfg(test)]
@@ -367,7 +368,9 @@ pub fn resolve(
         _ => (1, Some(ability.controller)),
     };
     // CR 608.2b: a declared player whose target was illegal draws nothing.
-    let Some(drawing_player) = drawing_player else {
+    // CR 800.4a: a queued drawer can leave during another player's replacement.
+    let Some(drawing_player) = drawing_player.filter(|&p| crate::game::players::is_alive(state, p))
+    else {
         // CR 608.2b + CR 608.2c: as above.
         state.last_effect_count = Some(0);
         return Ok(());
@@ -998,6 +1001,100 @@ pub(super) fn plan_coordinated_draw(
             })
         })
         .collect()
+}
+
+// A paused fan-out publishes individual draws. Keep whole-clause consumers synchronous.
+fn tail_reads_draw_result(tail: &ResolvedAbility) -> bool {
+    use crate::types::ability::{
+        filter_grammar_any, player_filter_grammar_any, quantity_expr_grammar_any, AbilityCondition,
+        FilterGrammarNode, PlayerFilter, QuantityRef, RepeatContinuation,
+    };
+    let drawers = |item: FilterGrammarNode<'_>| {
+        matches!(
+            item,
+            FilterGrammarNode::Player(PlayerFilter::PerformedActionThisWay {
+                action: PlayerActionKind::Draw,
+                ..
+            })
+        )
+    };
+    let reads = |expr: &QuantityExpr| {
+        expr.any_ref(&mut |qty| {
+            matches!(
+                qty,
+                QuantityRef::EventContextAmount | QuantityRef::PreviousEffectAmount { .. }
+            )
+        }) || quantity_expr_grammar_any(expr, &drawers)
+    };
+    let gate_reads = |gate: &AbilityCondition| {
+        matches!(gate, AbilityCondition::PreviousEffectAmount { .. })
+            || gate.any_quantity_expr(&reads)
+            || gate.any_filter_grammar(&drawers)
+    };
+    let mut consumes = false;
+    tail.effect
+        .for_each_quantity_expr(&mut |expr| consumes |= reads(expr));
+    consumes
+        || super::node_consumes_tracked_set(tail)
+        || tail
+            .effect
+            .target_filter()
+            .is_some_and(|filter| filter_grammar_any(filter, &drawers))
+        || tail
+            .player_scope
+            .as_ref()
+            .is_some_and(|scope| player_filter_grammar_any(scope, &drawers))
+        || tail.repeat_for.as_ref().is_some_and(reads)
+        || tail.condition.as_ref().is_some_and(gate_reads)
+        || matches!(&tail.repeat_until, Some(RepeatContinuation::WhileCondition { condition, .. }) if gate_reads(condition))
+        || tail
+            .child_links()
+            .any(|(_, child)| tail_reads_draw_result(child))
+}
+
+/// CR 121.2d + CR 608.2h: settle counts before the first draw. Only
+/// positive counts participate in a team's order decision.
+pub(super) fn plan_team_draws(
+    state: &GameState,
+    template: &ResolvedAbility,
+    tail: Option<&ResolvedAbility>,
+    players: &mut Vec<PlayerId>,
+    groups: &mut Vec<Vec<PlayerId>>,
+) -> Vec<DrawDealerSeat> {
+    if !matches!(template.effect, Effect::Draw { .. })
+        || !state.format_config.topology().has_shared_team_turns()
+        || template.sub_ability.is_some()
+        || tail.is_some_and(tail_reads_draw_result)
+    {
+        return Vec::new();
+    }
+    // The incoming link belongs to the preceding instruction.
+    let view = super::standalone_view(template);
+    let seats: Vec<_> = players
+        .iter()
+        .map(|&p| (p, super::bind_scoped_seat(&view, template.controller, p)))
+        .collect();
+    let Some(draws) = plan_coordinated_draw(state, &seats) else {
+        return Vec::new();
+    };
+    let draws_cards = |p: &PlayerId| draws.iter().any(|d| d.player == *p && d.count > 0);
+    let mut teams = crate::game::topology::apnap_choice_groups_from(state, state.active_player);
+    for team in &mut teams {
+        team.retain(|p| players.contains(p));
+        team.sort_by_key(|p| !draws_cards(p));
+    }
+    if !teams
+        .iter()
+        .any(|team| team.iter().filter(|p| draws_cards(p)).count() > 1)
+    {
+        return Vec::new();
+    }
+    *players = teams.iter().flatten().copied().collect();
+    for team in &mut teams {
+        team.retain(draws_cards);
+    }
+    *groups = teams;
+    draws
 }
 
 /// CR 121.2 + CR 121.2a: begin one simultaneous draw instruction over `seats`

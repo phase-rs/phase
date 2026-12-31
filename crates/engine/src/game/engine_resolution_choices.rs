@@ -1501,11 +1501,11 @@ pub(crate) fn settle_player_choice_after_departure(
     };
     // CR 805.6 + CR 800.4g: the team orders outstanding decisions, including
     // those answered on behalf of departed seats.
-    let table_quality_team_order = source.is_none()
+    let scoped_team_order = source.is_none()
         && persist_player.is_none()
-        && effects::choose::awaits_table_quality_team_order(state);
+        && effects::choose::pending_scoped_team_order(state).is_some();
     if !choice_type.chooses_player()
-        || table_quality_team_order
+        || scoped_team_order
         || (source.is_none() && effects::scoped_library_search::awaits_team_order(state))
         || source.as_ref().is_some_and(|source| {
             source.binding == crate::types::game_state::NamedChoiceSourceBinding::PendingEntry
@@ -11870,7 +11870,7 @@ pub(super) fn handle_resolution_choice(
                 ..
             },
             GameAction::ChooseOption { choice },
-        ) if effects::choose::awaits_table_quality_team_order(state)
+        ) if effects::choose::pending_scoped_team_order(state).is_some()
             || effects::scoped_discard::awaits_team_order(state)
             || effects::scoped_library_search::awaits_team_order(state)
             || state
@@ -11889,9 +11889,9 @@ pub(super) fn handle_resolution_choice(
                         "Choose a player with an outstanding decision".into(),
                     )
                 })?;
-            if effects::choose::awaits_table_quality_team_order(state) {
-                effects::choose::choose_table_quality_team_order(state, seat).ok_or_else(|| {
-                    EngineError::InvalidAction("No quality decision for that player".into())
+            if effects::choose::pending_scoped_team_order(state).is_some() {
+                effects::choose::choose_scoped_team_order(state, seat).ok_or_else(|| {
+                    EngineError::InvalidAction("No pending instruction for that player".into())
                 })?;
                 set_priority(state, player);
                 resume_with_error_propagation(state, events)?;

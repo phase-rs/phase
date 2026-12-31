@@ -808,13 +808,19 @@ pub(crate) fn record_player_chosen_number(
     }
 }
 
-/// CR 805.6: order the outstanding quality decisions within one APNAP team.
-pub(crate) fn table_quality_team_order_prompt(
+/// CR 805.6 + CR 805.6a: order the outstanding legs within one team.
+pub(crate) fn scoped_team_order_prompt(
     state: &GameState,
-    team: &[PlayerId],
+    leg: &ResolvedAbility,
 ) -> Option<WaitingFor> {
+    let team = &leg.context.pending_team_seats;
     let &first = team.first().filter(|_| team.len() > 1)?;
-    let mut prompt = crate::game::turns::team_order_prompt(state, first, team.iter().copied());
+    let mut prompt = if matches!(leg.effect, Effect::Draw { .. }) {
+        let (representative, drawers) = crate::game::turns::team_draw_order(state, team)?;
+        crate::game::turns::team_order_prompt(state, representative, drawers.into_iter())
+    } else {
+        crate::game::turns::team_order_prompt(state, first, team.iter().copied())
+    };
     if let WaitingFor::NamedChoice {
         player, purpose, ..
     } = &mut prompt
@@ -829,31 +835,42 @@ pub(crate) fn table_quality_team_order_prompt(
     Some(prompt)
 }
 
-pub(crate) fn awaits_table_quality_team_order(state: &GameState) -> bool {
-    state
-        .active_ability_continuation()
-        .is_some_and(|pending| pending.chain.context.table_quality_choice_team.len() > 1)
+pub(crate) fn pending_scoped_team_order(state: &GameState) -> Option<&ResolvedAbility> {
+    if !matches!(
+        state.waiting_for,
+        WaitingFor::NamedChoice {
+            purpose: Some(crate::types::game_state::NamedChoicePurpose::PerPlayerChoiceOrder),
+            ..
+        }
+    ) {
+        return None;
+    }
+    let leg = &state.active_ability_continuation()?.chain;
+    (leg.context.pending_team_seats.len() > 1).then_some(leg)
 }
 
 /// CR 805.6: move the elected teammate's leg to the front, keeping the
-/// remaining quality decisions and the following instruction in the queue.
-pub(crate) fn choose_table_quality_team_order(state: &mut GameState, seat: PlayerId) -> Option<()> {
+/// remaining teammates and the following instruction in the queue.
+pub(crate) fn choose_scoped_team_order(state: &mut GameState, seat: PlayerId) -> Option<()> {
     let head = &mut state.active_ability_continuation_frame_mut()?.pending.chain;
-    let team = &head.context.table_quality_choice_team;
-    let index = team.iter().position(|&member| member == seat)?;
-    if index == 0 {
+    let team = &head.context.pending_team_seats;
+    if !team.contains(&seat) {
+        return None;
+    }
+    if head.scoped_player == Some(seat) {
         let next = head.sub_ability.as_mut()?;
-        let mut remaining = std::mem::take(&mut head.context.table_quality_choice_team);
-        remaining.remove(0);
-        next.context.table_quality_choice_team = remaining;
+        let mut remaining = std::mem::take(&mut head.context.pending_team_seats);
+        remaining.retain(|&p| p != seat);
+        next.context.pending_team_seats = remaining;
     } else {
+        // A departed drawer can still have a queued leg.
         let mut link = &mut head.sub_ability;
-        for _ in 1..index {
+        while link.as_ref()?.scoped_player != Some(seat) {
             link = &mut link.as_mut()?.sub_ability;
         }
         let mut selected = link.take()?;
         *link = selected.sub_ability.take();
-        head.context.table_quality_choice_team.remove(index);
+        head.context.pending_team_seats.retain(|&p| p != seat);
         std::mem::swap(&mut selected.sub_link, &mut head.sub_link);
         std::mem::swap(head, &mut selected);
         head.sub_ability = Some(selected);

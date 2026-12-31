@@ -138,7 +138,8 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// earlier recordings at new stack-exit choices and affected moves, and
 /// conservatively rejects casts from another player's graveyard or library.
 /// Version 24 adds player votes and starts secret votes in APNAP order.
-/// Earlier recordings stop at a player vote, or at a secret vote whose order of
+/// It also lets teammates order their draws during resolution. Earlier
+/// recordings stop at that decision, at a player vote, or at a secret vote whose order of
 /// voters changed. Version 24 also goes on with a resolution when the player
 /// choosing an exact number of cards to move leaves the game (CR 800.4a); earlier
 /// recordings stop at that concession.

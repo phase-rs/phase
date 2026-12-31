@@ -963,3 +963,33 @@ pub fn assert_exile_payment(state: &GameState) {
         state.waiting_for
     );
 }
+
+pub fn pick_drawer(seat: PlayerId) -> GameAction {
+    GameAction::ChooseOption {
+        choice: seat.0.to_string(),
+    }
+}
+
+pub fn draw_order(r: &GameRunner, actor: PlayerId, seats: &[PlayerId]) {
+    let expected: Vec<_> = seats.iter().map(|p| p.0.to_string()).collect();
+    assert!(
+        matches!(&r.state().waiting_for, WaitingFor::NamedChoice {
+        player, options, purpose: Some(engine::types::game_state::NamedChoicePurpose::PerPlayerChoiceOrder), ..
+    } if *player == actor && *options == expected),
+        "{:?}",
+        r.state().waiting_for
+    );
+}
+
+pub fn draws(events: &[GameEvent]) -> Vec<PlayerId> {
+    events
+        .iter()
+        .filter_map(|e| {
+            if let GameEvent::CardDrawn { player_id, .. } = e {
+                Some(*player_id)
+            } else {
+                None
+            }
+        })
+        .collect()
+}

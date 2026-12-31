@@ -1,4 +1,6 @@
-use crate::support::{assert_complete, pass_until_prompt, restore, save};
+use crate::support::{
+    assert_complete, draw_order, draws, pass_until_prompt, pick_drawer, restore, save,
+};
 use engine::game::combat::AttackTarget;
 use engine::game::engine::apply;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -129,19 +131,6 @@ fn assert_reveal(events: &[GameEvent], expected: &[(&str, u32)]) -> usize {
         "revealed before any draw"
     );
     index
-}
-
-fn draws(events: &[GameEvent]) -> Vec<PlayerId> {
-    events
-        .iter()
-        .filter_map(|e| {
-            if let GameEvent::CardDrawn { player_id, .. } = e {
-                Some(*player_id)
-            } else {
-                None
-            }
-        })
-        .collect()
 }
 
 fn legal(r: &GameRunner) -> Vec<u32> {
@@ -763,6 +752,124 @@ fn shared_board(format: FormatConfig) -> GameScenario {
     s
 }
 
+fn shared_council() -> GameScenario {
+    let mut s = shared_board(FormatConfig::two_headed_giant());
+    for p in [P0, P1, P2, P3] {
+        s.add_land_to_hand(p, "Forest");
+        s.add_land_to_hand(p, "Plains");
+        if p != P0 {
+            for _ in 0..8 {
+                s.add_land_to_library_top(p, "Island");
+            }
+        }
+    }
+    s
+}
+
+fn council_draws(mut s: GameScenario, votes: &[u32]) -> (GameRunner, Vec<PlayerId>) {
+    if votes.len() == 5 {
+        s.add_creature_from_oracle(P0, "Tivit, Seller of Secrets", 6, 6, TIVIT);
+    }
+    let mut r = enter(s);
+    choose_first(&mut r, P0);
+    for &index in &votes[..votes.len() - 3] {
+        vote(&mut r, P0, index);
+    }
+    vote(&mut r, P1, votes[votes.len() - 3]);
+    choose_first(&mut r, P2);
+    vote(&mut r, P2, votes[votes.len() - 2]);
+    let mut r = GameRunner::from_state(restore(&save(&r)).unwrap());
+    let events = vote(&mut r, P3, *votes.last().unwrap());
+    assert_eq!(ballots(&events).len(), votes.len());
+    (r, draws(&events))
+}
+
+// CR 121.2d + CR 608.2c: finish each drawer, then each team, before the offers.
+#[test]
+fn teams_order_only_positive_vote_counts_before_zero_vote_offers() {
+    for (votes, first, active, other, offers) in [
+        (
+            &[0, 0, 1, 2][..],
+            P0,
+            &[P0, P0, P1][..],
+            &[P2][..],
+            &[P3][..],
+        ),
+        (&[0, 0, 1, 2], P1, &[P1, P0, P0], &[P2], &[P3]),
+        (&[0, 1, 2, 3], P1, &[P1, P0], &[P3, P2], &[]),
+        (&[0, 0, 1, 2, 3], P1, &[P1, P0, P0], &[P3, P2], &[]),
+        (&[0, 0, 0, 2], P0, &[P0, P0, P0], &[P2], &[P1, P3]),
+    ] {
+        let (mut r, mut drawn) = council_draws(shared_council(), votes);
+        if offers.len() != 2 {
+            assert!(drawn.is_empty());
+            assert!(r.state().players.iter().all(|p| p.hand.len() == 2));
+            draw_order(&r, P0, &[P0, P1]);
+            r = GameRunner::from_state(restore(&save(&r)).unwrap());
+            draw_order(&r, P0, &[P0, P1]);
+            assert!(apply(r.state_mut(), P1, pick_drawer(first)).is_err());
+            assert!(apply(r.state_mut(), P0, pick_drawer(P2)).is_err());
+            drawn = draws(&r.act(pick_drawer(first)).unwrap().events);
+            if other.len() == 2 {
+                assert_eq!(drawn, active);
+                draw_order(&r, P2, &[P2, P3]);
+                drawn.extend(draws(&r.act(pick_drawer(P3)).unwrap().events));
+            }
+        }
+        assert_eq!(drawn, [active, other].concat());
+        for p in &r.state().players {
+            assert_eq!(
+                p.hand.len(),
+                2 + drawn.iter().filter(|&&id| id == p.id).count()
+            );
+        }
+        for &p in offers {
+            decide(&mut r, p, first == P1);
+        }
+        assert_complete(r.state());
+    }
+}
+
+// CR 121.6b + CR 702.52a: finish dredge before the remaining draws.
+#[test]
+fn dredge_inside_an_ordered_draw_resumes_the_same_team() {
+    for (index, votes) in [(0, &[0, 0, 1, 2, 3][..]), (1, &[0, 0, 1, 2])] {
+        let mut s = shared_council();
+        let imp = s
+            .add_creature_to_graveyard(P0, "Stinkweed Imp", 1, 2)
+            .from_oracle_text_with_keywords(&["Flying", "Dredge"], IMP)
+            .id();
+        let (mut r, drawn) = council_draws(s, votes);
+        assert!(drawn.is_empty());
+        draw_order(&r, P0, &[P0, P1]);
+        assert!(draws(&r.act(pick_drawer(P0)).unwrap().events).is_empty());
+        assert!(
+            matches!(&r.state().waiting_for, WaitingFor::ReplacementChoice { candidates, .. } if candidates[0].source_id == imp)
+        );
+        let mut drawn = draws(
+            &r.act(GameAction::ChooseReplacement { index })
+                .unwrap()
+                .events,
+        );
+        if index == 0 {
+            assert_eq!(r.state().objects[&imp].zone, Zone::Hand);
+            assert_eq!(r.state().players[0].graveyard.len(), 5);
+            assert_eq!(drawn, [P0, P1]);
+            draw_order(&r, P2, &[P2, P3]);
+            assert_eq!(draws(&r.act(pick_drawer(P2)).unwrap().events), [P2, P3]);
+        } else {
+            drawn.extend(draws(
+                &r.act(GameAction::ChooseReplacement { index })
+                    .unwrap()
+                    .events,
+            ));
+            assert_eq!(drawn, [P0, P0, P1, P2]);
+            decide(&mut r, P3, false);
+        }
+        assert_complete(r.state());
+    }
+}
+
 fn heroes() -> GameRunner {
     let mut s = shared_board(FormatConfig::archenemy());
     let spell = s
@@ -1078,5 +1185,26 @@ fn successive_triggers_replace_the_result() {
     vote(&mut r, P1, 2);
     assert_eq!(draws(&vote(&mut r, P2, 1)), [P1, P2, P2]);
     decide(&mut r, P0, false);
+    assert_complete(r.state());
+}
+
+// CR 805.2 + CR 800.4a: a team's representative need not be drawing.
+#[test]
+fn heroes_replace_a_non_drawing_representative() {
+    let mut s = shared_board(FormatConfig::archenemy());
+    for p in [P2, P3] {
+        s.add_land_to_library_top(p, "Island");
+    }
+    let mut r = enter(s);
+    vote(&mut r, P0, 0);
+    choose_first(&mut r, P1);
+    vote(&mut r, P1, 0);
+    choose_first(&mut r, P2);
+    vote(&mut r, P2, 2);
+    assert_eq!(draws(&vote(&mut r, P3, 3)), [P0, P0]);
+    draw_order(&r, P1, &[P2, P3]);
+    concede(&mut r, P1);
+    draw_order(&r, P2, &[P2, P3]);
+    assert_eq!(draws(&r.act(pick_drawer(P3)).unwrap().events), [P3, P2]);
     assert_complete(r.state());
 }

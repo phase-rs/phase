@@ -4527,7 +4527,7 @@ impl AdvanceOperands for SpellContext {
             linked_exile_reader,
             prior_player_choices: _,
             table_quality_choice_seat: _,
-            table_quality_choice_team: _,
+            pending_team_seats: _,
             object_player_assignment: _,
             pending_choice_member,
             trigger_bound_player: _,
