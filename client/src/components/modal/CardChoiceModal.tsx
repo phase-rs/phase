@@ -16,6 +16,7 @@ import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useSelectionPreview } from "../../hooks/useSelectionPreview.ts";
 import type {
+  ChoiceSourceView,
   CounterType,
   ExileCostSourceZone,
   LibraryPosition,
@@ -194,6 +195,7 @@ export function CardChoiceModal() {
   const activeGroupedInteractionId = useGameStore((s) =>
     selectionInteractionId(s.viewerInteraction, "groupedSequence"),
   );
+  const source = useGameStore((s) => s.gameState?.derived?.choice_source);
   const scryPromptId = useGameStore((s) => s.gameState?.derived?.scry_prompt_id);
   const promptIdentity = useGameStore((s) => s.gameState?.derived?.waiting_for_identity);
 
@@ -465,6 +467,7 @@ export function CardChoiceModal() {
       if (!canActForWaitingState) return null;
       return (
         <DiscardModal
+          source={source}
           key={waitingFor.data.cards.join(",")}
           data={waitingFor.data}
           title={
@@ -689,6 +692,7 @@ function LearnModal({ data }: { data: LearnChoice["data"] }) {
 // ── Search Modal ─────────────────────────────────────────────────────────────
 
 function SearchModal({ data }: { data: SearchChoice["data"] }) {
+  const source = useGameStore((s) => s.gameState?.derived?.choice_source);
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
@@ -834,6 +838,7 @@ function SearchModal({ data }: { data: SearchChoice["data"] }) {
   if (isCompactHeight) {
     return (
       <ChoiceOverlay
+        source={source}
         title={t("choiceOverlay.titleWithInstruction", {
           title: t("cardChoice.search.title"),
           instruction: subtitle,
@@ -847,6 +852,7 @@ function SearchModal({ data }: { data: SearchChoice["data"] }) {
 
   return (
     <ChoiceOverlay
+      source={source}
       title={t("cardChoice.search.title")}
       subtitle={subtitle}
       footer={<ConfirmButton onClick={handleConfirm} disabled={!countValid} />}
@@ -1247,6 +1253,7 @@ function outsideGameChoiceKey(data: OutsideGameChoice["data"]) {
 // ── Choose From Zone Modal ───────────────────────────────────────────────────
 
 function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
+  const source = useGameStore((s) => s.gameState?.derived?.choice_source);
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
@@ -1318,6 +1325,7 @@ function ChooseFromZoneModal({ data }: { data: ChooseFromZoneChoice["data"] }) {
 
   return (
     <ChoiceOverlay
+      source={source}
       title={t("cardChoice.chooseFromZone.title")}
       subtitle={subtitle}
       footer={<ConfirmButton onClick={handleConfirm} disabled={!canConfirm} />}
@@ -1612,6 +1620,7 @@ function PairChoiceModal({ data }: { data: PairChoice["data"] }) {
 }
 
 function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
+  const source = useGameStore((s) => s.gameState?.derived?.choice_source);
   const { t } = useTranslation("game");
   const dispatch = useGameDispatch();
   const objects = useGameStore((s) => s.gameState?.objects);
@@ -1791,6 +1800,7 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
   if (isCompactHeight) {
     return (
       <ChoiceOverlay
+        source={source}
         title={subtitle}
         headerActions={
           <ChoiceHeaderConfirm onClick={handleConfirm} disabled={!isReady} label={declineLabel ?? countLabel} />
@@ -1803,6 +1813,7 @@ function EffectZoneModal({ data }: { data: EffectZoneChoice["data"] }) {
 
   return (
     <ChoiceOverlay
+      source={source}
       title={title}
       subtitle={subtitle}
       footer={
@@ -3195,11 +3206,13 @@ function CollectEvidenceModal({
 // ── Discard to Hand Size Modal ───────────────────────────────────────────────
 
 function DiscardModal({
+  source,
   data,
   title,
   reason,
   canCancel: canCancelProp = false,
 }: {
+  source?: ChoiceSourceView;
   data: { cards: ObjectId[]; count: number } & {
     up_to?: boolean;
     min_count?: number;
@@ -3343,6 +3356,7 @@ function DiscardModal({
   if (isCompactHeight) {
     return (
       <ChoiceOverlay
+        source={source}
         title={
           reason
             ? t("cardChoice.discard.instructionWithReason", { reason, instruction: subtitle })
@@ -3370,6 +3384,7 @@ function DiscardModal({
 
   return (
     <ChoiceOverlay
+      source={source}
       title={title ?? t("cardChoice.discard.title")}
       subtitle={subtitle}
       footer={

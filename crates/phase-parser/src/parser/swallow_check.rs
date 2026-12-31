@@ -61,11 +61,11 @@ use crate::types::ability::{
     CombatRelationSubject, Comparator, ContinuousModification, CopyManaValueLimit,
     CopyRetargetPermission, DamageAssignmentBasis, DamageModification, DelayedTriggerCondition,
     Duration, Effect, FilterProp, ManaProduction, ModalSelectionConstraint, OpponentMayScope,
-    ParsedCondition, PerPlayerScope, PlayerFilter, QuantityExpr, QuantityRef, ReplacementCondition,
-    ReplacementDefinition, ReplacementMode, RestrictionExpiry, SpellStackToGraveyardReplacement,
-    StaticCondition, StaticDefinition, TargetFilter, TargetReadOrigin, ThisWayCause, TieResolution,
-    TriggerCondition, TriggerConstraint, TriggerDefinition, TypeFilter, UnlessPayScaling,
-    VoteSubject, VoteTally, ZoneOwner,
+    ParsedCondition, PerPlayerScope, PlayerFilter, PlayerScope, QuantityExpr, QuantityRef,
+    ReplacementCondition, ReplacementDefinition, ReplacementMode, RestrictionExpiry,
+    SpellStackToGraveyardReplacement, StaticCondition, StaticDefinition, TargetFilter,
+    TargetReadOrigin, ThisWayCause, TieResolution, TriggerCondition, TriggerConstraint,
+    TriggerDefinition, TypeFilter, UnlessPayScaling, VoteSubject, VoteTally, ZoneOwner,
 };
 use crate::types::ability::{HistoryWindow, TurnWindow};
 use crate::types::ability_visit::nodes::visit_ability_def as visit_ability_def_nodes;
@@ -5334,7 +5334,12 @@ fn player_counter_difference_guard(sentence: &str, def: &AbilityDefinition) -> O
         && def.multi_target.is_none()
         && **inner
             == QuantityExpr::Ref {
-                qty: QuantityRef::TargetControllerCounter { kind },
+                qty: QuantityRef::SinglePlayerCounter {
+                    kind,
+                    player: PlayerScope::ParentObjectTarget {
+                        possession: crate::types::ability::PossessionAxis::Controller,
+                    },
+                },
             })
     .then_some(())
 }
@@ -8285,21 +8290,22 @@ this way, shuffle if you sang a song the whole time you were searching and shuff
     /// `DynamicQty` reports the rejected operand.
     #[test]
     fn dynamic_qty_swallow_carries_the_rejected_operand() {
-        // Phyresis Outbreak. The operand is spanned by the marker's own
+        // Lethal Exploit. The operand is spanned by the marker's own
         // `OperandSpan` and bounded by its own `end_bounds`; a hand-rolled split
         // would produce a different string.
         let parsed = parse_named(
-            "Each opponent gets a poison counter. Then each creature your opponents control \
-             gets -1/-1 until end of turn for each poison counter its controller has.",
-            "Phyresis Outbreak",
-            &["Sorcery"],
+            "Target creature gets -2/-2 until end of turn. It gets an additional -1/-1 until \
+             end of turn for each modified creature you controlled as you cast this spell. \
+             (Equipment, Auras you control, and counters are modifications.)",
+            "Lethal Exploit",
+            &["Instant"],
         );
         let warning = only_swallow(&parsed, "DynamicQty");
 
         assert_eq!(
             warning.gap(),
             Some(&ClauseGap::Quantity {
-                operand: "poison counter its controller has".to_string()
+                operand: "modified creature you controlled as you cast this spell".to_string()
             }),
             "full warning: {warning:?}"
         );
@@ -21109,8 +21115,11 @@ mod typed_carrier_tests {
                 };
                 **inner = QuantityExpr::Offset {
                     inner: Box::new(QuantityExpr::Ref {
-                        qty: QuantityRef::TargetControllerCounter {
+                        qty: QuantityRef::SinglePlayerCounter {
                             kind: PlayerCounterKind::Poison,
+                            player: PlayerScope::ParentObjectTarget {
+                                possession: crate::types::ability::PossessionAxis::Controller,
+                            },
                         },
                     }),
                     offset: -9,

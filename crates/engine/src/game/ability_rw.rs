@@ -2407,7 +2407,7 @@ fn legacy_quantity_ref(x: &QuantityRef) -> bool {
         | QuantityRef::EventContextPlayerCount { .. }
         | QuantityRef::TargetObjectManaValue { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::SelfManaValue
         | QuantityRef::TargetZoneCardCount { .. }
@@ -4942,6 +4942,7 @@ fn walk_ability(
         controller: _,
         original_controller: _,
         scoped_player: _,
+        scoped_player_target_slot: _, // CR 608.2b which declared slot named the bound player
         kind: _,
         context: _,
         optional_targeting: _,
@@ -4970,6 +4971,7 @@ fn walk_ability(
         copy_count_status: _,
         forward_result: _,
         distribution: _,
+        distribution_order: _,
         distribute: _, // announcement unit, no state read/write axis
         chosen_x: _,
         cost_paid_object: _,
@@ -7615,12 +7617,16 @@ fn rw_quantity_ref(x: &QuantityRef) -> RwProfile {
         }
         QuantityRef::TargetObjectManaValue { filter: _ } => reads_board_of(StateKind::ObjectPt),
         QuantityRef::PlayerCounter { scope: _, kind: _ } => reads_player_of(StateKind::PlayerLife),
-        // CR 122.1f: the target's controller's player-counter total (poison ==
-        // "poisoned"). A target-relative player-mutable read — same proxy as the
-        // `PlayerCounter` sibling above (StateKind has no dedicated player-counter
-        // kind; player counters ride the `PlayerLife` sibling-mutable player-state
-        // row, which `Effect::GivePlayerCounter` writes for the matching feed).
-        QuantityRef::TargetControllerCounter { kind: _ } => reads_player_of(StateKind::PlayerLife),
+        // CR 122.1 (CR 122.1f for poison): one player's player-counter total,
+        // whatever single-player scope names that player. A player-mutable read —
+        // same proxy as the `PlayerCounter` sibling above (StateKind has no
+        // dedicated player-counter kind; player counters ride the `PlayerLife`
+        // sibling-mutable player-state row, which `Effect::GivePlayerCounter`
+        // writes for the matching feed). Scope-independent on purpose: it does
+        // not delegate to `rw_player_scope`.
+        QuantityRef::SinglePlayerCounter { kind: _, player: _ } => {
+            reads_player_of(StateKind::PlayerLife)
+        }
         QuantityRef::Variable { name: _ } | QuantityRef::SelfManaValue => RwProfile::empty(),
         // `binding` selects which announced choice the count reads; the zone
         // membership profile is unchanged.
