@@ -43653,7 +43653,14 @@ fn try_parse_source_linked_exiled_cast(
             bounds.pool = crate::types::ability::ResolutionCastPool::SourceLinked;
             FromAmongBatchLowering::Driver(CastFromZoneDriver::ResolutionWindow { bounds })
         }
-        other => other,
+        FromAmongBatchLowering::Driver(CastFromZoneDriver::LingeringPermission { budget }) => {
+            FromAmongBatchLowering::Driver(CastFromZoneDriver::LingeringPermission { budget })
+        }
+        FromAmongBatchLowering::Driver(CastFromZoneDriver::DuringResolution) => {
+            FromAmongBatchLowering::Driver(CastFromZoneDriver::DuringResolution)
+        }
+        FromAmongBatchLowering::SingleUseGrant => FromAmongBatchLowering::SingleUseGrant,
+        FromAmongBatchLowering::Refused => FromAmongBatchLowering::Refused,
     };
     Some(from_among_batch_cast_effect(
         lowering,
