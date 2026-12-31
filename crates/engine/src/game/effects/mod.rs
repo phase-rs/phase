@@ -38228,13 +38228,26 @@ fn resolve_chain_body(
     // create anaphoric referents. Suppress tap capture when the parent
     // instruction is a PayCost effect.
     let allow_taps = !matches!(ability.effect, Effect::PayCost { .. });
-    let event_context_object =
-        parent_referent_context(state, effect_events, allow_taps, damage_records.as_deref())
-            .or_else(|| {
-                settled_discard_here
-                    .then(|| settled_discard_referent_snapshot(state))
-                    .flatten()
-            });
+    // CR 605.3a: a mana payment publishes no referent at all. A source that is
+    // sacrificed for mana would otherwise replace the object the later
+    // instructions name ("the sacrificed artifact", Transmute Artifact).
+    let mana_payment = matches!(
+        ability.effect,
+        Effect::PayCost {
+            cost: AbilityCost::Mana { .. },
+            ..
+        }
+    );
+    let event_context_object = (!mana_payment)
+        .then(|| {
+            parent_referent_context(state, effect_events, allow_taps, damage_records.as_deref())
+        })
+        .flatten()
+        .or_else(|| {
+            settled_discard_here
+                .then(|| settled_discard_referent_snapshot(state))
+                .flatten()
+        });
     // CR 608.2c + CR 614.9: the direct child reads this instruction's actual
     // delivery. Other referents and independent replacement actions stay separate.
     let damage_result = damage_records
