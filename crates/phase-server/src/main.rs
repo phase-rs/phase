@@ -693,8 +693,9 @@ async fn draft_match_lapse_rules(
                     let bindings = manager
                         .sessions
                         .values()
-                        .flat_map(|session| session.active_matches.values().cloned())
+                        .flat_map(|session| session.active_matches.values())
                         .filter(|binding| binding.game_code() == expired.game_code.as_str())
+                        .cloned()
                         .collect();
                     let rule = manager.sessions.get(&draft_code).and_then(|session| {
                         let binding = session.active_matches.get(&match_id)?.clone();
@@ -3873,7 +3874,13 @@ async fn attach_current_draft_match(
         drop(session);
         #[cfg(test)]
         hooks.before_bootstrap_cutover().await;
-        if let Ok(mut previous) = lock_session(state, previous_game).await {
+        #[cfg(test)]
+        let previous = hooks
+            .await_reconnect_lock(lock_session(state, previous_game))
+            .await;
+        #[cfg(not(test))]
+        let previous = lock_session(state, previous_game).await;
+        if let Ok(mut previous) = previous {
             // A token that holds no seat there any more has none to leave.
             if let Some(previous_player) = previous.player_for_token(previous_token) {
                 depart_full_seat_while_session_locked(
@@ -8748,6 +8755,10 @@ async fn prepare_disconnect_terminals(
     rules: &HashMap<String, DraftBound>,
 ) -> DisconnectTerminals {
     let mut terminals = DisconnectTerminals::default();
+    // One instant for every game of the tick, taken after the observation and
+    // before any terminal write, so another game's slow write cannot change
+    // which seats have lapsed, and with them a draft match's winner.
+    let as_of = Instant::now();
     for expired in expired {
         let game_code = &expired.game_code;
         let (lease, artifact) = {
@@ -8793,7 +8804,6 @@ async fn prepare_disconnect_terminals(
             if !session.game_started {
                 continue;
             }
-            let as_of = Instant::now();
             if !a_seat_still_in_has_lapsed(&mgr.reconnect, &session, as_of) {
                 continue;
             }
