@@ -61,6 +61,12 @@ fn heroes_order_remaining_drawers_after_departure() {
     assert_eq!(draws(&r.act(pick_drawer(P1)).unwrap().events), [P1, P1]);
     draw_order(&r, P1, &[P2, P3]);
     assert!(apply(r.state_mut(), P1, pick_drawer(P1)).is_err());
+    let mut chosen = GameRunner::from_state(r.state().clone());
+    assert_eq!(
+        draws(&chosen.act(pick_drawer(P3)).unwrap().events),
+        [P3, P3, P2, P2]
+    );
+    assert_complete(chosen.state());
     assert!(concede(&mut r, P1).is_empty());
     draw_order(&r, P2, &[P2, P3]);
     assert_eq!(concede(&mut r, P2), [P3, P3]);
@@ -277,7 +283,6 @@ fn brotherhood_draw_count_stays_on_the_synchronous_path() {
     r.advance_to_upkeep();
     assert_eq!(r.state().stack.len(), 1);
     r.pass_holding_team().unwrap();
-    let drawn = draws(&r.pass_holding_team().unwrap());
-    assert_eq!(drawn[..2], [P2, P3]);
+    assert_eq!(draws(&r.pass_holding_team().unwrap()), [P2, P3, P0, P0]);
     assert_complete(r.state());
 }

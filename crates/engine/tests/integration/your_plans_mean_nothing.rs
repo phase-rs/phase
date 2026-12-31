@@ -106,19 +106,23 @@ fn library_size(runner: &GameRunner, player: PlayerId) -> usize {
 /// Build the 3-player game: P0 (archenemy) is dealt 2 (3 after the draw
 /// step), P1 holds 3, P2 holds 1; every library holds 10. Returns the runner
 /// parked at precombat main with the scheme face-up.
-fn setup_plans_with_hand(p2_cards: usize) -> GameRunner {
+fn setup_plans() -> GameRunner {
     let mut format = FormatConfig::archenemy();
     format.archenemy_player = Some(P0);
     let mut scenario = GameScenario::new_with_format(format, 3, 42);
     scenario.at_phase(Phase::Draw);
-    for (player, count) in [(P0, 2), (P1, 3), (P2, p2_cards)] {
-        for _ in 0..10 {
-            scenario.add_land_to_library_top(player, "Island");
-        }
-        for _ in 0..count {
-            scenario.add_land_to_hand(player, "Forest");
-        }
+    for i in 0..10 {
+        scenario.add_card_to_library_top(P0, &format!("P0 Library {i}"));
+        scenario.add_card_to_library_top(P1, &format!("P1 Library {i}"));
+        scenario.add_card_to_library_top(P2, &format!("P2 Library {i}"));
     }
+    for i in 0..2 {
+        scenario.add_card_to_hand(P0, &format!("P0 Hand {i}"));
+    }
+    for i in 0..3 {
+        scenario.add_card_to_hand(P1, &format!("P1 Hand {i}"));
+    }
+    scenario.add_card_to_hand(P2, "P2 Hand 0");
     let mut runner = scenario.build();
 
     let face = scheme_face("Your Plans Mean Nothing", YOUR_PLANS_MEAN_NOTHING);
@@ -134,32 +138,8 @@ fn setup_plans_with_hand(p2_cards: usize) -> GameRunner {
     // P0 draws for the turn on the way through the draw step.
     assert_eq!(hand_size(&runner, P0), 3, "reach guard: P0's hand");
     assert_eq!(hand_size(&runner, P1), 3, "reach guard: P1's hand");
-    assert_eq!(hand_size(&runner, P2), p2_cards, "reach guard: P2's hand");
+    assert_eq!(hand_size(&runner, P2), 1, "reach guard: P2's hand");
     runner
-}
-
-fn setup_plans() -> GameRunner {
-    setup_plans_with_hand(1)
-}
-
-// CR 608.2i + CR 805.6a: both quantities and the final gate read the discards.
-#[test]
-fn scoped_draws_keep_each_heros_count_and_the_archenemys_discard() {
-    use crate::support::{assert_complete, draw_order, draws, pass_until_prompt, pick_drawer};
-    let mut r = setup_plans_with_hand(2);
-    assert!(matches!(
-        r.state().waiting_for,
-        WaitingFor::TriggerTargetSelection { .. }
-    ));
-    r.act(GameAction::SelectTargets {
-        targets: [P0, P1, P2].map(TargetRef::Player).to_vec(),
-    })
-    .unwrap();
-    pass_until_prompt(&mut r);
-    draw_order(&r, P1, &[P1, P2]);
-    let events = r.act(pick_drawer(P2)).unwrap().events;
-    assert_eq!(draws(&events), [P2, P1, P1, P0, P0, P0, P0, P0, P0, P0]);
-    assert_complete(r.state());
 }
 
 /// Resolve the trigger with `targets` as the any-number pick. Returns the

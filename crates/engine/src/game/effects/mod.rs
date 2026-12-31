@@ -28298,31 +28298,6 @@ pub(crate) fn settle_discard_result_for_player_scope_seat(
     }
 }
 
-/// CR 608.2c + CR 701.9a: a single discard instruction over several
-/// targets leaves one receipt for the following instruction.
-fn targeted_player_legs<'a>(
-    state: &mut GameState,
-    template: &'a ResolvedAbility,
-    players: &[PlayerId],
-) -> impl Fn(PlayerId) -> ResolvedAbility + 'a {
-    let discard = template.sub_ability.is_none()
-        && is_discard_effect(&template.effect)
-        && template.context.discard_cause == DiscardCause::Effect;
-    if discard {
-        state.settled_discards_this_way = Some(Box::default());
-        begin_player_scope_discard_accumulation(state, template.source_id, players);
-    }
-    move |player| {
-        let mut leg = template.clone();
-        leg.set_unpinned_targets(vec![TargetRef::Player(player)]);
-        leg.multi_target = None;
-        if discard {
-            leg.scoped_player = Some(player);
-        }
-        leg
-    }
-}
-
 /// CR 608.2c + CR 608.2f + CR 101.4: arm the partial receipt published when
 /// a player-scope discard fan-out pauses before `remaining_seats`' discards.
 /// Later seat completions append to the same receipt until those seats have
@@ -34756,9 +34731,10 @@ fn resolve_chain_body(
                 }
                 return Ok(progress);
             }
-            let bind_target = targeted_player_legs(state, &per_target, &fanout_players);
             for (i, pid) in fanout_players.iter().enumerate() {
-                let narrowed = bind_target(*pid);
+                let mut narrowed = per_target.clone();
+                narrowed.set_unpinned_targets(vec![TargetRef::Player(*pid)]);
+                narrowed.multi_target = None;
                 let seat_events_start = events.len();
                 progress = resolve_ability_chain_step(state, &narrowed, events, depth + 1)?;
                 // CR 608.2c: the narrowed seat resolves WITHOUT the detached
@@ -34792,7 +34768,10 @@ fn resolve_chain_body(
                     let remaining = &fanout_players[i + 1..];
                     let mut tail = after_fanout.clone();
                     for &remaining_pid in remaining.iter().rev() {
-                        let mut remaining_narrowed = bind_target(remaining_pid);
+                        let mut remaining_narrowed = per_target.clone();
+                        remaining_narrowed
+                            .set_unpinned_targets(vec![TargetRef::Player(remaining_pid)]);
+                        remaining_narrowed.multi_target = None;
                         if let Some(prev) = tail {
                             super::ability_utils::append_to_sub_chain(
                                 &mut remaining_narrowed,
