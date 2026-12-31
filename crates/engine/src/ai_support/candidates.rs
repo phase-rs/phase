@@ -7974,14 +7974,26 @@ fn announced_division_distributions(
         ),
         _ => None,
     };
-    let lethal = lethal_first_distribution(
-        state,
-        total,
-        targets,
-        &recipients,
-        damage.as_mut().map(|(_, damage)| damage),
-        None,
+    // CR 615.7: a prevention share protects its target, so none is sized to kill.
+    let prevention = matches!(
+        &state.waiting_for,
+        WaitingFor::DistributeAmong {
+            unit: crate::types::game_state::DistributionUnit::Prevention,
+            ..
+        }
     );
+    let lethal = (!prevention)
+        .then(|| {
+            lethal_first_distribution(
+                state,
+                total,
+                targets,
+                &recipients,
+                damage.as_mut().map(|(_, damage)| damage),
+                None,
+            )
+        })
+        .flatten();
     if let (1, Some((chooser, mut damage))) = (limit, damage) {
         let complete = |(mut shares, remainder): (Vec<u32>, u32)| {
             shares[recipients[0]] += remainder;
@@ -8318,6 +8330,7 @@ mod tests {
         StaticDefinition, TargetFilter, TargetRef, TypedFilter,
     };
     use crate::types::format::FormatConfig;
+    use crate::types::game_state::DistributionUnit;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::{Keyword, KeywordKind};
     use crate::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -8489,11 +8502,20 @@ mod tests {
         total: u32,
         targets: &[TargetRef],
     ) -> Vec<Vec<(TargetRef, u32)>> {
+        division_candidates(state, DistributionUnit::Damage, total, targets)
+    }
+
+    fn division_candidates(
+        state: &mut GameState,
+        unit: DistributionUnit,
+        total: u32,
+        targets: &[TargetRef],
+    ) -> Vec<Vec<(TargetRef, u32)>> {
         state.waiting_for = WaitingFor::DistributeAmong {
             player: PlayerId(0),
             total,
             targets: targets.to_vec(),
-            unit: crate::types::game_state::DistributionUnit::Damage,
+            unit,
             scope: crate::types::game_state::DistributionScope::AnnouncedTargets,
         };
         candidate_actions(state)
@@ -9291,6 +9313,23 @@ mod tests {
             lethal_first_distribution(&state, 1, &[], &[], None, None).is_none(),
             "an empty target list has no lethal-first split"
         );
+    }
+
+    /// CR 615.7: a prevention share isn't sized to kill the creature it protects.
+    #[test]
+    fn a_divided_prevention_offers_no_lethal_split() {
+        let mut state = GameState::new_two_player(42);
+        let targets = [(0, 3, 3), (1, 5, 1)].map(|(index, toughness, mana_value)| {
+            TargetRef::Object(distribution_creature(
+                &mut state, index, toughness, mana_value,
+            ))
+        });
+        let offers = division_candidates(&mut state, DistributionUnit::Prevention, 12, &targets);
+        let shares: Vec<Vec<u32>> = offers
+            .iter()
+            .map(|offer| offer.iter().map(|(_, share)| *share).collect())
+            .collect();
+        assert_eq!(shares, [[6, 6], [11, 1], [1, 11]], "not 7 and a lethal 5");
     }
 
     #[test]

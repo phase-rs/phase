@@ -4539,6 +4539,7 @@ fn plain_damage_node(a: &ResolvedAbility, def: &AbilityDefinition) -> bool {
         && a.player_scope.is_none()
         && a.starting_with.is_none()
         && a.scoped_player.is_none()
+        && a.scoped_player_target_slot.is_none()
         && !a.optional
         && !a.optional_targeting
         && a.optional_for.is_none()
@@ -31357,12 +31358,10 @@ fn finalize_mana_payment_with_resume(
             return Ok(state.waiting_for.clone());
         }
         validate_deferred_spell_costs_at_commit(state, player, &pending)?;
-        // CR 601.2d: a division is announced among one or more targets, so a spell
-        // announced with none (CR 601.2c) has no division to ask for.
-        let pending_distribution = pending.distribute.clone().filter(|_| {
-            pending.ability.distribution.is_none()
-                && !super::ability_utils::distribution_targets(&pending.ability).is_empty()
-        });
+        let pending_distribution = super::ability_utils::unannounced_division(
+            &pending.ability,
+            pending.distribute.as_ref(),
+        );
         // CR 601.2h: The deferred-sacrifice branch settles the other costs
         // before the sacrifice can pause. Distribution has its own continuation.
         if pending.deferred_sacrificed_permanents.is_empty() || pending_distribution.is_some() {
@@ -31399,16 +31398,11 @@ fn finalize_mana_payment_with_resume(
         // — the CR 601.2c/d gate in
         // `ability_utils::ability_distribution_pool_needs_chosen_x` (added by
         // issue #2856) forces `WaitingFor::ChooseXValue` before target selection
-        // whenever the divided amount is `Effect::DealDamage`/`Effect::PutCounter`
-        // with an unresolved X reference, which makes `chosen_x` always already set
+        // whenever the divided amount (`ability_utils::divided_pool`) holds an
+        // unresolved X, which makes `chosen_x` always already set
         // by the time `maybe_pause_for_cast_distribution` runs in
         // `casting_targets::handle_select_targets`/`handle_choose_target` — so THAT
-        // path always wins first. If a future card's distribute-unit amount is
-        // neither `DealDamage` nor `PutCounter` (the one shape this gate does not
-        // cover), re-verify whether it also needs the CR 601.2f target-dependent
-        // cost recompute this branch currently skips (see
-        // `casting::apply_target_dependent_cost_modifiers`) before assuming this
-        // code path is exercised by existing coverage.
+        // path always wins first.
         // CR 601.2d: A distribution committed before payment is already part
         // of the resolved ability. Automatic finalization still owns the mana
         // root, but must not open a second distribution prompt or discard the
@@ -31500,7 +31494,10 @@ fn finalize_mana_payment_with_resume(
                 let per_target = x_value / num;
                 let distribution: Vec<_> =
                     targets.iter().map(|t| (t.clone(), per_target)).collect();
-                pending_resumed.ability.distribution = Some(distribution);
+                super::ability_utils::record_announced_division(
+                    &mut pending_resumed.ability,
+                    distribution,
+                );
                 state.pending_cast = Some(Box::new(pending_resumed));
 
                 let pending = state.pending_cast.take().unwrap();
@@ -31912,12 +31909,10 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
             return Ok(state.waiting_for.clone());
         }
         validate_deferred_spell_costs_at_commit(state, player, &pending)?;
-        // CR 601.2d: a division is announced among one or more targets, so a spell
-        // announced with none (CR 601.2c) has no division to ask for.
-        let pending_distribution = pending.distribute.clone().filter(|_| {
-            pending.ability.distribution.is_none()
-                && !super::ability_utils::distribution_targets(&pending.ability).is_empty()
-        });
+        let pending_distribution = super::ability_utils::unannounced_division(
+            &pending.ability,
+            pending.distribute.as_ref(),
+        );
         // CR 601.2h: The deferred-sacrifice branch settles the other costs
         // before the sacrifice can pause. Distribution has its own continuation.
         if pending.deferred_sacrificed_permanents.is_empty() || pending_distribution.is_some() {
@@ -31954,16 +31949,11 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
         // — the CR 601.2c/d gate in
         // `ability_utils::ability_distribution_pool_needs_chosen_x` (added by
         // issue #2856) forces `WaitingFor::ChooseXValue` before target selection
-        // whenever the divided amount is `Effect::DealDamage`/`Effect::PutCounter`
-        // with an unresolved X reference, which makes `chosen_x` always already set
+        // whenever the divided amount (`ability_utils::divided_pool`) holds an
+        // unresolved X, which makes `chosen_x` always already set
         // by the time `maybe_pause_for_cast_distribution` runs in
         // `casting_targets::handle_select_targets`/`handle_choose_target` — so THAT
-        // path always wins first. If a future card's distribute-unit amount is
-        // neither `DealDamage` nor `PutCounter` (the one shape this gate does not
-        // cover), re-verify whether it also needs the CR 601.2f target-dependent
-        // cost recompute this branch currently skips (see
-        // `casting::apply_target_dependent_cost_modifiers`) before assuming this
-        // code path is exercised by existing coverage.
+        // path always wins first.
         // CR 601.2d: See the ordinary payment branch above. Submitted
         // Phyrexian choices do not make an already-announced allocation pending
         // again.
@@ -32048,7 +32038,10 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                 let per_target = x_value / num;
                 let distribution: Vec<_> =
                     targets.iter().map(|t| (t.clone(), per_target)).collect();
-                pending_resumed.ability.distribution = Some(distribution);
+                super::ability_utils::record_announced_division(
+                    &mut pending_resumed.ability,
+                    distribution,
+                );
                 state.pending_cast = Some(Box::new(pending_resumed));
 
                 let pending = state.pending_cast.take().unwrap();
