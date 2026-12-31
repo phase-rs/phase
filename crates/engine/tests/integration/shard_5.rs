@@ -423,6 +423,7 @@ mod thought_distortion;
 mod thousand_moons_smithy;
 mod thranduil_graveyard_granted_abilities;
 mod three_blind_mice;
+mod threshold_forced_block;
 mod throne_of_eldraine_mana_riders;
 mod throw_instead_tail_class;
 mod thundermane_dragon_cast_this_way_haste;
