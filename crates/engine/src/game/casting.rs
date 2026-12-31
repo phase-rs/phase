@@ -30363,7 +30363,8 @@ pub(crate) fn life_payments_under_minimum(
 
 /// CR 601.2f-h: Where [`life_payments_under_minimum`] applies, how many Phyrexian symbols the
 /// player can announce to pay with life: every such number, the largest first, or only
-/// `announced`. Each is judged by its own total, with its life set aside.
+/// `announced`. Each is judged by its own total, and by whether its life is left once the mana is
+/// made.
 ///
 /// The payment planner's "no" isn't always final: it leaves mana out that a player can make by
 /// hand (a second Krark-Clan Ironworks sacrifice). As for {X} ([`lowest_x_refusal_is_final`]),
@@ -30379,25 +30380,27 @@ pub(super) fn life_counts_under_minimum<'a>(
     use super::mana_sources::{usable_mana_coverage, ManaCoverage};
 
     let most = life_payments_under_minimum(state, player, spell_id, cost)?;
+    // CR 601.2g-h: The mana abilities come before the life is paid, so they see the life total as
+    // it is (Death's Shadow, whose power Selvala, Heart of the Wilds counts).
+    let mut mana_window = state.clone();
+    mana_window.set_waiting_for(WaitingFor::Priority { player });
+    super::layers::flush_layers(&mut mana_window);
     let is_payable = move |by_life: usize, total: &ManaCost| {
-        let life = PaymentReservation::life(2 * by_life as u32);
-        let mut scratch =
-            reserved_payment_state(state, player, &life).unwrap_or_else(|| state.clone());
-        // CR 601.2g: mana abilities can be activated before the payment.
-        scratch.set_waiting_for(WaitingFor::Priority { player });
-        super::layers::flush_layers(&mut scratch);
-        let life_after_auto_tap = |left_out: &HashSet<ObjectId>| {
-            after_auto_tap(&scratch, player, spell_id, total, left_out)
-                .map(|tapped| super::players::team_life_total(&tapped, player))
+        let after_auto_tap = |left_out: &HashSet<ObjectId>| {
+            after_auto_tap(&mana_window, player, spell_id, total, left_out)
         };
-        match life_after_auto_tap(&HashSet::new()) {
-            // CR 119.4: Ancient Tomb would take the life set aside, so other sources have to do.
+        let life = 2 * by_life as u32;
+        let life_is_left = |tapped: &GameState| {
+            super::life_costs::can_pay_life_cast_or_activation_cost(tapped, player, life)
+        };
+        match after_auto_tap(&HashSet::new()) {
+            // CR 119.4: Ancient Tomb would take the announced life, so other sources have to do.
             // Those that damage most are left out first, and those with a harmless ability as
             // well (Karplusan Forest) last.
-            Some(..0) if by_life > 0 => {
+            Some(tapped) if !life_is_left(&tapped) => {
                 use super::mana_sources::ManaSourcePenalty as Penalty;
                 let sources =
-                    super::mana_sources::activatable_mana_source_selections(&scratch, player);
+                    super::mana_sources::activatable_mana_source_selections(&mana_window, player);
                 let harm = |source: &ManaSourceSelection| match source.penalty {
                     Penalty::DealsDamageOnResolution { fixed_amount }
                     | Penalty::PaysLifeOnActivation { fixed_amount } => Some(fixed_amount),
@@ -30423,11 +30426,11 @@ pub(super) fn life_counts_under_minimum<'a>(
                 let mut left_out = HashSet::new();
                 harmful.into_iter().any(|(.., id)| {
                     left_out.insert(id);
-                    life_after_auto_tap(&left_out).is_some_and(|life| life >= 0)
+                    after_auto_tap(&left_out).is_some_and(|tapped| life_is_left(&tapped))
                 })
             }
             Some(_) => true,
-            None => payable(&scratch, total),
+            None => payable(&mana_window, total),
         }
     };
     let may_pay_by_hand = std::cell::OnceCell::new();

@@ -13,7 +13,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::ChosenAttribute;
 use engine::types::actions::GameAction;
-use engine::types::game_state::ManaChoice;
+use engine::types::game_state::{CastPaymentMode, ManaChoice};
 use engine::types::game_state::{ShardChoice, ShardOptions, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaSourcePenalty, ManaType};
@@ -694,20 +694,81 @@ fn the_announced_life_is_paid_after_the_mana_abilities() {
     let mut shot = board("Gut Shot", &sources, 6);
     assert_eq!(shot.cast(&[ManaOrLife], &[PayLife]), 1);
     assert_eq!((shot.mana_spent(), shot.runner.life(P0)), (3, 5));
+}
 
-    // Death's Shadow: "This creature gets -X/-X, where X is your life total." It is 13/13.
-    // Selvala, Heart of the Wilds (2/3): "{G}, {T}: Add X mana in any combination of colors,
-    // where X is the greatest power among creatures you control." At 10 life that is three mana,
-    // at 12 life two. Life for both symbols of Dismember would make the Shadow larger too late.
+/// Taps the Forest and Selvala, Heart of the Wilds ("{G}, {T}: Add X mana in any combination of
+/// colors, where X is the greatest power among creatures you control.") by hand, in the order the
+/// player would. Returns the mana in the pool.
+fn tap_forest_and_selvala(board: &mut Board) -> usize {
+    board.tap_for_mana("Forest");
+    assert_eq!(board.resources().1, 1);
+    let (.., grouped) = legal_actions_full(board.runner.state());
+    let mut abilities = grouped.into_values().flatten();
+    let selvala = abilities.find(|action| matches!(action, GameAction::ActivateAbility { .. }));
+    let selvala = selvala.expect("Selvala can be activated");
+    board.runner.act(selvala).expect("the activation is legal");
+    let color = legal_actions(board.runner.state()).swap_remove(0);
+    assert!(matches!(color, GameAction::ChooseManaColor { .. }));
+    board.answer(color);
+    board.resources().1
+}
+
+#[test]
+fn announced_life_does_not_change_the_mana_made_before_it_is_paid() {
+    // CR 601.2g-h. Death's Shadow (13/13): "This creature gets -X/-X, where X is your life
+    // total." Selvala makes three mana at 10 life and two at 12, whether or not life for both
+    // symbols of Dismember is announced. That life would make the Shadow larger too late.
     let sources = [
         "Trinisphere",
         "Death's Shadow",
         "Selvala, Heart of the Wilds",
         "Forest",
     ];
-    assert_eq!(board("Dismember", &sources, 10).least_life(), Some(0));
-    let too_little = board("Dismember", &sources, 12);
-    assert!(too_little.offer().is_none() || too_little.least_life().is_none());
+    for (life, mana) in [(10, 3), (12, 2)] {
+        let mut before = board("Dismember", &sources, life);
+        assert_eq!(tap_forest_and_selvala(&mut before), mana, "at {life} life");
+
+        let mut dismember = board("Dismember", &sources, life);
+        let mut offer = dismember.offer().expect("the spell is offered");
+        if let GameAction::CastSpell { payment_mode, .. } = &mut offer {
+            *payment_mode = CastPaymentMode::Manual;
+        }
+        dismember.runner.act(offer).expect("the offer is legal");
+        let target = Some(TargetRef::Object(dismember.creature));
+        dismember.answer(GameAction::ChooseTarget { target });
+        dismember.answer(GameAction::SubmitPhyrexianChoices {
+            choices: vec![PayLife, PayLife],
+        });
+        assert_eq!(tap_forest_and_selvala(&mut dismember), mana);
+        assert_eq!(dismember.runner.life(P0), life, "no life is paid yet");
+        let paid = dismember.runner.act(GameAction::PassPriority).is_ok();
+        assert_eq!(paid, mana == 3);
+        let left = if paid { life - 4 } else { life };
+        assert_eq!(dismember.runner.life(P0), left);
+        assert_eq!(dismember.mana_spent(), if paid { 3 } else { 0 });
+    }
+}
+
+#[test]
+fn a_spell_is_offered_for_the_mana_made_before_the_announced_life_is_paid() {
+    // Bighorner Rancher (2/5): "{T}: Add an amount of {G} equal to the greatest power among
+    // creatures you control."
+    let dismember = |creature: &str, life: i32| {
+        board_with(&["Trinisphere", creature], |scenario| {
+            let text = "{T}: Add an amount of {G} equal to the greatest power among creatures you \
+                        control.";
+            scenario.with_life(P0, life);
+            scenario.add_creature_from_oracle(P0, "Bighorner Rancher", 2, 5, text);
+            let db = shared_card_db().expect("the card fixture is committed");
+            scenario.add_real_card(P0, "Dismember", Zone::Hand, db)
+        })
+    };
+    // Death's Shadow is 3/3 at 10 life. At 12 life it is 1/1, and 5/5 only once 4 life is paid.
+    assert_eq!(dismember("Death's Shadow", 10).least_life(), Some(4));
+    assert!(dismember("Death's Shadow", 12).offer().is_none());
+    // "Serra Avatar's power and toughness are each equal to your life total." It is 5/5 at 5
+    // life, and 1/1 only once 4 life is paid.
+    assert_eq!(dismember("Serra Avatar", 5).least_life(), Some(4));
 }
 
 #[test]
