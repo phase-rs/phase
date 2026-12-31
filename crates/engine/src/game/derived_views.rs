@@ -6604,6 +6604,22 @@ pub(super) fn live_source_printed_ref(object: &GameObject) -> Option<&PrintedCar
     }
 }
 
+/// CR 113.7a + CR 608.2h: the name an activated ability's source last had, once that object
+/// has left and its card may be a new object (CR 400.7) or no longer exist (a token). `None`
+/// while it is still there, where the exit left no record, and for a nameless source.
+fn departed_activated_source_name<'a>(state: &'a GameState, entry: &StackEntry) -> Option<&'a str> {
+    let StackEntryKind::ActivatedAbility { ability, .. } = &entry.kind else {
+        return None;
+    };
+    let source = ObjectIncarnationRef::of(entry.source_id, ability.announced_source_incarnation?);
+    if source.is_current(state) {
+        return None;
+    }
+    exit_lki_for_incarnation(state, source.object_id, source.incarnation)
+        .map(|lki| lki.name.as_str())
+        .filter(|name| !name.is_empty())
+}
+
 fn stack_row_source(state: &GameState, entry: &StackEntry) -> StackRowSource {
     let live = state.objects.get(&entry.source_id);
     let live_art = |object| {
@@ -6645,26 +6661,15 @@ fn stack_row_source(state: &GameState, entry: &StackEntry) -> StackRowSource {
         | StackEntryKind::ActivatedAbility { .. }
         | StackEntryKind::Spell { .. }
         | StackEntryKind::KeywordAction { .. }
-        | StackEntryKind::CombatDamage { .. } => match live {
-            Some(object) => {
-                let (printing, printed_ref) = live_art(object);
-                (object.name.clone(), printing, printed_ref)
-            }
-            // CR 608.2h: a source that no longer exists (a token) is named as it last did.
-            None => {
-                let departed = entry
-                    .ability()
-                    .and_then(|ability| ability.announced_source_incarnation)
-                    .and_then(|incarnation| {
-                        exit_lki_for_incarnation(state, entry.source_id, incarnation)
-                    });
-                (
-                    departed.map_or_else(|| "Unknown".to_string(), |lki| lki.name.clone()),
-                    DisplayOnly::default(),
-                    None,
-                )
-            }
-        },
+        | StackEntryKind::CombatDamage { .. } => {
+            let name = departed_activated_source_name(state, entry)
+                .or_else(|| live.map(|object| object.name.as_str()));
+            // The card's art goes only with the name it has now.
+            let (printing, printed_ref) = live
+                .filter(|object| Some(object.name.as_str()) == name)
+                .map_or((DisplayOnly::default(), None), live_art);
+            (name.unwrap_or("Unknown").to_string(), printing, printed_ref)
+        }
     };
     // Retained contexts may keep identity after their printing is concealed.
     let printed_ref = printed_ref.filter(|_| printing.get().is_some()).cloned();

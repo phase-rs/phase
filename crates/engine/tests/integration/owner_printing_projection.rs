@@ -1401,8 +1401,8 @@ fn stack_row_of_an_absent_source_discloses_no_printing() {
 /// The production route to an absent source with an inherited printing: a copy of a
 /// permanent spell resolves as a token that carries the original's printing (CR 707.10f), its
 /// ability is activated, the token leaves and ceases to exist (CR 704.5d), and the ability waits
-/// on the stack (CR 113.7a). Its row names "Unknown" and discloses no printing, although every
-/// viewer's filtered last-known information of the token still holds one.
+/// on the stack (CR 113.7a). Its row names the token as it last existed and discloses no
+/// printing.
 #[test]
 fn stack_row_of_a_ceased_spell_copy_token_discloses_no_printing() {
     let mut s = scenario();
@@ -1496,7 +1496,7 @@ fn stack_row_of_a_ceased_spell_copy_token_discloses_no_printing() {
     );
     for viewer in VIEWERS {
         let row = stack_row(&board, viewer, entry);
-        assert_eq!(row["source_name"], "Unknown", "{viewer:?}");
+        assert_eq!(row["source_name"], "Copied Beast", "{viewer:?}");
         assert_eq!(row_set_code(&row), None, "{viewer:?}: {row}");
         // Reach: the viewer's filtered cache still holds the token's name, with no printing.
         let cached = &board.forms(viewer)[0].1["lki_cache"][token.0.to_string()];

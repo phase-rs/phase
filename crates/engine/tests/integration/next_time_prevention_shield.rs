@@ -1881,6 +1881,69 @@ fn a_blinked_source_and_the_one_whose_ability_is_pending_are_chosen_apart() {
     }
 }
 
+/// CR 400.7 + CR 608.2h + CR 707.2: a Clone that shot as Prodigal Pyromancer and came back
+/// as a copy of Hill Giant. The ability on the stack is still named after the Pyromancer.
+#[test]
+fn a_departed_source_keeps_the_name_it_had() {
+    let db = shared_card_db().expect("the committed card fixture");
+    let mut scenario = board();
+    let pyromancer = scenario
+        .add_creature_from_oracle(P1, "Prodigal Pyromancer", 1, 1, PRODIGAL_PYROMANCER)
+        .id();
+    let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    scenario.add_enchantment_from_oracle(P1, "Fervor", FERVOR);
+    let clone = scenario.add_real_card(P1, "Clone", Zone::Hand, db);
+    let cloudshift = scenario
+        .add_spell_to_hand_from_oracle(P1, "Cloudshift", true, CLOUDSHIFT)
+        .id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
+        .id();
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+    let enter_as = |runner: &mut GameRunner, copied: ObjectId| {
+        for _ in 0..2 {
+            if let WaitingFor::OptionalEffectChoice { .. } = runner.state().waiting_for {
+                act(runner, GameAction::DecideOptionalEffect { accept: true });
+            }
+        }
+        assert!(matches!(
+            &runner.state().waiting_for,
+            WaitingFor::CopyTargetChoice { player: P1, valid_targets, .. }
+                if valid_targets.contains(&copied)
+        ));
+        let target = Some(TargetRef::Object(copied));
+        act(runner, GameAction::ChooseTarget { target });
+    };
+
+    add_mana(&mut runner, P1, ManaType::Blue, 4);
+    runner.cast(clone).commit();
+    resolve_top(&mut runner);
+    enter_as(&mut runner, pyromancer);
+    announce(&mut runner, P1, clone);
+    let target = Some(TargetRef::Player(P0));
+    act(&mut runner, GameAction::ChooseTarget { target });
+    let pending = runner.state().stack.back().expect("the ability").id;
+    runner.cast(cloudshift).target_object(clone).commit();
+    resolve_top(&mut runner);
+    enter_as(&mut runner, giant);
+    assert_eq!(runner.state().objects[&clone].name, "Hill Giant");
+
+    give_priority(&mut runner, P0);
+    runner.cast(spell).commit();
+    resolve_top(&mut runner);
+    let offered = offered_sources(&runner);
+    assert!(offered.contains(&clone) && offered.contains(&pending));
+    for viewer in [P0, P1] {
+        let row = &derive_views(runner.state(), Some(viewer)).stack_entry_details[&pending];
+        assert_eq!(row.source_name, "Prodigal Pyromancer");
+    }
+    choose_source(&mut runner, pending);
+    let events = resolve_top(&mut runner);
+    assert_eq!(prevented(&events), 1);
+    assert_eq!(runner.life(P0), 20);
+}
+
 /// CR 400.2 + CR 609.7a: a source whose card went back to a hand can still be chosen. Its
 /// ability stands for it, so the choice names no card in that hand.
 #[test]
