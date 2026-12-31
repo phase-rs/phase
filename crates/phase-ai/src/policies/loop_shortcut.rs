@@ -3577,6 +3577,7 @@ mod tests {
                 takes(2, &["Plains", "Plains"], &[COLOSSUS])
                     .against(&["Rhystic Study"])
                     .life(4),
+                // 1 pays for the spell alone, but a tax that can't be paid gives the maximum.
                 takes(2, &[], &[SCOUR]).against(&["Mystic Remora"]).life(4),
                 takes(2, &["Mountain"], &["Heat Ray"])
                     .against(&["Rhystic Study", "Eldrazi Devastator"])
@@ -3766,6 +3767,8 @@ mod tests {
                 takes(7, &["Mountain"], &["Blaze"]).life(9),
                 // The same, where the target is chosen after X.
                 takes(7, &["Mountain", "Forest"], &["Worldsoul's Rage"]).life(9),
+                // 18 kill P1, which leaves its permanents as they were.
+                takes(18, &["Mountain"], &["Fall of the Titans"]).life(40),
                 // 5 kill the Shaman, but 9 the Devastator.
                 takes(2, TWO, &["Rolling Thunder"]).against(WALL).life(4),
                 // It takes three of the four, the Devastator only from 9 on.

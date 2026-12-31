@@ -304,19 +304,15 @@ impl<'a> Table<'a> {
     fn count(&self) -> Result<usize, NotInFull> {
         let mut lands = plays_at(&self.board, self.work);
         lands.retain(|play| matches!(play, GameAction::PlayLand { .. }));
-        let shares = (self.walked + self.past).div_ceil(self.walked);
-        // No count gives more mana or life than this.
-        let at_end = refilled(self.board.clone(), self.player, &self.last, shares);
-        let has_line = self.has_winning_line(&at_end, &lands);
         let wins_by_then = |frame| self.has_winning_line(&frame, &lands);
-        let by_a_line = has_line
+        // No frame has more mana or life than the board.
+        let by_a_line = (self.has_winning_line(&self.board, &lands))
             .then(|| self.frames().position(wins_by_then))
             .flatten();
         let wins = |goals: &Vec<LifeGoal>| goals.iter().any(|goal| goal.wins && goal.holds);
         let by_life = self.goals.0.iter().position(wins);
         match by_life.into_iter().chain(by_a_line).min() {
             Some(count) => Ok(count),
-            None if has_line && self.past > 0 => Err(NotInFull),
             None => self.price(),
         }
     }
@@ -1189,7 +1185,7 @@ fn x_end(state: &GameState, player: PlayerId, most: u32, work: &Work) -> Result<
     let exact = min..greatest.min(MOST_MATCHED);
     // An X that has to match something, such as a mana value, and matches nothing of an opponent's
     // may do so when it is smaller.
-    if !reaches(&best) {
+    if least >= Some(standing(state, player)) && !reaches(&best) {
         let mut smaller = exact.clone().rev();
         if let Some(x) = smaller.find(|&x| ends(x).is_ok_and(|ends| reaches(&ends))) {
             return Err(Stop::Matches(x));
