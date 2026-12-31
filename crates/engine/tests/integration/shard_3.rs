@@ -385,6 +385,7 @@ mod goreclaw_power_gated_cost_reduction;
 mod gourmands_talent_turn_scoped_food_grant;
 mod grab_the_prize_discarded_nonland;
 mod gran_gran_integration;
+mod grant_list_bare_type;
 mod granted_ability_self_binding;
 mod granted_alt_cost_hand_keyword;
 mod granted_bloodthirst_5802;

@@ -1649,6 +1649,23 @@ fn cost_card_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `census_release_damage_cards_b.rs`.
+#[test]
+fn damage_card_b_census_rows_are_retired() {
+    for (key, class) in [
+        ("festival of the guildpact", MisparseClass::WrongCount),
+        ("fireblade artist", MisparseClass::TargetWrong),
+        ("flames of the raze-boar", MisparseClass::WrongPlayer),
+        ("frilled deathspitter", MisparseClass::TargetWrong),
+        ("hakka, whispering raven", MisparseClass::WrongObject),
+        ("ill-gotten inheritance", MisparseClass::TargetWrong),
+        ("jeska and kamahl", MisparseClass::TargetWrong),
+        ("lancers en-kor", MisparseClass::WrongDuration),
+    ] {
+        assert_released_census_row_retired(key, class);
+    }
+}
+
 /// Runtime witnesses live in `census_release_damage_cards_a.rs`.
 #[test]
 fn damage_card_a_census_rows_are_retired() {
