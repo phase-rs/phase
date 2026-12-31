@@ -1775,6 +1775,10 @@
       "subtitleReveal": "Choisissez une carte à révéler, ou refusez",
       "subtitleChoose": "Choisissez une carte",
       "subtitleRevealAnyNumber": "Choisissez un nombre quelconque de cartes à révéler",
+      "subtitleRevealCount_one": "Choisissez {{count}} carte à révéler",
+      "subtitleRevealCount_few": "Choisissez {{count}} cartes à révéler",
+      "subtitleRevealCount_many": "Choisissez {{count}} cartes à révéler",
+      "subtitleRevealCount_other": "Choisissez {{count}} cartes à révéler",
       "subtitleChooseCount": "Choisissez {{count}} cartes"
     },
     "search": {
@@ -2749,6 +2753,7 @@
     "unitCounter": "marqueur {{counter}}",
     "unitDamage": "blessures",
     "unitLife": "points de vie",
+    "unitPrevention": "blessures à prévenir",
     "title": "Répartir {{total}} {{unit}}",
     "subtitle": "Assignez au moins 1 {{unit}} à chaque cible. Restant : {{remaining}}",
     "subtitleAnyNumber": "Assignez au moins 1 {{unit}} à chacun de ceux que vous choisissez, parmi un nombre quelconque d'entre eux. Restant : {{remaining}}"

@@ -887,14 +887,14 @@ pub(crate) fn parse_cda_quantity_with_context(
 ) -> Option<QuantityExpr> {
     let text = text.trim().trim_end_matches('.');
 
-    // CR 608.2k: owner-bound possessive pronouns ("its power", "2 plus its
-    // power", "half its toughness"). When the context carries a
+    // CR 608.2k: owner-bound pronouns ("its power", "2 plus its power",
+    // "half its toughness", "the number of counters on it"). When the context carries a
     // `characteristic_pronoun_owner` (set only by the where-X interpreters:
     // `parse_where_x_quantity_expression_with_owner` for boon-granted
     // "it"/"that" tails, and the antecedent rung for a trigger body whose "it"
     // names the trigger event's object — in both the pronoun names that
     // object), the
-    // bare pronoun-characteristic surface binds the owner STRUCTURALLY during
+    // bare pronoun surface binds the owner STRUCTURALLY during
     // this shared parse — every recursive arm below (fractions, multipliers,
     // offsets, sums) re-enters through this same context, so composed and
     // nested forms bind the owner at every level with no post-hoc repair.
@@ -902,12 +902,13 @@ pub(crate) fn parse_cda_quantity_with_context(
     // and fall through to the `Source` arms below unchanged. `None` (every
     // other caller) skips this arm entirely: zero behavior change.
     if let Some(owner) = ctx.characteristic_pronoun_owner {
-        if let Ok((rest, qty)) =
-            nom_quantity::parse_pronoun_characteristic_ref_with_scope(text, owner)
+        if let Ok((_, qty)) = all_consuming(alt((
+            |i| nom_quantity::parse_pronoun_characteristic_ref_with_scope(i, owner),
+            |i| nom_quantity::parse_number_of_counters_on_pronoun_with_scope(i, owner),
+        )))
+        .parse(text)
         {
-            if rest.is_empty() {
-                return Some(QuantityExpr::Ref { qty });
-            }
+            return Some(QuantityExpr::Ref { qty });
         }
     }
 
@@ -3716,7 +3717,7 @@ pub(crate) fn parse_for_each_clause(clause: &str) -> Option<QuantityRef> {
     // affected set, so it takes the `_deferred` entry below; for everyone else
     // the pronoun names the ability's own object — exactly what `Source` meant
     // before the scope started carrying provenance, so the AST is unchanged.
-    settle_deferred_counter_anaphor_ref(&mut qty);
+    settle_deferred_counter_anaphor_ref(&mut qty, ObjectScope::Source);
     Some(qty)
 }
 
@@ -3826,11 +3827,11 @@ pub(crate) fn has_kinds_pronoun_census_tail(text: &str) -> bool {
     .is_some()
 }
 
-/// CR 608.2k: Collapse an unbound deferred counter anaphor back to `Source`.
-fn settle_deferred_counter_anaphor_ref(qty: &mut QuantityRef) {
+/// CR 608.2k: bind a deferred counter anaphor to `referent`.
+fn settle_deferred_counter_anaphor_ref(qty: &mut QuantityRef, referent: ObjectScope) {
     if let QuantityRef::CountersOn { scope, .. } = qty {
         if *scope == ObjectScope::Anaphoric {
-            *scope = ObjectScope::Source;
+            *scope = referent;
         }
     }
 }
@@ -3865,9 +3866,12 @@ pub(crate) fn parse_for_each_clause_with_context(
         PlayerAntecedents::for_each_iteration(ctx),
         ctx,
     )?;
-    // CR 608.2k: same settle as `parse_for_each_clause` — the counter-COUNT
-    // anaphor keeps its established reading here, the ability's own object.
-    settle_deferred_counter_anaphor_ref(&mut qty);
+    // CR 608.2k: "it" is the object the trigger is about, else the ability's own object.
+    let referent = ctx
+        .player_antecedents()
+        .characteristic_pronoun_owner
+        .unwrap_or(ObjectScope::Source);
+    settle_deferred_counter_anaphor_ref(&mut qty, referent);
     Some(qty)
 }
 

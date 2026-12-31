@@ -3478,6 +3478,21 @@ fn parse_has_counters_axes(
     Ok((rest, (subject, counters, minimum, maximum)))
 }
 
+/// CR 122.1: "it has N [kind] counters on it", as (kind, minimum, maximum). Only the bare
+/// pronoun matches: `~` and "that creature" name other objects.
+pub(crate) fn parse_it_has_counters(
+    input: &str,
+) -> OracleResult<'_, (CounterMatch, u32, Option<u32>)> {
+    map_opt(
+        parse_has_counters_axes,
+        |(subject, counters, minimum, maximum)| {
+            matches!(subject, CounterConditionSubject::RecipientPronoun)
+                .then_some((counters, minimum, maximum))
+        },
+    )
+    .parse(input)
+}
+
 /// CR 122.1 + CR 608.2c: identifies only a leading `if it has … counter on it,`
 /// condition. The generic counter-condition parser resolves bare `it` to the
 /// source by default; effect-chain parsing uses this narrow lexical fact to
@@ -3487,9 +3502,9 @@ fn parse_has_counters_axes(
 pub(crate) fn is_leading_if_bare_recipient_counter_condition(input: &str) -> bool {
     let lower = input.to_lowercase();
     nom_on_lower(input, &lower, |i| {
-        terminated(preceded(tag("if "), parse_has_counters_axes), tag(",")).parse(i)
+        terminated(preceded(tag("if "), parse_it_has_counters), tag(",")).parse(i)
     })
-    .is_some_and(|((subject, ..), _)| matches!(subject, CounterConditionSubject::RecipientPronoun))
+    .is_some()
 }
 
 /// Subject axis for counter-has conditions. Accepts the canonical
