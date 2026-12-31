@@ -7,7 +7,7 @@
 //! survival assertion is paired, in the same test, with an earlier linked token that did leave.
 
 use engine::database::card_db::CardDatabase;
-use engine::game::game_object::{GameObject, ObjectIncarnationRefExt};
+use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::merge::MergeSide;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -525,29 +525,6 @@ fn linked_source_survives_a_save() {
     assert!(!on_battlefield(&runner, first));
     only_token(&runner, P0, GIANT);
     assert_all_on_battlefield(&runner, &soldiers, "bystander");
-}
-
-/// A token saved before tokens recorded their linked source loads without one.
-#[test]
-fn a_token_saved_without_a_linked_source_loads() {
-    let mut scenario = scenario();
-    add_faerie_artisans(&mut scenario, P0);
-    let [bears, ..] = p1_creatures(&mut scenario);
-    let mut runner = scenario.build();
-    give_turn(&mut runner, P1);
-    cast(&mut runner, P1, bears, None);
-    let token = only_token(&runner, P0, BEARS);
-    let mut saved = serde_json::to_value(&runner.state().objects[&token]).expect("serializes");
-    assert!(
-        saved
-            .as_object_mut()
-            .expect("an object")
-            .remove("linked_ability_source")
-            .is_some(),
-        "reach: the token records its linked source"
-    );
-    let loaded: GameObject = serde_json::from_value(saved).expect("the older token loads");
-    assert_eq!(loaded.linked_ability_source, None);
 }
 
 /// CR 607.2c: replaying a recorded creation gives the token the link it was born with.

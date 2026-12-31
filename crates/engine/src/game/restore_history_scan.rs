@@ -10,7 +10,12 @@
 //! AST-bearing object fields), the current-DB `card_face_registry`, and the
 //! current-DB `booster_shelf`. The recovery checkpoint is a second executable
 //! board and is validated separately by its caller.
+//!
+//! The same scan answers a second restore question: which permanents refer to the
+//! tokens created with them (CR 607.2c, `permanent_may_read_created_tokens`).
 
+use crate::analysis::resource::HistoryReads;
+use crate::database::CardDatabase;
 use crate::game::ability_scan::{
     ability_definition_history, additional_cost_history, back_face_history, card_face_history,
     casting_permission_history, casting_restriction_history, cleave_variant_history,
@@ -24,7 +29,8 @@ use crate::game::game_object::{
     ProtectionStartSnapshot,
 };
 use crate::types::ability::{
-    ActivationManaSpend, ChosenAttribute, CostPaidObjectSnapshot, LatchedCopiableSnapshot,
+    ActivationManaSpend, ChosenAttribute, CostPaidObjectSnapshot, FaceDownCause,
+    LatchedCopiableSnapshot,
 };
 use crate::types::game_state::{
     BoosterProduct, BoosterShelf, GameState, LKISnapshot, ManaSpentSourceSnapshot,
@@ -47,6 +53,90 @@ pub(crate) fn state_has_last_turn_damage_history_reader(state: &GameState) -> bo
             .values()
             .any(|face| card_face_history(face).reads_last_turn_damage_history())
         || booster_shelf_reads_last_turn_damage(&state.booster_shelf)
+}
+
+/// CR 607.2c: whether an ability of the permanent `obj` that refers to the tokens
+/// created with it links them through `FilterProp::CreatedBySource`, now or once a
+/// later load installs its printed face from `db`. Asked after rehydration, about
+/// an older save's permanent.
+pub(crate) fn permanent_may_read_created_tokens(
+    obj: &GameObject,
+    db: Option<&CardDatabase>,
+) -> bool {
+    let is_pile = !obj.merged_components.is_empty();
+    // CR 708.2a: a permanent that entered face down has had no abilities, so it
+    // created nothing. A pile's cause can be that of another component.
+    if obj.face_down && !is_pile && obj.face_down_cause.is_some_and(entered_face_down) {
+        return false;
+    }
+    if own_definitions_read_created_tokens(obj) {
+        return true;
+    }
+    // Rehydration never replaces the definitions of a token or an edited card, nor
+    // of a mutate pile topped by another component (CR 731.2a), whose merge effect
+    // holds the saved ones.
+    let keeps_saved_definitions = obj.is_token
+        || !obj.perpetual_mods.is_empty()
+        || obj
+            .merged_components
+            .first()
+            .is_some_and(|top| *top != obj.id);
+    if keeps_saved_definitions {
+        return false;
+    }
+    // A copy effect or being face down delays the refresh past this load. A
+    // permanent turned face down keeps its card's reference in `back_face`
+    // (CR 708.8).
+    let back_face = obj.back_face.as_ref();
+    back_face.is_some_and(|face| back_face_history(face).reads_created_with_source())
+        || [
+            obj.base_printed_ref.as_ref(),
+            back_face.and_then(|face| face.printed_ref.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        .filter_map(|printed| db?.get_face_by_printed_ref(printed))
+        .any(|face| card_face_history(face).reads_created_with_source())
+}
+
+fn entered_face_down(cause: FaceDownCause) -> bool {
+    match cause {
+        FaceDownCause::Manifest
+        | FaceDownCause::Morph
+        | FaceDownCause::Cloak
+        | FaceDownCause::Disguise => true,
+        FaceDownCause::TurnedFaceDown => false,
+    }
+}
+
+fn own_definitions_read_created_tokens(obj: &GameObject) -> bool {
+    obj.abilities
+        .iter()
+        .chain(obj.base_abilities.iter())
+        .map(ability_definition_history)
+        .chain(
+            obj.trigger_definitions
+                .iter_all()
+                .map(trigger_entry_history),
+        )
+        .chain(
+            obj.base_trigger_definitions
+                .iter()
+                .map(trigger_definition_history),
+        )
+        .chain(
+            obj.replacement_definitions
+                .iter_all()
+                .chain(obj.base_replacement_definitions.iter())
+                .map(|definition| replacement_definition_history(definition, None)),
+        )
+        .chain(
+            obj.static_definitions
+                .iter_all()
+                .chain(obj.base_static_definitions.iter())
+                .map(static_definition_history),
+        )
+        .any(HistoryReads::reads_created_with_source)
 }
 
 /// CR 400.11b: the current-DB booster shelf is a stock of live `CardFace`s that
@@ -1488,5 +1578,140 @@ mod tests {
             state_has_last_turn_damage_history_reader(&swapped),
             "swapping the same carrier to LastTurn must flag"
         );
+    }
+
+    /// Removes the "created with" property from the saved permanent `id`, as an older writer
+    /// left it.
+    fn age_permanent(state: &mut GameState, id: ObjectId) {
+        let mut saved = serde_json::to_value(&state.objects[&id]).unwrap();
+        crate::game::exile_links::legacy_token_link_tests::strip_created_with(&mut saved);
+        *state.objects.get_mut(&id).unwrap() = serde_json::from_value(saved).unwrap();
+        assert!(!own_definitions_read_created_tokens(&state.objects[&id]));
+    }
+
+    /// CR 607.2c: the scan finds the "created with" ability of every card in the class.
+    #[test]
+    fn created_with_scan_covers_the_class() {
+        let db = crate::test_support::load_fixture();
+        for (name, reads) in [
+            ("Arcane Artisan", true),
+            ("Dual Nature", true),
+            ("Faerie Artisans", true),
+            ("Form of the Stax Player", true),
+            ("Saproling Burst", true),
+            ("Tetravus", true),
+            ("Tombstone Stairwell", true),
+            ("Raise the Alarm", false),
+        ] {
+            let face = db.get_face_by_name(name).expect("a fixture card");
+            assert_eq!(
+                card_face_history(face).reads_created_with_source(),
+                reads,
+                "{name}"
+            );
+        }
+    }
+
+    /// CR 607.2c: whether an older save's Faerie Artisans has, or will get on a later load, the
+    /// ability that reads the token link. Each one is aged, then refreshed by the real restore
+    /// step.
+    #[test]
+    fn older_permanent_reads_created_tokens_once_its_face_is_refreshed() {
+        use crate::game::effects::turn_face_down::turn_permanent_face_down;
+        use crate::game::game_object::{PhaseOutCause, PhaseStatus};
+        use crate::game::merge::{merge_object_onto, MergeSide};
+        use crate::game::scenario::{GameScenario, P0};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        use crate::types::ability::{FaceDownProfile, PerpetualModification};
+
+        #[derive(Debug, Clone, Copy)]
+        enum Shape {
+            Ordinary,
+            PhasedOut,
+            Edited,
+            Token,
+            FaceDown(FaceDownCause),
+            Under(MergeSide),
+            FaceDownUnderGemrazer,
+        }
+        let db = crate::test_support::load_fixture();
+        for (shape, reads) in [
+            (Shape::Ordinary, true),
+            (Shape::PhasedOut, true),
+            (Shape::Edited, false),
+            (Shape::Token, false),
+            (Shape::FaceDown(FaceDownCause::TurnedFaceDown), true),
+            (Shape::FaceDown(FaceDownCause::Manifest), false),
+            (Shape::FaceDown(FaceDownCause::Morph), false),
+            (Shape::FaceDown(FaceDownCause::Cloak), false),
+            (Shape::FaceDown(FaceDownCause::Disguise), false),
+            // The side is Gemrazer's: on top of the Artisans, or under it.
+            (Shape::Under(MergeSide::Top), false),
+            (Shape::Under(MergeSide::Bottom), true),
+            (Shape::FaceDownUnderGemrazer, false),
+        ] {
+            let mut scenario = GameScenario::new();
+            let id = scenario.add_real_card(P0, "Faerie Artisans", Zone::Battlefield, &db);
+            let gemrazer = scenario.add_real_card(P0, "Gemrazer", Zone::Hand, &db);
+            let mut state = scenario.build().state().clone();
+            age_permanent(&mut state, id);
+            let mut events = Vec::new();
+            let turn_down = |state: &mut GameState, cause, events: &mut Vec<_>| {
+                let profile = FaceDownProfile {
+                    cause,
+                    ..FaceDownProfile::vanilla_2_2()
+                };
+                assert!(turn_permanent_face_down(state, id, &profile, events));
+            };
+            match shape {
+                Shape::Ordinary => {}
+                Shape::PhasedOut => {
+                    state.objects.get_mut(&id).unwrap().phase_status = PhaseStatus::PhasedOut {
+                        cause: PhaseOutCause::Directly,
+                    }
+                }
+                Shape::Edited => {
+                    let edit = PerpetualModification::SetBasePowerToughness {
+                        power: 3,
+                        toughness: 3,
+                    };
+                    let object = state.objects.get_mut(&id).unwrap();
+                    object.apply_perpetual_modification(&edit, &[]);
+                    assert!(!object.perpetual_mods.is_empty(), "reach: edited");
+                }
+                Shape::Token => state.objects.get_mut(&id).unwrap().is_token = true,
+                Shape::FaceDown(cause) => turn_down(&mut state, cause, &mut events),
+                Shape::Under(side) => {
+                    assert!(merge_object_onto(
+                        &mut state,
+                        gemrazer,
+                        id,
+                        side,
+                        &mut events
+                    ));
+                }
+                Shape::FaceDownUnderGemrazer => {
+                    turn_down(&mut state, FaceDownCause::TurnedFaceDown, &mut events);
+                    assert!(merge_object_onto(
+                        &mut state,
+                        gemrazer,
+                        id,
+                        MergeSide::Top,
+                        &mut events
+                    ));
+                }
+            }
+            crate::game::layers::flush_layers(&mut state);
+            crate::game::rehydrate_game_from_card_db_with_finalization(
+                &mut state,
+                &db,
+                crate::game::CardDbRehydrationFinalization::Defer,
+            );
+            assert_eq!(
+                permanent_may_read_created_tokens(&state.objects[&id], Some(&db)),
+                reads,
+                "{shape:?}"
+            );
+        }
     }
 }

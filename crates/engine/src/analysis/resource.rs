@@ -6474,30 +6474,34 @@ fn equalize_field<T: Clone + PartialEq>(into: &mut T, from: &T) -> bool {
     grew
 }
 
-/// A set of [`HistoryMember`]s, plus a restore-time diagnostic bit for a typed
-/// AST reader of last-turn damage history (`GameState::damage_dealt_last_turn`).
+/// A set of [`HistoryMember`]s, plus two diagnostic bits that only a restore
+/// reads: whether the typed AST reads last-turn damage history
+/// (`GameState::damage_dealt_last_turn`), and whether it refers to tokens
+/// created with its source (CR 607.2c, `FilterProp::CreatedBySource`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) struct HistoryReads {
     members: u64,
     last_turn_damage_history: bool,
+    created_with_source: bool,
 }
 
 impl HistoryReads {
     pub(crate) const NONE: HistoryReads = HistoryReads {
         members: 0,
         last_turn_damage_history: false,
+        created_with_source: false,
     };
-    /// Every member bit, with the diagnostic clear: the member enumerator is not
-    /// a last-turn damage-history reader.
+    /// Every member bit, with the diagnostics clear: the member enumerator is
+    /// neither diagnostic's reader.
     pub(crate) const ALL: HistoryReads = HistoryReads {
         members: u64::MAX,
-        last_turn_damage_history: false,
+        ..HistoryReads::NONE
     };
 
     pub(crate) const fn of(member: HistoryMember) -> HistoryReads {
         HistoryReads {
             members: 1 << member as u32,
-            last_turn_damage_history: false,
+            ..HistoryReads::NONE
         }
     }
 
@@ -6505,9 +6509,23 @@ impl HistoryReads {
     /// `QuantityRef::DamageDealtThisTurn { window: TurnWindow::LastTurn, .. }`.
     pub(crate) const fn last_turn_damage_history() -> HistoryReads {
         HistoryReads {
-            members: 0,
             last_turn_damage_history: true,
+            ..HistoryReads::NONE
         }
+    }
+
+    /// CR 607.2c: the diagnostic bit alone: the scanned AST filters for the
+    /// tokens created with its source.
+    pub(crate) const fn created_with_source() -> HistoryReads {
+        HistoryReads {
+            created_with_source: true,
+            ..HistoryReads::NONE
+        }
+    }
+
+    /// The diagnostic bits without the members.
+    pub(crate) const fn diagnostics(self) -> HistoryReads {
+        HistoryReads { members: 0, ..self }
     }
 
     pub(crate) const fn or(self, other: HistoryReads) -> HistoryReads {
@@ -6515,6 +6533,7 @@ impl HistoryReads {
             members: self.members | other.members,
             last_turn_damage_history: self.last_turn_damage_history
                 || other.last_turn_damage_history,
+            created_with_source: self.created_with_source || other.created_with_source,
         }
     }
 
@@ -6524,6 +6543,10 @@ impl HistoryReads {
 
     pub(crate) const fn reads_last_turn_damage_history(self) -> bool {
         self.last_turn_damage_history
+    }
+
+    pub(crate) const fn reads_created_with_source(self) -> bool {
+        self.created_with_source
     }
 }
 
@@ -11150,6 +11173,20 @@ mod tests {
     fn history_reads_diagnostic_bit_ors_without_changing_member_semantics() {
         use super::{HistoryMember, HistoryReads};
         use strum::IntoEnumIterator;
+
+        let last_turn = HistoryReads::last_turn_damage_history();
+        let created = HistoryReads::created_with_source();
+        assert!(created.reads_created_with_source() && !created.reads_last_turn_damage_history());
+        assert!(!last_turn.reads_created_with_source());
+        assert!(!HistoryReads::ALL.reads_created_with_source());
+        assert!(!HistoryReads::NONE.reads_created_with_source());
+        let every = HistoryReads::ALL.or(last_turn).or(created);
+        assert!(every.reads_created_with_source() && every.reads_last_turn_damage_history());
+        assert_eq!(every.diagnostics(), last_turn.or(created));
+        assert_eq!(HistoryReads::ALL.diagnostics(), HistoryReads::NONE);
+        for member in HistoryMember::iter() {
+            assert!(!created.reads(member) && every.reads(member), "{member:?}");
+        }
 
         let diagnostic = HistoryReads::last_turn_damage_history();
         assert!(diagnostic.reads_last_turn_damage_history());

@@ -2720,6 +2720,9 @@ impl ResolvedRulesCommand {
             Self::CombatMembership(_) => JournalRetention::Turn,
             // Read as `JournalRetention::Action` says. A zone change a player's leave
             // caused (CR 800.4a) belongs to that leave's node and is kept with it.
+            // `restore_legacy_token_links` reads `TokenCreation` and `StackRemoval` only
+            // from saves older than the token link, whose journals are already written,
+            // so a longer retention here would give it nothing.
             Self::PlayerEdit(_)
             | Self::ObjectEdit(_)
             | Self::ObjectCounter(_)

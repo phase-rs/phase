@@ -250,16 +250,12 @@ impl<'a> Axes<'a> {
         }
     }
 
-    /// ORs only the last-turn damage-history diagnostic bit `other` reports into
-    /// `.history`, preserving member bits and every other axis.
-    fn or_last_turn_damage_diagnostic_from<'b>(self, other: Axes<'b>) -> Axes<'a> {
-        if other.history.reads_last_turn_damage_history() {
-            Axes {
-                history: self.history.or(HistoryReads::last_turn_damage_history()),
-                ..self
-            }
-        } else {
-            self
+    /// ORs only the restore-time diagnostic bits `other` reports into `.history`,
+    /// preserving member bits and every other axis.
+    fn or_restore_diagnostics_from<'b>(self, other: Axes<'b>) -> Axes<'a> {
+        Axes {
+            history: self.history.or(other.history.diagnostics()),
+            ..self
         }
     }
 
@@ -7142,6 +7138,7 @@ fn scan_filter_prop(x: &FilterProp, mode: ScanMode) -> Axes<'_> {
         // the read is of any object rather than of the ones that filter admits.
         FilterProp::CreatedBySource => Axes {
             sibling: SiblingReads::Any,
+            history: HistoryReads::created_with_source(),
             ..Axes::NONE
         },
         FilterProp::EnteredThisTurn => Axes::history_of(HistoryMember::TurnNumber),
@@ -9405,15 +9402,17 @@ fn scan_mana_production(p: &ManaProduction, mode: ScanMode) -> Axes<'_> {
         // function's invariant it should self-assert a filtered ABILITIES sibling
         // read like the Types arm below. This under-reports
         // the clause's read to both consumers until #11973 is fixed. The
-        // restore-time last-turn damage diagnostic still comes from the scanned
-        // filter (only that bit is ORed, preserving the count-driven axes).
+        // restore-time diagnostics still come from the scanned filter (only those
+        // bits are ORed, preserving the count-driven axes).
         ManaProduction::AnyProduceableBy {
             count,
             measure: CouldProduceMeasure::Colors,
             land_filter,
-        } => scan_quantity_expr(count, mode).or_last_turn_damage_diagnostic_from(
-            scan_target_filter(land_filter, FilterReadContext::LiveBoardCensus, mode),
-        ),
+        } => scan_quantity_expr(count, mode).or_restore_diagnostics_from(scan_target_filter(
+            land_filter,
+            FilterReadContext::LiveBoardCensus,
+            mode,
+        )),
         // `NotedManaSpent` is mutable per-object state written by a companion
         // `Effect::NoteManaSpent`, so sibling activations can affect its value.
         ManaProduction::NotedType { count } => Axes {

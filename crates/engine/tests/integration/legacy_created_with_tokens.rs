@@ -1,0 +1,595 @@
+//! CR 607.2c: saves of the released v0.154.0 writer, which did not record which object's ability
+//! created a token, restored under the "created with" abilities that read that link. Its three
+//! frozen saves are described in fixtures/legacy_saves/v0_154_0.provenance. Every row restores
+//! through the host path, which refreshes the printed faces and so installs the current abilities.
+
+use std::sync::{Arc, LazyLock};
+
+use engine::database::card_db::CardDatabase;
+use engine::game::game_object::{GameObject, ObjectIncarnationRefExt};
+use engine::game::printed_cards::{
+    install_card_db, rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization,
+};
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::{CharacteristicSetRef, FaceDownCause};
+use engine::types::actions::GameAction;
+use engine::types::game_state::{
+    is_incompatible_save_refusal, GameState, PersistedGameState, PersistedRestoreError,
+    PersistedRestoreFinalization, WaitingFor,
+};
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
+use serde_json::{json, Value};
+
+use crate::support::save;
+
+const STAIRWELL: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_154_0/stairwell_tombspawn.json.gz");
+const EARLIER_SOLDIERS: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_154_0/artisans_earlier_soldiers.json.gz");
+const SAME_TURN_SOLDIERS: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_154_0/artisans_same_turn_soldiers.json.gz");
+
+const ARTISANS: &str = "Faerie Artisans";
+const BEARS: &str = "Grizzly Bears";
+const GIANT: &str = "Hill Giant";
+
+fn db() -> &'static Arc<CardDatabase> {
+    static DB: LazyLock<Arc<CardDatabase>> =
+        LazyLock::new(|| Arc::new(CardDatabase::from_integration_fixture_cached().unwrap()));
+    &DB
+}
+
+fn released(save: &[u8]) -> Value {
+    serde_json::from_reader(flate2::read::GzDecoder::new(save)).expect("the save inflates")
+}
+
+fn restore(save: &Value) -> Result<GameRunner, PersistedRestoreError> {
+    serde_json::from_value::<PersistedGameState>(save.clone())
+        .expect("the save decodes")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)?
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                db(),
+                CardDbRehydrationFinalization::Defer,
+            );
+            install_card_db(state, Arc::clone(db()));
+            Ok(())
+        })
+        .map(GameRunner::from_state)
+}
+
+/// The refused token of a save that must not load.
+fn refused_token(save: &Value) -> ObjectId {
+    let error = restore(save).map(|_| ()).expect_err("the save is refused");
+    assert!(is_incompatible_save_refusal(&error.to_string()), "{error}");
+    let PersistedRestoreError::LegacyTokenCreatorNotRestorable { object_id } = error else {
+        panic!("another refusal: {error}");
+    };
+    object_id
+}
+
+fn reads_created_tokens(object: &impl serde::Serialize) -> bool {
+    serde_json::to_string(object)
+        .expect("serializes")
+        .contains("CreatedBySource")
+}
+
+/// The saved objects named `name` on the battlefield.
+fn saved_permanents<'a>(save: &'a Value, name: &str) -> Vec<&'a Value> {
+    let state = &save["state"];
+    state["battlefield"]
+        .as_array()
+        .expect("a battlefield")
+        .iter()
+        .map(|id| &state["objects"][id.to_string()])
+        .filter(|object| object["name"] == name)
+        .collect()
+}
+
+/// `save` as the released writer wrote the same board: without the envelope marker, the token
+/// links, the record of a merged permanent's own triggers and the "created with" property.
+fn as_old_writer(save: &Value) -> Value {
+    fn age(value: &mut Value) {
+        match value {
+            Value::Object(map) => {
+                map.remove("linked_ability_source");
+                map.remove("merge_survivor_triggers");
+                map.values_mut().for_each(age);
+            }
+            Value::Array(items) => {
+                items.retain(|item| item["type"] != "CreatedBySource");
+                items.iter_mut().for_each(age);
+            }
+            _ => {}
+        }
+    }
+    let mut old = save.clone();
+    assert!(
+        reads_created_tokens(&old) && old["token_link_format"] == 1,
+        "reach: the current writer"
+    );
+    old.as_object_mut().unwrap().remove("token_link_format");
+    age(&mut old);
+    assert!(!reads_created_tokens(&old), "reach: the older filter");
+    old
+}
+
+fn permanents(runner: &GameRunner, keep: impl Fn(&GameObject) -> bool) -> Vec<ObjectId> {
+    let state = runner.state();
+    let mut found: Vec<ObjectId> = state
+        .battlefield
+        .iter()
+        .copied()
+        .filter(|id| keep(&state.objects[id]))
+        .collect();
+    found.sort();
+    found
+}
+
+fn tokens(runner: &GameRunner, player: PlayerId, name: &str) -> Vec<ObjectId> {
+    permanents(runner, |object| {
+        object.is_token && object.controller == player && object.name == name
+    })
+}
+
+fn only(found: Vec<ObjectId>) -> ObjectId {
+    assert_eq!(found.len(), 1, "exactly one: {found:?}");
+    found[0]
+}
+
+fn permanent(runner: &GameRunner, name: &str) -> ObjectId {
+    only(permanents(runner, |object| object.name == name))
+}
+
+fn on_battlefield(runner: &GameRunner, id: ObjectId) -> bool {
+    runner.state().battlefield.contains(&id)
+}
+
+/// The two Soldiers of Raise the Alarm.
+fn soldiers(runner: &GameRunner) -> Vec<ObjectId> {
+    let soldiers = tokens(runner, P0, "Soldier");
+    assert_eq!(soldiers.len(), 2, "Raise the Alarm's Soldiers");
+    soldiers
+}
+
+fn assert_unlinked(runner: &GameRunner, ids: &[ObjectId]) {
+    for id in ids {
+        assert_eq!(runner.state().objects[id].linked_ability_source, None);
+    }
+}
+
+fn at(state: &GameState, player: PlayerId, phase: Phase) -> bool {
+    state.active_player == player
+        && state.phase == phase
+        && state.stack.is_empty()
+        && matches!(state.waiting_for, WaitingFor::Priority { .. })
+}
+
+/// Plays on through real turns to `player`'s `phase` with an empty stack, attacking and blocking
+/// with nothing.
+fn play_until(runner: &mut GameRunner, player: PlayerId, phase: Phase) {
+    for _ in 0..200 {
+        if at(runner.state(), player, phase) {
+            return;
+        }
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::OrderTriggers { triggers, .. } => GameAction::OrderTriggers {
+                order: (0..triggers.len()).collect(),
+            },
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::DeclareBlockers { .. } => GameAction::DeclareBlockers {
+                assignments: vec![],
+            },
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("play on");
+    }
+    panic!("{player:?} never reached {phase:?}");
+}
+
+fn give_priority(runner: &mut GameRunner, player: PlayerId) {
+    if !matches!(runner.state().waiting_for, WaitingFor::Priority { player: holder } if holder == player)
+    {
+        runner.act(GameAction::PassPriority).expect("pass priority");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { player: holder } if holder == player)
+    );
+}
+
+/// `player` casts `spell` with their lands or floating mana, and the stack resolves.
+fn cast(runner: &mut GameRunner, player: PlayerId, spell: ObjectId, target: Option<ObjectId>) {
+    give_priority(runner, player);
+    let mut cast = runner.cast(spell);
+    if let Some(target) = target {
+        cast = cast.target_object(target);
+    }
+    cast.commit();
+    settle(runner);
+}
+
+fn settle(runner: &mut GameRunner) {
+    runner.advance_until_stack_empty();
+    assert!(
+        runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "the stack settles: {:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Gives `player` five mana of each color.
+fn fund(runner: &mut GameRunner, player: PlayerId) {
+    for color in [
+        ManaType::White,
+        ManaType::Blue,
+        ManaType::Black,
+        ManaType::Red,
+        ManaType::Green,
+    ] {
+        for _ in 0..5 {
+            let _ = runner
+                .state_mut()
+                .add_mana_to_pool(player, ManaUnit::new(color, ObjectId(0), false, vec![]));
+        }
+    }
+}
+
+fn hand_card(runner: &GameRunner, player: PlayerId, name: &str) -> ObjectId {
+    *runner.state().players[usize::from(player.0)]
+        .hand
+        .iter()
+        .find(|id| runner.state().objects[id].name == name)
+        .unwrap_or_else(|| panic!("{player:?} holds {name}"))
+}
+
+/// Tombstone Stairwell in P1's precombat main phase, with one Tombspawn for P0, two for P1 and two
+/// Soldiers made after them that turn.
+struct Stairwell {
+    runner: GameRunner,
+    stairwell: ObjectId,
+    soldiers: Vec<ObjectId>,
+}
+
+fn stairwell_board(save: &Value) -> Stairwell {
+    let runner = restore(save).expect("the Stairwell save restores");
+    let stairwell = permanent(&runner, "Tombstone Stairwell");
+    assert!(
+        reads_created_tokens(&runner.state().objects[&stairwell]),
+        "reach: the refreshed Stairwell reads the link"
+    );
+    let tombspawn = [P0, P1].map(|player| tokens(&runner, player, "Tombspawn").len());
+    assert_eq!(tombspawn, [1, 2]);
+    let soldiers = soldiers(&runner);
+    assert_unlinked(&runner, &soldiers);
+    Stairwell {
+        runner,
+        stairwell,
+        soldiers,
+    }
+}
+
+/// "destroy all tokens created with this enchantment": the Tombspawn of both players and no Soldier.
+fn assert_swept(board: &Stairwell) {
+    for player in [P0, P1] {
+        assert_eq!(tokens(&board.runner, player, "Tombspawn"), vec![]);
+    }
+    assert_eq!(soldiers(&board.runner), board.soldiers);
+}
+
+fn released_stairwell() -> Value {
+    let save = released(STAIRWELL);
+    assert_eq!(save.get("token_link_format"), None);
+    assert_eq!(saved_permanents(&save, "Tombspawn").len(), 3);
+    assert!(
+        !save.to_string().contains("linked_ability_source"),
+        "reach: no saved token has a link"
+    );
+    let [stairwell] = saved_permanents(&save, "Tombstone Stairwell")[..] else {
+        panic!("one Stairwell");
+    };
+    assert!(
+        stairwell.to_string().contains("DestroyAll") && !reads_created_tokens(stairwell),
+        "reach: the saved sweep destroys every token"
+    );
+    save
+}
+
+#[test]
+fn released_stairwell_save_sweeps_its_tombspawn_at_the_end_step() {
+    let mut board = stairwell_board(&released_stairwell());
+    play_until(&mut board.runner, P1, Phase::End);
+    assert!(on_battlefield(&board.runner, board.stairwell));
+    assert_swept(&board);
+}
+
+#[test]
+fn released_stairwell_save_sweeps_its_tombspawn_when_it_leaves() {
+    let mut board = stairwell_board(&released_stairwell());
+    let disenchant = hand_card(&board.runner, P0, "Disenchant");
+    cast(&mut board.runner, P0, disenchant, Some(board.stairwell));
+    assert!(!on_battlefield(&board.runner, board.stairwell));
+    assert_eq!(board.runner.state().phase, Phase::PreCombatMain);
+    assert_swept(&board);
+}
+
+#[test]
+fn recovered_links_survive_the_next_save() {
+    let board = stairwell_board(&released_stairwell());
+    let saved = save(&board.runner);
+    assert_eq!(saved["token_link_format"], 1);
+    let mut board = stairwell_board(&saved);
+    let creator =
+        ObjectIncarnationRef::from_object(&board.runner.state().objects[&board.stairwell]);
+    for player in [P0, P1] {
+        for token in tokens(&board.runner, player, "Tombspawn") {
+            let link = board.runner.state().objects[&token].linked_ability_source;
+            let link = link.expect("the Tombspawn is linked");
+            assert_eq!(link.creator, creator);
+            assert_eq!(link.characteristic_set, CharacteristicSetRef::Own);
+        }
+    }
+    play_until(&mut board.runner, P1, Phase::End);
+    assert_swept(&board);
+}
+
+/// Raise the Alarm's Soldiers of the turn before have no record left. They could be the Artisans'
+/// own tokens, so its "exile all other tokens created with this creature" has no answer.
+#[test]
+fn released_save_with_a_token_of_unknown_origin_beside_its_reader_is_refused() {
+    let save = released(EARLIER_SOLDIERS);
+    let [artisans] = saved_permanents(&save, ARTISANS)[..] else {
+        panic!("one Artisans");
+    };
+    assert!(!reads_created_tokens(artisans));
+    assert!(reads_created_tokens(
+        db().get_face_by_name(ARTISANS).unwrap()
+    ));
+    let refused = refused_token(&save);
+    assert!(saved_permanents(&save, "Soldier")
+        .iter()
+        .any(|soldier| soldier["id"] == refused.0));
+}
+
+/// The same Soldiers made this turn were created by a spell, so the Artisans leaves them alone.
+#[test]
+fn released_save_with_tokens_of_a_spell_loads() {
+    let mut runner = restore(&released(SAME_TURN_SOLDIERS)).expect("the save restores");
+    let artisans = permanent(&runner, ARTISANS);
+    assert!(reads_created_tokens(&runner.state().objects[&artisans]));
+    let before = soldiers(&runner);
+    assert_unlinked(&runner, &before);
+
+    let bears = hand_card(&runner, P1, BEARS);
+    cast(&mut runner, P1, bears, None);
+    let copy = only(tokens(&runner, P0, BEARS));
+    let link = runner.state().objects[&copy].linked_ability_source;
+    assert_eq!(link.unwrap().creator.object_id, artisans);
+    assert_eq!(soldiers(&runner), before);
+}
+
+/// A game in P0's precombat main phase with `battlefield` and `hand` (real cards) for P0 and a
+/// Grizzly Bears on the battlefield and a Hill Giant in hand for P1.
+fn board(battlefield: &[&str], hand: &[&str]) -> GameRunner {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        for _ in 0..12 {
+            scenario.add_real_card(player, "Plains", Zone::Library, db());
+        }
+    }
+    for name in battlefield {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db());
+    }
+    for name in hand {
+        scenario.add_real_card(P0, name, Zone::Hand, db());
+    }
+    scenario.add_real_card(P1, BEARS, Zone::Battlefield, db());
+    scenario.add_real_card(P1, GIANT, Zone::Hand, db());
+    let mut runner = scenario.build();
+    install_card_db(runner.state_mut(), Arc::clone(db()));
+    runner
+}
+
+/// P0 casts `name` from hand with floating mana.
+fn p0_casts(runner: &mut GameRunner, name: &str, target: Option<ObjectId>) {
+    let spell = hand_card(runner, P0, name);
+    give_priority(runner, P0);
+    fund(runner, P0);
+    cast(runner, P0, spell, target);
+}
+
+/// A current save marks its tokens as linked at birth, so an unlinked one is known to be nobody's.
+#[test]
+fn current_save_with_an_unlinked_earlier_token_beside_a_reader_loads() {
+    let mut runner = board(&[ARTISANS], &["Raise the Alarm"]);
+    let giant = hand_card(&runner, P1, GIANT);
+    p0_casts(&mut runner, "Raise the Alarm", None);
+    play_until(&mut runner, P1, Phase::PreCombatMain);
+    let saved = save(&runner);
+    assert!(
+        soldiers(&runner).contains(&refused_token(&as_old_writer(&saved))),
+        "reach: the older writer's save of this board is refused"
+    );
+
+    let mut runner = restore(&saved).expect("the current save restores");
+    let before = soldiers(&runner);
+    assert_unlinked(&runner, &before);
+    fund(&mut runner, P1);
+    cast(&mut runner, P1, giant, None);
+    only(tokens(&runner, P0, GIANT));
+    assert_eq!(soldiers(&runner), before);
+}
+
+#[test]
+fn token_link_marker_is_validated_and_an_old_save_is_not_upgraded_on_decode() {
+    let state = GameScenario::new().build().state().clone();
+    let current = serde_json::to_value(PersistedGameState::capture(state.clone())).unwrap();
+    assert_eq!(current["token_link_format"], 1);
+    assert_eq!(
+        serde_json::to_value(&state)
+            .unwrap()
+            .get("token_link_format"),
+        None
+    );
+    let mut old = current.clone();
+    old.as_object_mut().unwrap().remove("token_link_format");
+    let decoded: PersistedGameState = serde_json::from_value(old).unwrap();
+    assert_eq!(
+        serde_json::to_value(&decoded)
+            .unwrap()
+            .get("token_link_format"),
+        None
+    );
+    for malformed in [
+        json!(null),
+        json!(0),
+        json!(2),
+        json!("1"),
+        json!(true),
+        json!({}),
+        json!(1.0),
+    ] {
+        let mut invalid = current.clone();
+        invalid["token_link_format"] = malformed;
+        assert!(serde_json::from_value::<PersistedGameState>(invalid).is_err());
+    }
+}
+
+/// Only a permanent that can have created a token of unknown origin, and whose "created with"
+/// ability would miss it, blocks a load. Every board is played under the current engine and saved
+/// as the older writer would have.
+#[test]
+fn only_a_possible_creator_blocks_an_older_save() {
+    // A token copy and a nontoken copy of a departed Artisans keep the older ability they were
+    // saved with, which refers to no link.
+    for copier in ["Cackling Counterpart", "Phantasmal Image"] {
+        let mut runner = board(
+            &[ARTISANS],
+            &[copier, "Swords to Plowshares", "Raise the Alarm"],
+        );
+        let real = permanent(&runner, ARTISANS);
+        match copier {
+            "Cackling Counterpart" => p0_casts(&mut runner, copier, Some(real)),
+            _ => {
+                let image = hand_card(&runner, P0, copier);
+                fund(&mut runner, P0);
+                runner
+                    .cast(image)
+                    .replacement_choice(0)
+                    .copy_target(real)
+                    .resolve();
+                settle(&mut runner);
+            }
+        }
+        p0_casts(&mut runner, "Swords to Plowshares", Some(real));
+        let copy = permanent(&runner, ARTISANS);
+        assert_ne!(copy, real, "reach: only the copy is left");
+        p0_casts(&mut runner, "Raise the Alarm", None);
+        play_until(&mut runner, P1, Phase::PreCombatMain);
+        assert!(
+            reads_created_tokens(&runner.state().objects[&copy]),
+            "reach: the copy has the ability"
+        );
+        let restored = restore(&as_old_writer(&save(&runner)))
+            .unwrap_or_else(|error| panic!("{copier}: {error}"));
+        assert!(!reads_created_tokens(&restored.state().objects[&copy]));
+        assert_unlinked(&restored, &soldiers(&restored));
+    }
+
+    // Academy Manufactor replaces Wily Goblin's Treasure this turn: neither is the Artisans.
+    let mut runner = board(&[ARTISANS, "Academy Manufactor"], &["Wily Goblin"]);
+    p0_casts(&mut runner, "Wily Goblin", None);
+    let made = permanents(&runner, |object| object.is_token);
+    let mut names: Vec<_> = made
+        .iter()
+        .map(|id| runner.state().objects[id].name.as_str())
+        .collect();
+    names.sort_unstable();
+    assert_eq!(names, ["Clue", "Food", "Treasure"], "reach");
+    let restored = restore(&as_old_writer(&save(&runner))).expect("the Goblin's tokens load");
+    assert!(reads_created_tokens(
+        &restored.state().objects[&permanent(&restored, ARTISANS)]
+    ));
+    assert_unlinked(&restored, &made);
+
+    // The Artisans shows another face now, and gets its current ability when that ends.
+    for disguise in ["Mirrorweave", "Cyber Conversion"] {
+        let mut runner = board(&[ARTISANS], &["Raise the Alarm", disguise]);
+        let artisans = permanent(&runner, ARTISANS);
+        let bears = permanent(&runner, BEARS);
+        p0_casts(&mut runner, "Raise the Alarm", None);
+        let made = soldiers(&runner);
+        play_until(&mut runner, P1, Phase::PreCombatMain);
+        let target = if disguise == "Mirrorweave" {
+            bears
+        } else {
+            artisans
+        };
+        p0_casts(&mut runner, disguise, Some(target));
+        let shown = &runner.state().objects[&artisans];
+        assert!(
+            shown
+                .trigger_definitions
+                .iter_all()
+                .all(|entry| !reads_created_tokens(&entry.definition)),
+            "reach: {disguise} hides the ability"
+        );
+        assert!(reads_created_tokens(shown), "reach: its own face has it");
+        if disguise == "Mirrorweave" {
+            assert_eq!(shown.name, BEARS);
+            assert_eq!(
+                shown.base_printed_ref.as_ref().unwrap().face_name,
+                ARTISANS,
+                "reach: the copied card keeps its own reference"
+            );
+        } else {
+            assert!(shown.face_down && shown.base_printed_ref.is_none());
+            assert_eq!(shown.face_down_cause, Some(FaceDownCause::TurnedFaceDown));
+            let stored = shown.back_face.as_ref().unwrap();
+            assert_eq!(stored.printed_ref.as_ref().unwrap().face_name, ARTISANS);
+        }
+        assert!(
+            made.contains(&refused_token(&as_old_writer(&save(&runner)))),
+            "{disguise}"
+        );
+    }
+}
+
+/// CR 607.2c: "Then exile all other tokens created with this creature" finds the copy that the
+/// Artisans made earlier this turn, before the save, and not the Soldiers of the same turn.
+#[test]
+fn a_copy_token_made_this_turn_is_linked_again() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let artisans = scenario.add_real_card(P1, ARTISANS, Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, BEARS, Zone::Hand, db());
+    let giant = scenario.add_real_card(P0, GIANT, Zone::Hand, db());
+    let alarm = scenario.add_real_card(P0, "Raise the Alarm", Zone::Hand, db());
+    let mut runner = scenario.build();
+    install_card_db(runner.state_mut(), Arc::clone(db()));
+    fund(&mut runner, P0);
+    cast(&mut runner, P0, bears, None);
+    let first = only(tokens(&runner, P1, BEARS));
+    let born = runner.state().objects[&first].linked_ability_source;
+    assert_eq!(born.unwrap().creator.object_id, artisans);
+    cast(&mut runner, P0, alarm, None);
+
+    let mut runner = restore(&as_old_writer(&save(&runner))).expect("the older save restores");
+    assert_eq!(runner.state().objects[&first].linked_ability_source, born);
+    fund(&mut runner, P0);
+    cast(&mut runner, P0, giant, None);
+    only(tokens(&runner, P1, GIANT));
+    assert!(!on_battlefield(&runner, first), "the first copy is exiled");
+    soldiers(&runner);
+}

@@ -322,6 +322,7 @@ mod lazav_clue;
 mod lead_the_stampede_reveal_visibility_2005;
 mod leading_duration_distribution_7923;
 mod leeching_sliver;
+mod legacy_created_with_tokens;
 mod legacy_deferred_spell_delivery_restore;
 mod legacy_pending_shortcut_take_restore;
 mod legacy_replacement_shapes;

@@ -21632,6 +21632,8 @@ pub struct TrustedGameStateEnvelope {
     state: GameState,
     // Persistence metadata only. Absence retains legacy repair authority until restore.
     block_history_format: Option<BlockHistoryFormat>,
+    // Persistence metadata only. Absence means the tokens may lack their creator link.
+    token_link_format: Option<TokenLinkFormat>,
     precast_shortcut_runtime: PrecastShortcutRuntime,
 }
 
@@ -21654,6 +21656,32 @@ impl BlockHistoryFormat {
     fn from_wire_value(value: &serde_json::Value) -> Option<Self> {
         match value.as_u64() {
             Some(1) => Some(Self::DeclaredOnly),
+            _ => None,
+        }
+    }
+}
+
+/// The token-link format a trusted envelope was written in. An envelope without
+/// one predates it: its writer did not record which object's ability created a
+/// token (CR 607.2c), so restore recovers the links it can prove
+/// (`exile_links::restore_legacy_token_links`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TokenLinkFormat {
+    /// CR 607.2c: a token records its linked source as it is created, so one
+    /// without a link has nothing left to recover.
+    LinkedAtBirth,
+}
+
+impl TokenLinkFormat {
+    const fn wire_value(self) -> u64 {
+        match self {
+            Self::LinkedAtBirth => 1,
+        }
+    }
+
+    fn from_wire_value(value: &serde_json::Value) -> Option<Self> {
+        match value.as_u64() {
+            Some(1) => Some(Self::LinkedAtBirth),
             _ => None,
         }
     }
@@ -27429,6 +27457,9 @@ impl Serialize for TrustedGameStateEnvelope {
                 format.wire_value().into(),
             );
         }
+        if let Some(format) = self.token_link_format {
+            value.insert("token_link_format".to_string(), format.wire_value().into());
+        }
         value.insert(
             "state".to_string(),
             serde_json::to_value(ResolutionStateWire::from_game_state(self.state.clone()))
@@ -27460,6 +27491,13 @@ impl<'de> Deserialize<'de> for TrustedGameStateEnvelope {
                     .ok_or_else(|| serde::de::Error::custom("unsupported block history format"))?,
             ),
         };
+        let token_link_format = match object.remove("token_link_format") {
+            None => None,
+            Some(value) => Some(
+                TokenLinkFormat::from_wire_value(&value)
+                    .ok_or_else(|| serde::de::Error::custom("unsupported token link format"))?,
+            ),
+        };
         let state = object
             .remove("state")
             .ok_or_else(|| serde::de::Error::custom("trusted state is missing state"))?;
@@ -27475,6 +27513,7 @@ impl<'de> Deserialize<'de> for TrustedGameStateEnvelope {
         Ok(Self {
             state,
             block_history_format,
+            token_link_format,
             precast_shortcut_runtime,
         })
     }
@@ -27487,6 +27526,7 @@ impl TrustedGameStateEnvelope {
         Self {
             precast_shortcut_runtime: state.precast_shortcut_runtime.clone(),
             block_history_format: Some(BlockHistoryFormat::DeclaredOnly),
+            token_link_format: Some(TokenLinkFormat::LinkedAtBirth),
             state,
         }
     }
@@ -30049,6 +30089,11 @@ pub struct PreparedPersistedGameState {
     /// (`triggers::settle_unattributed_legacy_tap_counts`).
     unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
     checkpoint_unattributed_tap_counts: crate::game::triggers::UnattributedLegacyTapCounts,
+    /// The tokens of the live board and of a staged recovery checkpoint whose
+    /// creator an older save does not name, judged after rehydration
+    /// (`exile_links::refuse_unknown_token_creators`).
+    unattributed_tokens: crate::game::exile_links::UnattributedTokens,
+    checkpoint_unattributed_tokens: crate::game::exile_links::UnattributedTokens,
 }
 
 /// CR 601.2i + CR 707.10: What a legacy record proves about whether live play
@@ -30247,6 +30292,11 @@ pub enum PersistedRestoreError {
     /// ability installed by current card-DB face rehydration).
     #[error("RESTORE_INCOMPATIBLE_LAST_TURN_DAMAGE_HISTORY: This saved game was made by an earlier version of the game that did not record what damage was dealt last turn, and the restored game contains an ability that checks that history. It cannot be continued. Load a current save or start a new game.")]
     LegacyLastTurnDamageHistoryNotRestorable,
+    /// CR 607.2c + CR 607.5: a save written before tokens recorded the ability
+    /// that created them holds a token of unknown origin next to a permanent
+    /// that could have created it and refers to the tokens created with it.
+    #[error("RESTORE_INCOMPATIBLE_TOKEN_CREATOR: This saved game was made by an earlier version of the game that did not record which permanent created each token. A permanent in this game affects only the tokens created with it, and the save does not show whether token {object_id:?} is one of them, so the game cannot be continued. Load a save from before that token was created or start a new game.")]
+    LegacyTokenCreatorNotRestorable { object_id: ObjectId },
     /// CR 608.2c + CR 603.2c: a discard instruction paused at a replacement
     /// choice by a writer that did not record who owns its trigger
     /// occurrence. Resuming it would either merge it with the next written
@@ -30633,6 +30683,24 @@ impl PreparedPersistedGameState {
                 Some(outside),
             )?;
         }
+        // CR 607.2c: like the tap counts, decided on both boards once the callback
+        // has installed the current "created with" abilities.
+        crate::game::exile_links::refuse_unknown_token_creators(
+            &state,
+            &self.unattributed_tokens,
+            card_db.as_deref(),
+        )?;
+        if let Some(checkpoint) = state
+            .payment_transaction
+            .as_deref()
+            .and_then(|transaction| transaction.recovered.as_deref())
+        {
+            crate::game::exile_links::refuse_unknown_token_creators(
+                &checkpoint.state,
+                &self.checkpoint_unattributed_tokens,
+                card_db.as_deref(),
+            )?;
+        }
         // CR 506.7: like the tap counts, decided on both boards once the callback
         // has brought in any reader the saved definitions lacked.
         crate::game::combat::validate_legacy_attack_requirements(&mut state, outside)?;
@@ -30894,6 +30962,18 @@ impl PersistedGameState {
         Self::Trusted(Box::new(TrustedGameStateEnvelope::capture(state)))
     }
 
+    /// Whether the save's writer may have left tokens without the link to
+    /// their creator that CR 607.2c needs.
+    fn tokens_may_lack_links(&self) -> bool {
+        match self {
+            Self::Raw(_) => true,
+            Self::Trusted(envelope) => match envelope.token_link_format {
+                None => true,
+                Some(TokenLinkFormat::LinkedAtBirth) => false,
+            },
+        }
+    }
+
     /// Decodes the persisted form through the appropriate trust boundary,
     /// without publishing it. This is private on purpose: every external
     /// restore must first pass the checked terminal-rest preparation below.
@@ -30991,6 +31071,7 @@ impl PersistedGameState {
             Self::Raw(state) => state.refuse_exhausted_rules_journal()?,
             Self::Trusted(envelope) => envelope.state.refuse_exhausted_rules_journal()?,
         }
+        let tokens_may_lack_links = self.tokens_may_lack_links();
         let mut state = self.into_game_state_unchecked();
         crate::game::costs::refuse_legacy_graveyard_cost_choice(&state)?;
         state.validate_persisted_staged_copy_ids()?;
@@ -31083,6 +31164,24 @@ impl PersistedGameState {
                 crate::game::triggers::restore_legacy_object_tap_tally(&mut checkpoint.state)
             })
             .unwrap_or_default();
+        // CR 607.2c: recover the creator links an older save's own rules journal
+        // proves. What it does not prove is judged after rehydration
+        // (`finish_after_rehydration`), which can bring in the abilities that
+        // read the links.
+        let (unattributed_tokens, checkpoint_unattributed_tokens) = if tokens_may_lack_links {
+            let live = crate::game::exile_links::restore_legacy_token_links(&mut state);
+            let checkpoint = state
+                .payment_transaction
+                .as_deref_mut()
+                .and_then(|transaction| transaction.recovered.as_deref_mut())
+                .map(|checkpoint| {
+                    crate::game::exile_links::restore_legacy_token_links(&mut checkpoint.state)
+                })
+                .unwrap_or_default();
+            (live, checkpoint)
+        } else {
+            Default::default()
+        };
         crate::game::engine_casting::restore_legacy_pitch_cost_resume(&mut state);
         crate::game::effects::choose_from_zone::migrate_legacy_per_player_frame_on_restore(
             &mut state,
@@ -31170,6 +31269,8 @@ impl PersistedGameState {
             recovered_terminal_rest,
             unattributed_tap_counts,
             checkpoint_unattributed_tap_counts,
+            unattributed_tokens,
+            checkpoint_unattributed_tokens,
         })
     }
 
@@ -82728,6 +82829,7 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
             },
             PersistedRestoreError::LegacyPendingCastNotRestorable("reason".into()),
             PersistedRestoreError::AmbiguousLegacyDamageHistory { object_id },
+            PersistedRestoreError::LegacyTokenCreatorNotRestorable { object_id },
             PersistedRestoreError::AmbiguousLegacyHandSizeOrder { emblem: object_id },
             PersistedRestoreError::MissingResolutionMetadata,
             PersistedRestoreError::OwnerlessPostReplacementDispatch,
@@ -83419,6 +83521,95 @@ Go for the Goal! — {3}, {T}: Until end of turn, target creature gains \"Whenev
                         .is_empty(),
                     "the checkpoint's unread count is dropped"
                 );
+            }
+        }
+    }
+
+    /// CR 607.2c: a staged payment's recovery checkpoint becomes the game when the
+    /// payment settles, so an older save's tokens on it are linked and judged like
+    /// the live board's: a token of unknown origin beside its possible creator
+    /// refuses the save, and one whose creation is journaled is linked.
+    #[test]
+    fn recovered_checkpoint_tokens_are_linked_or_refused_like_the_live_board() {
+        use crate::game::scenario::{GameScenario, P0, P1};
+        use crate::game::scenario_db::GameScenarioDbExt;
+        let db = Arc::new(crate::test_support::load_fixture());
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let artisans = scenario.add_real_card(P1, "Faerie Artisans", Zone::Battlefield, &db);
+        let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, &db);
+        scenario.add_basic_land(P0, ManaColor::Green);
+        scenario.add_basic_land(P0, ManaColor::Green);
+        let mut runner = scenario.build();
+        runner.cast(bears).commit();
+        runner.advance_until_stack_empty();
+        let played = runner.state().clone();
+        let token = played
+            .objects
+            .values()
+            .find(|object| object.is_token)
+            .expect("reach: the Artisans made its token")
+            .id;
+        let link = played.objects[&token].linked_ability_source;
+        assert_eq!(link.expect("reach: linked").creator.object_id, artisans);
+
+        let empty = GameState::new_two_player(42);
+        for (on_checkpoint, journaled) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let mut played = played.clone();
+            if !journaled {
+                played.reset_resolved_rules_journal();
+            }
+            let (live, checkpoint) = if on_checkpoint {
+                (empty.clone(), played)
+            } else {
+                (played, empty.clone())
+            };
+            let mut state = with_recovered_payment_board(live);
+            let board = &mut state
+                .payment_transaction
+                .as_deref_mut()
+                .unwrap()
+                .recovered
+                .as_deref_mut()
+                .unwrap()
+                .state;
+            let waiting_for = board.waiting_for.clone();
+            **board = checkpoint;
+            board.waiting_for = waiting_for;
+            let mut save = serde_json::to_value(PersistedGameState::capture(state)).unwrap();
+            save.as_object_mut().unwrap().remove("token_link_format");
+            assert!(
+                crate::game::exile_links::legacy_token_link_tests::strip_created_with(&mut save)
+                    > 0,
+                "reach: the older writer had no created-with property"
+            );
+            let mut refreshed = None;
+            let result =
+                restore_with_installed_db(serde_json::from_value(save).unwrap(), &db, |state| {
+                    let board = if on_checkpoint {
+                        checkpoint_of(state)
+                    } else {
+                        state
+                    };
+                    refreshed = Some(board.objects[&token].linked_ability_source);
+                });
+            assert_eq!(
+                refreshed,
+                Some(link.filter(|_| journaled)),
+                "checkpoint {on_checkpoint}, journaled {journaled}"
+            );
+            if !journaled {
+                assert_eq!(
+                    result.map(|_| ()),
+                    Err(PersistedRestoreError::LegacyTokenCreatorNotRestorable {
+                        object_id: token
+                    }),
+                    "checkpoint {on_checkpoint}"
+                );
+            } else if let Err(error) = result {
+                panic!("checkpoint {on_checkpoint}: {error}");
             }
         }
     }
