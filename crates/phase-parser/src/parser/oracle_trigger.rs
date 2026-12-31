@@ -1916,8 +1916,9 @@ fn effect_body_introduces_defending_player(effect_lower: &str) -> bool {
     nom_primitives::scan_at_word_boundaries(effect_lower, parse_if_defending_player).is_some()
 }
 
-/// CR 508.3d + CR 608.2c: a third-person actor in an attack-with head
-/// supplies the player antecedent for the effect body.
+/// CR 508.3d + CR 608.2c: a third-person actor in an attack head ("a player
+/// attacks with ...", or a bare "a player attacks" — Norn's Decree) supplies
+/// the player antecedent for the effect body.
 fn condition_introduces_attacking_player(cond_lower: &str) -> bool {
     nom_primitives::scan_at_word_boundaries(cond_lower, |input| {
         value(
@@ -1928,7 +1929,7 @@ fn condition_introduces_attacking_player(cond_lower: &str) -> bool {
                     tag("another player"),
                     tag("an opponent"),
                 )),
-                tag(" attacks with "),
+                alt((tag(" attacks with "), terminated(tag(" attacks"), eof))),
             ),
         )
         .parse(input)
@@ -2008,6 +2009,26 @@ fn condition_introduces_target_player(cond_lower: &str) -> bool {
 
 fn condition_introduces_damage_source_controller_player(cond_lower: &str) -> bool {
     let input = cond_lower.trim_start();
+    // CR 120.1 + CR 510.2 + CR 603.2c: "one or more creatures an opponent
+    // controls deal combat damage to you" is one batched event; "that
+    // opponent" is the controller of the sources that dealt the damage. The
+    // batched head requires "one or more … deal" and the singular path below
+    // requires "deals ", so the two are disjoint.
+    if let Ok((_, head)) = all_consuming(preceded(
+        alt((tag("whenever "), tag("when "))),
+        parse_batched_damage_head,
+    ))
+    .parse(input)
+    {
+        return matches!(
+            &head.source,
+            TargetFilter::Typed(t) if t.controller == Some(ControllerRef::Opponent)
+        ) && head.source_remainder.trim().is_empty()
+            && matches!(
+                head.recipient,
+                BatchedDamageRecipient::Other(TargetFilter::Controller, _)
+            );
+    }
     let input = alt((
         value((), tag::<_, _, OracleError<'_>>("whenever ")),
         value((), tag("when ")),
@@ -2556,6 +2577,10 @@ pub(crate) fn parse_trigger_line_with_index_ir(
     effect_ctx.relative_opponent_scope = relative_opponent_scope_for_condition(&partial_def);
     effect_ctx.plural_opponent_antecedent = plural_opponent_antecedent_for_condition(&partial_def);
 
+    // CR 506.2 + CR 508.3d: an attack head names the attacking player, the
+    // player who declared the attack (Norn's Decree's "the attacking player").
+    effect_ctx.attacking_player_ref = condition_introduces_attacking_player(&cond_lower)
+        .then_some(TargetFilter::TriggeringPlayer);
     // CR 109.4 + CR 115.1 + CR 506.2: Set relative-player scope for
     // `"that player"` resolution inside the trigger effect body. The phrase lookup
     // `relative_player_scope_for_condition` is shared with the delayed-trigger split

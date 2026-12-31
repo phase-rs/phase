@@ -4522,7 +4522,14 @@ fn parse_subject_application_for(
                             _ => ctx_filter,
                         }
                     }
-                    PlayerSubjectAnaphor::AttackingPlayer => ctx_filter,
+                    // CR 506.2 + CR 508.3d: after an attack head, "the
+                    // attacking player" is the player who declared the
+                    // attack, read from the declaration record — not a
+                    // stolen attacker's live controller (Norn's Decree).
+                    // Other heads keep the event-context reading.
+                    PlayerSubjectAnaphor::AttackingPlayer => {
+                        ctx.attacking_player_ref.clone().unwrap_or(ctx_filter)
+                    }
                 }
             } else if let Some(filter) =
                 enchanted_player_anaphor_filter(ctx.relative_player_scope.as_ref())
