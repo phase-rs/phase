@@ -8,8 +8,8 @@
 //! event happens as the modes are announced (CR 603.2); the per-turn history is
 //! written once the announcement reaches the stack (CR 601.2i + CR 734.1: an
 //! undone announcement records nothing). A stack copy inherits the chosen
-//! modes and faces no dilemma (CR 707.10 + CR 700.2g), but a copy of a card
-//! that is cast announces its own modes and faces one (CR 707.12). Ruling
+//! modes, so no player faces a dilemma (CR 707.10 + CR 700.2g). A player who
+//! casts a copy of a modal card and chooses its modes faces one (CR 707.12). Ruling
 //! 2025-06-06 (Umaro, Raging Yeti; Summon: Magus Sisters): "you choose a mode
 //! at random", so a nonempty random draw faces one dilemma.
 //!
