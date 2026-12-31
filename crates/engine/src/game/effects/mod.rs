@@ -12472,6 +12472,7 @@ fn instruction_outlives_declined_gate(
         // resolves (a resolving trigger's nodes already carry `scoped_player`);
         // the printed referents are the effect's filters, audited below.
         scoped_player: _,
+        scoped_player_target_slot: _, // CR 608.2b which declared slot named the bound player
         targets: _,
         source_id: _,
         cast_occurrence: _,
@@ -17660,6 +17661,7 @@ fn fan_out_head_is_allowlisted(head: &ResolvedAbility) -> bool {
         controller: _,                   // player id
         original_controller: _,          // player id
         scoped_player: _,                // the seat's binding
+        scoped_player_target_slot: _,    // CR 608.2b which declared slot named the bound player
         kind: _,                         // AbilityKind tag
         context: _,                      // cast-time fact snapshot
         description: _,                  // display string
@@ -18807,6 +18809,18 @@ fn resolve_joined_step(
     )
 }
 
+/// CR 608.2b: "If part of the effect requires information about an illegal
+/// target, it fails to determine any such information. Any part of the effect that
+/// requires that information won't happen." True when this instruction names the
+/// player its mode announced ("a card from their graveyard") and that target was
+/// illegal as the resolution began. An instruction that announced a target of its
+/// own is left to that target's own verdict.
+fn instruction_needs_illegal_scoped_player(state: &GameState, ability: &ResolvedAbility) -> bool {
+    crate::game::targeting::scoped_player_target_is_illegal(state, ability)
+        && !crate::game::ability_utils::node_has_stack_target_declaration(ability)
+        && node_references_scoped_player(ability)
+}
+
 fn resolve_effect_node(
     state: &mut GameState,
     ability: &ResolvedAbility,
@@ -18817,6 +18831,23 @@ fn resolve_effect_node(
     )>,
     events: &mut Vec<GameEvent>,
 ) -> Result<EffectStep, EffectError> {
+    if instruction_needs_illegal_scoped_player(state, ability) {
+        state.last_effect_count = Some(0);
+        events.push(GameEvent::EffectResolved {
+            kind: EffectKind::from(&ability.effect),
+            source_id: ability.source_id,
+            subject: None,
+        });
+        return Ok(EffectStep {
+            sacrifice: None,
+            private_look: None,
+            progress: ResolutionProgress::Complete,
+            result: None,
+            battlefield_arrivals: None,
+            parked_zone_group: None,
+            tail: TailOwnership::Caller,
+        });
+    }
     let component_bound = bind_merge_component_recipients(state, ability);
     let ability = component_bound.as_ref().unwrap_or(ability);
     match &ability.effect {
@@ -19981,7 +20012,7 @@ pub(crate) fn resolution_choice_head_publishes_on_resume(head: &ResolvedAbility)
 /// Experiment's non-modal chain puts a live tracked-set consumer two
 /// `SequentialSibling` hops below its producer). See the `SubAbilityLink` doc:
 /// "Do not add a consumer that infers a sentence boundary from this field."
-fn crosses_modal_boundary(node: &ResolvedAbility) -> bool {
+pub(crate) fn crosses_modal_boundary(node: &ResolvedAbility) -> bool {
     node.modal_instruction_ordinal.is_some()
 }
 

@@ -465,6 +465,7 @@ fn resolved_ability_axes(a: &ResolvedAbility, mode: ScanMode) -> Axes<'_> {
         controller: _,           // player id
         original_controller: _,  // player id
         scoped_player: _,        // player id (iteration binding)
+        scoped_player_target_slot: _, // CR 608.2b which declared slot named the bound player
         kind: _,                 // AbilityKind tag (no payload)
         context: _,              // SpellContext: cast-time fact snapshot, not a live read
         optional_targeting: _,   // bool
