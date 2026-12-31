@@ -76,9 +76,6 @@ const SOUL_SUMMONS: &str = "Manifest the top card of your library. (Put it onto 
 /// Ashnod's Altar, verbatim Oracle text (Scryfall).
 const ASHNODS_ALTAR: &str = "Sacrifice a creature: Add {C}{C}.";
 
-/// Bitter Triumph, verbatim Oracle text (Scryfall).
-const BITTER_TRIUMPH: &str = "As an additional cost to cast this spell, discard a card or pay 3 life.\nDestroy target creature or planeswalker.";
-
 fn main_phase() -> GameScenario {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -1091,12 +1088,16 @@ fn a_face_down_permanent_revealed_as_it_leaves_closes_the_window() {
     );
 }
 
-/// CR 605.3a + CR 708.9 + CR 733.1: while paying for Bitter Triumph, P0
-/// sacrifices its manifested target to Ashnod's Altar. The departure reveals
+/// CR 605.3a + CR 708.9 + CR 734.1: while paying for Grizzly Bears after paying
+/// Defiler of Vigor's 2-life additional cost (setting `cost_mutations`), P0
+/// sacrifices its manifested Mountain to Ashnod's Altar. The departure reveals
 /// the card to every player, so ordinary Undo cannot step back over it. It is
-/// no library reveal, so canceling the cast still reverses the payment.
+/// no library reveal, so canceling the cast still reverses the whole cast —
+/// refunding the life, returning the sacrificed permanent face down, and
+/// removing Ashnod's Altar's mana.
 #[test]
 fn a_face_down_sacrifice_during_payment_closes_undo_but_not_cast_cancellation() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
     let mut scenario = main_phase();
     let mountain = scenario.add_land_to_library_top(P0, "Mountain").id();
     let summons = scenario
@@ -1106,17 +1107,11 @@ fn a_face_down_sacrifice_during_payment_closes_undo_but_not_cast_cancellation() 
             generic: 1,
         })
         .id();
-    let triumph = scenario
-        .add_spell_to_hand_from_oracle(P0, "Bitter Triumph", true, BITTER_TRIUMPH)
-        .with_mana_cost(ManaCost::Cost {
-            shards: vec![ManaCostShard::Black],
-            generic: 1,
-        })
-        .id();
+    let _defiler = scenario.add_real_card(P0, "Defiler of Vigor", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Hand, db);
     let altar = scenario
         .add_artifact_from_oracle(P0, "Ashnod's Altar", ASHNODS_ALTAR)
         .id();
-    scenario.add_basic_land(P0, ManaColor::Black);
     let mut runner = scenario.build();
     add_mana(&mut runner, P0, ManaType::White, 2);
     cast(&mut runner, summons, Vec::new());
@@ -1126,39 +1121,29 @@ fn a_face_down_sacrifice_during_payment_closes_undo_but_not_cast_cancellation() 
         "reach guard: the Mountain was manifested"
     );
 
-    let card_id = runner.state().objects[&triumph].card_id;
+    let card_id = runner.state().objects[&bears].card_id;
     act(
         &mut runner,
         GameAction::CastSpell {
-            object_id: triumph,
+            object_id: bears,
             card_id,
             targets: Vec::new(),
             payment_mode: CastPaymentMode::Manual,
         },
     );
-    if matches!(
-        runner.state().waiting_for,
-        WaitingFor::TargetSelection { .. }
-    ) {
-        act(
-            &mut runner,
-            GameAction::ChooseTarget {
-                target: Some(TargetRef::Object(mountain)),
-            },
-        );
-    }
     assert!(
         matches!(
             runner.state().waiting_for,
-            WaitingFor::OptionalCostChoice { .. }
+            WaitingFor::DefilerPayment { .. }
         ),
-        "reach guard: Bitter Triumph targets the manifest and asks for its additional cost"
+        "reach guard: Defiler of Vigor offers its 2-life payment for Grizzly Bears, got {:?}",
+        runner.state().waiting_for
     );
-    act(&mut runner, GameAction::DecideOptionalCost { index: 1 });
-    assert_eq!(runner.life(P0), 17, "the additional cost paid 3 life");
+    act(&mut runner, GameAction::DecideOptionalCost { index: 0 });
+    assert_eq!(runner.life(P0), 18, "Defiler of Vigor paid 2 life");
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
-        "reach guard: the cast waits for its mana, got {:?}",
+        "reach guard: the cast waits for its remaining {{1}} mana, got {:?}",
         runner.state().waiting_for
     );
     let before_altar = runner.state().clone();
@@ -1205,8 +1190,8 @@ fn a_face_down_sacrifice_during_payment_closes_undo_but_not_cast_cancellation() 
     runner
         .act(GameAction::CancelCast)
         .expect("a face-down departure does not bar canceling the cast");
-    assert_eq!(runner.life(P0), 20, "the life payment is refunded");
-    assert_eq!(runner.state().objects[&triumph].zone, Zone::Hand);
+    assert_eq!(runner.life(P0), 20, "the Defiler life payment is refunded");
+    assert_eq!(runner.state().objects[&bears].zone, Zone::Hand);
     let restored_mountain = &runner.state().objects[&mountain];
     assert_eq!(
         restored_mountain.zone,
@@ -2078,13 +2063,44 @@ fn a_library_search_looks_at_the_whole_library_and_closes_the_window() {
         let offer = runner.state().clone();
         let mut library = library_top(&runner, 3);
 
-        assert!(
+        // Accepting "search your library and/or graveyard" first asks which zones
+        // to search; nothing hidden has been looked at yet, so Undo stays open.
+        assert_eq!(
             act(
                 &mut runner,
                 GameAction::DecideOptionalEffect { accept: true }
+            ),
+            None,
+            "the zone-selection prompt itself discloses nothing"
+        );
+        assert_eq!(admit(&runner, &offer), Ok(()));
+        let library_branch = match &runner.state().waiting_for {
+            WaitingFor::ChooseOneOfBranch { branches, .. } => branches
+                .iter()
+                .position(|branch| {
+                    matches!(
+                        branch.effect.as_ref(),
+                        engine::types::ability::Effect::SearchLibrary { source_zones, .. }
+                            if source_zones.contains(&Zone::Library)
+                    )
+                })
+                .expect("expected a branch that searches the library"),
+            other => panic!("expected zone-selection prompt, got {other:?}"),
+        };
+        let before_library_search = runner.state().clone();
+        assert!(
+            act(
+                &mut runner,
+                GameAction::ChooseBranch {
+                    index: library_branch,
+                }
             )
             .is_some(),
-            "the library search is irreversible"
+            "committing to search the library is irreversible"
+        );
+        assert_eq!(
+            admit(&runner, &before_library_search),
+            Err(UndoCheckpointRefusal::WindowClosed)
         );
         let mut looked = last_private_look(runner.state(), P0);
         looked.sort();

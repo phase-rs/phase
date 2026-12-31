@@ -478,15 +478,28 @@ it("steps back one reversible tap at a time, from the engine's newest action, an
   await tap(first);
   expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
-  // The second tap is applied in the engine while its play is still
-  // presenting: the store's newest checkpoint is the first tap's.
+  // The second tap is applied in the real WASM engine while its receipt has
+  // not yet published to the store: the store's newest checkpoint is still the
+  // first tap's, so Undo must step back from the engine's newer receipt.
+  const physicalMutate = adapter.mutateLocal!.bind(adapter);
+  const secondApplied = Promise.withResolvers<void>();
+  const releaseSecond = Promise.withResolvers<void>();
+  vi.spyOn(adapter, "mutateLocal").mockImplementationOnce(async (request, admission) => {
+    const receipt = await physicalMutate(request, admission);
+    secondApplied.resolve();
+    await releaseSecond.promise;
+    return receipt;
+  });
   const parked = dispatchAction(await manaAction(second), 0);
-  await vi.advanceTimersByTimeAsync(0);
+  await secondApplied.promise;
   expect(engine().objects[second].tapped).toBe(true);
   expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
   const undo = vi.spyOn(adapter, "undoToCheckpoint");
-  await clickUndo();
+  const undoing = clickUndo();
+  await vi.advanceTimersByTimeAsync(0);
+  releaseSecond.resolve();
+  await undoing;
   await parked;
   await expect(undo.mock.results[0].value).resolves.toEqual({ status: "restored" });
   expect(engine().objects[second].tapped, "the newest tap is stepped back").toBe(false);

@@ -8081,7 +8081,7 @@ mod restored_card_db_requirements_tests {
         type Restore = fn(&str, &str);
         let undo: Restore = |checkpoint, scope| {
             assert_eq!(
-                undo_to_checkpoint_inner(checkpoint, scope),
+                local_rewind_inner(checkpoint, scope, LocalRewind::TurnStart),
                 Ok(UndoOutcome::Restored)
             );
         };
@@ -8123,7 +8123,7 @@ mod restored_card_db_requirements_tests {
             .expect("the worker thread completes");
         assert!(owes_bolt(), "the worker's restore leaves P1's answer owed");
         assert_eq!(
-            undo_to_checkpoint_inner(&checkpoint, &scope),
+            local_rewind_inner(&checkpoint, &scope, LocalRewind::TurnStart),
             Ok(UndoOutcome::Restored)
         );
         assert_nothing_owed_at_p1_priority("pool");
@@ -8913,7 +8913,7 @@ mod restored_card_db_requirements_tests {
             // The first undo ends the recording, so the second one has none to end.
             assert_eq!(has_replay_recording(), first_undo);
             assert_eq!(
-                undo_to_checkpoint_inner(&json, &context.scope.unwrap()),
+                local_rewind_inner(&json, &context.scope.unwrap(), LocalRewind::TurnStart),
                 Ok(UndoOutcome::Restored)
             );
             assert_eq!(room_halves(), both_halves);
@@ -8993,7 +8993,7 @@ mod restored_card_db_requirements_tests {
                 Ok(SubmittedAction::Applied { .. })
             ));
             assert_eq!(
-                undo_to_checkpoint_inner(&json, &context.scope.unwrap()),
+                local_rewind_inner(&json, &context.scope.unwrap(), LocalRewind::TurnStart),
                 Ok(UndoOutcome::Restored)
             );
             let doors: Vec<_> = with_installed_state(|state| {
@@ -9064,7 +9064,7 @@ mod restored_card_db_requirements_tests {
                 Ok(SubmittedAction::Applied { .. })
             ));
             assert_eq!(
-                undo_to_checkpoint_inner(&json, &context.scope.unwrap()),
+                local_rewind_inner(&json, &context.scope.unwrap(), LocalRewind::TurnStart),
                 Ok(UndoOutcome::Restored)
             );
         };
@@ -16941,7 +16941,11 @@ mod javascript_round_trip_restore_tests {
         act(P0, GameAction::PassPriority);
         assert_ne!(installed().waiting_for, before.waiting_for);
         assert_eq!(
-            undo_to_checkpoint_inner(&javascript_round_trip(&json), &scope),
+            local_rewind_inner(
+                &javascript_round_trip(&json),
+                &scope,
+                LocalRewind::TurnStart,
+            ),
             Ok(UndoOutcome::Restored)
         );
         let restored = installed();
