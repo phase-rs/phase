@@ -90,14 +90,6 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
       if (now.pendingBlocker === objectId) now.setPendingBlocker(previous);
       return false;
     }
-    // A press on a descendant with its own taps (the blocked-abilities badge) was
-    // left uncaptured. It is a drag now: capture, so the lift and its click come
-    // back to this card, where the click is swallowed.
-    try {
-      card.setPointerCapture?.(event.pointerId);
-    } catch {
-      // Best effort, as in useLongPress.
-    }
     return true;
   }, [beginTracking, objectId]);
 

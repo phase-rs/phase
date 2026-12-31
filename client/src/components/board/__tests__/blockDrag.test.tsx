@@ -574,35 +574,6 @@ describe("presses and pointers that never drag", () => {
     expect(held(BLOCKER)).toEqual([]);
   });
 
-  it("captures the pointer when a drag starts on the blocked-abilities badge", () => {
-    const blocked = gameObjectFactory.creature(2, 2).onBattlefield().withId(BLOCKER).ownedBy(0)
-      .params({ blocked_abilities: [{ ability_index: 0, type: "CantBeActivated" }] }).build();
-    setupBoard({
-      prompt: blockerPrompt({
-        valid_blocker_ids: [BLOCKER],
-        valid_block_targets: { [BLOCKER]: [ATTACKER_A] },
-        block_capacities: { [BLOCKER]: 1 },
-        block_draft_rooms: { [BLOCKER]: [1] },
-      }),
-      rooms: { [BLOCKER]: [1] },
-      objects: [blocked, gameObjectFactory.creature(2, 2).onBattlefield().withId(ATTACKER_A).ownedBy(1).build()],
-    });
-    renderCards([BLOCKER, ATTACKER_A]);
-    const blocker = cardEl(BLOCKER);
-    const capture = vi.fn();
-    blocker.setPointerCapture = capture;
-    stubUnder(() => null);
-    const badge = blocker.querySelector("[data-owns-tap] [aria-label]");
-    if (!badge) throw new Error("the blocked-abilities badge is not rendered");
-
-    press(badge);
-    expect(capture).not.toHaveBeenCalled();
-    act(() => { move(badge, 40); });
-    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
-    // Red if BlockDrag.begin stops capturing.
-    expect(capture).toHaveBeenCalledExactlyOnceWith(1);
-  });
-
   it.each(["touch", "pen"])("%s pointers never drag", (pointerType) => {
     setupBoard();
     renderCards();
