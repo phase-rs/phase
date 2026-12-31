@@ -465,7 +465,7 @@ impl ReplayPlayer {
                 .map(|entry| entry.id);
             let copies_to_cast_before = concedes_with_card_copies_to_cast(&state, &recorded.action);
             let exact_choice_before = concedes_at_an_exact_card_choice(&state, &recorded.action);
-            let vote_open_before = matches!(state.waiting_for, WaitingFor::VoteChoice { .. });
+            let vote_before = open_vote(&state);
             let stack_exit_before = StackExitReplayStep::capture(self.log.format_version, &state);
             let applied =
                 apply_recorded(&mut state, recorded).map_err(|e| ReplayError::Desync {
@@ -489,7 +489,7 @@ impl ReplayPlayer {
                 });
             }
             reject_legacy_unrevealed_sheets(self.log.format_version, &state, recorded.seq)?;
-            if !vote_open_before {
+            if open_vote(&state) != vote_before {
                 reject_incompatible_vote_prompt(self.log.format_version, &state, recorded.seq)?;
             }
             reject_pre_exile_card_copy_recording(
@@ -682,6 +682,16 @@ fn apply_recorded(
             apply_verified_ai_priority_pass(state, recorded.actor, &contract, action)
         }
     }
+}
+
+/// The spell or ability whose vote is open. A step can end one vote and open the next, when
+/// the players pass automatically in between.
+fn open_vote(state: &GameState) -> Option<ObjectId> {
+    let WaitingFor::VoteChoice { source_id, .. } = &state.waiting_for else {
+        return None;
+    };
+    let resolving = state.resolving_stack_entry.as_ref();
+    Some(resolving.map_or(*source_id, |entry| entry.id))
 }
 
 /// Earlier formats lacked player votes and started secret votes with the
@@ -5121,6 +5131,59 @@ mod tests {
         for version in [PLAYER_VOTE_FORMAT_VERSION - 1, PLAYER_VOTE_FORMAT_VERSION] {
             assert_eq!(replay_at(runner.state(), &log, version).unwrap(), live);
         }
+    }
+
+    /// P0 copies P1's Truth or Consequences with Twincast. Both pass automatically, so the last
+    /// ballot of the copy's vote opens the vote of P1's own spell, which used to start with P1.
+    #[test]
+    fn legacy_secret_vote_is_refused_when_it_opens_as_another_ends() {
+        const TWINCAST: &str =
+            "Copy target instant or sorcery spell. You may choose new targets for the copy.";
+        let (copier, caster) = (PlayerId(0), PlayerId(1));
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.add_enchantment_from_oracle(caster, "Leyline of Anticipation", LEYLINE);
+        for _ in 0..4 {
+            scenario.add_land_to_library_top(copier, "Island");
+        }
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(caster, "Truth or Consequences", false, TRUTH)
+            .id();
+        let twincast = scenario
+            .add_spell_to_hand_from_oracle(copier, "Twincast", true, TWINCAST)
+            .id();
+        let mut runner = scenario.build();
+        runner.act(GameAction::PassPriority).unwrap();
+        runner.cast(spell).commit();
+        runner.act(GameAction::PassPriority).unwrap();
+        runner.cast(twincast).target_object(spell).commit();
+        while !matches!(runner.state().waiting_for, WaitingFor::VoteChoice { .. }) {
+            let action = match runner.state().waiting_for {
+                WaitingFor::Priority { .. } => GameAction::PassPriority,
+                _ => GameAction::KeepAllCopyTargets,
+            };
+            runner.act(action).unwrap();
+        }
+        let truth = || GameAction::ChooseOption {
+            choice: "truth".to_string(),
+        };
+        runner.act(truth()).unwrap();
+        for player in [copier, caster] {
+            let mode = PriorityPassingMode::AutoPass;
+            crate::game::engine::select_priority_passing_mode(runner.state_mut(), player, mode)
+                .unwrap();
+        }
+        let (live, log) = record_steps(runner.state(), &[(caster, truth())]);
+        assert_eq!(live.players[0].hand.len(), 2, "the copy resolved");
+        assert!(matches!(
+            &live.waiting_for,
+            WaitingFor::VoteChoice { player, controller, ballots, .. }
+                if *player == copier && *controller == caster && ballots.is_empty()
+        ));
+        let current = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION);
+        assert_eq!(current.unwrap(), live);
+        let older = replay_at(runner.state(), &log, PLAYER_VOTE_FORMAT_VERSION - 1);
+        assert!(matches!(older, Err(ReplayError::Desync { index: 0, .. })));
     }
 
     fn vote_prompt_recordings(runner: &GameRunner) -> [(GameState, ReplayLog); 2] {
