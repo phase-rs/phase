@@ -2979,6 +2979,7 @@ mod tests {
     /// How often the AI declares the Monolith loop, by the cards it has a use for the mana for.
     mod mana_loop_counts {
         use super::*;
+        use crate::reach::loop_price::{x_end, Work, MOST_WORK_BESIDE_SEARCH};
         use crate::search::choose_action_with_session_diagnostic;
         use crate::test_support::shared_integration_card_db;
         use engine::ai_support::AiDecisionContract;
@@ -3749,6 +3750,10 @@ mod tests {
                 takes(4, TWO, &["Fireball"]).against(WALL),
                 // 4 kill the Shaman, but P1 can take them all.
                 takes(7, &["Mountain"], &["Blaze"]).life(9),
+                // Divided among all it can hit it needs no more mana, but P1 alone can take it.
+                takes(2, &["Mountain"], &["Fireball"])
+                    .against(&["Llanowar Elves", "Grizzly Bears", "Grizzly Bears"])
+                    .life(4),
             ]);
         }
 
@@ -3778,10 +3783,38 @@ mod tests {
             ]);
         }
 
-        /// Each X is asked for at sixteen lands, with no loop to pay for it.
+        /// P0's X prompt for the spell `name`, cast from a game of no loop with as many lands as said.
+        fn at_x_prompt(name: &str, lands: usize, theirs: Cards) -> GameRunner {
+            let db = shared_integration_card_db();
+            let config = create_config(AiDifficulty::Medium, Platform::Native);
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            for land in 0..lands {
+                let land = if land == 0 { "Forest" } else { "Mountain" };
+                scenario.add_real_card(P0, land, Zone::Battlefield, db);
+            }
+            for card in theirs {
+                scenario.add_real_card(P1, card, Zone::Battlefield, db);
+            }
+            let spell = scenario.add_real_card(P0, name, Zone::Hand, db);
+            let mut run = scenario.build();
+            run.act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: run.state().objects[&spell].card_id,
+                targets: Vec::new(),
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("the cast");
+            while !matches!(run.state().waiting_for, WaitingFor::ChooseXValue { .. }) {
+                let mut rng = SmallRng::seed_from_u64(0);
+                let action = choose_action(run.state(), P0, &config, &mut rng);
+                run.act(action.expect("a target")).expect("a legal action");
+            }
+            run
+        }
+
         #[test]
         fn x_outside_a_loop_stops_where_a_greater_one_does_no_more() {
-            let db = shared_integration_card_db();
             let config = create_config(AiDifficulty::Medium, Platform::Native);
             for (name, theirs, greatest, x) in [
                 ("Blaze", WALL, 15, 9),
@@ -3790,37 +3823,16 @@ mod tests {
                 // Its target is chosen after X, and may be P1.
                 ("Worldsoul's Rage", &["Llanowar Elves"], 14, 14),
             ] {
-                let mut scenario = GameScenario::new();
-                scenario.at_phase(Phase::PreCombatMain);
-                for land in ["Mountain"; 15].iter().chain(&["Forest"]) {
-                    scenario.add_real_card(P0, land, Zone::Battlefield, db);
-                }
-                for card in theirs {
-                    scenario.add_real_card(P1, card, Zone::Battlefield, db);
-                }
-                let spell = scenario.add_real_card(P0, name, Zone::Hand, db);
-                let mut run = scenario.build();
-                run.act(GameAction::CastSpell {
-                    object_id: spell,
-                    card_id: run.state().objects[&spell].card_id,
-                    targets: Vec::new(),
-                    payment_mode: CastPaymentMode::Auto,
-                })
-                .expect("the cast");
-                let mut rng = SmallRng::seed_from_u64(0);
-                let max = loop {
-                    if let WaitingFor::ChooseXValue { max, .. } = run.state().waiting_for {
-                        break max;
-                    }
-                    let action = choose_action(run.state(), P0, &config, &mut rng);
-                    run.act(action.expect("a target")).expect("a legal action");
+                let run = at_x_prompt(name, 16, theirs);
+                let WaitingFor::ChooseXValue { max, .. } = run.state().waiting_for else {
+                    unreachable!("at the prompt");
                 };
                 let state = run.state();
                 assert_eq!(max, greatest, "{name}");
                 let picked = choose_action_with_session_diagnostic(
                     state,
                     &config,
-                    &mut rng,
+                    &mut SmallRng::seed_from_u64(0),
                     &AiSession::arc_from_game(state),
                     &AiDecisionContract::issue(state, P0),
                 );
@@ -3838,6 +3850,31 @@ mod tests {
                     "{name}: {}",
                     receipt.selection_explanation
                 );
+            }
+        }
+
+        /// CR 601.2c: which of them it takes is chosen after X, and a greater X may do more there.
+        #[test]
+        fn an_x_that_leaves_one_of_several_targets_is_not_lowered() {
+            const ELVES: Cards = &["Llanowar Elves", "Grizzly Bears", "Grizzly Bears"];
+            const GIANT: Cards = &["Leyline of Sanctity", "Llanowar Elves", "Hill Giant"];
+            const DRAGON: Cards = &["Llanowar Elves", "Llanowar Elves", "Shivan Dragon"];
+            for (name, theirs, greatest) in [
+                ("Fireball", ELVES, 7),
+                // 1 kills the Elves, and 3 can kill the Giant.
+                ("Rolling Thunder", GIANT, 3),
+                // It takes two of the three, the Dragon perhaps.
+                ("Shatterskull Smashing", DRAGON, 5),
+            ] {
+                let run = at_x_prompt(name, 8, theirs);
+                let lowered = x_end(
+                    run.state(),
+                    P0,
+                    greatest,
+                    &Work::new(MOST_WORK_BESIDE_SEARCH),
+                )
+                .ok();
+                assert_eq!(lowered, None, "{name}");
             }
         }
     }

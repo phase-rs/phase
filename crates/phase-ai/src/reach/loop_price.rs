@@ -830,7 +830,7 @@ fn answer(
         prompt if prompt.acting_player() != Some(player) => None,
         WaitingFor::TargetSelection { selection, .. }
         | WaitingFor::TriggerTargetSelection { selection, .. } => {
-            Some(aim(state, player, selection, answers))
+            aim(state, player, selection, answers)
         }
         WaitingFor::ChooseXValue { max, .. } => {
             let value = match x_end(state, player, *max, work) {
@@ -875,13 +875,14 @@ fn given(state: &GameState) -> impl Iterator<Item = GameAction> {
         .filter(|action| *action != GameAction::CancelCast)
 }
 
-/// The target `player` chooses next at `state`, its opponents' first.
+/// The target `player` chooses next at `state`, its opponents' first; `None` when an X spell for
+/// several targets can't take all that oppose it.
 fn aim(
     state: &GameState,
     player: PlayerId,
     selection: &TargetSelectionProgress,
     answers: &mut Answers,
-) -> GameAction {
+) -> Option<GameAction> {
     let opposing = |target: &TargetRef| match target {
         TargetRef::Player(seat) => is_opponent(state, player, *seat),
         TargetRef::Object(id) => (state.objects.get(id))
@@ -909,13 +910,15 @@ fn aim(
     let mut aims = (targets.into_iter()).map(|target| GameAction::ChooseTarget {
         target: Some(target),
     });
-    // An X spell for several targets takes all that oppose it.
     let aim = if x_slots > 1 {
+        if aims.len() > x_slots - selection.current_slot {
+            return None;
+        }
         aims.next()
     } else {
         answers.take(aims.collect())
     };
-    aim.unwrap_or(GameAction::ChooseTarget { target: None })
+    Some(aim.unwrap_or(GameAction::ChooseTarget { target: None }))
 }
 
 /// CR 118.12a: whether the mana `state` asks a player for can be paid. The engine takes a "yes"
@@ -1214,7 +1217,8 @@ pub(crate) fn x_end(
 }
 
 /// The games that `x` at `player`'s X prompt can leave, one for each way of aiming it, and what is
-/// [`standing`] in each; none when `x` can't be paid for.
+/// [`standing`] in each; none when `x` can't be paid for. Several targets chosen after `x` are only
+/// aimed at in one way, known to be the best when it leaves none of them.
 fn ends_of(
     x: u32,
     state: &GameState,
@@ -1222,19 +1226,36 @@ fn ends_of(
     work: &Work,
 ) -> Result<Vec<(usize, GameState)>, Stop> {
     let mut answers = Answers::default();
-    let mut ends = Vec::new();
+    let (mut ends, mut is_known) = (Vec::new(), false);
     loop {
         let choose = GameAction::ChooseX { value: x };
         match finish(state, player, choose, &mut answers, work) {
-            Ok(made) => ends.push((standing(&made.state, player), made.state)),
+            Ok(made) => {
+                is_known |= !leaves_one_of_several(&made);
+                ends.push((standing(&made.state, player), made.state));
+            }
             Err(Stop::Refused) => {}
             Err(Stop::Short) => return Ok(Vec::new()),
             Err(_) => return Err(Stop::Unknown),
         }
         if !answers.step() {
-            return Ok(ends);
+            is_known |= ends.is_empty();
+            return is_known.then_some(ends).ok_or(Stop::Unknown);
         }
     }
+}
+
+/// Whether the play `made` could choose more than one target, and one it chose is still there.
+fn leaves_one_of_several(made: &Played) -> bool {
+    let targets = (made.actions.iter()).filter_map(|action| match action {
+        GameAction::ChooseTarget { target } => Some(target.as_ref()),
+        _ => None,
+    });
+    targets.clone().nth(1).is_some()
+        && targets.flatten().any(|target| match target {
+            TargetRef::Player(seat) => is_alive(&made.state, *seat),
+            TargetRef::Object(id) => made.state.battlefield.contains(id),
+        })
 }
 
 /// How many permanents and players that oppose `player` are left at `state`.
