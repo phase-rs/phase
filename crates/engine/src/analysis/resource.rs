@@ -2026,14 +2026,15 @@ impl PeriodicDelta {
         // CR 701.17a + CR 121.1 + CR 704.5b: milling an empty library loses nothing, so the
         // library crosses only on a draw; each repetition mills first, so the draw that finds it
         // empty comes in the repetition the whole per-repetition loss exhausts it.
+        // The instructed mills are keyed by the storage seat (holder), not by player.
+        let pile = state.zone_storage_seat(Zone::Library, p.id);
         let mills = self
             .instructed_mills
             .as_ref()
-            .and_then(|mills| mills.get(&p.id))
+            .and_then(|mills| mills.get(&pile))
             .map_or(0, |mill| mill.per_repetition);
         // CR 121.1 + CR 704.5b: every seat's draws and mills empty a pile the format shares, and
         // only a seat that draws from it loses, so that seat crosses at the whole pile's loss.
-        let pile = state.zone_storage_seat(Zone::Library, p.id);
         let shared_draws = (state.shared_zone_holder(Zone::Library))
             .map(|_| self.shared_draws.get(&p.id).copied().unwrap_or_default());
         let library_rate = |at: &PeriodicDelta| {
