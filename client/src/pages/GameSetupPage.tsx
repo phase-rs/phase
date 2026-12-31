@@ -459,7 +459,7 @@ export function GameSetupPage() {
           <div className="order-first md:sticky md:top-8 md:order-last md:self-start">
             <MenuPanel className="flex flex-col gap-4 px-4 py-4">
               {setupError && (
-                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+                <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200 [overflow-wrap:anywhere]">
                   {setupError}
                 </div>
               )}

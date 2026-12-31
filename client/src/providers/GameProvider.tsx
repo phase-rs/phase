@@ -911,6 +911,8 @@ export interface GameProviderProps {
    *  cEDH table — lets callers show a typed modal rather than matching by
    *  string substring on the error message. */
   onNoDeck?: (reason?: string, bracketViolation?: boolean) => void;
+  /** Called when a saved game's resume fails and the user should be sent back to setup. */
+  onResumeFailed?: (reason: string) => void;
   onDraftMatchReturn?: (outcome: DraftMatchPodReturn) => void;
   children: ReactNode;
 }
@@ -939,6 +941,7 @@ export function GameProvider({
   onReady,
   onCardDataMissing,
   onNoDeck,
+  onResumeFailed,
   onDraftMatchReturn,
   children,
 }: GameProviderProps) {
@@ -958,6 +961,7 @@ export function GameProvider({
   const onReadyRef = useRef(onReady);
   const onCardDataMissingRef = useRef(onCardDataMissing);
   const onNoDeckRef = useRef(onNoDeck);
+  const onResumeFailedRef = useRef(onResumeFailed);
   const onDraftMatchReturnRef = useRef(onDraftMatchReturn);
   // `t` is referenced inside the game-setup effect. Keep it in a ref (like the
   // callback props above) so the effect dep array stays free of it — a language
@@ -969,6 +973,7 @@ export function GameProvider({
   onReadyRef.current = onReady;
   onCardDataMissingRef.current = onCardDataMissing;
   onNoDeckRef.current = onNoDeck;
+  onResumeFailedRef.current = onResumeFailed;
   onDraftMatchReturnRef.current = onDraftMatchReturn;
   tRef.current = t;
 
@@ -2033,7 +2038,7 @@ export function GameProvider({
       if (cancelled) return;
       if (error instanceof GameDiscarded) return onNoDeckRef.current?.();
       const translate = tRef.current;
-      onNoDeckRef.current?.(
+      onResumeFailedRef.current?.(
         error instanceof CheckpointHistoryUnavailable ? translate("gameProvider.toasts.turnHistoryUnavailable")
           : error instanceof CardDatabaseUnavailable ? translate("gameProvider.resumeReset.cardDataUnavailable")
           : error instanceof EngineRestoreRefusal || (error instanceof AdapterError

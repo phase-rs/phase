@@ -70,6 +70,7 @@ for (const { failure, result } of [
     await page.evaluate(async ({ failure, invalidAbilityKey }) => {
       await Reflect.get(globalThis, "openLocalResumeProof")(failure, invalidAbilityKey);
     }, { failure, invalidAbilityKey });
+    await page.getByRole("button", { name: "Resume saved game", exact: true }).click();
 
     await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
     const expected = failure === "engine"
@@ -105,8 +106,9 @@ test("a repeated resume refusal lets the second Back leave the game", async ({ p
   await page.waitForFunction(() => Reflect.has(globalThis, "openLocalResumeProof"));
   const invalidAbilityKey = "unrecognized ability record ".repeat(16).trim();
   await page.evaluate(async (key) => {
-    await Reflect.get(globalThis, "openLocalResumeProof")("engine", key, { precedingHistoryEntry: true });
+    await Reflect.get(globalThis, "openLocalResumeProof")("engine", key);
   }, invalidAbilityKey);
+  await page.getByRole("button", { name: "Resume saved game", exact: true }).click();
 
   const expected = `Could not restore saved game: Failed to deserialize GameState: invalid ability usage key: ${invalidAbilityKey}`;
   const refusal = page.getByText(expected, { exact: true });
@@ -134,6 +136,7 @@ test("local continuation refusal shows on setup, keeps the save, and the same de
   await page.evaluate(async (key) => {
     await Reflect.get(globalThis, "openLocalResumeProof")("continuation", key);
   }, invalidAbilityKey);
+  await page.getByRole("button", { name: "Resume saved game", exact: true }).click();
 
   await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
   await expect(page.getByText(
@@ -157,20 +160,23 @@ test("local continuation refusal shows on setup, keeps the save, and the same de
   });
 });
 
-for (const { title, failure, viewport } of [
-  { title: "local resume refusal sits at the top of setup at 390x844", failure: "continuation", viewport: { width: 390, height: 844 } },
-  { title: "local resume refusal sits at the top of setup at 1280x720", failure: "continuation", viewport: { width: 1280, height: 720 } },
-  { title: "local resume long engine refusal sits at the top of setup at 390x844", failure: "engine", viewport: { width: 390, height: 844 } },
+for (const { title, failure, viewport, unbrokenKey } of [
+  { title: "local resume refusal sits at the top of setup at 390x844", failure: "continuation", viewport: { width: 390, height: 844 }, unbrokenKey: false },
+  { title: "local resume refusal sits at the top of setup at 1280x720", failure: "continuation", viewport: { width: 1280, height: 720 }, unbrokenKey: false },
+  { title: "local resume long engine refusal sits at the top of setup at 390x844", failure: "engine", viewport: { width: 390, height: 844 }, unbrokenKey: true },
 ] as const) {
   test(title, async ({ page }) => {
     await page.setViewportSize(viewport);
     await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
     await page.goto(proofUrl);
     await page.waitForFunction(() => Reflect.has(globalThis, "openLocalResumeProof"));
-    const invalidAbilityKey = "unrecognized ability record ".repeat(16).trim();
+    const invalidAbilityKey = unbrokenKey
+      ? "unrecognizedabilityrecord".repeat(16)
+      : "unrecognized ability record ".repeat(16).trim();
     await page.evaluate(async ({ failure, invalidAbilityKey }) => {
       await Reflect.get(globalThis, "openLocalResumeProof")(failure, invalidAbilityKey);
     }, { failure, invalidAbilityKey });
+    await page.getByRole("button", { name: "Resume saved game", exact: true }).click();
 
     await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
     const expected = failure === "engine"
@@ -182,6 +188,13 @@ for (const { title, failure, viewport } of [
     const startBox = (await page.getByRole("button", { name: /^Start Match/ }).boundingBox())!;
     expect.soft(bannerBox.y + bannerBox.height).toBeLessThanOrEqual(startBox.y);
     await expect.soft(banner).toBeInViewport({ ratio: 1 });
+    if (unbrokenKey) {
+      const layout = await banner.evaluate(
+        "el => { const rect = el.getBoundingClientRect(); return { scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, right: rect.right, viewportWidth: window.innerWidth }; }",
+      ) as { scrollWidth: number; clientWidth: number; right: number; viewportWidth: number };
+      expect(layout.scrollWidth).toBeLessThanOrEqual(layout.clientWidth);
+      expect(layout.right).toBeLessThanOrEqual(layout.viewportWidth);
+    }
   });
 }
 

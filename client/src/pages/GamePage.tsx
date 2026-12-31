@@ -353,10 +353,6 @@ type GamePageMode =
 
 const DRAFT_POD_PATH = "/draft-pod";
 
-// A failed resume entry pushes /setup once so Back retries it; a second
-// failure for that same history entry replaces /setup so Back can leave.
-const failedResumeEntries = new Set<string>();
-
 export function GamePage() {
   const { t } = useTranslation(["game", "multiplayer"]);
   const navigate = useNavigate();
@@ -918,16 +914,22 @@ export function GamePage() {
         setBracketViolationError(reason);
         return;
       }
-      const entry = `${gameId}:${location.key}`;
-      const retried = failedResumeEntries.has(entry);
-      failedResumeEntries.add(entry);
-      navigate("/setup", retried
-        ? { state: { setupError: reason }, replace: true }
-        : { state: { setupError: reason } });
+      navigate("/setup", { state: { setupError: reason } });
       return;
     }
     navigate("/");
-  }, [navigate, sourceParam, draftIdParam, gameId, location.key]);
+  }, [navigate, sourceParam, draftIdParam]);
+
+  const handleResumeFailed = useCallback((reason: string) => {
+    if (sourceParam === "draft" && draftIdParam) {
+      handleNoDeck(reason);
+      return;
+    }
+    navigate("/setup", {
+      state: { setupError: reason },
+      replace: navigationType !== "PUSH",
+    });
+  }, [navigate, sourceParam, draftIdParam, navigationType, handleNoDeck]);
 
   const handleCardDataMissing = useCallback(() => {
     setShowCardDataMissing(true);
@@ -977,6 +979,7 @@ export function GamePage() {
       }
       onCardDataMissing={handleCardDataMissing}
       onNoDeck={handleNoDeck}
+      onResumeFailed={handleResumeFailed}
       onDraftMatchReturn={({ cleanup, destinationVisit }) => navigate(DRAFT_POD_PATH, {
         state: { draftRoomCleanup: cleanup, draftDestinationVisit: destinationVisit },
       })}

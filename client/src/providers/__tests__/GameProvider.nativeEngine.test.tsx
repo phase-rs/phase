@@ -1640,10 +1640,11 @@ describe("GameProvider native AI routing", () => {
     expect(loadGameStrict).not.toHaveBeenCalled();
   });
 
-  it("consumes an explicit fresh local launch once before consulting persistence", async () => {
+  it("row 2: a fresh local launch reads no save, and a later setup change reports its resume failure", async () => {
     preferences.nativeEngineEnabled = false;
     loadGameStrict.mockRejectedValue(new Error("database unavailable"));
     const onNoDeck = vi.fn();
+    const onResumeFailed = vi.fn();
     const game = (difficulty: string) => (
       <GameProvider
         gameId="fresh-local-rematch"
@@ -1651,6 +1652,7 @@ describe("GameProvider native AI routing", () => {
         difficulty={difficulty}
         freshAiLaunch
         onNoDeck={onNoDeck}
+        onResumeFailed={onResumeFailed}
       >
         <div />
       </GameProvider>
@@ -1659,9 +1661,11 @@ describe("GameProvider native AI routing", () => {
     await waitFor(() => expect(gameStoreState.initGame).toHaveBeenCalledOnce());
     expect(loadGameStrict).not.toHaveBeenCalled();
     expect(onNoDeck).not.toHaveBeenCalled();
+    expect(onResumeFailed).not.toHaveBeenCalled();
 
     await act(async () => { view.rerender(game("Hard")); });
-    await waitFor(() => expect(onNoDeck).toHaveBeenCalledExactlyOnceWith("The saved game could not be read."));
+    await waitFor(() => expect(onResumeFailed).toHaveBeenCalledExactlyOnceWith("The saved game could not be read."));
+    expect(onNoDeck).not.toHaveBeenCalled();
     expect(loadGameStrict).toHaveBeenCalledExactlyOnceWith("fresh-local-rematch");
     expect(gameStoreState.initGame).toHaveBeenCalledOnce();
   });
@@ -1670,12 +1674,14 @@ describe("GameProvider native AI routing", () => {
     preferences.nativeEngineEnabled = false;
     loadGameStrict.mockRejectedValue(new Error("database unavailable"));
     const onNoDeck = vi.fn();
+    const onResumeFailed = vi.fn();
     render(
-      <GameProvider gameId="plain-local-address" mode="local" onNoDeck={onNoDeck}>
+      <GameProvider gameId="plain-local-address" mode="local" onNoDeck={onNoDeck} onResumeFailed={onResumeFailed}>
         <div />
       </GameProvider>,
     );
-    await waitFor(() => expect(onNoDeck).toHaveBeenCalledExactlyOnceWith("The saved game could not be read."));
+    await waitFor(() => expect(onResumeFailed).toHaveBeenCalledExactlyOnceWith("The saved game could not be read."));
+    expect(onNoDeck).not.toHaveBeenCalled();
     expect(loadGameStrict).toHaveBeenCalledExactlyOnceWith("plain-local-address");
     expect(gameStoreState.initGame).not.toHaveBeenCalled();
   });
@@ -1688,7 +1694,8 @@ describe("GameProvider native AI routing", () => {
     else probe.mockResolvedValue(route === "saved" ? saved : null);
     loadGameStrict.mockImplementation(probe);
     const onNoDeck = vi.fn();
-    render(<GameProvider gameId="refused-probe" mode="ai" onNoDeck={onNoDeck}><div /></GameProvider>);
+    const onResumeFailed = vi.fn();
+    render(<GameProvider gameId="refused-probe" mode="ai" onNoDeck={onNoDeck} onResumeFailed={onResumeFailed}><div /></GameProvider>);
     if (route === "missing") {
       await waitFor(() => expect(saveActiveGame).toHaveBeenCalledWith(expect.objectContaining({
         id: "refused-probe", nativeSession: expect.objectContaining({ gameCode: "NATIVE-SESSION" }),
@@ -1706,7 +1713,8 @@ describe("GameProvider native AI routing", () => {
           "refused-probe", expect.anything(), saved, expect.anything(),
         ));
       } else {
-        await waitFor(() => expect(onNoDeck).toHaveBeenCalledExactlyOnceWith("The saved game could not be read."));
+        await waitFor(() => expect(onResumeFailed).toHaveBeenCalledExactlyOnceWith("The saved game could not be read."));
+        expect(onNoDeck).not.toHaveBeenCalled();
         expect(gameStoreState.resumeGame).not.toHaveBeenCalled();
       }
       expect(gameStoreState.initGame).not.toHaveBeenCalled();
@@ -1715,7 +1723,8 @@ describe("GameProvider native AI routing", () => {
       expect(clearActiveGame).not.toHaveBeenCalled();
     }
     expect(loadGameStrict).toHaveBeenCalledTimes(2);
-    if (route !== "unreadable") expect(onNoDeck).not.toHaveBeenCalled();
+    expect(onNoDeck).not.toHaveBeenCalled();
+    if (route !== "unreadable") expect(onResumeFailed).not.toHaveBeenCalled();
     expect(multiplayerState.showToast).not.toHaveBeenCalled();
   });
 

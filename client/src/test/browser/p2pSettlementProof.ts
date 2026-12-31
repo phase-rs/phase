@@ -1,6 +1,6 @@
 import { createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { BrowserRouter, Route, Routes } from "react-router";
+import { BrowserRouter, Route, Routes, useNavigate } from "react-router";
 import "../../i18n";
 import "../../index.css";
 import { P2PGuestAdapter, P2PHostAdapter } from "../../adapter/p2p-adapter";
@@ -233,9 +233,23 @@ interface LocalResumeProofState {
 }
 
 let localResumeProofRoot: Root | null = null;
+let localResumeTargetUrl: string | null = null;
 function unmountLocalResumeProof(): void {
   localResumeProofRoot?.unmount();
   localResumeProofRoot = null;
+}
+
+function ResumeHome() {
+  const navigate = useNavigate();
+  return createElement("div", null,
+    createElement("h1", null, "Home"),
+    createElement("button", {
+      type: "button",
+      onClick: () => {
+        if (localResumeTargetUrl) navigate(localResumeTargetUrl);
+      },
+    }, "Resume saved game"),
+  );
 }
 
 function installLaunchableLocalDeck(): void {
@@ -275,7 +289,7 @@ function mountLocalResumeProof(wasm: WasmAdapter) {
       createElement(Routes, null,
         createElement(Route, { element: createElement(AppShell) },
           createElement(Route, { path: "/setup", element: createElement(GameSetupPage) }),
-          createElement(Route, { path: "/", element: createElement("h1", null, "Home") }),
+          createElement(Route, { path: "/", element: createElement(ResumeHome) }),
         ),
         createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
       ),
@@ -300,7 +314,6 @@ function mountLocalResumeProof(wasm: WasmAdapter) {
 Reflect.set(globalThis, "openLocalResumeProof", async (
   failure: "engine" | "storage" | "card-data" | "continuation",
   invalidAbilityKey: string,
-  options: { precedingHistoryEntry?: boolean } = {},
 ) => {
   let wasm = getSharedAdapter();
   const gameId = localSaveGameId;
@@ -336,12 +349,8 @@ Reflect.set(globalThis, "openLocalResumeProof", async (
   const gameUrl = failure === "continuation"
     ? `/game/${gameId}?mode=local&format=${localResumeProofFormat}`
     : `/game/${gameId}?mode=local`;
-  if (options.precedingHistoryEntry) {
-    history.replaceState(null, "", "/");
-    history.pushState(null, "", gameUrl);
-  } else {
-    history.replaceState(null, "", gameUrl);
-  }
+  localResumeTargetUrl = gameUrl;
+  history.replaceState(null, "", "/");
   const inspect = mountLocalResumeProof(wasm);
   Reflect.set(globalThis, "retainedLocalResumeProof", async () => {
     const failedRead = IDBObjectStore.prototype.get;
@@ -614,6 +623,10 @@ async function prepareLocalSave(wasm: WasmAdapter) {
         children: createElement("p", null, "Saved local game"),
         onNoDeck: (reason) => {
           report.error = reason ?? "";
+          report.status = "refused";
+        },
+        onResumeFailed: (reason) => {
+          report.error = reason;
           report.status = "refused";
         },
       }));
