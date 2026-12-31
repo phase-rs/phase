@@ -431,6 +431,7 @@ fn entrant_facts() {
         Coffers,
         Urborg,
         ManaTrigger(&'static str, i32),
+        ManaReplacement(&'static str, PlayerId, &'static [ManaType]),
         Commander,
         Outside(usize),
     }
@@ -469,7 +470,7 @@ fn entrant_facts() {
 
     let db = shared_card_db().unwrap();
     let mut failures = Vec::new();
-    // Each inner vector is one action. A missing ALL still has readable siblings.
+    // Each inner vector is one action. A missing ALL can still have readable siblings.
     let blue = vec![vec![U]];
     let double_blue = vec![vec![U, U]];
     let dual = vec![vec![U], vec![B]];
@@ -496,6 +497,20 @@ fn entrant_facts() {
             &double_blue,
             2,
         ),
+        (
+            "Island",
+            ManaReplacement("Mana Reflection", P0, &[U, U]),
+            None,
+            &empty,
+            2,
+        ),
+        (
+            "Island",
+            ManaReplacement("Contamination", P1, &[B]),
+            None,
+            &empty,
+            2,
+        ),
         (DUAL, Plain, Some(&dual), &dual, 3),
         ("Shivan Reef", Plain, Some(&pain), &colorless, 4),
         ("Cascade Bluffs", Plain, Some(&colorless), &colorless, 2),
@@ -517,7 +532,9 @@ fn entrant_facts() {
             let (front, back, back_all, back_free) = match setup {
                 Commander | Outside(_) => (T, "Burnwillow Clearing", Some(&empty), &empty),
                 Coffers => (F, "Fell Mire", Some(&black), &black),
-                Urborg | ManaTrigger(..) => (H, "Hydroelectric Laboratory", all, free),
+                Urborg | ManaTrigger(..) | ManaReplacement(..) => {
+                    (H, "Hydroelectric Laboratory", all, free)
+                }
                 Basic | Plain | Funded | Haste => {
                     (H, "Hydroelectric Laboratory", Some(&blue), &blue)
                 }
@@ -562,6 +579,9 @@ fn entrant_facts() {
                 }
                 ManaTrigger(card, _) => {
                     s.add_real_card(P1, card, Zone::Battlefield, db);
+                }
+                ManaReplacement(card, controller, _) => {
+                    s.add_real_card(controller, card, Zone::Battlefield, db);
                 }
                 Commander => {
                     // CR 106.7 + CR 903.8: Pool can copy tapped Clearing's green for Animar.
@@ -691,10 +711,16 @@ fn entrant_facts() {
                         unknown += 1;
                     }
                 }
-                assert_eq!(unknown, usize::from(expected_all.is_none()), "{label}");
+                // CR 106.12b: the action reader sees blue before replacement at production.
+                let raw = if matches!(setup, ManaReplacement(..)) {
+                    Some(&blue)
+                } else {
+                    expected_all
+                };
+                assert_eq!(unknown, usize::from(raw.is_none()), "{label}");
                 assert_eq!(
                     sorted(readable),
-                    sorted(expected_all.unwrap_or(&colorless).clone()),
+                    sorted(raw.unwrap_or(&colorless).clone()),
                     "{label} {face}"
                 );
                 let expected = LandMana {
@@ -716,9 +742,14 @@ fn entrant_facts() {
                         mana: Some(expected),
                     });
                 } else {
-                    if let ManaTrigger(_, life) = setup {
-                        // CR 605.4a + CR 120.3a: the bonus mana and any damage
-                        // to the tapper resolve before priority returns.
+                    let tap_result = match setup {
+                        // CR 605.4a + CR 120.3a: bonus mana and damage resolve before priority.
+                        ManaTrigger(_, life) => Some((life, &[U, U][..])),
+                        ManaReplacement(_, _, mana) => Some((40, mana)),
+                        Basic | Plain | Funded | Haste | Coffers | Urborg | Commander
+                        | Outside(_) => None,
+                    };
+                    if let Some((life, mana)) = tap_result {
                         let tap = activatable_mana_actions_for_player(next, P0)
                             .into_iter()
                             .find(|action| action.source_object() == Some(real))
@@ -726,8 +757,11 @@ fn entrant_facts() {
                         replay.act(tap).unwrap();
                         check_entry(replay.state(), real, name, true, life);
                         let pool = &replay.state().players[0].mana_pool;
-                        assert_eq!(pool.total(), 2, "{label}");
-                        assert_eq!(pool.count_color(U), 2, "{label}");
+                        assert_eq!(
+                            pool.units().map(|unit| unit.color).collect::<Vec<_>>(),
+                            mana,
+                            "{label}"
+                        );
                     }
                     let ordinary = a.lands[slot].as_ref().unwrap();
                     assert_eq!((ordinary.land, ordinary.entry), (id, entry));
@@ -781,9 +815,8 @@ fn entrant_facts() {
                 Basic => [2, 1, 2, 6, 1, 1, 1, 2, 2],
                 Commander => [2, 0, 2, 6, 2, 1, 0, 2, 1],
                 Outside(_) => [2, 0, 2, 4, 2, 1, 0, 2, 0],
-                Plain | Funded | Haste | Coffers | Urborg | ManaTrigger(..) => {
-                    [2, 1, 2, 4, 1, 1, 1, 2, reads]
-                }
+                Plain | Funded | Haste | Coffers | Urborg | ManaTrigger(..)
+                | ManaReplacement(..) => [2, 1, 2, 4, 1, 1, 1, 2, reads],
             };
             if work != expected {
                 failures.push(format!("{label} work {work:?}, expected {expected:?}"));
