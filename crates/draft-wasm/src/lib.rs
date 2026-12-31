@@ -540,6 +540,7 @@ mod card_database_bridge_tests {
                 colors: vec!["W".to_string()],
                 cmc: 5,
                 type_line: "Creature — Angel".to_string(),
+                land_kind: None,
                 draft_effect: None,
             },
             draft_core::types::DraftCardInstance {
@@ -552,6 +553,7 @@ mod card_database_bridge_tests {
                 colors: vec!["B".to_string()],
                 cmc: 2,
                 type_line: "Legendary Creature — God".to_string(),
+                land_kind: None,
                 draft_effect: None,
             },
         ])
