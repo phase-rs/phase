@@ -215,6 +215,7 @@ describe("dragging a blocker onto an attacker", () => {
     const blocker = cardEl(BLOCKER);
     const attacker = cardEl(ATTACKER_A);
     stubUnder((x) => (x >= 150 ? attacker : null));
+    vi.spyOn(blocker, "getBoundingClientRect").mockReturnValue(new DOMRect(200, 300, 100, 140));
 
     press(blocker);
     // Crossing the threshold starts the drag: pendingBlocker is picked and a
@@ -225,6 +226,9 @@ describe("dragging a blocker onto an attacker", () => {
     expect(freeLine).not.toBeNull();
     expect(freeLine?.getAttribute("stroke")).toBe("#e2e8f0");
     expect(freeLine?.getAttribute("stroke-dasharray")).toBe("6 5");
+    // From the card's center, not from the press at (10, 10).
+    expect(freeLine?.getAttribute("x1")).toBe("250");
+    expect(freeLine?.getAttribute("y1")).toBe("370");
     const edge = edgeLine();
     expect(edge?.getAttribute("stroke-width")).toBe("7");
     expect(edge?.getAttribute("opacity")).toBe("0.72");
@@ -568,6 +572,35 @@ describe("presses and pointers that never drag", () => {
     expect(mainLine()).toBeNull();
     act(() => { release(window, 40); });
     expect(held(BLOCKER)).toEqual([]);
+  });
+
+  it("captures the pointer when a drag starts on the blocked-abilities badge", () => {
+    const blocked = gameObjectFactory.creature(2, 2).onBattlefield().withId(BLOCKER).ownedBy(0)
+      .params({ blocked_abilities: [{ ability_index: 0, type: "CantBeActivated" }] }).build();
+    setupBoard({
+      prompt: blockerPrompt({
+        valid_blocker_ids: [BLOCKER],
+        valid_block_targets: { [BLOCKER]: [ATTACKER_A] },
+        block_capacities: { [BLOCKER]: 1 },
+        block_draft_rooms: { [BLOCKER]: [1] },
+      }),
+      rooms: { [BLOCKER]: [1] },
+      objects: [blocked, gameObjectFactory.creature(2, 2).onBattlefield().withId(ATTACKER_A).ownedBy(1).build()],
+    });
+    renderCards([BLOCKER, ATTACKER_A]);
+    const blocker = cardEl(BLOCKER);
+    const capture = vi.fn();
+    blocker.setPointerCapture = capture;
+    stubUnder(() => null);
+    const badge = blocker.querySelector("[data-owns-tap] [aria-label]");
+    if (!badge) throw new Error("the blocked-abilities badge is not rendered");
+
+    press(badge);
+    expect(capture).not.toHaveBeenCalled();
+    act(() => { move(badge, 40); });
+    expect(useUiStore.getState().pendingBlocker).toBe(BLOCKER);
+    // Red if BlockDrag.begin stops capturing.
+    expect(capture).toHaveBeenCalledExactlyOnceWith(1);
   });
 
   it.each(["touch", "pen"])("%s pointers never drag", (pointerType) => {
