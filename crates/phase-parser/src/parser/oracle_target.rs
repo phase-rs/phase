@@ -7024,8 +7024,8 @@ pub(crate) fn is_adjective_prefix_prop(prop: &FilterProp) -> bool {
             // named jiang yanggu") would empty that leg's match set. Named is
             // inherently leg-local, the same class as HasKeywordKind/WithKeyword.
             // This is defense-in-depth: no current card routes a `Named` leg
-            // through the Or distributor (name-disjunction cards either use bare
-            // "and", which takes the dual-filter MatchEachFilter path and never
+            // through the Or distributor (name-disjunction cards either use "and"
+            // or "and/or", which takes the dual-filter MatchEachFilter path and never
             // reaches this distributor, or carry `Named` on every leg and are
             // deduped by `same_kind`), but excluding it future-proofs the guard.
             | FilterProp::Named { .. }
