@@ -1701,6 +1701,12 @@ fn dilemma_card_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `census_release_massacre_girl.rs`.
+#[test]
+fn massacre_girl_census_row_is_retired() {
+    assert_released_census_row_retired("massacre girl", MisparseClass::WrongDuration);
+}
+
 /// Runtime witnesses live in `census_release_energy_damage.rs`.
 #[test]
 fn energy_damage_card_census_rows_are_retired() {
