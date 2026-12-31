@@ -921,15 +921,11 @@ export function GamePage() {
   }, [navigate, sourceParam, draftIdParam]);
 
   const handleResumeFailed = useCallback((reason: string) => {
-    if (sourceParam === "draft" && draftIdParam) {
-      handleNoDeck(reason);
-      return;
-    }
     navigate("/setup", {
       state: { setupError: reason },
       replace: navigationType !== "PUSH",
     });
-  }, [navigate, sourceParam, draftIdParam, navigationType, handleNoDeck]);
+  }, [navigate, navigationType]);
 
   const handleCardDataMissing = useCallback(() => {
     setShowCardDataMissing(true);
