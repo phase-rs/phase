@@ -3106,6 +3106,12 @@ impl GameObject {
             .collect();
     }
 
+    /// Replaces the printed triggers of the same base set, and the live ones made from them.
+    pub fn set_base_trigger_definitions(&mut self, triggers: Arc<Vec<TriggerDefinition>>) {
+        self.base_trigger_definitions = triggers;
+        self.materialize_base_trigger_definitions();
+    }
+
     /// CR 611.2a + CR 614.3 + CR 613.1: install a replacement effect created by the
     /// resolution of a spell or ability onto this object as its host, including a
     /// cast-grant redirect attached when the spell commits to the stack.

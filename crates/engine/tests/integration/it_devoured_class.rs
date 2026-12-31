@@ -669,8 +669,8 @@ fn a_v0_153_0_save_at_a_copys_devour_choice_deals_damage() {
     let (dragon, copy) = (ObjectId(5), ObjectId(9));
     let goblin = ObjectId(7);
     assert_eq!(sacrifice_prompt(&runner), (copy, &[dragon, goblin][..]));
-    assert!(runner.state().objects[&copy].is_token);
     sacrifice(&mut runner, copy, &[goblin]);
+    assert!(runner.state().objects[&copy].is_token);
     assert_eq!(devoured_ids(&runner, copy), [goblin]);
     let life = runner.life(P1);
     target_player(&mut runner, P1);
@@ -701,22 +701,29 @@ fn a_v0_153_0_save_at_the_devour_choice_counts_what_is_devoured() {
 
 /// Two Voracious Dragons that enter together, each devouring one Goblin after the load.
 /// The second one's choice had not been offered when the save was written, so its
-/// sacrifice is still a saved definition.
+/// sacrifice is still a saved definition. The two tokens Saw in Half makes of a Dragon
+/// carry the saved text of its trigger as well (CR 707.2).
 #[test]
 fn a_v0_153_0_save_counts_a_devour_choice_not_yet_offered() {
-    let mut runner = restore_v0_153_0(include_bytes!(
-        "../fixtures/legacy_saves/v0_153_0/two_voracious_dragons_devour.json.gz"
-    ));
-
-    let (first, goblins) = sacrifice_prompt(&runner);
-    let [one, two] = goblins[..] else {
-        panic!("two Raging Goblins to devour: {goblins:?}");
-    };
-    sacrifice(&mut runner, first, &[one]);
-    let second = sacrifice_prompt(&runner).0;
-    assert_ne!(first, second);
-    sacrifice(&mut runner, second, &[two]);
-    dragons_deal_damage(runner, [(first, &[one]), (second, &[two])]);
+    for save in [
+        &include_bytes!(
+            "../fixtures/legacy_saves/v0_153_0/two_voracious_dragons_devour.json.gz"
+        )[..],
+        &include_bytes!(
+            "../fixtures/legacy_saves/v0_153_0/voracious_dragon_saw_in_half_devour.json.gz"
+        )[..],
+    ] {
+        let mut runner = restore_v0_153_0(save);
+        let (first, goblins) = sacrifice_prompt(&runner);
+        let [one, two] = goblins[..] else {
+            panic!("two Raging Goblins to devour: {goblins:?}");
+        };
+        sacrifice(&mut runner, first, &[one]);
+        let second = sacrifice_prompt(&runner).0;
+        assert_ne!(first, second);
+        sacrifice(&mut runner, second, &[two]);
+        dragons_deal_damage(runner, [(first, &[one]), (second, &[two])]);
+    }
 }
 
 /// The same game saved at the second Dragon's choice, after the first one devoured its

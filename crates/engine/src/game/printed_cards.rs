@@ -23,8 +23,8 @@ use crate::types::card_type::{CardType, CoreType};
 use crate::types::counter::CounterType;
 use crate::types::format::GameFormat;
 use crate::types::game_state::{
-    GameState, MeldPairRecord, OutsideGameFaces, OutsideGamePrintedFaces, PendingCastOwner,
-    StackEntryKind,
+    GameState, LiminalEntrant, MeldPairRecord, OutsideGameFaces, OutsideGamePrintedFaces,
+    PendingCastOwner, StackEntryKind,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
@@ -2806,6 +2806,43 @@ fn reread_copied_triggers(
     changed.then(|| Arc::new(reread))
 }
 
+fn reread_token_triggers(
+    token: &GameObject,
+    db: &CardDatabase,
+) -> Option<Arc<Vec<TriggerDefinition>>> {
+    reread_copied_triggers(
+        &token.base_trigger_definitions,
+        &base_trigger_printed_origins(token),
+        db,
+    )
+}
+
+/// CR 614.12: a token whose entry waits on a choice is not on the battlefield yet, so its
+/// copied triggers are read again here, with the values the rest of its batch will copy.
+fn reread_entering_token_triggers(state: &mut GameState, db: &CardDatabase) -> bool {
+    let mut changed = false;
+    for entry in state.liminal_entries.values_mut() {
+        if let LiminalEntrant::Token(token) = &mut entry.object {
+            if let Some(triggers) = reread_token_triggers(token.projected(), db) {
+                token.set_base_trigger_definitions(triggers);
+                changed = true;
+            }
+        }
+        if let Some(copy) = entry.copy_resume.as_deref_mut() {
+            let values = &mut copy.values;
+            if let Some(triggers) = reread_copied_triggers(
+                &values.trigger_definitions,
+                &values.trigger_printed_origins,
+                db,
+            ) {
+                values.trigger_definitions = triggers;
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// Refresh printed faces, or only native metadata for a saved Layer-1 copy.
 /// Does not finalize public state or flush layers.
 fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) -> (bool, bool) {
@@ -2934,12 +2971,8 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 // the legend rule (CR 704.5j) on load. Restore only the display
                 // pointer the DB lookup confirmed; leave game characteristics
                 // untouched, except a copied trigger the save could not read.
-                let origins = base_trigger_printed_origins(obj);
-                if let Some(triggers) =
-                    reread_copied_triggers(&obj.base_trigger_definitions, &origins, db)
-                {
-                    obj.base_trigger_definitions = triggers;
-                    obj.materialize_base_trigger_definitions();
+                if let Some(triggers) = reread_token_triggers(obj, db) {
+                    obj.set_base_trigger_definitions(triggers);
                 }
                 obj.printed_ref = printed_ref_from_face(&card_face);
                 obj.base_printed_ref = obj.printed_ref.clone();
@@ -3053,6 +3086,7 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
     // characteristics of a prototyped spell or the permanent it becomes; the
     // batch holds only objects inside that lifetime (CR 719.4).
     super::layers::apply_prototype_characteristics(state, refreshed_ids);
+    changed_any |= reread_entering_token_triggers(state, db);
     (changed_any, changed_battlefield)
 }
 

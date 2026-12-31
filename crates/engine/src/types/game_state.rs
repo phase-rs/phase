@@ -38786,6 +38786,11 @@ impl TokenProjection {
         &mut self.0.linked_color
     }
 
+    /// CR 707.2: the copied triggers, narrow for the same reason.
+    pub fn set_base_trigger_definitions(&mut self, triggers: Arc<Vec<TriggerDefinition>>) {
+        self.0.set_base_trigger_definitions(triggers);
+    }
+
     /// CR 702.82b: the entrant's devour record, narrow for the same reason.
     pub fn devour_record_mut(&mut self) -> &mut DevourRecord {
         &mut self.0.devour
