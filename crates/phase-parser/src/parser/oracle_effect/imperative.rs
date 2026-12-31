@@ -15745,6 +15745,12 @@ pub(super) fn that_player_library_filter(ctx: &ParseContext) -> TargetFilter {
     {
         return filter;
     }
+    // CR 508.5 + CR 508.7a: in a trigger body that names the defending player,
+    // "their library" is that attack relation's player, with the reading the
+    // scope carries.
+    if let Some(ControllerRef::DefendingPlayer { reading }) = ctx.relative_player_scope {
+        return TargetFilter::DefendingPlayer { reading };
+    }
     if matches!(ctx.relative_player_scope, Some(ControllerRef::ScopedPlayer)) {
         return TargetFilter::ScopedPlayer;
     }
