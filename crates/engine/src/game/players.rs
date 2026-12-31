@@ -558,23 +558,29 @@ fn pile_reader_pair(state: &GameState, source: &TriggerSourceContext) -> Option<
 /// reads. A characteristic reader (`Paired`) matches the exiling object's
 /// incarnation and copiable ability set (`ExileSupplier::pairs_with`), so it
 /// refuses a granted exile and a different characteristic set's exile.
-/// A granted reader (abilities acquired as a linked pair by one effect,
-/// CR 607.5) accepts a `Granted` supplier and refuses a `Paired` one.
-/// Unknown provenance (`None`) on either side keeps the legacy
-/// fail-open behavior. The grant's effect identity is not tracked, so two
-/// unrelated grants on the same object can still share a pile.
-/// The strict-pairing sibling is `ExileSupplier::pairs_with`.
+/// A `GrantedFrom` reader matches only the exact same `(recipient, origin)`
+/// acquisition (CR 607.5), so two abilities stolen from different cards never
+/// share a pile. A generic `Granted` reader or supplier matches only another
+/// generic `Granted`. Unknown provenance (`None`) on either side keeps the
+/// legacy fail-open behavior. The strict-pairing sibling is
+/// `ExileSupplier::pairs_with`.
 pub(crate) fn pair_compatible(
     supplier: Option<ExileSupplier>,
     reader: Option<ExileSupplier>,
 ) -> bool {
-    use ExileSupplier::{Granted, Paired};
+    use ExileSupplier::{Granted, GrantedFrom, Paired};
 
     match (supplier, reader) {
         (None, _) | (Some(_), None) => true,
         (Some(Granted), Some(Granted)) => true,
-        (Some(Paired(_)), Some(Granted)) | (Some(Granted), Some(Paired(_))) => false,
         (Some(supplier @ Paired(_)), Some(reader @ Paired(_))) => supplier.pairs_with(reader),
+        (Some(supplier @ GrantedFrom { .. }), Some(reader @ GrantedFrom { .. })) => {
+            supplier.pairs_with(reader)
+        }
+        (Some(Paired(_) | GrantedFrom { .. }), Some(Granted))
+        | (Some(Granted), Some(Paired(_) | GrantedFrom { .. }))
+        | (Some(Paired(_)), Some(GrantedFrom { .. }))
+        | (Some(GrantedFrom { .. }), Some(Paired(_))) => false,
     }
 }
 

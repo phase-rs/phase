@@ -21,7 +21,7 @@ use engine::game::game_object::ExileSupplier;
 use engine::game::players::linked_exile_cards_for_source;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{AbilityProvenance, Effect};
+use engine::types::ability::{AbilityCost, AbilityDefinition, AbilityProvenance, Effect};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CastOfferKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -32,6 +32,10 @@ use engine::types::zones::Zone;
 const CHEMISTER_ORACLE: &str = "Haste\n{R}, {T}: Exile target instant or sorcery card from your \
      graveyard.\n{1}{R}, {T}, Sacrifice this creature: Cast any number of cards exiled with this \
      creature without paying their mana costs.";
+
+const NECROTIC_OOZE_ORACLE: &str =
+    "As long as this creature is on the battlefield, it has all activated abilities of all \
+     creature cards in all graveyards.";
 
 fn zone_of(runner: &GameRunner, id: ObjectId) -> Zone {
     runner.state().objects[&id].zone
@@ -51,6 +55,17 @@ fn ability_index(
             )
         })
         .expect("the expected activated ability must exist")
+}
+
+fn ability_index_by_definition(
+    runner: &GameRunner,
+    source: ObjectId,
+    matches: impl Fn(&AbilityDefinition) -> bool,
+) -> usize {
+    let object = &runner.state().objects[&source];
+    (0..object.abilities.len())
+        .find(|&index| matches(&object.abilities[index]))
+        .expect("the expected ability must exist")
 }
 
 fn red_mana() -> ManaUnit {
@@ -145,7 +160,14 @@ fn chemister_offers_only_its_printed_exiles_and_free_casts_them() {
         .iter()
         .find(|link| link.exiled_id == nourish && link.source_id == chemister)
         .expect("reach-guard: the granted exile is linked to Chemister");
-    assert_eq!(nourish_link.supplier, Some(ExileSupplier::Granted));
+    assert!(
+        matches!(
+            nourish_link.supplier,
+            Some(ExileSupplier::GrantedFrom { .. })
+        ),
+        "expected donor-acquired provenance, got {:?}",
+        nourish_link.supplier
+    );
     let raw_linked: Vec<ObjectId> = linked_exile_cards_for_source(runner.state(), chemister)
         .into_iter()
         .map(|snapshot| snapshot.exiled_id)
@@ -259,5 +281,126 @@ fn chemister_offers_only_its_printed_exiles_and_free_casts_them() {
         runner.state().players[0].hand.len(),
         hand_before_free_casts + 5,
         "Divination and Concentrate each resolved their draw"
+    );
+}
+
+#[test]
+fn necrotic_ooze_acquired_chemister_ability_reads_only_its_own_exiled_pair() {
+    let db = shared_card_db().expect("the integration card fixture");
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    // Chemister's {R} exile, Paleontologist's {2} exile, and Chemister's
+    // {1}{R} cast ability, with one red left over for the free-cast check.
+    scenario.with_mana_pool(P0, vec![red_mana(); 6]);
+    let ooze = scenario
+        .add_creature_from_oracle(P0, "Necrotic Ooze", 4, 3, NECROTIC_OOZE_ORACLE)
+        .id();
+    scenario
+        .add_creature_to_graveyard(P0, "Izzet Chemister", 1, 3)
+        .from_oracle_text(CHEMISTER_ORACLE);
+    scenario.add_real_card(P0, "Intrepid Paleontologist", Zone::Graveyard, db);
+    let divination = scenario.add_real_card(P0, "Divination", Zone::Graveyard, db);
+    let nourish = scenario.add_real_card(P0, "Nourish", Zone::Graveyard, db);
+    for index in 0..2 {
+        scenario.add_card_to_library_top(P0, &format!("Filler {index}"));
+    }
+    let mut runner = scenario.build();
+    runner.state_mut().layers_dirty.mark_full();
+    engine::game::layers::flush_layers(runner.state_mut());
+
+    let is_graveyard_exile = |definition: &AbilityDefinition| {
+        matches!(
+            &*definition.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Exile,
+                ..
+            }
+        )
+    };
+    let chemister_exile = ability_index_by_definition(&runner, ooze, |definition| {
+        is_graveyard_exile(definition)
+            && matches!(definition.cost, Some(AbilityCost::Composite { .. }))
+    });
+    let paleontologist_exile = ability_index_by_definition(&runner, ooze, |definition| {
+        is_graveyard_exile(definition) && matches!(definition.cost, Some(AbilityCost::Mana { .. }))
+    });
+
+    // Acquire two different cards' abilities on the same Ooze, then exile one
+    // card through each ability.
+    runner
+        .activate(ooze, chemister_exile)
+        .target_object(divination)
+        .resolve();
+    assert_eq!(zone_of(&runner, divination), Zone::Exile);
+    runner
+        .activate(ooze, paleontologist_exile)
+        .target_object(nourish)
+        .resolve();
+    assert_eq!(zone_of(&runner, nourish), Zone::Exile);
+    let link_origins: Vec<_> = runner
+        .state()
+        .exile_links
+        .iter()
+        .filter(|link| link.source_id == ooze)
+        .map(|link| match link.supplier {
+            Some(ExileSupplier::GrantedFrom { recipient, origin }) => (recipient, origin),
+            other => panic!("expected acquired-pair provenance, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(link_origins.len(), 2);
+    assert_ne!(
+        link_origins[0].1, link_origins[1].1,
+        "the two donor abilities must keep distinct acquisition origins, got {link_origins:?}"
+    );
+
+    // Untap the Ooze and sacrifice it to the acquired Chemister cast ability.
+    runner
+        .state_mut()
+        .objects
+        .get_mut(&ooze)
+        .expect("Ooze")
+        .tapped = false;
+    let cast_ability = ability_index(&runner, ooze, |effect, _| {
+        matches!(effect, Effect::CastFromZone { .. })
+    });
+    let outcome = runner.activate(ooze, cast_ability).resolve();
+    assert_eq!(zone_of(&runner, ooze), Zone::Graveyard);
+
+    let WaitingFor::CastOffer {
+        player,
+        kind:
+            CastOfferKind::FreeCastWindow {
+                candidates,
+                remaining_casts,
+                ..
+            },
+    } = outcome.final_waiting_for()
+    else {
+        panic!(
+            "expected a FreeCastWindow offer, got {:?}",
+            outcome.final_waiting_for()
+        );
+    };
+    assert_eq!(*player, P0);
+    assert_eq!(*remaining_casts, None);
+    assert_eq!(
+        candidates,
+        &vec![divination],
+        "only the acquired Chemister pair's exile is offered, not Nourish"
+    );
+
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(divination),
+        })
+        .expect("the acquired Chemister pair's spell is free-castable");
+    assert_eq!(zone_of(&runner, divination), Zone::Stack);
+    runner.advance_until_stack_empty();
+    assert_eq!(zone_of(&runner, divination), Zone::Graveyard);
+    assert_eq!(
+        zone_of(&runner, nourish),
+        Zone::Exile,
+        "Nourish was exiled by a different acquired pair and stays exiled"
     );
 }
