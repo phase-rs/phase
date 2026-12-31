@@ -31947,7 +31947,7 @@ mod tests {
         );
     }
 
-    /// V-CONTAIN (SHAPE) — CR 105.4. The printed choice qualifier arm is
+    /// V-CONTAIN (SHAPE) — CR 105.4 + CR 205.3e + CR 608.2d. The printed choice qualifier arm is
     /// gated on `PrintedChoiceQualifierScope::ChainBound`, and the gate must hold
     /// in BOTH directions.
     ///

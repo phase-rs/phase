@@ -1812,7 +1812,7 @@ mod tests {
         assert!(parse_card_type_count_property("with two or more card type").is_err());
     }
 
-    /// V-FORMS (SHAPE) — CR 105.4. The printed choice qualifier must
+    /// V-FORMS (SHAPE) — CR 105.4 + CR 205.3e + CR 608.2d. The printed choice qualifier must
     /// CHOMP (not peek) its text and must reject every adjacent form.
     ///
     /// The anaphor rejections are load-bearing, not incidental: the anaphor

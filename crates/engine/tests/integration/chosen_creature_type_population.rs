@@ -14,7 +14,7 @@ use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -403,6 +403,71 @@ fn extinction_destroys_only_the_chosen_type_on_both_sides() {
     assert_eq!(zone(&runner, own_elf), Zone::Graveyard);
     assert_eq!(zone(&runner, opposing_elf), Zone::Graveyard);
     assert_eq!(zone(&runner, opposing_goblin), Zone::Battlefield);
+}
+
+/// CR 308.2 + CR 608.2d: kindred cards have creature types too, but Extinction
+/// destroys only creatures. Bitterblossom is a Faerie, and its Faerie Rogue token is a
+/// Faerie creature.
+#[test]
+fn extinction_leaves_a_kindred_enchantment_of_the_chosen_type() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let bitterblossom = scenario.add_real_card(
+        P1,
+        "Bitterblossom",
+        Zone::Battlefield,
+        shared_card_db().expect("the committed card fixture"),
+    );
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P1, "Extinction", false, EXTINCTION)
+        .with_mana_cost(cost(vec![ManaCostShard::Black], 4))
+        .id();
+    for _ in 0..5 {
+        scenario.add_basic_land(P1, ManaColor::Black);
+    }
+    scenario.with_library_top(P1, &["Library Card"]);
+
+    let mut runner = build(scenario);
+    runner
+        .state_mut()
+        .all_creature_types
+        .push("Faerie".to_string());
+    runner.advance_to_phase(Phase::Upkeep);
+    runner.advance_until_stack_empty();
+    let faeries = |runner: &GameRunner| -> Vec<ObjectId> {
+        let state = runner.state();
+        let is_faerie = |id: &ObjectId| {
+            let types = &state.objects[id].card_types;
+            types.subtypes.iter().any(|subtype| subtype == "Faerie")
+        };
+        state
+            .battlefield
+            .iter()
+            .copied()
+            .filter(is_faerie)
+            .collect()
+    };
+    let before = faeries(&runner);
+    assert_eq!(before.len(), 2, "Bitterblossom and its token are Faeries");
+    assert!(before.contains(&bitterblossom));
+
+    // `advance_to_phase` would hold the upkeep trigger a second time.
+    for _ in 0..4 {
+        if runner.state().phase != Phase::PreCombatMain {
+            runner.pass_both_players();
+        }
+    }
+    assert_eq!(runner.state().phase, Phase::PreCombatMain);
+    assert_eq!(runner.state().active_player, P1);
+    assert_eq!(faeries(&runner), before, "the upkeep triggered once");
+    runner.cast(spell).choose_option("Faerie").resolve();
+
+    assert_eq!(zone(&runner, spell), Zone::Graveyard, "Extinction resolved");
+    assert_eq!(
+        faeries(&runner),
+        vec![bitterblossom],
+        "only the token is a creature"
+    );
 }
 
 /// CR 113.7a + CR 608.2d: the ability resolves after its source was sacrificed as a
