@@ -11,7 +11,7 @@ use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
 use engine::types::actions::GameAction;
-use engine::types::events::GameEvent;
+use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -311,6 +311,45 @@ fn wing_puncture_with_no_other_flyer_gives_twinning_staff_no_copy() {
     assert_eq!(r.state().stack[0].id, spell);
     finish(&mut r);
     assert_eq!(r.state().objects[&bears].zone, Zone::Battlefield);
+}
+
+// CR 707.10d + CR 603.2c: Both positions move, but the Bear becomes a target only once.
+#[test]
+fn zada_copy_targets_bear_once_for_two_positions() {
+    let db = shared_card_db().unwrap();
+    let (mut s, zada) = board();
+    let bear = s.add_real_card(P0, "Phantasmal Bear", Zone::Battlefield, db);
+    let warp = s.add_real_card(P0, "Agony Warp", Zone::Hand, db);
+    let mut r = s.build();
+    r.cast(warp).target_objects(&[zada, zada]).commit();
+    trigger(&r, zada);
+    let mut events = r.pass_holding_team().unwrap();
+    events.extend(r.pass_holding_team().unwrap());
+    let stack = &r.state().stack;
+    assert_eq!(stack[0].id, warp);
+    let copy = &stack[1];
+    assert!(matches!(copy.kind, StackEntryKind::Spell { .. }));
+    assert_eq!(
+        declared_targets_in_chain(copy.ability().unwrap()),
+        vec![TargetRef::Object(bear); 2]
+    );
+    assert_bear_target(&events, copy.id, bear);
+    assert_eq!(stack.len(), 3);
+    trigger(&r, bear);
+    finish(&mut r);
+}
+
+fn assert_bear_target(events: &[GameEvent], copy: ObjectId, bear: ObjectId) {
+    let targets: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::BecomesTarget {
+                source_id, target, ..
+            } if *source_id == copy => Some(target.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(targets, [TargetRef::Object(bear)]);
 }
 
 // CR 115.9c + CR 707.10d: Multiple occurrences still name only one creature.
@@ -869,6 +908,72 @@ fn finish_growth(
     finish(r);
     assert_sizes(r, &bears.map(|id| (id, 5)));
     assert_eq!(r.state().objects[&growth].zone, Zone::Graveyard);
+}
+
+// CR 707.10d + CR 603.3: The Bear's sacrifice goes above the copy that targets it.
+#[test]
+fn mirrorwing_copy_sacrifices_bear_before_growth() {
+    let db = shared_card_db().unwrap();
+    let mut s = table();
+    let dragon = s.add_real_card(P1, MIRRORWING, Zone::Battlefield, db);
+    let bear = s.add_real_card(P0, "Phantasmal Bear", Zone::Battlefield, db);
+    let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+    let mut r = s.build();
+    cast_growth(&mut r, growth, dragon, P1);
+    let events = pass_mirrorwing(&mut r, dragon, P1, 2, None);
+    let stack = &r.state().stack;
+    assert_eq!(stack[0].id, growth);
+    assert_eq!(
+        declared_targets_in_chain(stack[0].ability().unwrap()),
+        [TargetRef::Object(dragon)]
+    );
+    let copy = stack[1].id;
+    assert_eq!(
+        declared_targets_in_chain(stack[1].ability().unwrap()),
+        [TargetRef::Object(bear)]
+    );
+    let copied: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::SpellCopied {
+                object_id,
+                original_id,
+                controller,
+                ..
+            } => Some((*object_id, *original_id, *controller)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(copied, [(copy, growth, P0)]);
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == copy)));
+    assert_eq!(
+        stack.len(),
+        3,
+        "expected the Bear's sacrifice trigger above the Growth copy"
+    );
+    trigger(&r, bear);
+    assert_bear_target(&events, copy, bear);
+    r.resolve_top();
+    assert_eq!(r.state().objects[&bear].zone, Zone::Graveyard);
+    assert_eq!(r.state().stack.len(), 2);
+    assert_eq!(
+        [r.state().stack[0].id, r.state().stack[1].id],
+        [growth, copy]
+    );
+    // CR 608.2b: Only the copy has lost its target.
+    let mut resolved = r.pass_holding_team().unwrap();
+    resolved.extend(r.pass_holding_team().unwrap());
+    assert!(resolved.iter().any(|e| matches!(
+        e,
+        GameEvent::StackResolved {
+            object_id,
+            outcome: StackResolutionOutcome::AllTargetsIllegal,
+        } if *object_id == copy
+    )));
+    finish(&mut r);
+    check_pt(&r, dragon, (7, 8));
 }
 
 #[test]

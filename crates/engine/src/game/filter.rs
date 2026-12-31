@@ -15060,7 +15060,7 @@ pub(crate) fn only_object_target(
 /// CR 115.9b: each chosen target of a stack entry, `None` when it is ignored —
 /// an object no longer in the zone it was targeted in, or a player who left
 /// the game.
-fn stack_entry_counted_targets(
+pub(crate) fn stack_entry_counted_targets(
     state: &GameState,
     entry: &crate::types::game_state::StackEntry,
 ) -> Vec<Option<TargetRef>> {

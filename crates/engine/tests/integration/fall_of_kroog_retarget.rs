@@ -15,6 +15,7 @@ use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -141,18 +142,27 @@ fn setup_board() -> KroogBoard {
 
 /// Pass priority around the table and accept the responder's optional retarget
 /// prompt until `RetargetChoice` or `CopyRetarget` opens.
-fn drive_to_retarget_prompt(runner: &mut GameRunner) {
+fn drive_to_retarget_prompt(runner: &mut GameRunner) -> Vec<GameEvent> {
+    let mut events = Vec::new();
     for _ in 0..16 {
         match runner.state().waiting_for {
             WaitingFor::Priority { .. } => {
-                runner.act(GameAction::PassPriority).expect("pass priority");
+                events.extend(
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass priority")
+                        .events,
+                );
             }
             WaitingFor::OptionalEffectChoice { .. } => {
-                runner
-                    .act(GameAction::DecideOptionalEffect { accept: true })
-                    .expect("accept optional retarget");
+                events.extend(
+                    runner
+                        .act(GameAction::DecideOptionalEffect { accept: true })
+                        .expect("accept optional retarget")
+                        .events,
+                );
             }
-            WaitingFor::RetargetChoice { .. } | WaitingFor::CopyRetarget { .. } => return,
+            WaitingFor::RetargetChoice { .. } | WaitingFor::CopyRetarget { .. } => return events,
             ref other => panic!("unexpected prompt while opening retarget: {other:?}"),
         }
     }
@@ -703,7 +713,7 @@ fn twincast_fall_of_kroog_hexproof_opponent_keep_opponent_change_land_legal() {
     resolve_blossoming_calm(&mut b);
 
     b.runner.cast(b.twincast).target_objects(&[b.fall]).commit();
-    drive_to_retarget_prompt(&mut b.runner);
+    let mut events = drive_to_retarget_prompt(&mut b.runner);
 
     let WaitingFor::CopyRetarget {
         current_slot,
@@ -728,9 +738,12 @@ fn twincast_fall_of_kroog_hexproof_opponent_keep_opponent_change_land_legal() {
         .contains(&TargetRef::Player(P2)));
 
     // Keep hexproof P1 at slot 0.
-    b.runner
-        .act(GameAction::ChooseTarget { target: None })
-        .expect("keeping hexproof P1 at slot 0 must be legal");
+    events.extend(
+        b.runner
+            .act(GameAction::ChooseTarget { target: None })
+            .expect("keeping hexproof P1 at slot 0 must be legal")
+            .events,
+    );
 
     let WaitingFor::CopyRetarget {
         current_slot,
@@ -754,13 +767,34 @@ fn twincast_fall_of_kroog_hexproof_opponent_keep_opponent_change_land_legal() {
         .legal_alternatives
         .contains(&TargetRef::Object(b.p2_land_1)));
 
-    b.runner
-        .act(GameAction::ChooseTarget {
-            target: Some(TargetRef::Object(b.p1_land_2)),
-        })
-        .expect("choosing P1's second land at slot 1 must be legal");
+    let before_final_choice = events.len();
+    events.extend(
+        b.runner
+            .act(GameAction::ChooseTarget {
+                target: Some(TargetRef::Object(b.p1_land_2)),
+            })
+            .expect("choosing P1's second land at slot 1 must be legal")
+            .events,
+    );
 
     let copy_id = find_twincast_copy_id(&b.runner, b.fall);
+    // CR 707.10c + CR 115.9b: Only final targets count, including the present but illegal P1.
+    assert!(!events[..before_final_choice]
+        .iter()
+        .any(|e| matches!(e, GameEvent::BecomesTarget { source_id, .. } if *source_id == copy_id)));
+    let targets: Vec<_> = events[before_final_choice..]
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::BecomesTarget {
+                source_id, target, ..
+            } if *source_id == copy_id => Some(target.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        targets,
+        [TargetRef::Player(P1), TargetRef::Object(b.p1_land_2)]
+    );
     assert_eq!(
         stack_targets(&b.runner, copy_id),
         vec![TargetRef::Player(P1), TargetRef::Object(b.p1_land_2)]
