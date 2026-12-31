@@ -334,6 +334,8 @@
     "assignedBadge": "已分配",
     "attackAll": "全部攻击",
     "attackWith_one": "以{{count}}个生物攻击<name/>",
+    "attackWith_few": "以{{count}}个生物攻击<name/>",
+    "attackWith_many": "以{{count}}个生物攻击<name/>",
     "attackWith_other": "以{{count}}个生物攻击<name/>",
     "attackersColumn": "攻击者",
     "battleTarget": "{{name}}（战役）",
@@ -404,8 +406,12 @@
     "experienceAriaLabel_other": "{{count}}个经验指示物",
     "experienceTooltip": "经验指示物：{{count}}\n经验指示物是牌手指示物，牌张异能以其数量来决定效应的规模。",
     "initiative": "先制",
+    "initiativeAnnouncement": "{{name}}拥有先制。",
+    "initiativeAnnouncementSelf": "你拥有先制。",
     "initiativeTooltip": "拥有先制 —— 在维持开始时深入地城",
     "monarch": "君主",
+    "monarchAnnouncement": "{{name}}现在是君主。",
+    "monarchAnnouncementSelf": "你现在是君主。",
     "monarchTooltip": "君主 —— 在回合结束时额外抓一张牌",
     "noRingBearer": "无",
     "noRingBearerTooltip": "无持戒人",
@@ -2344,7 +2350,9 @@
     "confirmBudget": "确认（{{spent}}/{{budget}} {P}）",
     "eyebrowAbility": "异能模式",
     "eyebrowSpell": "咒语模式",
-    "subtitle": "选择要应用的一项或多项模式。"
+    "subtitle": "选择要应用的一项或多项模式。",
+    "noLegalTargets": "（没有合法的目标）",
+    "unavailable": "（不可选择）"
   },
   "mutateMerge": {
     "bottom": "在下方",

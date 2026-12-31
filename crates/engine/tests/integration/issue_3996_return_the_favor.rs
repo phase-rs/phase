@@ -101,7 +101,10 @@ fn return_the_favor_copy_mode_available_against_sorcery_on_stack() {
                 unavailable_modes, ..
             } => {
                 assert!(
-                    !unavailable_modes.contains(&0),
+                    !engine::types::game_state::UnavailableMode::contains_index(
+                        &unavailable_modes,
+                        0
+                    ),
                     "copy mode must be legal when a sorcery is on the stack, \
                      unavailable={unavailable_modes:?}"
                 );
