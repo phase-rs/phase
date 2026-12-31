@@ -45,11 +45,13 @@ const LONGEST_BOW = 80;
 /** The shares of that bend an arrow may take to keep clear of things, straight first; below
  *  0 on the other side. */
 const BOW_CHOICES = [0, 0.3, -0.3, 0.6, -0.6, 1, -1];
+/** A curve is looked at in at least this many points, and a long one every few pixels, so
+ *  that no name slips between two of them. */
 const BOW_SAMPLES = 60;
+const BOW_SAMPLE_GAP = 8;
 const CROSSING_SAMPLES = 10;
-/** What a bow costs, next to crossing one name: leaving the screen, crossing another arrow,
- *  and each share of the bend it takes. */
-const COST = { edge: 100, arrow: 1.5, bend: 0.35 };
+/** What a bow costs, next to crossing one name: leaving the screen and crossing another arrow. */
+const COST = { edge: 100, arrow: 1.5 };
 const SCREEN_MARGIN = 4;
 
 export function boxOf(rect: LiveRect): Box {
@@ -396,14 +398,15 @@ export function chooseBow(
       x, y, halfWidth: width / 2, halfHeight: height / 2, cos: Math.cos(turn), sin: Math.sin(turn),
     }));
   const side = tip.x >= from.x ? 1 : -1;
+  const samples = Math.max(BOW_SAMPLES, Math.ceil(length / BOW_SAMPLE_GAP));
   let best = { bow: 0, cost: Infinity };
   for (const choice of BOW_CHOICES) {
     const bow = choice * full * side;
     const curve = curveOf(from, tip, bow);
     const crossed = new Set<unknown>();
     let leaves = false;
-    for (let i = 1; i < BOW_SAMPLES; i++) {
-      const point = pointOn(curve, i / BOW_SAMPLES);
+    for (let i = 1; i < samples; i++) {
+      const point = pointOn(curve, i / samples);
       if (point.x < SCREEN_MARGIN || point.y < SCREEN_MARGIN
         || point.x > window.innerWidth - SCREEN_MARGIN || point.y > window.innerHeight - SCREEN_MARGIN) {
         leaves = true;
@@ -418,8 +421,7 @@ export function chooseBow(
     const middle = middleOf(curve);
     const cost = crossed.size
       + (leaves ? COST.edge : 0)
-      + drawnMiddles.filter((other) => cross(middle, other)).length * COST.arrow
-      + COST.bend * Math.abs(choice);
+      + drawnMiddles.filter((other) => cross(middle, other)).length * COST.arrow;
     if (cost < best.cost) best = { bow, cost };
   }
   return best.bow;

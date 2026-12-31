@@ -222,6 +222,12 @@ describe("chooseBow", () => {
     expect(crossed(chosen, [label])).toHaveLength(0);
   });
 
+  it("finds a thin name on a long arrow", () => {
+    const [longFrom, longTip] = [{ x: 200, y: 30 }, { x: 200, y: 730 }];
+    const label: Label = { x: 200, y: 432.5, width: 50, height: 10, turn: 0, ids: ["7"] };
+    expect(chooseBow(longFrom, longTip, [label], [], [])).toBeCloseTo(fullBow(700));
+  });
+
   it("needs the deeper step when the first one still crosses the name", () => {
     const label: Label = { x: 200, y: 400, width: 30, height: 10, turn: 0, ids: ["7"] };
     const chosen = chooseBow(from, tip, [label], [], []);
