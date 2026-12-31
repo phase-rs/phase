@@ -10620,7 +10620,7 @@ fn ability_definitions_have_unimplemented_parts(abilities: &[AbilityDefinition])
     })
 }
 
-fn trigger_has_unimplemented_parts(trigger: &TriggerDefinition) -> bool {
+pub(crate) fn trigger_has_unimplemented_parts(trigger: &TriggerDefinition) -> bool {
     trigger.execute.as_ref().is_some_and(|execute| {
         ability_definition_has_unimplemented_parts(execute, TokenStaticTraversal::Include)
     })

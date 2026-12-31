@@ -248,8 +248,8 @@ fn skullmulcher_draws_for_each_creature_devoured() {
     assert_eq!(hand(&runner, P0), before + 2);
 }
 
-/// Tar Fiend ruling: "You may choose not to sacrifice any creatures for the Devour
-/// ability." The trigger still resolves and draws nothing.
+/// CR 702.82a: "you may sacrifice any number of creatures" allows none. The trigger still
+/// resolves and draws nothing.
 #[test]
 fn skullmulcher_that_devoured_nothing_draws_nothing() {
     let mut scenario = board();
@@ -656,6 +656,27 @@ fn restore_v0_153_0(save: &[u8]) -> GameRunner {
         })
         .expect("the released save restores");
     GameRunner::from_state(state)
+}
+
+/// CR 707.2 + CR 702.82b: a v0.153.0 save at the devour choice of a Helm of the Host copy of
+/// Voracious Dragon. That version could not read the enters trigger it copied. The Goblin
+/// sacrificed after loading counts, so the copy deals 2 damage.
+#[test]
+fn a_v0_153_0_save_at_a_copys_devour_choice_deals_damage() {
+    let mut runner = restore_v0_153_0(include_bytes!(
+        "../fixtures/legacy_saves/v0_153_0/voracious_dragon_helm_token_devour.json.gz"
+    ));
+    let (dragon, copy) = (ObjectId(5), ObjectId(9));
+    let goblin = ObjectId(7);
+    assert_eq!(sacrifice_prompt(&runner), (copy, &[dragon, goblin][..]));
+    assert!(runner.state().objects[&copy].is_token);
+    sacrifice(&mut runner, copy, &[goblin]);
+    assert_eq!(devoured_ids(&runner, copy), [goblin]);
+    let life = runner.life(P1);
+    target_player(&mut runner, P1);
+    assert_triggers_on_stack(&runner, 1);
+    finish(&mut runner);
+    assert_eq!(runner.life(P1), life - 2);
 }
 
 /// CR 702.82b: a v0.153.0 save at Voracious Dragon's devour choice. The Goblin sacrificed

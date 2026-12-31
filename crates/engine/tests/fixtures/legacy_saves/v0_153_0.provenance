@@ -22,6 +22,9 @@ choice nor the origin of the sacrifice it asks for.
 - voracious_dragon_devour_counters: Zombify (5) returned Voracious Dragon (6), which devoured
   Raging Goblin (7). P0 is asked whether Hardened Scales or Branching Evolution applies
   first to its counters.
+- voracious_dragon_helm_token_devour: Helm of the Host (6), equipped to Voracious
+  Dragon (5), makes a copy (9). P0 is asked what the copy devours and controls one
+  Raging Goblin (7).
 
 GameScenario with public actions and the tag's integration database. No engine changes or
 edits to the serialized state. The writer captures the RNG position and serializes
@@ -31,7 +34,7 @@ Commands (Linux, in a checkout of the tag, with the source below added as
 crates/engine/tests/integration/zz_devour_v0_153_gen.rs and a matching
 `mod zz_devour_v0_153_gen;` line in shard_4.rs)
   FIXTURE_DIR=<out> cargo test --locked -p phase-parser -p phase-engine \
-    --features phase-engine/test-support --test integration_4 -- generate_devour_v0_153_saves
+    --features phase-engine/test-support --test integration_4 -- generate_devour_v0_153_save
   gzip -9nc <out>/<name>.json > <name>.json.gz
 
 Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_devour.json.gz
@@ -76,9 +79,16 @@ Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_dev
   uncompressed JSON: 111595 bytes, SHA-256
     67723c408b5322adfd0df03af0ea1b8b8f3f5cb35b9af334f63df7270abb7f5d
 
+Fixture: crates/engine/tests/fixtures/legacy_saves/v0_153_0/voracious_dragon_helm_token_devour.json.gz
+  gzip size: 11094 bytes
+  gzip SHA-256: cc8230e6deeecfa5acc5d4e06d7c1af5f09ade7ba7b77bab1d4e243bc8a7662f
+  uncompressed JSON: 121128 bytes, SHA-256
+    514fa616ab4224f54f1326174394e2443867955fed4286cf03a0163b5739aa22
+
 Generator source
 
 //! v0.153.0 saves written while a devour choice is open.
+use engine::game::effects::attach::attach_to;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -237,4 +247,20 @@ fn generate_devour_v0_153_saves() {
         WaitingFor::ReplacementChoice { .. }
     ));
     write(&mut runner, "voracious_dragon_devour_counters");
+}
+
+#[test]
+fn generate_devour_v0_153_save_of_a_copy() {
+    let (mut runner, ids) = board(
+        &[
+            ("Voracious Dragon", Zone::Battlefield),
+            ("Helm of the Host", Zone::Battlefield),
+            ("Raging Goblin", Zone::Battlefield),
+        ],
+        &[],
+    );
+    attach_to(runner.state_mut(), ids[1], ids[0]);
+    runner.advance_to_phase(Phase::BeginCombat);
+    pass_until_prompt(&mut runner);
+    write(&mut runner, "voracious_dragon_helm_token_devour");
 }

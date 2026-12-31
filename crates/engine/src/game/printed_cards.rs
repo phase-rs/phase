@@ -7,6 +7,7 @@ use crate::types::ability::{
     PerpetualModification, PtValue, QuantityExpr, ReplacementCondition, ReplacementDefinition,
     ReplacementMode, ResolvedAbility, RestrictionExpiry, SolveCondition, StaticDefinition,
     TargetFilter, TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
+    TriggerPrintedOrigin,
 };
 // `VoteSubject` is NOT re-imported here: `mod tests`'s only use of it
 // (`crate::types::ability::VoteSubject::Named`) is fully qualified, so a gated
@@ -2777,6 +2778,34 @@ fn objects_under_a_copy_effect(state: &GameState) -> HashSet<ObjectId> {
         .collect()
 }
 
+/// CR 707.2: a copy keeps the copied card's rules text, so a trigger that the version writing
+/// the save could not read is taken again from the card that prints it. `None` when nothing
+/// changes.
+fn reread_copied_triggers(
+    triggers: &[TriggerDefinition],
+    origins: &[Option<TriggerPrintedOrigin>],
+    db: &CardDatabase,
+) -> Option<Arc<Vec<TriggerDefinition>>> {
+    let mut reread = triggers.to_vec();
+    let mut changed = false;
+    for (trigger, origin) in reread.iter_mut().zip(origins) {
+        if !crate::game::coverage::trigger_has_unimplemented_parts(trigger) {
+            continue;
+        }
+        let printed = origin.as_ref().and_then(|origin| {
+            db.get_face_by_printed_ref(&origin.printed_ref)?
+                .triggers
+                .get(origin.printed_occurrence)
+        });
+        if let Some(printed) = printed.filter(|printed| printed.description == trigger.description)
+        {
+            *trigger = printed.clone();
+            changed = true;
+        }
+    }
+    changed.then(|| Arc::new(reread))
+}
+
 /// Refresh printed faces, or only native metadata for a saved Layer-1 copy.
 /// Does not finalize public state or flush layers.
 fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) -> (bool, bool) {
@@ -2904,7 +2933,14 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 // a non-legendary token copy of a legendary card and triggering
                 // the legend rule (CR 704.5j) on load. Restore only the display
                 // pointer the DB lookup confirmed; leave game characteristics
-                // untouched.
+                // untouched, except a copied trigger the save could not read.
+                let origins = base_trigger_printed_origins(obj);
+                if let Some(triggers) =
+                    reread_copied_triggers(&obj.base_trigger_definitions, &origins, db)
+                {
+                    obj.base_trigger_definitions = triggers;
+                    obj.materialize_base_trigger_definitions();
+                }
                 obj.printed_ref = printed_ref_from_face(&card_face);
                 obj.base_printed_ref = obj.printed_ref.clone();
             } else {
