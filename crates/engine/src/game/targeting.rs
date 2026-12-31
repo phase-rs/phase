@@ -3400,6 +3400,9 @@ pub(crate) fn event_referent_controller(state: &GameState, event: &GameEvent) ->
             }
         });
     }
+    if let Some(player) = shared_event_source_controller(state, event) {
+        return Some(player);
+    }
     let id = extract_source_from_event(event)?;
     // CR 400.7 + CR 509.3a: a narrowed block firing carries the blocker
     // incarnation alongside its object id. Resolve only that exact object, so
@@ -3429,6 +3432,76 @@ pub(crate) fn event_referent_controller(state: &GameState, event: &GameEvent) ->
             .or_else(|| crate::game::ability_utils::last_known_permanent_controller(state, id));
     }
     crate::game::ability_utils::last_known_permanent_controller(state, id)
+}
+
+/// CR 120.1 + CR 510.2: the referent controller of one simultaneous combat
+/// damage event is the one player controlling every creature that dealt it
+/// ("that opponent"). Mixed or empty batches have none. Every other event
+/// returns `None` here and keeps the single-source path in
+/// `event_referent_controller`, which has no arm for this event.
+fn shared_event_source_controller(state: &GameState, event: &GameEvent) -> Option<PlayerId> {
+    let GameEvent::CombatDamageDealtToPlayer {
+        player_id,
+        source_amounts,
+        source_incarnations,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let controllers: Vec<Option<PlayerId>> = source_amounts
+        .iter()
+        .map(|&(source_id, amount)| {
+            combat_damage_source_controller(
+                state,
+                *player_id,
+                source_incarnations,
+                source_id,
+                amount,
+            )
+        })
+        .collect();
+    let first = (*controllers.first()?)?;
+    controllers
+        .iter()
+        .all(|controller| *controller == Some(first))
+        .then_some(first)
+}
+
+/// CR 510.2 + CR 603.10: the controller of a combat damage source as of the
+/// damage event, read from the damage record snapshotted when the damage was
+/// dealt; a later control change (Ray of Command) does not move "that
+/// opponent". One source's legs to one player in one step (a redirected
+/// blocker share plus trample excess) converge into one damage event once
+/// their replacements settle (CR 510.2 + CR 120.4b), so the batch entry and
+/// the record carry the same summed `amount`. The record is found through
+/// `filter::damage_record_for_event`, the join the trigger matcher uses.
+/// Without a record (a legacy event), the incarnation read, else last-known
+/// information (CR 608.2h).
+pub(crate) fn combat_damage_source_controller(
+    state: &GameState,
+    player_id: PlayerId,
+    source_incarnations: &[crate::types::identifiers::ObjectIncarnationRef],
+    source_id: ObjectId,
+    amount: u32,
+) -> Option<PlayerId> {
+    let incarnation =
+        crate::game::trigger_matchers::combat_source_incarnation(source_incarnations, source_id);
+    crate::game::filter::damage_record_for_event(
+        state,
+        source_id,
+        incarnation,
+        &TargetRef::Player(player_id),
+        amount,
+        true,
+    )
+    .map(|record| record.source_controller)
+    .or_else(|| {
+        incarnation.and_then(|incarnation| {
+            crate::game::ability_utils::incarnation_controller(state, source_id, incarnation)
+        })
+    })
+    .or_else(|| crate::game::ability_utils::last_known_permanent_controller(state, source_id))
 }
 
 /// CR 509.1 + CR 603.2c: return the exact blocker referent when a narrowed
@@ -6566,6 +6639,79 @@ mod tests {
             ),
             Some(PlayerId(1)),
             "a spell no longer live or recorded: the recorded controller"
+        );
+    }
+
+    /// Adds a second creature controlled by P1 to `setup_with_creatures`'s
+    /// fixture, giving two same-controller sources for batched events.
+    fn add_second_p1_creature(state: &mut GameState) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(3),
+            PlayerId(1),
+            "Ogre".to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&id)
+            .unwrap()
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+        id
+    }
+
+    fn combat_damage_from(state: &GameState, sources: &[ObjectId]) -> GameEvent {
+        GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(0),
+            source_amounts: sources.iter().map(|&id| (id, 2)).collect(),
+            total_damage: 2 * u32::try_from(sources.len()).unwrap(),
+            source_incarnations: sources
+                .iter()
+                .map(|&id| {
+                    crate::types::identifiers::ObjectIncarnationRef::of(
+                        id,
+                        state.objects[&id].incarnation,
+                    )
+                })
+                .collect(),
+        }
+    }
+
+    /// CR 120.1 + CR 510.2 + CR 608.2h: a batched combat damage event names
+    /// the controller of every creature that dealt it, using last-known
+    /// information for a source that has since left the battlefield.
+    #[test]
+    fn event_referent_controller_names_the_shared_combat_damage_controller() {
+        let (mut state, _bear, goblin) = setup_with_creatures();
+        let ogre = add_second_p1_creature(&mut state);
+        let event = combat_damage_from(&state, &[goblin, ogre]);
+        assert_eq!(event_referent_controller(&state, &event), Some(PlayerId(1)));
+        let mut events = Vec::new();
+        crate::game::zones::move_to_zone(&mut state, ogre, Zone::Graveyard, &mut events);
+        assert_ne!(state.objects[&ogre].zone, Zone::Battlefield);
+        assert_eq!(
+            event_referent_controller(&state, &event),
+            Some(PlayerId(1)),
+            "a departed source answers with its last-known controller"
+        );
+    }
+
+    /// CR 603.2c: a batch whose sources have different controllers, or no
+    /// sources at all, names no single controller — never the first source's.
+    #[test]
+    fn event_referent_controller_mixed_or_empty_batch_names_no_player() {
+        let (state, bear, goblin) = setup_with_creatures();
+        assert_eq!(
+            event_referent_controller(&state, &combat_damage_from(&state, &[goblin, bear])),
+            None,
+            "mixed P1/P0 damage sources"
+        );
+        assert_eq!(
+            event_referent_controller(&state, &combat_damage_from(&state, &[])),
+            None,
+            "empty damage batch"
         );
     }
 

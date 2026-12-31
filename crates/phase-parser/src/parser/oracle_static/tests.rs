@@ -25379,6 +25379,83 @@ fn all_creature_types_grant_conjunct_in_every_position() {
     }
 }
 
+/// CR 205.1a + CR 105.3: a grant list that ends in "is a [color] <type>" with no
+/// "in addition to" replaces the creature types, and the colors if it names one.
+#[test]
+fn grant_list_ending_in_a_bare_type_replaces_the_creature_types() {
+    for (name, text, subtype, color) in [
+        (
+            "Nim Deathmantle",
+            "gets +2/+2, has intimidate, and is a black Zombie",
+            "Zombie",
+            Some(ManaColor::Black),
+        ),
+        (
+            "De-evolve",
+            "gets -4/-0, can't block, and is a Salamander.",
+            "Salamander",
+            None,
+        ),
+        (
+            "Werewolf Pack Leader",
+            "has base power and toughness 5/3, gains trample, and is a Werewolf",
+            "Werewolf",
+            None,
+        ),
+    ] {
+        let mods = parse_continuous_modifications(text);
+        let removal = mods.iter().position(|m| {
+            matches!(
+                m,
+                ContinuousModification::RemoveAllSubtypes {
+                    set: SubtypeSet::Creature
+                }
+            )
+        });
+        let addition = mods.iter().position(
+            |m| matches!(m, ContinuousModification::AddSubtype { subtype: s } if s == subtype),
+        );
+        assert!(
+            removal.is_some() && removal < addition,
+            "{name}: the old creature types go first: {mods:?}"
+        );
+        let colors: Vec<_> = mods
+            .iter()
+            .filter_map(|m| match m {
+                ContinuousModification::SetColor { colors } => Some(colors.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            colors,
+            color
+                .map(|color| vec![color])
+                .into_iter()
+                .collect::<Vec<_>>(),
+            "{name}: {mods:?}"
+        );
+    }
+    let additive = parse_continuous_modifications(
+        "gets +3/+1, has flying, and is a Demon in addition to its other types",
+    );
+    assert!(
+        !additive
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::RemoveAllSubtypes { .. })),
+        "Demonic Embrace: {additive:?}"
+    );
+    let counted = parse_continuous_modifications(
+        "loses all abilities and is a creature with power and toughness each equal to the number of loyalty counters on it.",
+    );
+    assert!(counted.contains(&ContinuousModification::RemoveAllAbilities));
+    assert!(
+        !counted
+            .iter()
+            .any(|m| matches!(m, ContinuousModification::SetCardTypes { .. })),
+        "Spark Rupture: {counted:?}"
+    );
+}
+
 /// CR 205.1a + CR 613.1d: "loses all creature types" removes the creature
 /// subtypes in layer 4. It neither grants them nor strips a printed Changeling
 /// ability (CR 702.73a), which keeps applying first as a CDA (CR 613.3).
