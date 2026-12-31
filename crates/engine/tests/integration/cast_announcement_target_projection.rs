@@ -1,6 +1,6 @@
 use engine::ai_support::legal_actions;
 use engine::game::ability_utils::declared_targets_in_chain;
-use engine::game::casting::legal_target_slots_for_castable_spell;
+use engine::game::casting::{can_cast_object_now, legal_target_slots_for_castable_spell};
 use engine::game::keywords::has_keyword;
 use engine::game::layers::{flush_layers, mark_layers_full};
 use engine::game::object_reads::Reader;
@@ -208,6 +208,220 @@ fn assert_priority_with_empty_stack(runner: &GameRunner) {
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 }
     ));
+}
+
+fn wallop_in_hand(scenario: &mut GameScenario) -> ObjectId {
+    scenario.at_phase(Phase::PreCombatMain);
+    scenario.with_mana_pool(P0, pool(2, ManaType::Green));
+    scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Wallop",
+            false,
+            "Destroy target blue or black creature with flying.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 1,
+        })
+        .id()
+}
+
+fn assert_required_targets(runner: &GameRunner, spell: ObjectId, expected: &[ObjectId]) {
+    let slots = legal_target_slots_for_castable_spell(runner.state(), spell);
+    assert_eq!(slots.len(), 1);
+    assert!(!slots[0].optional);
+    assert_eq!(sorted(&slots[0].legal_targets), objects(expected));
+}
+
+// CR 105.2 + CR 115.1a: Either color (including both) qualifies the same creature with flying.
+#[test]
+fn wallop_requires_flying_for_both_colors() {
+    use ManaColor::{Black, Blue, Green};
+    for chosen_color in [Blue, Black] {
+        let mut scenario = GameScenario::new();
+        let spell = wallop_in_hand(&mut scenario);
+        let blue = scenario
+            .add_creature(P1, "Blue flier", 2, 2)
+            .with_color(vec![Blue])
+            .flying()
+            .id();
+        let black = scenario
+            .add_creature(P0, "Black flier", 2, 2)
+            .with_color(vec![Black])
+            .flying()
+            .id();
+        let both = scenario
+            .add_creature(P1, "Multicolor flier", 2, 2)
+            .with_color(vec![Blue, Black])
+            .flying()
+            .id();
+        let blue_ground = scenario
+            .add_creature(P1, "Blue ground", 2, 2)
+            .with_color(vec![Blue])
+            .id();
+        let black_ground = scenario
+            .add_creature(P1, "Black ground", 2, 2)
+            .with_color(vec![Black])
+            .id();
+        let green = scenario
+            .add_creature(P1, "Green flier", 2, 2)
+            .with_color(vec![Green])
+            .flying()
+            .id();
+        let reach = scenario
+            .add_creature(P1, "Blue with reach", 2, 2)
+            .with_color(vec![Blue])
+            .reach()
+            .id();
+        let artifact = scenario
+            .add_creature(P1, "Flying noncreature", 2, 2)
+            .as_artifact()
+            .with_color(vec![Blue])
+            .flying()
+            .id();
+        let mut runner = scenario.build();
+        assert_required_targets(&runner, spell, &[blue, black, both]);
+
+        let (chosen, other) = if chosen_color == Blue {
+            (blue, black)
+        } else {
+            (black, blue)
+        };
+        let resolved = runner.cast(spell).target_object(chosen).resolve();
+        resolved.assert_zone(&[chosen, spell], Zone::Graveyard);
+        resolved.assert_zone(
+            &[
+                other,
+                both,
+                blue_ground,
+                black_ground,
+                green,
+                reach,
+                artifact,
+            ],
+            Zone::Battlefield,
+        );
+        assert_priority_with_empty_stack(&runner);
+    }
+}
+
+// CR 601.2c + CR 601.2e: An otherwise castable spell needs a legal choice for its mandatory target.
+#[test]
+fn wallop_without_a_qualifying_flier_is_not_castable() {
+    for flying in [false, true] {
+        let mut scenario = GameScenario::new();
+        let spell = wallop_in_hand(&mut scenario);
+        let mut creature = scenario.add_creature(P1, "Blue creature", 2, 2);
+        creature.with_color(vec![ManaColor::Blue]);
+        if flying {
+            creature.flying();
+        }
+        let blue = creature.id();
+        let green = scenario
+            .add_creature(P1, "Green flier", 2, 2)
+            .with_color(vec![ManaColor::Green])
+            .flying()
+            .id();
+        let mut runner = scenario.build();
+        assert_eq!(can_cast_object_now(runner.state(), P0, spell), flying);
+        if flying {
+            assert_required_targets(&runner, spell, &[blue]);
+            let resolved = runner.cast(spell).target_object(blue).resolve();
+            resolved.assert_zone(&[blue, spell], Zone::Graveyard);
+            resolved.assert_zone(&[green], Zone::Battlefield);
+        } else {
+            assert!(legal_target_slots_for_castable_spell(runner.state(), spell).is_empty());
+        }
+        assert_priority_with_empty_stack(&runner);
+    }
+}
+
+// CR 608.2b: Recheck flying on the chosen creature even when a different flier is still legal.
+#[test]
+fn wallop_rechecks_flying_on_its_announced_target() {
+    for loses_flying in [false, true] {
+        let mut scenario = GameScenario::new();
+        let spell = wallop_in_hand(&mut scenario);
+        let blue = scenario
+            .add_creature(P1, "Blue flier", 2, 2)
+            .with_color(vec![ManaColor::Blue])
+            .flying()
+            .id();
+        let black = scenario
+            .add_creature(P0, "Black flier", 2, 2)
+            .with_color(vec![ManaColor::Black])
+            .flying()
+            .id();
+        let mut runner = scenario.build();
+        assert_required_targets(&runner, spell, &[blue, black]);
+        let mut cast = runner.cast(spell).target_object(blue).commit();
+        let stack = &cast.state().stack;
+        assert_eq!(stack.len(), 1);
+        assert_eq!(stack[0].source_id, spell);
+        assert_eq!(
+            stack[0].ability().expect("Wallop").targets,
+            [TargetRef::Object(blue)]
+        );
+        assert!(has_keyword(&cast.state().objects[&blue], &Keyword::Flying));
+        if loses_flying {
+            let obj = cast.state_mut().objects.get_mut(&blue).unwrap();
+            obj.keywords.retain(|kw| *kw != Keyword::Flying);
+            obj.base_keywords.retain(|kw| *kw != Keyword::Flying);
+            assert!(!has_keyword(obj, &Keyword::Flying));
+        }
+        let resolved = cast.resolve();
+        resolved.assert_zone(
+            &[blue],
+            if loses_flying {
+                Zone::Battlefield
+            } else {
+                Zone::Graveyard
+            },
+        );
+        resolved.assert_zone(&[black], Zone::Battlefield);
+        resolved.assert_zone(&[spell], Zone::Graveyard);
+        assert_priority_with_empty_stack(&runner);
+    }
+}
+
+// CR 115.1a + CR 608.2c: Only the creature alternative in Broken Wings requires flying.
+#[test]
+fn broken_wings_keeps_flying_local_to_the_creature() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Broken Wings",
+            true,
+            "Destroy target artifact, enchantment, or creature with flying.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::Green],
+            generic: 2,
+        })
+        .id();
+    scenario.with_mana_pool(P0, pool(3, ManaType::Green));
+    let artifact = scenario
+        .add_creature(P1, "Plain artifact", 2, 2)
+        .as_artifact()
+        .id();
+    let enchantment = scenario
+        .add_creature(P1, "Plain enchantment", 2, 2)
+        .as_enchantment()
+        .id();
+    let flier = scenario
+        .add_creature(P1, "Flying creature", 2, 2)
+        .flying()
+        .id();
+    let ground = scenario.add_creature(P1, "Ground creature", 2, 2).id();
+    let mut runner = scenario.build();
+    assert_required_targets(&runner, spell, &[artifact, enchantment, flier]);
+    let resolved = runner.cast(spell).target_object(artifact).resolve();
+    resolved.assert_zone(&[artifact, spell], Zone::Graveyard);
+    resolved.assert_zone(&[enchantment, flier, ground], Zone::Battlefield);
+    assert_priority_with_empty_stack(&runner);
 }
 
 /// Mystic Retrieval cast with flashback can't target itself (CR 601.2a + CR 601.2c).
