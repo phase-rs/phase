@@ -6,11 +6,22 @@ import { newCardGestureHoldOwner, useUiStore } from "../stores/uiStore.ts";
 export interface AimPoint { readonly x: number; readonly y: number }
 export interface AimLine { readonly from: AimPoint; readonly to: AimPoint; readonly valid: boolean }
 
+/** False/null refuses; any other value is the target a release drops on. */
+export type AimAcceptValue = boolean | number | string | null;
+
 interface AimOptions {
   readonly enabled: boolean;
   readonly identity: unknown;
-  readonly accepts: (point: AimPoint) => boolean;
-  readonly drop: (point: AimPoint) => void | Promise<void>;
+  readonly accepts: (point: AimPoint) => AimAcceptValue;
+  readonly drop: (point: AimPoint, target: AimAcceptValue) => void | Promise<void>;
+  /** Extra liveness condition read with the rest of the gesture's checks. */
+  readonly live?: () => boolean;
+  /** Called exactly once as any started gesture ends, however it ends. */
+  readonly onEnd?: () => void;
+  /** A window `lostpointercapture` for the gesture's pointer cancels it. */
+  readonly endsOnLostCapture?: boolean;
+  /** A release drops only when `accepts` at release equals the last shown value. */
+  readonly sameAsShown?: boolean;
 }
 
 /** An arrow gesture, not a moving card. The drop uses pointerup, not the last sample. */
@@ -21,28 +32,38 @@ export function useAimDrag(options: AimOptions) {
   const cancelRef = useRef<(() => void) | null>(null);
   const heldOwners = useRef(new Set<string>());
 
-  const onPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
-    if (!latest.current.enabled || event.button !== 0 || !event.isPrimary) return;
-    // The handle, not the drawer's slide-to-dismiss gesture, owns this press.
-    event.stopPropagation();
-    cancelRef.current?.();
-    const from = { x: event.clientX, y: event.clientY };
-    const pointerId = event.pointerId;
+  const startGesture = useCallback((
+    from: AimPoint,
+    pointerId: number,
+    initialPointer: AimPoint,
+    scroll: HTMLElement | null,
+    alreadyPast: boolean,
+    cancelExisting: boolean,
+  ): boolean => {
     const identity = latest.current.identity;
     const { gameSessionGeneration, waitingFor, viewerInteraction } = useGameStore.getState();
-    const scroll = event.currentTarget.closest<HTMLElement>("[data-aim-scroll]");
     let owner: string | null = null;
-    let pointer = from;
+    let pointer = initialPointer;
     let scrollFrame: number | null = null;
+    let shown: AimAcceptValue = null;
+    let ended = false;
+    const sameAsShown = latest.current.sameAsShown === true;
+    const endsOnLostCapture = latest.current.endsOnLostCapture === true;
+    const onEnd = latest.current.onEnd;
 
     const fresh = () => {
       const game = useGameStore.getState();
       return latest.current.enabled && latest.current.identity === identity
         && game.gameSessionGeneration === gameSessionGeneration && game.waitingFor === waitingFor
         && game.viewerInteraction === viewerInteraction && game.pendingUndoId === null
-        && !useUiStore.getState().boardChoiceLayerActive && !document.hidden;
+        && !useUiStore.getState().boardChoiceLayerActive && !document.hidden
+        && (latest.current.live?.() ?? true);
     };
-    if (!fresh()) return;
+    if (!fresh()) return false;
+    if (cancelExisting) {
+      cancelRef.current?.();
+      if (!fresh()) return false;
+    }
 
     let claimed: string | null = null;
     const release = () => {
@@ -57,12 +78,17 @@ export function useAimDrag(options: AimOptions) {
       window.removeEventListener("pointercancel", pointerCancel, true);
       window.removeEventListener("pointerdown", secondPointer, true);
       window.removeEventListener("blur", cancel);
+      if (endsOnLostCapture) window.removeEventListener("lostpointercapture", lostCapture, true);
       if (claimed === null) window.removeEventListener("keydown", key, true);
       document.removeEventListener("visibilitychange", visibility);
       unsubscribeGame();
       unsubscribeUi();
       cancelRef.current = null;
       setLine(null);
+      if (!ended) {
+        ended = true;
+        onEnd?.();
+      }
     };
     const cancel = () => {
       detach();
@@ -75,7 +101,10 @@ export function useAimDrag(options: AimOptions) {
       if (direction) {
         const previous = scroll.scrollTop;
         scroll.scrollTop += direction * 8;
-        if (scroll.scrollTop !== previous) setLine({ from, to: pointer, valid: latest.current.accepts(pointer) });
+        if (scroll.scrollTop !== previous) {
+          shown = latest.current.accepts(pointer);
+          setLine({ from, to: pointer, valid: Boolean(shown) });
+        }
       }
       scrollFrame = requestAnimationFrame(scrollAtEdge);
     };
@@ -92,16 +121,19 @@ export function useAimDrag(options: AimOptions) {
         if (scroll) scrollFrame = requestAnimationFrame(scrollAtEdge);
       }
       if (e.cancelable) e.preventDefault();
-      setLine({ from, to: pointer, valid: latest.current.accepts(pointer) });
+      shown = latest.current.accepts(pointer);
+      setLine({ from, to: pointer, valid: Boolean(shown) });
     };
     const up = (e: PointerEvent) => {
       if (e.pointerId !== pointerId) return;
       const to = { x: e.clientX, y: e.clientY };
-      const submit = owner !== null && moved(to) && fresh() && latest.current.accepts(to);
+      const crossed = owner !== null && (alreadyPast || moved(to));
+      const value = crossed && fresh() ? latest.current.accepts(to) : null;
+      const submit = crossed && Boolean(value) && (!sameAsShown || value === shown);
       detach();
       if (!submit) { release(); return; }
       try {
-        void Promise.resolve(latest.current.drop(to)).then(release, release);
+        void Promise.resolve(latest.current.drop(to, value)).then(release, release);
       } catch { release(); }
     };
     const pointerCancel = (e: PointerEvent) => { if (e.pointerId === pointerId) cancel(); };
@@ -130,17 +162,45 @@ export function useAimDrag(options: AimOptions) {
       window.removeEventListener("keyup", keyUp, true);
     };
     const visibility = () => { if (document.hidden) cancel(); };
+    const lostCapture = (e: PointerEvent) => { if (e.pointerId === pointerId) cancel(); };
     const unsubscribeGame = useGameStore.subscribe(() => { if (!fresh()) cancel(); });
     const unsubscribeUi = useUiStore.subscribe(() => { if (!fresh()) cancel(); });
+    if (alreadyPast) {
+      owner = newCardGestureHoldOwner();
+      heldOwners.current.add(owner);
+      useUiStore.getState().acquireCardGestureHold(owner, { hidesPreview: true });
+      if (scroll) scrollFrame = requestAnimationFrame(scrollAtEdge);
+      shown = latest.current.accepts(pointer);
+      setLine({ from, to: pointer, valid: Boolean(shown) });
+    }
     cancelRef.current = cancel;
     window.addEventListener("pointermove", move, { capture: true, passive: false });
     window.addEventListener("pointerup", up, true);
     window.addEventListener("pointercancel", pointerCancel, true);
     window.addEventListener("pointerdown", secondPointer, true);
     window.addEventListener("blur", cancel);
+    if (endsOnLostCapture) window.addEventListener("lostpointercapture", lostCapture, true);
     window.addEventListener("keydown", key, true);
     document.addEventListener("visibilitychange", visibility);
+    return true;
   }, []);
+
+  const onPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    if (!latest.current.enabled || event.button !== 0 || !event.isPrimary) return;
+    // The handle, not the drawer's slide-to-dismiss gesture, owns this press.
+    event.stopPropagation();
+    cancelRef.current?.();
+    const from = { x: event.clientX, y: event.clientY };
+    const scroll = event.currentTarget.closest<HTMLElement>("[data-aim-scroll]");
+    startGesture(from, event.pointerId, from, scroll, false, false);
+  }, [startGesture]);
+
+  /** Start an arrow already past its threshold: the line is drawn at once and
+   *  the card gesture hold is taken now, without stopping propagation. */
+  const begin = useCallback((origin: AimPoint, event: PointerEvent, card: Element | null): boolean => {
+    const pointer = { x: event.clientX, y: event.clientY };
+    return startGesture(origin, event.pointerId, pointer, card?.closest<HTMLElement>("[data-aim-scroll]") ?? null, true, true);
+  }, [startGesture]);
 
   useEffect(() => {
     cancelRef.current?.();
@@ -154,5 +214,5 @@ export function useAimDrag(options: AimOptions) {
     };
   }, []);
 
-  return { onPointerDown, line };
+  return { onPointerDown, begin, line };
 }

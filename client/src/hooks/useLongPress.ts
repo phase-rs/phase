@@ -21,6 +21,10 @@ interface UseLongPressOptions {
    *  type that started it. Lets a touch-only surface close what the long press
    *  opened without touching mouse behaviour. */
   onRelease?: (pointerType: string) => void;
+  /** Called instead of letting the hold keep waiting when a mouse press moves
+   *  past the move threshold while its timer is still live. Returning true
+   *  makes the click that ends this press swallowed, like a fired hold. */
+  onDrag?: (event: React.PointerEvent) => boolean;
 }
 
 /**
@@ -35,7 +39,7 @@ export function useLongPress(
   callback: (pointerType: string) => void,
   options?: UseLongPressOptions,
 ) {
-  const { delay = LONG_PRESS_DELAY_MS, onRelease } = options ?? {};
+  const { delay = LONG_PRESS_DELAY_MS, onRelease, onDrag } = options ?? {};
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const firedRef = useRef(false);
   const firedPointer = useRef<number | null>(null);
@@ -121,9 +125,12 @@ export function useLongPress(
       const dy = e.clientY - startPos.current.y;
       if (dx * dx + dy * dy > MOVE_THRESHOLD * MOVE_THRESHOLD) {
         clear();
+        if (e.pointerType === "mouse" && onDrag?.(e) === true) {
+          firedRef.current = true;
+        }
       }
     },
-    [clear],
+    [clear, onDrag],
   );
 
   const onPointerUp = useCallback((e: React.PointerEvent) => {

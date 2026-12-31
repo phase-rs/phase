@@ -391,6 +391,10 @@ interface UiStoreState {
    *  `useBindBlockOffer`, which rebinds it per decision and clears it when the
    *  prompt ends. */
   blockOffer: BlockOffer | null;
+  /** The offer whose DeclareBlockers declaration is being dispatched, if any:
+   *  its held drag ends at once and no new drag or second send is accepted
+   *  until the dispatch settles. */
+  blockSubmissionOffer: BlockOffer | null;
   combatClickHandler: ((id: ObjectId) => void) | null;
   previewSticky: boolean;
   /** The input that opened the preview: a touch inspection gets the tap-enabled overlay
@@ -763,6 +767,7 @@ export const useUiStore = create<UiStore>()((set, get) => ({
   attackerBands: [],
   blockerAssignments: new Map(),
   blockOffer: null,
+  blockSubmissionOffer: null,
   combatClickHandler: null,
   previewSticky: false,
   previewInput: null,

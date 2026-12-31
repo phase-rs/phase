@@ -9,6 +9,7 @@ import {
   canSubmitBlockDraft,
   declarationKey,
   useBindBlockOffer,
+  type BlockOffer,
   useBlockDraft,
 } from "../../game/choiceDraft.ts";
 import { drawPassWindow, passBoardLine, passOnce, passTurnWindowKey, passWindowKey, pressAnswersWindow, pressTime, showPassWindow } from "../../game/passPress.ts";
@@ -34,6 +35,26 @@ import { ManaCostSymbols } from "../mana/ManaCostSymbols.tsx";
 const PASS_BUTTON_SELECTOR = "[data-corner-pass-button]";
 const canPressMain = (button: HTMLElement) =>
   !button.matches(':disabled, [aria-disabled="true"]') && !wordsHidden(button);
+
+/**
+ * The one way either blocker declaration (Confirm Blockers, or the second tap
+ * of Block with None) leaves this component. The offer is marked as being sent
+ * before the dispatch, on every transport, so a held drag ends, a new one and a
+ * second send are refused, and a failed send can be retried.
+ */
+async function dispatchBlockers(offer: BlockOffer | null, assignments: [ObjectId, ObjectId][]): Promise<void> {
+  if (offer !== null && useUiStore.getState().blockSubmissionOffer === offer) return;
+  useUiStore.setState({ blockSubmissionOffer: offer });
+  try {
+    await dispatchAction({ type: "DeclareBlockers", data: { assignments } });
+  } catch {
+    // Dispatch reports the failure; the draft stays available to retry.
+  } finally {
+    if (useUiStore.getState().blockSubmissionOffer === offer) {
+      useUiStore.setState({ blockSubmissionOffer: null });
+    }
+  }
+}
 
 type ActionButtonMode =
   | "combat-attackers"
@@ -514,7 +535,7 @@ export function ActionButton() {
       if (skipType === "attackers") {
         dispatchAction({ type: "DeclareAttackers", data: { attacks: [] } });
       } else {
-        dispatchAction({ type: "DeclareBlockers", data: { assignments: [] } });
+        void dispatchBlockers(offer, []);
       }
     } else {
       // First tap: arm
@@ -557,10 +578,7 @@ export function ActionButton() {
 
   function handleConfirmBlockers() {
     if (!canSubmitBlockDraft(offer, blockerAssignments)) return;
-    dispatchAction({
-      type: "DeclareBlockers",
-      data: { assignments: blockerPairs },
-    });
+    void dispatchBlockers(offer, blockerPairs);
   }
 
   function handleClearAttackers() {

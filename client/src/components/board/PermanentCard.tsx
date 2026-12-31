@@ -60,6 +60,7 @@ import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 import { GameplayTooltip } from "../ui/GameplayTooltip.tsx";
 import { LoyaltyBadge } from "../ui/LoyaltyBadge.tsx";
 import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
+import { BlockDrag, type BlockDragHandle } from "./BlockDrag.tsx";
 import { KeywordStrip } from "./KeywordStrip.tsx";
 import { PermanentStatuses } from "./PermanentStatuses.tsx";
 import { PhasingDecoration } from "./PhasingDecoration.tsx";
@@ -574,10 +575,16 @@ export const PermanentCard = memo(function PermanentCard({
   const leaveInspect = useUiStore((s) => s.leaveInspect);
   const retainTouchPreview = useUiStore((s) => s.retainTouchPreview);
   const { handlers: clickHandlers, takePointerType } = useClickPointerType();
+  const blockDragRef = useRef<BlockDragHandle | null>(null);
+  const startBlockDrag = useCallback(
+    (event: React.PointerEvent) => blockDragRef.current?.begin(event) ?? false,
+    [],
+  );
   const { handlers: longPressHandlers, firedRef: longPressFired } = useLongPress(
     useCallback((pointerType: string) => {
       inspectObjectSticky(objectId, undefined, undefined, undefined, undefined, hoverOwner(objectId), pointerType);
     }, [inspectObjectSticky, objectId]),
+    { onDrag: startBlockDrag },
   );
 
   // Gate on the event's own `pointerType`, not on a `(any-hover: hover)` media
@@ -1766,6 +1773,9 @@ export const PermanentCard = memo(function PermanentCard({
         </button>
       )}
       {controlGlow && <span key={controlGlow.key} aria-hidden data-live-mark="" className="control-glow" ref={controlGlow.start} style={controlGlow.style} />}
+      {canBlockNow && (coveredIds?.length ?? 0) <= 1 && (
+        <BlockDrag ref={blockDragRef} objectId={objectId} />
+      )}
     </motion.div>
   );
   if (!countBadge || countBadge === "fan") return face;
