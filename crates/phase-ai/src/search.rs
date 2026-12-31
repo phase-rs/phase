@@ -18576,28 +18576,35 @@ mod tests {
 
     #[test]
     fn player_vote_fallback_is_legal_and_prefers_self() {
-        let mut scenario = GameScenario::new();
-        scenario.at_phase(Phase::PreCombatMain);
-        let id = scenario.add_creature_to_hand_from_oracle(P0, "Círdan the Shipwright", 3, 4, "Vigilance\nSecret council — Whenever Círdan enters or attacks, each player secretly votes for a player, then those votes are revealed. Each player draws a card for each vote they received. Each player who received no votes may put a permanent card from their hand onto the battlefield.").id();
-        for player in [P0, P1] {
-            scenario.add_land_to_library_top(player, "Island");
+        // The active player is listed first, so an index isn't a seat number.
+        for active in [P0, P1] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let id = scenario.add_creature_to_hand_from_oracle(active, "Círdan the Shipwright", 3, 4, "Vigilance\nSecret council — Whenever Círdan enters or attacks, each player secretly votes for a player, then those votes are revealed. Each player draws a card for each vote they received. Each player who received no votes may put a permanent card from their hand onto the battlefield.").id();
+            for player in [P0, P1] {
+                scenario.add_land_to_library_top(player, "Island");
+            }
+            let mut runner = scenario.build();
+            let state = runner.state_mut();
+            state.active_player = active;
+            state.priority_player = active;
+            state.waiting_for = WaitingFor::Priority { player: active };
+            runner.cast(id).commit();
+            runner.advance_until_stack_empty();
+            for candidate_index in [0, 1] {
+                let action = GameAction::SubmitVoteCandidate { candidate_index };
+                assert_eq!(
+                    fallback_action_default(runner.state()),
+                    Some(action.clone())
+                );
+                assert!(engine::ai_support::legal_actions(runner.state()).contains(&action));
+                runner.act(action).unwrap();
+            }
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { .. }
+            ));
         }
-        let mut runner = scenario.build();
-        runner.cast(id).commit();
-        runner.advance_until_stack_empty();
-        for candidate_index in [0, 1] {
-            let action = GameAction::SubmitVoteCandidate { candidate_index };
-            assert_eq!(
-                fallback_action_default(runner.state()),
-                Some(action.clone())
-            );
-            assert!(engine::ai_support::legal_actions(runner.state()).contains(&action));
-            runner.act(action).unwrap();
-        }
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::Priority { .. }
-        ));
     }
 
     /// CR 608.2d: the object-vote fallback skips a candidate that can no longer

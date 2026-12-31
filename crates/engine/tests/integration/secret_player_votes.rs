@@ -48,6 +48,12 @@ fn enter(mut s: GameScenario) -> GameRunner {
     r
 }
 
+fn cast_vote(events: &[GameEvent], p: PlayerId, name: &str) -> bool {
+    events.iter().any(
+        |e| matches!(e, GameEvent::VoteCast { voter, choice, .. } if *voter == p && choice == name),
+    )
+}
+
 fn vote(r: &mut GameRunner, p: PlayerId, index: u32) -> Vec<GameEvent> {
     assert!(
         matches!(r.state().waiting_for, WaitingFor::VoteChoice { player, .. } if player == p),
@@ -211,6 +217,7 @@ fn attack_draws_before_sequential_offers_and_delays_finish_trigger() {
         let swords = s
             .add_spell_to_hand_from_oracle(P2, "Swords to Plowshares", true, SWORDS)
             .id();
+        let elves = s.add_creature_to_hand(P2, "Llanowar Elves", 1, 1).id();
         let mut r = s.build();
         r.advance_to_combat();
         r.declare_attackers(&[(id, AttackTarget::Player(P1))])
@@ -232,19 +239,19 @@ fn attack_draws_before_sequential_offers_and_delays_finish_trigger() {
         );
         assert!(r.state().stack.is_empty());
         // CR 110.4a: an instant isn't a permanent card.
-        let mut lands = r.state().players[2].hand.clone();
-        lands.retain(|card| *card != swords);
+        let mut permanents = r.state().players[2].hand.clone();
+        permanents.retain(|card| *card != swords);
         r.act(GameAction::DecideOptionalEffect { accept: true })
             .unwrap();
         assert!(
-            matches!(&r.state().waiting_for, WaitingFor::EffectZoneChoice { player: P2, cards, .. } if cards.iter().eq(lands.iter())),
+            matches!(&r.state().waiting_for, WaitingFor::EffectZoneChoice { player: P2, cards, .. } if cards.iter().eq(permanents.iter())),
             "{:?}",
             r.state().waiting_for
         );
         let put = |card| GameAction::SelectCards { cards: vec![card] };
         assert!(r.act(put(swords)).is_err());
-        r.act(put(lands[0])).unwrap();
-        assert_eq!(r.state().objects[&lands[0]].zone, Zone::Battlefield);
+        r.act(put(elves)).unwrap();
+        assert_eq!(r.state().objects[&elves].zone, Zone::Battlefield);
         assert_eq!(
             r.state()
                 .stack
@@ -254,6 +261,36 @@ fn attack_draws_before_sequential_offers_and_delays_finish_trigger() {
             1
         );
     }
+}
+
+/// On P1's turn the prompt lists P1 first, so an index isn't a seat number.
+#[test]
+fn a_ballot_names_the_player_listed_at_its_index() {
+    let mut s = board(3);
+    let id = in_hand(&mut s, P1);
+    let mut r = s.build();
+    let state = r.state_mut();
+    state.active_player = P1;
+    state.priority_player = P1;
+    state.waiting_for = WaitingFor::Priority { player: P1 };
+    r.cast(id).commit();
+    pass_until_prompt(&mut r);
+    assert!(matches!(
+        &r.state().waiting_for,
+        WaitingFor::VoteChoice { candidate_players, .. }
+            if candidate_players.iter().eq(&[P1, P2, P0])
+    ));
+    vote(&mut r, P1, 0);
+    vote(&mut r, P2, 0);
+    let events = vote(&mut r, P0, 1);
+    assert_reveal(
+        &events,
+        &[("Player 2", 2), ("Player 3", 1), ("Player 1", 0)],
+    );
+    assert!(cast_vote(&events, P1, "Player 2"));
+    assert_eq!(draws(&events), [P1, P1, P2]);
+    decide(&mut r, P0, false);
+    assert_complete(r.state());
 }
 
 #[test]
@@ -341,19 +378,28 @@ fn departed_voter_and_recipient_do_not_end_the_round() {
     concede(&mut r, P1);
     vote(&mut r, P2, 3);
     concede(&mut r, P0);
-    assert_eq!(draws(&vote(&mut r, P3, 2)), [P2, P3]);
+    // CR 800.4i: the votes of and for a player who has left still count.
+    let events = vote(&mut r, P3, 2);
+    assert!(cast_vote(&events, P0, "Player 2"));
+    assert_reveal(
+        &events,
+        &[
+            ("Player 1", 0),
+            ("Player 2", 1),
+            ("Player 3", 1),
+            ("Player 4", 1),
+        ],
+    );
+    assert_eq!(draws(&events), [P2, P3]);
     assert_complete(r.state());
 
-    // CR 800.4i: the vote of a player who has left still counts.
     let mut r = enter(board(4));
     vote(&mut r, P0, 2);
     concede(&mut r, P0);
     vote(&mut r, P1, 2);
     vote(&mut r, P2, 3);
     let events = vote(&mut r, P3, 1);
-    assert!(events.iter().any(
-        |e| matches!(e, GameEvent::VoteCast { voter: P0, choice, .. } if choice == "Player 3")
-    ));
+    assert!(cast_vote(&events, P0, "Player 3"));
     assert_eq!(draws(&events), [P1, P2, P2, P3]);
     assert_complete(r.state());
 }
