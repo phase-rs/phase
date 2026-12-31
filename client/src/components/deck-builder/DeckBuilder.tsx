@@ -18,7 +18,7 @@ import { DeckList } from "./DeckList";
 import { ExportDeckControl } from "./ExportDeckControl";
 import { SupplementaryDeckEditor } from "./SupplementaryDeckEditor";
 import { StatsPanel } from "./StatsPanel";
-import { formatMetadata } from "../../data/formatRegistry";
+import { formatFiltersSearchByCommanderIdentity } from "../../data/formatRegistry";
 import type { GameFormat } from "../../adapter/types";
 import { CommanderPanel } from "./CommanderPanel";
 import { DeckBuilderToolbar } from "./DeckBuilderToolbar";
@@ -67,6 +67,7 @@ export function DeckBuilder({
     handleSleeveChange,
     deck,
     searchResults,
+    searchResultsScope,
     deckName,
     bracket,
     comboDeclaration,
@@ -367,11 +368,11 @@ export function DeckBuilder({
   const infoVisible = activeSurface === "info" ? "flex" : "hidden md:flex";
 
   // Commander-family formats filter Legal search by the commanders' color
-  // identity (engine-computed). Oathbreaker and Tiny Leaders hold a decklist
-  // commander too, but stay unfiltered by identity until the engine exposes
-  // their command-zone eligibility to search.
+  // identity (engine-computed). Brawl/Historic Brawl, Oathbreaker, and Tiny
+  // Leaders hold a command-zone card too, but stay unfiltered by identity
+  // (see `formatFiltersSearchByCommanderIdentity`).
   const usesCommanderIdentity =
-    formatMetadata(format)?.default_config.uses_commander && commanders.length > 0;
+    formatFiltersSearchByCommanderIdentity(format) && commanders.length > 0;
   const legalColorIdentity = usesCommanderIdentity
     ? searchCommanderColorIdentity
     : undefined;
@@ -380,10 +381,17 @@ export function DeckBuilder({
     : undefined;
   // F2: the add action is scoped — a tile rendered under a previous scope must
   // not add once the scope changes, including while its exit animation still
-  // shows it after the result array cleared. Tiles report the scope they
-  // rendered under; anything that does not match the current scope is stale.
-  const searchScopeKey =
-    `${searchFilters.browseFormat}|${(legalColorIdentity ?? []).join(",")}|${legalWildcards ?? ""}`;
+  // shows it after the result array cleared. Tiles report the scope their
+  // batch was fetched under (the stored stamp, not the live key: the live
+  // scope may already have moved on while the tile is still visible, e.g.
+  // the one committed render between a filter change and the clear effect,
+  // or the debounce window before the replacement search lands). Anything
+  // that does not match the current scope is stale.
+  // Mirrors CardSearch's scopeKey: the identity filter only applies in the
+  // deck's own Legal mode, so All-cards batches stamp (and compare) empty.
+  const searchScopeKey = searchFilters.browseFormat === format
+    ? `${searchFilters.browseFormat}|${(legalColorIdentity ?? []).join(",")}|${legalWildcards ?? ""}`
+    : `${searchFilters.browseFormat}||`;
   const searchScopeRef = useRef(searchScopeKey);
   searchScopeRef.current = searchScopeKey;
   const handleGridAddCard = useCallback((card: ScryfallCard, scope?: string) => {
@@ -608,7 +616,7 @@ export function DeckBuilder({
                   cardCounts={cardCounts}
                   legalityFormat={searchFilters.browseFormat}
                   allResultsEligible={allResultsEligible}
-                  scopeKey={searchScopeKey}
+                  scopeKey={searchResultsScope ?? searchScopeKey}
                 />
               </div>
             ) : (

@@ -48,7 +48,14 @@ export interface CardSearchFilters {
 }
 
 interface CardSearchProps {
-  onResults: (cards: ScryfallCard[], total: number) => void;
+  /**
+   * Receives each result batch stamped with the scope key (browse format +
+   * color identity + wildcards) that produced it. The owner feeds the stamp
+   * back to the tiles, so a tile from a scope that is no longer active —
+   * e.g. an All-cards batch still exiting while Legal is already active —
+   * reports its old scope and its add is refused.
+   */
+  onResults: (cards: ScryfallCard[], total: number, scope: string) => void;
   onSearchTrigger?: () => void;
   filters: CardSearchFilters;
   onFiltersChange: (filters: CardSearchFilters) => void;
@@ -187,8 +194,13 @@ export function CardSearch({
         browseFormat,
       };
 
+      // Stamp the batch with the scope that produced it: browse format plus
+      // the identity filter, mirroring the effect's scopeKey below.
+      const batchScope =
+        `${browseFormat}|${colorIdentityWithin?.join(",") ?? ""}|${colorIdentityWildcards ?? ""}`;
+
       if (!hasSearchCriteria(nextFilters)) {
-        onResults([], 0);
+        onResults([], 0, batchScope);
         setResultCount(null);
         setLoading(false);
         setError(null);
@@ -215,13 +227,13 @@ export function CardSearch({
           legalFormat: browseFormat === "all" ? undefined : scryfallLegalityKey(browseFormat),
         });
         if (!controller.signal.aborted) {
-          onResults(cards, total);
+          onResults(cards, total, batchScope);
           setResultCount(total);
         }
       } catch (err) {
         if (!controller.signal.aborted) {
           setError(err instanceof Error ? err.message : t("search.searchFailed"));
-          onResults([], 0);
+          onResults([], 0, batchScope);
           setResultCount(null);
         }
       } finally {
@@ -285,7 +297,7 @@ export function CardSearch({
       // loading indicator surfaces checking; the error surfaces failure.
       abortRef.current?.abort();
       if (timerRef.current) clearTimeout(timerRef.current);
-      onResults([], 0);
+      onResults([], 0, scopeKey);
       setResultCount(null);
       setError(legalFailed ? t("search.searchFailed") : null);
       setLoading(!legalFailed);
@@ -298,7 +310,7 @@ export function CardSearch({
       // never be added from Legal while the fresh search is debounced.
       abortRef.current?.abort();
       if (timerRef.current) clearTimeout(timerRef.current);
-      onResults([], 0);
+      onResults([], 0, scopeKey);
       setResultCount(null);
       setError(null);
     }

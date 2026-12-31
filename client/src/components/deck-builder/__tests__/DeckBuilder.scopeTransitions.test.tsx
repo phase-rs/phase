@@ -1,0 +1,401 @@
+import { beforeEach, describe, expect, it, vi, afterEach } from "vitest";
+import { useEffect, useState } from "react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+
+import { DeckBuilder } from "../DeckBuilder";
+import type { CardSearchFilters } from "../CardSearch";
+import { deckEntryKey, type ParsedDeck } from "../../../services/deckParser";
+import type { GameFormat, ManaColor } from "../../../adapter/types";
+import type { ScryfallCard } from "../../../services/scryfall";
+import type { DeckCompatibilityResult } from "../../../services/deckCompatibility";
+import { STORAGE_KEY_PREFIX } from "../../../constants/storage";
+import {
+  installFifoWebLocks,
+  resetSavedDeckLibraryForTests,
+  uninstallWebLocks,
+} from "../../../test/helpers/webLocks";
+
+const { cardImageMock } = vi.hoisted(() => ({ cardImageMock: vi.fn() }));
+vi.mock("../../../hooks/useCardImage", () => ({ useCardImage: cardImageMock }));
+
+vi.mock("../../../hooks/useIsMobile", () => ({
+  useIsMobile: vi.fn(() => false),
+}));
+
+const { cardDataCacheMock, cacheCardsMock } = vi.hoisted(() => ({
+  cardDataCacheMock: new Map(),
+  cacheCardsMock: vi.fn(),
+}));
+vi.mock("../../../hooks/useDeckCardData", () => ({
+  useDeckCardData: () => ({ cardDataCache: cardDataCacheMock, cacheCards: cacheCardsMock }),
+}));
+
+vi.mock("../../../hooks/useDecks", () => ({
+  loadPreconDeckMap: vi.fn(async () => ({})),
+}));
+
+vi.mock("../../../services/commanderResolution", () => ({
+  resolveCommander: vi.fn(async (deck: ParsedDeck) => deck),
+}));
+
+vi.mock("../../../adapter/wasm-adapter", () => ({
+  getSharedAdapter: () => ({ canonicalCardNames: vi.fn(async (names: string[]) => names) }),
+}));
+
+const { engineMocks } = vi.hoisted(() => ({
+  engineMocks: {
+    searchCards: vi.fn(),
+    commanderCandidates: vi.fn(),
+    commanderPartnerCandidates: vi.fn(),
+    companionCandidates: vi.fn(),
+    isCardCommanderEligibleForFormat: vi.fn(),
+    signatureSpellSelectionPolicy: vi.fn(),
+    maxDeckCopies: vi.fn(),
+    sideboardPolicyForFormat: vi.fn(),
+    evaluateDeckLegality: vi.fn(),
+    getCardLegality: vi.fn(),
+    loadCardDatabase: vi.fn(),
+  },
+}));
+
+vi.mock("../../../services/engineRuntime", async (original) => {
+  const actual = await original<typeof import("../../../services/engineRuntime")>();
+  return {
+    ...actual,
+    searchCards: (...args: unknown[]) => (engineMocks.searchCards as (...a: unknown[]) => unknown)(...args),
+    commanderCandidates: (...args: unknown[]) =>
+      (engineMocks.commanderCandidates as (...a: unknown[]) => unknown)(...args),
+    commanderPartnerCandidates: (...args: unknown[]) =>
+      (engineMocks.commanderPartnerCandidates as (...a: unknown[]) => unknown)(...args),
+    companionCandidates: (...args: unknown[]) =>
+      (engineMocks.companionCandidates as (...a: unknown[]) => unknown)(...args),
+    isCardCommanderEligibleForFormat: (...args: unknown[]) =>
+      (engineMocks.isCardCommanderEligibleForFormat as (...a: unknown[]) => unknown)(...args),
+    signatureSpellSelectionPolicy: (...args: unknown[]) =>
+      (engineMocks.signatureSpellSelectionPolicy as (...a: unknown[]) => unknown)(...args),
+    maxDeckCopies: (...args: unknown[]) =>
+      (engineMocks.maxDeckCopies as (...a: unknown[]) => unknown)(...args),
+    sideboardPolicyForFormat: (...args: unknown[]) =>
+      (engineMocks.sideboardPolicyForFormat as (...a: unknown[]) => unknown)(...args),
+    evaluateDeckLegality: (...args: unknown[]) =>
+      (engineMocks.evaluateDeckLegality as (...a: unknown[]) => unknown)(...args),
+    getCardLegality: (...args: unknown[]) =>
+      (engineMocks.getCardLegality as (...a: unknown[]) => unknown)(...args),
+    loadCardDatabase: (...args: unknown[]) =>
+      (engineMocks.loadCardDatabase as (...a: unknown[]) => unknown)(...args),
+  };
+});
+
+const { compatMock } = vi.hoisted(() => ({ compatMock: vi.fn() }));
+vi.mock("../../../services/deckCompatibility", () => ({
+  evaluateDeckCompatibility: (...args: unknown[]) =>
+    (compatMock as (...a: unknown[]) => unknown)(...args),
+}));
+
+vi.mock("../DeckStack", () => ({
+  DeckStack: () => <div>Deck Stack</div>,
+}));
+
+vi.mock("../DeckList", () => ({
+  DeckList: ({ deck, commanders = [] }: { deck: ParsedDeck; commanders?: string[] }) => (
+    <div aria-label="List surface">
+      <div>Deck List</div>
+      {commanders.map((name, index) => (
+        <div key={index}>{name}</div>
+      ))}
+      {deck.main.map((entry) => (
+        <div key={deckEntryKey(entry)}>
+          {entry.count} {entry.name}
+        </div>
+      ))}
+    </div>
+  ),
+}));
+
+vi.mock("../ManaCurve", () => ({
+  ManaCurve: () => <div>Mana Curve</div>,
+}));
+
+vi.mock("../FormatFilter", () => ({
+  FormatFilter: () => <div>Format Filter</div>,
+}));
+
+vi.mock("../CommanderPanel", () => ({
+  CommanderPanel: () => <div>Commander Panel</div>,
+}));
+
+vi.mock("../SupplementaryDeckEditor", () => ({
+  SupplementaryDeckEditor: () => <div>Supplementary</div>,
+}));
+
+const { navigateMock } = vi.hoisted(() => ({ navigateMock: vi.fn() }));
+vi.mock("react-router", () => ({
+  useNavigate: () => navigateMock,
+}));
+
+function scryfallCard(name: string, colorIdentity: ManaColor[]): ScryfallCard {
+  return {
+    id: `id-${name}`,
+    oracle_id: `oracle-${name}`,
+    name,
+    mana_cost: "",
+    cmc: 1,
+    type_line: "Creature",
+    color_identity: colorIdentity,
+    legalities: { commander: "legal" },
+  };
+}
+
+const REGAL_FORCE = scryfallCard("Regal Force", ["Green"]);
+const BRAINSTORM = scryfallCard("Brainstorm", ["Blue"]);
+
+function spentChoiceAnswer(identity: ManaColor[]): DeckCompatibilityResult {
+  return {
+    standard: { compatible: true, reasons: [] },
+    commander: { compatible: true, reasons: [] },
+    bo3_ready: true,
+    unknown_cards: [],
+    selected_format_reasons: [],
+    color_identity: [],
+    commander_color_identity: identity,
+    commander_has_open_color_choice: false,
+    commander_search_wildcards: 0,
+    // A spent Piper choice: the identity was fixed by the starting deck, so
+    // the old scope must not survive a deck change.
+    commander_has_pregame_color_choice: true,
+    color_distribution: [],
+  } as unknown as DeckCompatibilityResult;
+}
+
+function fixedNoChoiceAnswer(identity: ManaColor[]): DeckCompatibilityResult {
+  return {
+    ...spentChoiceAnswer(identity),
+    // Krenko fixes red by himself: no choice exists, the identity is stable.
+    commander_has_pregame_color_choice: false,
+  } as unknown as DeckCompatibilityResult;
+}
+
+const setFiltersRef: { current: null | ((updater: (filters: CardSearchFilters) => CardSearchFilters) => void) } = {
+  current: null,
+};
+
+function Harness({
+  initialDeckName,
+  initialFilters,
+}: {
+  initialDeckName: string;
+  initialFilters: CardSearchFilters;
+}) {
+  const [filters, setFilters] = useState(initialFilters);
+  useEffect(() => {
+    setFiltersRef.current = (updater) => setFilters((prev) => updater(prev));
+  }, []);
+  return (
+    <DeckBuilder
+      format="Commander"
+      onFormatChange={vi.fn()}
+      initialDeckName={initialDeckName}
+      searchFilters={filters}
+      onSearchFiltersChange={setFilters}
+      onResetSearch={() =>
+        setFilters({ text: "", colors: [], type: "", sets: [], browseFormat: "Commander" })
+      }
+    />
+  );
+}
+
+function seedDeck(name: string, main: { name: string; count: number }[], commander: string[]) {
+  localStorage.setItem(
+    STORAGE_KEY_PREFIX + name,
+    JSON.stringify({ main, sideboard: [], format: "Commander", commander }),
+  );
+}
+
+function mainNames(request: unknown): string[] {
+  return (((request as { main?: { name?: string }[] }).main ?? []).map((entry) => entry?.name ?? ""));
+}
+
+describe("DeckBuilder scope transitions", () => {
+  beforeEach(async () => {
+    installFifoWebLocks();
+    await resetSavedDeckLibraryForTests();
+    cardImageMock.mockReturnValue({ src: null, isLoading: false, advanceFailedSource: vi.fn() });
+    engineMocks.commanderCandidates.mockImplementation(
+      async (request: { main_deck: string[]; commander: string[] }) =>
+        [...new Set(request.main_deck)].filter((name) => !request.commander.includes(name)),
+    );
+    engineMocks.commanderPartnerCandidates.mockResolvedValue([]);
+    engineMocks.companionCandidates.mockResolvedValue([]);
+    engineMocks.isCardCommanderEligibleForFormat.mockResolvedValue(true);
+    engineMocks.signatureSpellSelectionPolicy.mockResolvedValue({ type: "None" });
+    engineMocks.maxDeckCopies.mockResolvedValue({ type: "UpTo", data: 4 });
+    engineMocks.sideboardPolicyForFormat.mockResolvedValue({ type: "Forbidden" });
+    engineMocks.evaluateDeckLegality.mockResolvedValue({ legal: true, reasons: [] });
+    engineMocks.getCardLegality.mockResolvedValue({ legal: true, status: "legal" });
+    engineMocks.loadCardDatabase.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    cleanup();
+    uninstallWebLocks();
+    localStorage.clear();
+    vi.clearAllMocks();
+    setFiltersRef.current = null;
+  });
+
+  it("a spent Piper scope cannot add after loading a new deck", async () => {
+    // F1: Piper Green shows Regal Force (green scope). Loading Piper Red must
+    // not leave that tile addable: the new deck fixes red, and the old batch
+    // reports the green scope while Legal already moved on.
+    const user = userEvent.setup();
+    seedDeck(
+      "Piper Green",
+      [
+        { name: "Forest", count: 10 },
+        { name: "The Prismatic Piper", count: 1 },
+      ],
+      ["The Prismatic Piper"],
+    );
+    seedDeck(
+      "Piper Red",
+      [
+        { name: "Mountain", count: 10 },
+        { name: "The Prismatic Piper", count: 1 },
+      ],
+      ["The Prismatic Piper"],
+    );
+    compatMock.mockImplementation(async (request: unknown) =>
+      mainNames(request).includes("Mountain")
+        ? spentChoiceAnswer(["Red"])
+        : spentChoiceAnswer(["Green"]),
+    );
+    engineMocks.searchCards.mockImplementation(async (query: {
+      colorIdentityWithin?: ManaColor[];
+    }) => {
+      const within = query.colorIdentityWithin ?? [];
+      return within.includes("Green") && !within.includes("Red")
+        ? { cards: [REGAL_FORCE], total: 1 }
+        : { cards: [], total: 0 };
+    });
+
+    render(
+      <Harness
+        initialDeckName="Piper Green"
+        initialFilters={{ text: "regal", colors: [], type: "", sets: [], browseFormat: "Commander" }}
+      />,
+    );
+    // Compat debounce (300ms) + search debounce (300ms) on top of the
+    // initial load: allow headroom for slow CI.
+    await screen.findByRole("button", { name: /Regal Force/ }, { timeout: 8000 });
+
+    // Hold the post-load compatibility answer so the stale tile is still
+    // mounted when clicked — exactly the window the scope stamp must cover.
+    let resolveCompat!: (value: DeckCompatibilityResult) => void;
+    compatMock.mockImplementationOnce(
+      () =>
+        new Promise<DeckCompatibilityResult>((resolve) => {
+          resolveCompat = resolve;
+        }),
+    );
+    await user.click(screen.getByRole("button", { name: "Load deck..." }));
+    await user.click(screen.getByRole("option", { name: "Piper Red" }));
+    await screen.findByDisplayValue("Piper Red", undefined, { timeout: 8000 });
+
+    // The green tile is stale (Legal already moved to the pending scope):
+    // clicking it must not add Regal Force.
+    fireEvent.click(screen.getByRole("button", { name: /Regal Force/ }));
+
+    // The post-load evaluation fires after the debounce — wait for it to
+    // take the held response before resolving.
+    await waitFor(() => {
+      const sawMountainEval = compatMock.mock.calls.some(([request]) =>
+        mainNames(request).includes("Mountain"),
+      );
+      expect(sawMountainEval).toBe(true);
+    });
+    act(() => {
+      resolveCompat(spentChoiceAnswer(["Red"]));
+    });
+    await waitFor(() => {
+      expect(engineMocks.searchCards).toHaveBeenCalledWith(
+        expect.objectContaining({ colorIdentityWithin: ["Red"] }),
+      );
+    });
+    // The red replacement batch is empty: the tile is gone.
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /Regal Force/ })).toBeNull();
+    });
+
+    // Back to the deck: Mountains, and no Regal Force was added.
+    act(() => {
+      setFiltersRef.current!(() => ({ text: "", colors: [], type: "", sets: [], browseFormat: "Commander" }));
+    });
+    const listSurface = await screen.findByLabelText("List surface");
+    await waitFor(() => {
+      expect(within(listSurface).getByText("10 Mountain")).toBeInTheDocument();
+    });
+    expect(within(listSurface).queryByText(/Regal Force/)).toBeNull();
+  });
+
+  it("an All-cards tile cannot add after switching to Legal", async () => {
+    // F2: Brainstorm is shown under All cards. Switching to Legal (Krenko:
+    // fixed red, no choice) while the Legal replacement is still hanging must
+    // not leave that tile addable.
+    seedDeck("Krenko Deck", [{ name: "Mountain", count: 1 }], ["Krenko, Mob Boss"]);
+    compatMock.mockResolvedValue(fixedNoChoiceAnswer(["Red"]));
+    engineMocks.searchCards.mockImplementation(async (query: { legalFormat?: string }) =>
+      query.legalFormat === undefined ? { cards: [BRAINSTORM], total: 1 } : { cards: [], total: 0 },
+    );
+
+    render(
+      <Harness
+        initialDeckName="Krenko Deck"
+        initialFilters={{ text: "brain", colors: [], type: "", sets: [], browseFormat: "all" }}
+      />,
+    );
+    const tile = await screen.findByRole("button", { name: /Brainstorm/ }, { timeout: 8000 });
+
+    // Control: under the still-current All scope the tile adds.
+    fireEvent.click(tile);
+
+    // Hold the Legal replacement, then switch while it hangs.
+    let resolveLegal!: (value: { cards: ScryfallCard[]; total: number }) => void;
+    engineMocks.searchCards.mockImplementationOnce(
+      () =>
+        new Promise<{ cards: ScryfallCard[]; total: number }>((resolve) => {
+          resolveLegal = resolve;
+        }),
+    );
+    act(() => {
+      setFiltersRef.current!((prev) => ({ ...prev, browseFormat: "Commander" as GameFormat }));
+    });
+
+    // The All tile is stale (Legal already moved on): it must not add.
+    fireEvent.click(screen.getByRole("button", { name: /Brainstorm/ }));
+
+    // The Legal replacement fires after the debounce: wait for it to take
+    // the held response before resolving.
+    await waitFor(() => {
+      expect(engineMocks.searchCards).toHaveBeenCalledWith(
+        expect.objectContaining({ legalFormat: "commander" }),
+      );
+    });
+    act(() => {
+      resolveLegal({ cards: [], total: 0 });
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /Brainstorm/ })).toBeNull();
+    });
+
+    // Back to the deck: exactly the one control copy, not two.
+    act(() => {
+      setFiltersRef.current!(() => ({ text: "", colors: [], type: "", sets: [], browseFormat: "all" }));
+    });
+    const listSurface = await screen.findByLabelText("List surface");
+    await waitFor(() => {
+      expect(within(listSurface).getByText("1 Brainstorm")).toBeInTheDocument();
+    });
+    expect(within(listSurface).queryByText("2 Brainstorm")).toBeNull();
+  });
+});

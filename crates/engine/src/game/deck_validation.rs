@@ -458,6 +458,16 @@ pub struct DeckCompatibilityResult {
     /// choice) and when the deck already exceeds what the choices cover.
     #[serde(default)]
     pub commander_search_wildcards: u32,
+    /// CR 903.4b: whether any listed commander has a pre-game color choice at
+    /// all, open or already fixed by the starting deck. Unlike
+    /// [`DeckCompatibilityResult::commander_search_wildcards`], this stays
+    /// true for a spent choice (wildcards 0, fixed identity non-empty), so
+    /// search treats the reported identity as deck-dependent and never
+    /// reuses it after the deck changes — only a current answer may drive a
+    /// choice-sensitive scope. False means the identity is fixed by the
+    /// commanders alone (e.g. Karn) and safe to retain across main-deck edits.
+    #[serde(default)]
+    pub commander_has_pregame_color_choice: bool,
     /// Per-color distribution of known main-deck cards, in WUBRG order.
     #[serde(default)]
     pub color_distribution: Vec<DeckColorDistributionEntry>,
@@ -544,6 +554,7 @@ pub fn evaluate_deck_compatibility(
     let commander_color_identity = collect_commander_color_identity(db, request);
     let commander_has_open_color_choice = commander_has_open_color_choice(db, request);
     let commander_search_wildcards = commander_search_wildcards(db, request);
+    let commander_has_pregame_color_choice = commander_has_pregame_color_choice(db, request);
     let color_distribution = collect_main_deck_color_distribution(db, request);
 
     let (mut selected_format_compatible, mut selected_format_reasons) =
@@ -599,6 +610,7 @@ pub fn evaluate_deck_compatibility(
         commander_color_identity,
         commander_has_open_color_choice,
         commander_search_wildcards,
+        commander_has_pregame_color_choice,
         color_distribution,
         coverage: Some(coverage),
         format_legality,
@@ -652,6 +664,7 @@ fn evaluate_deck_compatibility_summary(
         commander_color_identity: collect_commander_color_identity(db, request),
         commander_has_open_color_choice: commander_has_open_color_choice(db, request),
         commander_search_wildcards: commander_search_wildcards(db, request),
+        commander_has_pregame_color_choice: commander_has_pregame_color_choice(db, request),
         color_distribution: collect_main_deck_color_distribution(db, request),
         coverage: None,
         format_legality: BTreeMap::new(),
@@ -4684,6 +4697,39 @@ fn commander_has_open_color_choice(db: &CardDatabase, request: &DeckCompatibilit
     pregame_chosen_colors(&commanders, main_deck, companion).is_empty()
 }
 
+/// Counts the pre-game colors the listed commanders may choose in total
+/// (summing each choice's size over its copies), mirroring the commander
+/// collection of [`request_commander_color_identity`].
+fn pregame_choice_count(db: &CardDatabase, request: &DeckCompatibilityRequest) -> usize {
+    let mut choice_count: usize = 0;
+    for (face, copies) in request
+        .commander
+        .iter()
+        .filter_map(|name| db.get_face_by_name(name))
+        .map(|face| (face, 1u32))
+    {
+        if let Some(choice) = face.pregame_color_choice {
+            let copy_count = usize::try_from(copies).unwrap_or(usize::MAX);
+            choice_count =
+                choice_count.saturating_add(choice.color_count().saturating_mul(copy_count));
+        }
+    }
+    choice_count
+}
+
+/// CR 903.4b: whether any listed commander has a pre-game color choice at
+/// all, open or already fixed by the starting deck. Search treats such an
+/// identity as deck-dependent and never retains it across deck changes —
+/// only a current answer may drive the scope. False means the identity is
+/// fixed by the commanders alone (e.g. Karn) and safe to retain across
+/// main-deck edits.
+fn commander_has_pregame_color_choice(
+    db: &CardDatabase,
+    request: &DeckCompatibilityRequest,
+) -> bool {
+    pregame_choice_count(db, request) > 0
+}
+
 /// CR 903.4b: how many pre-game colors Legal search may still spend beyond the
 /// request's fixed commander identity. The total choices minus the colors the
 /// starting deck already fixes for them (see [`pregame_chosen_colors`]), so an
@@ -4700,14 +4746,7 @@ fn commander_search_wildcards(db: &CardDatabase, request: &DeckCompatibilityRequ
         .filter_map(|name| db.get_face_by_name(name))
         .map(|face| (face, 1))
         .collect();
-    let mut choice_count: usize = 0;
-    for (face, copies) in &commanders {
-        if let Some(choice) = face.pregame_color_choice {
-            let copy_count = usize::try_from(*copies).unwrap_or(usize::MAX);
-            choice_count =
-                choice_count.saturating_add(choice.color_count().saturating_mul(copy_count));
-        }
-    }
+    let choice_count = pregame_choice_count(db, request);
     if choice_count == 0 {
         return 0;
     }
@@ -11465,6 +11504,10 @@ mod tests {
             piper_alone.commander_search_wildcards, 1,
             "one open choice spends one color beyond the fixed identity"
         );
+        assert!(
+            piper_alone.commander_has_pregame_color_choice,
+            "the choice exists even while open"
+        );
 
         let piper_colorless = check("The Prismatic Piper", expand("Sol Ring", 1));
         assert!(piper_colorless.commander_color_identity.is_empty());
@@ -11475,6 +11518,10 @@ mod tests {
         assert_eq!(
             piper_colorless.commander_search_wildcards, 1,
             "a colorless deck leaves the choice open"
+        );
+        assert!(
+            piper_colorless.commander_has_pregame_color_choice,
+            "the choice exists even while open"
         );
 
         let piper_green = check("The Prismatic Piper", expand("Grizzly Bears", 1));
@@ -11491,6 +11538,10 @@ mod tests {
             piper_green.commander_search_wildcards, 0,
             "a fixed choice spends nothing beyond the fixed identity"
         );
+        assert!(
+            piper_green.commander_has_pregame_color_choice,
+            "a spent choice is still a choice: the identity stays deck-dependent"
+        );
 
         let karn_alone = check("Karn, Silver Golem", Vec::new());
         assert!(karn_alone.commander_color_identity.is_empty());
@@ -11501,6 +11552,10 @@ mod tests {
         assert_eq!(
             karn_alone.commander_search_wildcards, 0,
             "a fixed colorless identity admits no extra colors"
+        );
+        assert!(
+            !karn_alone.commander_has_pregame_color_choice,
+            "no choice exists, so the identity is fixed by Karn alone"
         );
     }
 
@@ -11570,6 +11625,10 @@ mod tests {
         assert_eq!(
             result.commander_search_wildcards, 1,
             "one open choice spends one color beyond red"
+        );
+        assert!(
+            result.commander_has_pregame_color_choice,
+            "the partner's choice exists even while open"
         );
     }
 

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   DECK_CONSTRUCTION_FORMATS,
+  formatFiltersSearchByCommanderIdentity,
   formatMetadata,
   isArchenemyFamilyFormat,
   isPlanechaseFamilyFormat,
@@ -70,4 +71,34 @@ describe("Archenemy Commander seat minimum", () => {
     expect(formatMetadata("ArchenemyCommander")?.default_config.min_players).toBe(3);
     expect(formatMetadata("Archenemy")?.default_config.min_players).toBe(3);
   });
+});
+
+describe("formatFiltersSearchByCommanderIdentity", () => {
+  it.each([
+    "Commander",
+    "DuelCommander",
+    "PauperCommander",
+    "TwoHeadedGiantCommander",
+    "ArchenemyCommander",
+    "PlanechaseCommander",
+  ] as const)("filters Legal search by identity for %s", (format) => {
+    expect(formatFiltersSearchByCommanderIdentity(format)).toBe(true);
+  });
+
+  it.each(["Brawl", "HistoricBrawl"] as const)(
+    "leaves %s unfiltered: its identity rule (CR 903.12) is not the Commander one",
+    (format) => {
+      // Both hold a command-zone card (`uses_commander`), so the fence must
+      // be explicit rather than falling out of the commander flag.
+      expect(formatMetadata(format)?.default_config.uses_commander).toBe(true);
+      expect(formatFiltersSearchByCommanderIdentity(format)).toBe(false);
+    },
+  );
+
+  it.each(["Oathbreaker", "TinyLeaders", "Standard", "Freeform"] as const)(
+    "leaves %s unfiltered",
+    (format) => {
+      expect(formatFiltersSearchByCommanderIdentity(format)).toBe(false);
+    },
+  );
 });

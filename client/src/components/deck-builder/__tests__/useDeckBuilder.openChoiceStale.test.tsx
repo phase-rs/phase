@@ -77,6 +77,7 @@ function openAnswer(): DeckCompatibilityResult {
     commander_color_identity: [] as ManaColor[],
     commander_has_open_color_choice: true,
     commander_search_wildcards: 1,
+    commander_has_pregame_color_choice: true,
     color_distribution: [],
   } as unknown as DeckCompatibilityResult;
 }
@@ -87,6 +88,21 @@ function fixedAnswer(identity: ManaColor[]): DeckCompatibilityResult {
     commander_color_identity: identity,
     commander_has_open_color_choice: false,
     commander_search_wildcards: 0,
+    // A spent choice is still a choice: the green identity above was fixed by
+    // the starting deck, not by the commander alone.
+    commander_has_pregame_color_choice: true,
+  };
+}
+
+function fixedNoChoiceAnswer(identity: ManaColor[]): DeckCompatibilityResult {
+  return {
+    ...openAnswer(),
+    commander_color_identity: identity,
+    commander_has_open_color_choice: false,
+    commander_search_wildcards: 0,
+    // Krenko fixes red by himself: no pre-game choice exists, so the identity
+    // survives main-deck edits.
+    commander_has_pregame_color_choice: false,
   };
 }
 
@@ -185,7 +201,7 @@ describe("open pre-game color choice scope", () => {
   });
 
   it("retains the fixed identity across main-deck edits without a loading flash", async () => {
-    compatMock.mockResolvedValue(fixedAnswer(["Red" as ManaColor]));
+    compatMock.mockResolvedValue(fixedNoChoiceAnswer(["Red" as ManaColor]));
     const { result } = renderBuilder();
 
     act(() => {
@@ -241,11 +257,85 @@ describe("open pre-game color choice scope", () => {
     expect(result.current.searchColorIdentityPending).toBe(false);
 
     act(() => {
-      resolveCompat(fixedAnswer(["Red" as ManaColor]));
+      resolveCompat(fixedNoChoiceAnswer(["Red" as ManaColor]));
     });
     await waitFor(() => {
       expect(result.current.searchColorIdentityPending).toBe(false);
     });
     expect(result.current.searchCommanderColorIdentity).toEqual(["Red"]);
+  });
+
+  it("goes pending — not stale — when a main-deck edit lands on a spent choice", async () => {
+    // F1: Piper plus Forests reports a spent choice (green fixed, no open
+    // allowance left). Loading a Mountains list must not keep driving search
+    // off the old green scope: the choice makes the identity deck-dependent.
+    compatMock.mockResolvedValue(fixedAnswer(["Green" as ManaColor]));
+    const { result } = renderBuilder();
+
+    act(() => {
+      result.current.handleImport({
+        main: [
+          { name: "Forest", count: 10 },
+          { name: "The Prismatic Piper", count: 1 },
+        ],
+        sideboard: [],
+      });
+    });
+    await waitFor(() => {
+      expect(result.current.commanderCandidateNames).toContain("The Prismatic Piper");
+    });
+    act(() => {
+      result.current.handleSetCommander("The Prismatic Piper");
+    });
+    await waitFor(() => {
+      expect(result.current.currentDeck.commander).toHaveLength(1);
+    });
+
+    await waitFor(() => {
+      expect(
+        compatMock.mock.calls.some(
+          ([request]) =>
+            ((request as { commander?: unknown[] }).commander?.length ?? 0) > 0,
+        ),
+      ).toBe(true);
+    });
+    await waitFor(() => {
+      expect(result.current.searchCommanderColorIdentity).toEqual(["Green"]);
+    });
+    expect(result.current.searchWildcards).toBe(0);
+
+    let resolveCompat!: (value: DeckCompatibilityResult) => void;
+    compatMock.mockImplementationOnce(
+      () =>
+        new Promise<DeckCompatibilityResult>((resolve) => {
+          resolveCompat = resolve;
+        }),
+    );
+    act(() => {
+      result.current.handleAddCard({ name: "Mountain" } as never);
+    });
+
+    // Spent choices go stale exactly like open ones: pending, not retained.
+    await waitFor(() => {
+      expect(result.current.searchColorIdentityPending).toBe(true);
+    });
+    expect(result.current.searchCommanderColorIdentity).toBeUndefined();
+
+    await waitFor(() => {
+      const sawMountainEval = compatMock.mock.calls.some(([request]) =>
+        ((request as { main?: { name?: string }[] }).main ?? []).some(
+          (entry) => entry?.name === "Mountain",
+        ),
+      );
+      expect(sawMountainEval).toBe(true);
+    });
+
+    act(() => {
+      resolveCompat(fixedAnswer(["Red" as ManaColor]));
+    });
+    await waitFor(() => {
+      expect(result.current.searchCommanderColorIdentity).toEqual(["Red"]);
+    });
+    expect(result.current.searchColorIdentityPending).toBe(false);
   });
 });

@@ -897,3 +897,16 @@ export function isPlanechaseFamilyFormat(format: GameFormat | undefined | null):
 export function isArchenemyFamilyFormat(format: GameFormat | undefined | null): boolean {
   return format === "Archenemy" || format === "ArchenemyCommander";
 }
+
+/**
+ * Whether Legal search filters by the commanders' color identity. Commander
+ * and its variants do; Brawl and Historic Brawl hold a command-zone card but
+ * follow their own identity rule (CR 903.12, whose basic-land handling the
+ * engine search does not model), so they stay unfiltered by identity until
+ * the engine exposes their command-zone eligibility to search. Oathbreaker
+ * and Tiny Leaders already read false via `uses_commander`.
+ */
+export function formatFiltersSearchByCommanderIdentity(format: GameFormat): boolean {
+  if (format === "Brawl" || format === "HistoricBrawl") return false;
+  return formatMetadata(format)?.default_config.uses_commander ?? false;
+}

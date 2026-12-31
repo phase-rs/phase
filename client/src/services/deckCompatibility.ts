@@ -85,6 +85,14 @@ export interface DeckCompatibilityResult {
    * unless the open-choice flag says otherwise).
    */
   commander_search_wildcards?: number;
+  /**
+   * Whether any listed commander has a pre-game color choice at all, open or
+   * already fixed by the starting deck. Unlike `commander_search_wildcards`,
+   * this stays true for a spent choice, so search treats the reported
+   * identity as deck-dependent and never reuses it after the deck changes.
+   * Absent from older engines (falls back to the open/wildcards heuristic).
+   */
+  commander_has_pregame_color_choice?: boolean;
   /** Engine-authored main-deck color distribution in canonical WUBRG order. */
   color_distribution: DeckColorDistributionEntry[];
   /** Engine coverage summary — how many unique cards are fully supported. */

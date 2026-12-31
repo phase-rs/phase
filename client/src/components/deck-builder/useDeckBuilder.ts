@@ -39,7 +39,7 @@ import type { CardSearchFilters } from "./CardSearch";
 import { hasSearchCriteria } from "./searchFilters";
 import type { GroupMode } from "./deckGrouping";
 import type { DeckSizeRule, GameFormat } from "../../adapter/types";
-import { DECK_CONSTRUCTION_FORMATS, formatMetadata } from "../../data/formatRegistry";
+import { DECK_CONSTRUCTION_FORMATS, formatFiltersSearchByCommanderIdentity, formatMetadata } from "../../data/formatRegistry";
 import {
   BRACKET_TIER_BY_NUMERIC,
   UNDECLARED_COMBO,
@@ -152,6 +152,11 @@ export function useDeckBuilder({
     });
   }, [publishEditor]);
   const [searchResults, setSearchResults] = useState<ScryfallCard[]>([]);
+  // The scope key stamped on the rendered batch (see CardSearch onResults).
+  // DeckBuilder passes it back to the tiles so each tile reports the scope
+  // its batch was fetched under — not the live scope, which may already have
+  // moved on while the tile is still visible.
+  const [searchResultsScope, setSearchResultsScope] = useState<string | undefined>(undefined);
   const [deckName, setDeckName] = useState("");
   const [sleeve, setSleeve] = useState<DeckSleeveRecord>();
   const pendingSleeve = useRef<DeckSleeveRecord | undefined>(undefined);
@@ -456,20 +461,6 @@ export function useDeckBuilder({
       node?.scrollIntoView({ behavior: "smooth", block: "center" });
     });
   }, []);
-
-  const handleSearchResults = useCallback(
-    (cards: ScryfallCard[], total: number) => {
-      // Results render in the main canvas (the "deck" surface). On phone, make
-      // sure that surface is foregrounded so a search run from the Info tab or
-      // the filter sheet is visible.
-      if (!initialDeckName || total > 0 || hasSearchCriteria(searchFilters)) {
-        setActiveSurface("deck");
-      }
-      setSearchResults(cards);
-      cacheCards(cards);
-    },
-    [cacheCards, initialDeckName, searchFilters],
-  );
 
   const handleSearchTrigger = useCallback(() => {
     setActiveSurface("deck");
@@ -1175,33 +1166,55 @@ export function useDeckBuilder({
     ? compatibilityAnswer.result.commander_search_wildcards
     : undefined;
   const legacyOpenUnfiltered = reportedWildcards === undefined && openColorChoice;
-  // F2: a choice-sensitive answer goes stale when the main deck changes, even
-  // though the commanders and format match — the deck fixes the choice. Never
-  // retain it across edits: treat the scope as pending until the new answer
-  // resolves, so the grid cannot keep driving off the previous scope. Fixed
-  // identities are unaffected by main-deck edits, so retaining them still
-  // avoids a loading flash on every card add.
-  const oldChoiceSensitive = commanderAnswerMatches
-    && (openColorChoice || (reportedWildcards ?? 0) > 0);
+  // Only a current compatibility answer may drive a deck-dependent scope.
+  // Any pre-game color choice — open OR already fixed by the starting deck —
+  // makes the reported identity deck-dependent (the engine computes the fixed
+  // colors and the remaining allowance from the starting deck, CR 903.4b), so
+  // the old answer goes stale as soon as the deck changes, even though the
+  // commanders and format still match. Treat the scope as pending until the
+  // new answer resolves, so the grid cannot keep driving off the previous
+  // scope (e.g. a spent green Piper choice reused after loading a Mountains
+  // list). Identities fixed by the commanders alone (no choice at all, e.g.
+  // Karn) are unaffected by main-deck edits, so retaining them still avoids
+  // a loading flash on every card add. Older engines omit the flag: an open
+  // choice from one still searches unfiltered, and anything else retains as
+  // before.
+  const hasPregameChoice = commanderAnswerMatches
+    ? (compatibilityAnswer.result.commander_has_pregame_color_choice
+      ?? (openColorChoice || (reportedWildcards ?? 0) > 0))
+    : false;
   const answerIsCurrentRequest = compatibilityAnswer?.request === currentDeck
     && compatibilityAnswer.format === format;
-  const staleChoiceScope = oldChoiceSensitive && !answerIsCurrentRequest;
+  const staleChoiceScope = hasPregameChoice && !answerIsCurrentRequest;
   const searchCommanderColorIdentity = staleChoiceScope || legacyOpenUnfiltered
     ? undefined
     : resolvedSearchIdentity;
   const searchWildcards = staleChoiceScope || legacyOpenUnfiltered
     ? undefined
     : (reportedWildcards ?? 0);
+
+  const handleSearchResults = useCallback(
+    (cards: ScryfallCard[], total: number, scope?: string) => {
+      // Results render in the main canvas (the "deck" surface). On phone, make
+      // sure that surface is foregrounded so a search run from the Info tab or
+      // the filter sheet is visible.
+      if (!initialDeckName || total > 0 || hasSearchCriteria(searchFilters)) {
+        setActiveSurface("deck");
+      }
+      setSearchResults(cards);
+      setSearchResultsScope(scope);
+      cacheCards(cards);
+    },
+    [cacheCards, initialDeckName, searchFilters],
+  );
   // Pending (no answer yet) and failed (answer rejected after retries) are
   // distinct outcomes, but neither may read as "unrestricted Legal":
   // CardSearch shows checking while pending and an error when failed, and
   // withholds color-filtered results in both states until the identity
   // resolves. Color-identity filtering applies in Commander-family formats
-  // (see the `uses_commander` gate in DeckBuilder); Oathbreaker and Tiny
-  // Leaders stay unfiltered by identity until the engine exposes their
-  // command-zone eligibility to search.
+  // except Brawl/Historic Brawl (see `formatFiltersSearchByCommanderIdentity`).
   const usesCommanderIdentity =
-    (formatMetadata(format)?.default_config.uses_commander ?? false)
+    formatFiltersSearchByCommanderIdentity(format)
     && commanders.length > 0;
   const searchColorIdentityPending =
     usesCommanderIdentity && searchCommanderColorIdentity === undefined && !compatibilityFailed;
@@ -1233,6 +1246,7 @@ export function useDeckBuilder({
     handleSleeveChange,
     deck,
     searchResults,
+    searchResultsScope,
     deckName,
     bracket,
     comboDeclaration,
