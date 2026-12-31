@@ -826,7 +826,6 @@ face = [
   { key = "ivory gargoyle", class = "wrong_player", clauses = ["When this creature dies, return it to the battlefield under its owner's control at the beginning of the next end step"] },
   { key = "ivy seer", class = "wrong_object", clauses = ["{2}{G}, {T}: Reveal any number of green cards in your hand."] },
   { key = "ixidor, reality sculptor", class = "wrong_object", clauses = ["Face-down creatures get +1/+1."] },
-  { key = "izzet chemister", class = "dropped_qualifier", clauses = ["{1}{R}, {T}, Sacrifice this creature: Cast any number of cards exiled with this creature without paying their mana costs."] },
   { key = "izzet polarizer", class = "wrong_object", clauses = ["When Izzet Polarizer dies, conjure a card named Ionize or a card named Electrolyze into your hand."] },
   { key = "izzet steam maze", class = "dropped_qualifier", clauses = ["Whenever a player casts an instant or sorcery spell, that player copies it.", "The player may choose new targets for the copy."] },
   { key = "jabs, mistress of mockery", class = "dropped_qualifier", clauses = ["If a triggered ability of a permanent you control but don't own triggers, that ability triggers an additional time."] },

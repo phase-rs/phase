@@ -73196,6 +73196,103 @@ fn cast_from_among_cards_exiled_with_self_binds_to_exiled_by_source_and_type() {
     );
 }
 
+/// CR 406.6 + CR 607.2a + CR 608.2g: Izzet Chemister's "Cast any number of
+/// cards exiled with this creature without paying their mana costs" is the
+/// quantified source-anchored exile cast form (no "from among"). It must bind
+/// the source's durable linked-exile pool and open an unbounded resolution
+/// window over it, not fall to the Branch-3 `TargetFilter::Any` fallback that
+/// cast nothing.
+#[test]
+fn cast_any_number_of_cards_exiled_with_self_opens_source_linked_window() {
+    let e = parse_effect("cast any number of cards exiled with ~ without paying their mana costs");
+    let Effect::CastFromZone {
+        target,
+        without_paying_mana_cost,
+        driver,
+        ..
+    } = e
+    else {
+        panic!("expected CastFromZone, got {e:?}");
+    };
+    assert!(without_paying_mana_cost);
+    assert!(
+        matches!(&target, TargetFilter::ExiledBySource)
+            || matches!(
+                &target,
+                TargetFilter::And { filters } if filters.contains(&TargetFilter::ExiledBySource)
+            ),
+        "the cast pool must be the source's linked exile, got {target:?}"
+    );
+    let CastFromZoneDriver::ResolutionWindow { bounds } = driver else {
+        panic!("expected a resolution-scoped cast window, got {driver:?}");
+    };
+    assert_eq!(
+        bounds.pool,
+        crate::types::ability::ResolutionCastPool::SourceLinked
+    );
+    assert_eq!(bounds.max_casts, None);
+    assert_eq!(bounds.max_total_mv, None);
+
+    // The same axis with a printed cap and a card-type gate: both survive.
+    let bounded =
+        parse_effect("cast up to two creature cards exiled with ~ without paying their mana costs");
+    let Effect::CastFromZone {
+        target,
+        driver: CastFromZoneDriver::ResolutionWindow { bounds },
+        ..
+    } = bounded
+    else {
+        panic!("expected bounded CastFromZone, got {bounded:?}");
+    };
+    assert_eq!(
+        bounds.pool,
+        crate::types::ability::ResolutionCastPool::SourceLinked
+    );
+    assert_eq!(bounds.max_casts, Some(2));
+    let TargetFilter::And { filters } = target else {
+        panic!("typed pool must AND its type gate with ExiledBySource, got {target:?}");
+    };
+    assert!(filters
+        .iter()
+        .any(|f| matches!(f, TargetFilter::ExiledBySource)));
+    assert!(filters.iter().any(|f| matches!(
+        f,
+        TargetFilter::Typed(tf) if tf.type_filters.contains(&TypeFilter::Creature)
+    )));
+
+    // Verbatim Oracle: the whole Chemister card leaves no gap.
+    let parsed = parse_oracle_text(
+        "Haste\n{R}, {T}: Exile target instant or sorcery card from your graveyard.\n\
+         {1}{R}, {T}, Sacrifice this creature: Cast any number of cards exiled with this \
+         creature without paying their mana costs.",
+        "Izzet Chemister",
+        &["Haste".to_string()],
+        &["Creature".to_string()],
+        &["Goblin".to_string(), "Wizard".to_string()],
+    );
+    let cast = parsed
+        .abilities
+        .iter()
+        .find(|ability| matches!(&*ability.effect, Effect::CastFromZone { .. }))
+        .expect("Izzet Chemister's sacrifice ability must parse as CastFromZone");
+    let Effect::CastFromZone { target, .. } = &*cast.effect else {
+        unreachable!();
+    };
+    assert!(
+        matches!(target, TargetFilter::ExiledBySource)
+            || matches!(
+                target,
+                TargetFilter::And { filters } if filters.contains(&TargetFilter::ExiledBySource)
+            ),
+        "Izzet Chemister must read its own exiled cards, got {target:?}"
+    );
+    assert!(
+        !format!("{:?}", parsed.abilities).contains("Unimplemented"),
+        "Izzet Chemister must leave no parser gap: {:?}",
+        parsed.abilities
+    );
+}
+
 /// CR 610.3: Mirror anaphor variant — "from among those exiled cards" —
 /// Dream Pillager, Chandra (Hope's Beacon), Liara Portyr. Distinct
 /// surface form ("those exiled cards" vs. "them" / "those cards") that

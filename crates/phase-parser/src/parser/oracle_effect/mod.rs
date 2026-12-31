@@ -43603,6 +43603,68 @@ fn try_parse_counted_free_cast_from_exiled_this_way(rest: &str) -> Option<Effect
     })
 }
 
+/// CR 406.6 + CR 607.2a + CR 608.2g: Lower the quantified source-anchored
+/// exile cast clause `"cast <quantifier> [<typed>] card(s)/spell(s) exiled with
+/// <self> ..."` (Izzet Chemister: "Cast any number of cards exiled with this
+/// creature without paying their mana costs").
+///
+/// The quantifier is required here: the bare plural `"cards exiled with ~"`
+/// anaphor is Branch 1's, and the singular `"a [type] card exiled with ~"`
+/// form is `card_exiled_with_self_type`'s. The source's durable linked-exile
+/// pool is read through `TargetFilter::ExiledBySource`, and the printed bound
+/// goes through the same `from_among` resolution-window pairing authority.
+/// `ResolutionCastPool::SourceLinked` is set on the window because the exile
+/// happened in an earlier resolution (the linked abilities of CR 607.2a).
+fn try_parse_source_linked_exiled_cast(
+    mode: CardPlayMode,
+    without_paying: bool,
+    constraint: Option<CastPermissionConstraint>,
+    rest: &str,
+    ctx: &ParseContext,
+) -> Option<Effect> {
+    type E<'a> = OracleError<'a>;
+    let (after_quantifier, _) = parse_cast_quantifier_prefix(rest).ok()?;
+    let (mut typed_filter, after_object) = super::oracle_target::parse_type_phrase_folding_with_ctx(
+        after_quantifier,
+        &mut ctx.clone_player_antecedents(),
+    );
+    // `parse_type_phrase_folding_with_ctx` already consumes the source-anchored
+    // `"cards exiled with <self>"` phrase into an `ExiledBySource` leg. Require
+    // that binding so this arm cannot claim an ordinary quantified cast.
+    if !typed_filter.references_exiled_by_source() {
+        return None;
+    }
+    // The phrase must end at a word boundary so "this spell" cannot swallow a
+    // longer word, and so no unparsed subject tail is dropped.
+    peek(alt((
+        eof::<_, E>,
+        tag::<_, _, E>(" "),
+        tag("."),
+        tag(","),
+        tag(";"),
+        tag(")"),
+    )))
+    .parse(after_object)
+    .ok()?;
+    ensure_exile_zone_on_cast_target(&mut typed_filter);
+    let target = typed_filter;
+    let lowering = match from_among_batch_cast_driver(mode, without_paying, rest, ctx) {
+        FromAmongBatchLowering::Driver(CastFromZoneDriver::ResolutionWindow { mut bounds }) => {
+            bounds.pool = crate::types::ability::ResolutionCastPool::SourceLinked;
+            FromAmongBatchLowering::Driver(CastFromZoneDriver::ResolutionWindow { bounds })
+        }
+        other => other,
+    };
+    Some(from_among_batch_cast_effect(
+        lowering,
+        target,
+        mode,
+        without_paying,
+        constraint,
+        rest,
+    ))
+}
+
 /// CR 406.6 + CR 603.10a: Detect the `"from among cards exiled with [self-ref]"`
 /// anchor — the persistent per-source exile-link anaphor used by cards that
 /// reference their own tracked exile set from a later, independent ability
@@ -45105,6 +45167,18 @@ fn try_parse_cast_effect(lower: &str, ctx: &ParseContext) -> Option<Effect> {
             constraint,
             rest,
         ));
+    }
+
+    // CR 406.6 + CR 607.2a + CR 608.2g: "cast [quantifier] [typed] card(s)
+    // exiled with [self]" — the quantified source-linked exile cast window
+    // (Izzet Chemister: "Cast any number of cards exiled with this creature
+    // without paying their mana costs"). Placed before the tail cap refusal
+    // because this arm carries its printed bound through the same resolution
+    // window pairing as the `from among` batch arms.
+    if let Some(effect) =
+        try_parse_source_linked_exiled_cast(mode, without_paying, constraint.clone(), rest, ctx)
+    {
+        return Some(effect);
     }
 
     // CR 608.2c: past this point no arm has a count channel — see
