@@ -47525,7 +47525,9 @@ mod issue_4548_full_create_tests {
                 parked.is_pending(),
                 "reach: the sweep waits for the draft rules"
             );
-            let mut second = std::pin::pin!(app.draft_sessions.clone().lock_owned());
+            let mut second = std::pin::pin!(tokio::task::unconstrained(
+                app.draft_sessions.clone().lock_owned()
+            ));
             let queued =
                 std::future::poll_fn(|cx| Poll::Ready(Future::poll(second.as_mut(), cx))).await;
             assert!(
@@ -48046,6 +48048,12 @@ mod issue_4548_full_create_tests {
                 .await
                 .reconnect
                 .is_disconnected(&game, PlayerId(0)));
+
+            full_grace_sweep(app).await;
+            assert!(
+                !app.sessions.lock().await.contains_game(&game),
+                "reach: with the draft guard free the lapse is decided"
+            );
         }
 
         #[tokio::test]
@@ -48098,6 +48106,12 @@ mod issue_4548_full_create_tests {
                     .await
                     .reconnect
                     .is_disconnected(&game, PlayerId(0)));
+
+                full_grace_sweep(&app).await;
+                assert!(
+                    !app.sessions.lock().await.contains_game(&game),
+                    "reach: with the draft guard free the lapse is decided"
+                );
             })
             .await;
         }
