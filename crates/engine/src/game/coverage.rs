@@ -17041,6 +17041,7 @@ pub fn format_semantic_audit_markdown(summary: &SemanticAuditSummary) -> String 
 
 #[cfg(test)]
 mod tests {
+    use crate::types::keywords::GiftToken;
     #[test]
     fn named_mana_spent_metric_round_trips_and_renders() {
         use crate::types::ability::{CastManaObjectScope, CastManaSpentMetric};
@@ -17107,8 +17108,6 @@ mod tests {
     /// A token gift prints the token's own name, not the `Token(..)` wrapper.
     #[test]
     fn gift_details_name_the_gift() {
-        use crate::types::keywords::GiftToken;
-
         for (kind, name) in [
             (GiftKind::Card, "Card"),
             (GiftKind::ExtraTurn, "ExtraTurn"),
