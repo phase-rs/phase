@@ -272,10 +272,11 @@ describe("chooseBow", () => {
   });
 
   it.each([
-    ["upright", { x: 208, y: 355, width: 16, height: 70, turn: 0 }],
+    ["upright", { x: 208, y: 331.5, width: 16, height: 23, turn: 0 }],
     ["on a turned card", { x: 208, y: 355, width: 70, height: 16, turn: Math.PI / 2 }],
   ])("counts a name %s whose side the straight arrow runs along", (_, box) => {
-    // The box reaches from x = 200 to 216: the straight arrow lies on its left side.
+    // The box reaches from x = 200 to 216: the straight arrow lies on its left side. For the
+    // upright one, rounding puts the points found on its top and bottom just past that side.
     const label: Label = { ...box, ids: ["7"] };
     expect(chooseBow({ x: 200, y: 300 }, { x: 200, y: 400 }, [label], [], [])).toBeCloseTo(-0.3 * fullBow(100));
   });
