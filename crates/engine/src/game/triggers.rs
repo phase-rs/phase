@@ -2475,12 +2475,29 @@ fn damage_fires_per_player_recipient(trig_def: &TriggerDefinition) -> bool {
     }
 }
 
+/// CR 603.2c + CR 102.3 + CR 805.10a: a controller-batched damage trigger whose
+/// source filter is scoped to "an opponent" fires once per opponent whose
+/// sources dealt the damage. Two-Headed Giant's attacking team, for example,
+/// has two attacking players (CR 805.10a), and "that opponent" names one of
+/// them (cf. CR 805.10c).
+fn damage_fires_per_source_controller(trig_def: &TriggerDefinition) -> bool {
+    trig_def.batched
+        && trig_def.mode == TriggerMode::DamageDoneOnceByController
+        && trig_def
+            .valid_source
+            .as_ref()
+            .and_then(TargetFilter::controller_scope)
+            == Some(ControllerRef::Opponent)
+}
+
 /// CR 510.2 + CR 120.4b + CR 603.2c: combat damage is dealt simultaneously,
-/// then player-recipient damage triggers fire once for each recipient. Preserve
-/// first-seen recipient order and normalize each candidate before retaining it,
+/// then a controller-batched damage trigger fires once per occurrence: once
+/// for each damaged player when `damage_fires_per_player_recipient`, and once
+/// for each source controller when `damage_fires_per_source_controller`.
+/// Preserve first-seen order and normalize each candidate before retaining it,
 /// so resolution sees only the source amounts that satisfied the trigger.
 #[allow(clippy::too_many_arguments)] // The shared per-candidate filter chain needs each input.
-fn matching_damage_events_by_player_recipient(
+fn matching_damage_once_events_by_occurrence(
     state: &GameState,
     event_batch: &[GameEvent],
     trig_def: &TriggerDefinition,
@@ -2490,7 +2507,12 @@ fn matching_damage_events_by_player_recipient(
     active_suppress_triggers: &[ActiveSuppressTriggerStatic],
     conditions: FiringConditions<'_>,
 ) -> Vec<Vec<(usize, GameEvent)>> {
-    let mut groups: Vec<(PlayerId, Vec<(usize, GameEvent)>)> = Vec::new();
+    let per_recipient = damage_fires_per_player_recipient(trig_def);
+    let per_source_controller = damage_fires_per_source_controller(trig_def);
+    // Key: (damaged player, source controller), each `None` when that axis
+    // does not split this trigger's occurrences.
+    type OccurrenceKey = (Option<PlayerId>, Option<PlayerId>);
+    let mut groups: Vec<(OccurrenceKey, Vec<(usize, GameEvent)>)> = Vec::new();
     for (index, candidate) in event_batch.iter().enumerate() {
         let player_id = match candidate {
             GameEvent::CombatDamageDealtToPlayer { player_id, .. }
@@ -2522,12 +2544,17 @@ fn matching_damage_events_by_player_recipient(
         else {
             continue;
         };
-        match groups
-            .iter_mut()
-            .find(|(recipient, _)| *recipient == player_id)
-        {
-            Some((_, events)) => events.push((index, normalized)),
-            None => groups.push((player_id, vec![(index, normalized)])),
+        let occurrences = if per_source_controller {
+            super::trigger_matchers::split_damage_event_by_source_controller(state, normalized)
+        } else {
+            vec![(None, normalized)]
+        };
+        for (source_controller, occurrence) in occurrences {
+            let key = (per_recipient.then_some(player_id), source_controller);
+            match groups.iter_mut().find(|(existing, _)| *existing == key) {
+                Some((_, events)) => events.push((index, occurrence)),
+                None => groups.push((key, vec![(index, occurrence)])),
+            }
         }
     }
     groups.into_iter().map(|(_, events)| events).collect()
@@ -3244,8 +3271,10 @@ fn trigger_firing_groups(
             FiringGroup::with_damage_total(state, members, total)
         })
         .collect()
-    } else if damage_fires_per_player_recipient(trig_def) {
-        indexed_groups(matching_damage_events_by_player_recipient(
+    } else if damage_fires_per_player_recipient(trig_def)
+        || damage_fires_per_source_controller(trig_def)
+    {
+        indexed_groups(matching_damage_once_events_by_occurrence(
             state,
             event_batch,
             trig_def,
@@ -23464,7 +23493,7 @@ fn count_scope_binding_diverges(scope: &crate::types::ability::CountScope) -> bo
 pub(crate) fn player_filter_binding_diverges(player: &PlayerFilter, reader: BindingReader) -> bool {
     match player {
         PlayerFilter::AllExcept { exclude, .. } => player_filter_binding_diverges(exclude, reader),
-        PlayerFilter::AnyOf { filters } => filters
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .any(|filter| player_filter_binding_diverges(filter, reader)),
         // CR 109.4 + CR 115.1 + CR 601.2a: the anchor lives on the resolving ability
@@ -23553,7 +23582,10 @@ pub(crate) fn player_filter_binding_diverges(player: &PlayerFilter, reader: Bind
         | PlayerFilter::HighestSpeed
         | PlayerFilter::OpponentLostLife
         | PlayerFilter::OpponentGainedLife
-        | PlayerFilter::OpponentAttackingEnchantedPlayer => false,
+        | PlayerFilter::OpponentAttackingEnchantedPlayer
+        // CR 506.3 + CR 508.6: live combat state, read the same way by every
+        // reader.
+        | PlayerFilter::BeingAttacked => false,
     }
 }
 
@@ -27352,12 +27384,15 @@ fn evaluate_trigger_condition_with_source(
             // CR 508.6: a set-valued attacking-the-enchanted-player predicate is
             // likewise set-valued — no single-player "whose turn" semantic.
             | PlayerFilter::OpponentAttackingEnchantedPlayer
+            // CR 508.6: "players being attacked" is likewise set-valued.
+            | PlayerFilter::BeingAttacked
             | PlayerFilter::All
             // CR 608.2c: a set-valued "all players except an anchor" population
             // has no single-player "whose turn" semantic. Fail-closed. A union
-            // of player sets is likewise set-valued.
+            // or intersection of player sets is likewise set-valued.
             | PlayerFilter::AllExcept { .. }
             | PlayerFilter::AnyOf { .. }
+            | PlayerFilter::AllOf { .. }
             | PlayerFilter::HighestSpeed
             | PlayerFilter::ZoneChangedThisWay
             | PlayerFilter::PerformedActionThisWay { .. }
@@ -31758,7 +31793,7 @@ pub mod tests {
             },
         ];
 
-        let batches = matching_damage_events_by_player_recipient(
+        let batches = matching_damage_once_events_by_occurrence(
             &state,
             &event_batch,
             &trigger,
@@ -31796,6 +31831,260 @@ pub mod tests {
                 total_damage: 1,
                 source_incarnations: vec![],
             }]
+        );
+    }
+
+    /// Norn's Decree's first trigger shape: "Whenever one or more creatures an
+    /// opponent controls deal combat damage to you".
+    fn opponent_creatures_damage_you_trigger() -> TriggerDefinition {
+        let mut trigger = make_trigger(TriggerMode::DamageDoneOnceByController);
+        trigger.batched = true;
+        trigger.damage_kind = crate::types::ability::DamageKindFilter::CombatOnly;
+        trigger.valid_target = Some(TargetFilter::Controller);
+        trigger.valid_source = Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::Opponent),
+        ));
+        trigger
+    }
+
+    /// A creature named `name` under `controller` on the battlefield.
+    fn battlefield_creature(
+        state: &mut GameState,
+        card: u64,
+        controller: PlayerId,
+        name: &str,
+    ) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(card),
+            controller,
+            name.to_string(),
+            Zone::Battlefield,
+        );
+        state
+            .objects
+            .get_mut(&id)
+            .expect("creature exists")
+            .card_types
+            .core_types
+            .push(CoreType::Creature);
+        id
+    }
+
+    /// Group `event_batch` for `trigger` on P0's `watcher`, dropping indices.
+    fn damage_once_occurrences(
+        state: &GameState,
+        watcher: ObjectId,
+        trigger: &TriggerDefinition,
+        event_batch: &[GameEvent],
+    ) -> Vec<Vec<GameEvent>> {
+        let source_context = trigger_source_context_for_latch(
+            state,
+            state.objects.get(&watcher).expect("Watcher exists"),
+        );
+        matching_damage_once_events_by_occurrence(
+            state,
+            event_batch,
+            trigger,
+            &source_context,
+            PlayerId(0),
+            super::super::trigger_matchers::match_damage_done_once_by_controller,
+            &[],
+            FiringConditions::printed(trigger, None),
+        )
+        .into_iter()
+        .map(|group| group.into_iter().map(|(_, event)| event).collect())
+        .collect()
+    }
+
+    /// CR 603.2c: only a batched controller-batched damage trigger whose
+    /// source filter is scoped to "an opponent" splits per source controller.
+    #[test]
+    fn damage_fires_per_source_controller_requires_an_opponent_scoped_batched_source() {
+        let mut trigger = opponent_creatures_damage_you_trigger();
+        assert!(damage_fires_per_source_controller(&trigger));
+        assert!(
+            !damage_fires_per_player_recipient(&trigger),
+            "Norn's Decree's \"to you\" recipient is not the per-recipient axis"
+        );
+
+        trigger.valid_source = Some(TargetFilter::Or {
+            filters: vec![TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::Opponent),
+            )],
+        });
+        assert!(
+            damage_fires_per_source_controller(&trigger),
+            "the scope is read through a disjunction"
+        );
+
+        trigger.valid_source = Some(TargetFilter::Typed(
+            TypedFilter::creature().controller(ControllerRef::You),
+        ));
+        assert!(!damage_fires_per_source_controller(&trigger), "you control");
+
+        trigger.valid_source = Some(TargetFilter::Typed(TypedFilter::creature()));
+        assert!(
+            !damage_fires_per_source_controller(&trigger),
+            "an unscoped source names no single opponent"
+        );
+
+        let mut unbatched = opponent_creatures_damage_you_trigger();
+        unbatched.batched = false;
+        assert!(!damage_fires_per_source_controller(&unbatched));
+
+        for mode in [TriggerMode::DamageDone, TriggerMode::DamageDoneOnce] {
+            let mut other_mode = opponent_creatures_damage_you_trigger();
+            other_mode.mode = mode.clone();
+            assert!(
+                !damage_fires_per_source_controller(&other_mode),
+                "{mode:?} is not controller-batched"
+            );
+        }
+    }
+
+    /// CR 603.2c + CR 102.3 + CR 805.10a: in Two-Headed Giant one
+    /// aggregate combat damage event to P0 from P2's and P3's creatures is two
+    /// occurrences, each narrowed to one controller's sources and total.
+    #[test]
+    fn damage_done_once_by_controller_splits_an_aggregate_per_opposing_controller() {
+        let mut state = GameState::new(
+            crate::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        let watcher = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Watcher".to_string(),
+            Zone::Battlefield,
+        );
+        let a = battlefield_creature(&mut state, 2, PlayerId(2), "A");
+        let b = battlefield_creature(&mut state, 3, PlayerId(3), "B");
+        let trigger = opponent_creatures_damage_you_trigger();
+        let event_batch = vec![GameEvent::CombatDamageDealtToPlayer {
+            player_id: PlayerId(0),
+            source_amounts: vec![(a, 2), (b, 3)],
+            total_damage: 5,
+            source_incarnations: vec![],
+        }];
+
+        let groups = damage_once_occurrences(&state, watcher, &trigger, &event_batch);
+
+        assert_eq!(
+            groups,
+            vec![
+                vec![GameEvent::CombatDamageDealtToPlayer {
+                    player_id: PlayerId(0),
+                    source_amounts: vec![(a, 2)],
+                    total_damage: 2,
+                    source_incarnations: vec![],
+                }],
+                vec![GameEvent::CombatDamageDealtToPlayer {
+                    player_id: PlayerId(0),
+                    source_amounts: vec![(b, 3)],
+                    total_damage: 3,
+                    source_incarnations: vec![],
+                }],
+            ],
+            "one occurrence per opposing controller, in first-seen order"
+        );
+    }
+
+    /// Nelly Borca, Impulsive Accuser: "Whenever one or more creatures an
+    /// opponent controls deal combat damage to one or more of your opponents,
+    /// you and the controller of those creatures each draw a card." A
+    /// whole-batch opponent-scoped trigger keys by source controller across
+    /// recipients. In a free-for-all game only the active player's creatures
+    /// attack (CR 506.2), so P2's creatures hitting P1 and P3 in one combat
+    /// damage step are one occurrence holding both events (CR 603.2c).
+    #[test]
+    fn damage_done_once_by_controller_groups_by_opposing_controller_across_recipients() {
+        let mut state = GameState::new(crate::types::format::FormatConfig::free_for_all(), 4, 42);
+        let watcher = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Nelly Borca, Impulsive Accuser".to_string(),
+            Zone::Battlefield,
+        );
+        let a = battlefield_creature(&mut state, 2, PlayerId(2), "A");
+        let c = battlefield_creature(&mut state, 4, PlayerId(2), "C");
+        let mut trigger = opponent_creatures_damage_you_trigger();
+        trigger.valid_target = Some(TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::Opponent),
+        ));
+        trigger.damage_received_grouping = DamageReceivedGrouping::WholeBatch;
+        assert!(!damage_fires_per_player_recipient(&trigger));
+        let event_batch = vec![
+            GameEvent::CombatDamageDealtToPlayer {
+                player_id: PlayerId(1),
+                source_amounts: vec![(a, 2)],
+                total_damage: 2,
+                source_incarnations: vec![],
+            },
+            GameEvent::CombatDamageDealtToPlayer {
+                player_id: PlayerId(3),
+                source_amounts: vec![(c, 4)],
+                total_damage: 4,
+                source_incarnations: vec![],
+            },
+        ];
+
+        let groups = damage_once_occurrences(&state, watcher, &trigger, &event_batch);
+
+        assert_eq!(
+            groups,
+            vec![event_batch.clone()],
+            "one opponent's creatures hitting two recipients are one occurrence"
+        );
+    }
+
+    /// A noncombat `DamageDealt` member is a single-source event. It is
+    /// not split; it is keyed by its referent controller, so two of P2's hits
+    /// share one occurrence and P3's hit is its own. No printed card has a
+    /// noncombat "one or more creatures an opponent controls deal damage to
+    /// you" head; the nearest printed card is Norn's Decree, whose
+    /// `CombatOnly` filter removes noncombat members before this split. The
+    /// test pins the split's fall-through for any other damage event.
+    #[test]
+    fn damage_done_once_by_controller_keys_noncombat_hits_by_source_controller() {
+        let mut state = GameState::new(
+            crate::types::format::FormatConfig::two_headed_giant(),
+            4,
+            42,
+        );
+        let watcher = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Watcher".to_string(),
+            Zone::Battlefield,
+        );
+        let a = battlefield_creature(&mut state, 2, PlayerId(2), "A");
+        let b = battlefield_creature(&mut state, 3, PlayerId(3), "B");
+        let c = battlefield_creature(&mut state, 4, PlayerId(2), "C");
+        let mut trigger = opponent_creatures_damage_you_trigger();
+        trigger.damage_kind = crate::types::ability::DamageKindFilter::Any;
+        let hit = |source_id: ObjectId, amount: u32| GameEvent::DamageDealt {
+            source_id,
+            target: TargetRef::Player(PlayerId(0)),
+            amount,
+            is_combat: false,
+            excess: 0,
+            source_incarnation: None,
+            target_incarnation: None,
+            damage_batch_id: Default::default(),
+        };
+        let event_batch = vec![hit(a, 2), hit(b, 3), hit(c, 1)];
+
+        let groups = damage_once_occurrences(&state, watcher, &trigger, &event_batch);
+
+        assert_eq!(
+            groups,
+            vec![vec![hit(a, 2), hit(c, 1)], vec![hit(b, 3)]],
+            "noncombat hits group by their source's controller, unsplit"
         );
     }
 
@@ -31900,7 +32189,7 @@ pub mod tests {
             },
         ];
 
-        let batches = matching_damage_events_by_player_recipient(
+        let batches = matching_damage_once_events_by_occurrence(
             &state,
             &event_batch,
             &trigger,
