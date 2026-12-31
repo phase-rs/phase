@@ -1236,8 +1236,10 @@ fn saved_positions() {
 mod timing {
     use super::*;
     use engine::ai_support::{analyze_land_plays, LandAnalysis, LandAnalysisLimits};
+    use engine::game::functioning_abilities::static_kind_present;
     use engine::types::events::{GameEvent, PlayerActionKind};
     use engine::types::game_state::CastPaymentMode;
+    use engine::types::statics::StaticModeKind;
     use engine::types::zones::EtbTapState;
     use rand::RngCore;
     use std::sync::Arc;
@@ -1511,7 +1513,6 @@ mod timing {
             WaitingFor::Priority { player: P1 }
         ));
         let miner = r.state().objects[&source].zone == Battlefield;
-        let draw = r.state().players[1].library[0];
         if miner {
             r.act(GameAction::ActivateAbility {
                 source_id: source,
@@ -1538,6 +1539,7 @@ mod timing {
         })
         .unwrap();
         let st = r.state();
+        let draw = st.players[1].library[0];
         assert_eq!(st.stack.len(), 2);
         assert_eq!(st.stack[1].ability().unwrap().targets, [target]);
         // CR 602.2b + CR 601.2h: sacrifice is paid at commitment.
@@ -1556,22 +1558,33 @@ mod timing {
         both_mains(r, h[0], drops);
     }
 
-    fn visible_response(name: &str) {
+    fn visible_response(zone: Zone) {
         let (mut s, field, h) = setup(&[F, F], &[CHAMBER, ELVES]);
-        let source = if name == MINER {
+        let source = if zone == Battlefield {
             add(&mut s, P1, MINER, Battlefield)
         } else {
-            add(&mut s, P0, "Telepathy", Battlefield);
+            match zone {
+                Hand => add(&mut s, P0, "Telepathy", Battlefield),
+                Library => add(&mut s, P1, "Future Sight", Battlefield),
+                _ => unreachable!(
+                    "the restriction must start on the battlefield, in hand, or in the library"
+                ),
+            };
             for _ in 0..3 {
                 add(&mut s, P1, M, Battlefield);
             }
-            add(&mut s, P1, WOUND, Hand)
+            add(&mut s, P1, WOUND, zone)
         };
         let mut r = ready(s, &h[..1], &h[1..]);
         let st = r.state();
+        if zone == Library {
+            assert_eq!(st.players[1].library.front(), Some(&source));
+            assert!(static_kind_present(st, StaticModeKind::RevealTopOfLibrary));
+            assert!(!static_kind_present(st, StaticModeKind::RevealHand));
+        }
         assert_eq!(
             engine::game::derived::continuously_revealed_cards(st).contains(&source),
-            name == WOUND
+            zone != Battlefield
         );
         let mut loss = GameRunner::from_state(st.clone());
         let elves = cast(st, h[1]).unwrap();
@@ -1592,11 +1605,15 @@ mod timing {
 
     #[test]
     fn pardic_miner_cannot_take_the_drop() {
-        visible_response(MINER);
+        visible_response(Battlefield);
     }
     #[test]
     fn revealed_wound() {
-        visible_response(WOUND);
+        visible_response(Hand);
+    }
+    #[test]
+    fn library_top_revealed_wound() {
+        visible_response(Library);
     }
 
     #[test]
