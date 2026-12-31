@@ -1019,7 +1019,6 @@ face = [
   { key = "marvel boy, noh-varr", class = "wrong_player", clauses = ["and whenever you activate a power-up ability, put a +1/+1 counter on Marvel Boy."] },
   { key = "marwyn's kindred", class = "wrong_object", clauses = ["Conjure a card named Marwyn, the Nurturer and X cards named Llanowar Elves onto the battlefield."] },
   { key = "mass manipulation", class = "wrong_count", clauses = ["Gain control of X target creatures and/or planeswalkers."] },
-  { key = "massacre girl", class = "wrong_duration", clauses = ["Whenever a creature dies this turn, each creature other than Massacre Girl gets -1/-1 until end of turn."] },
   { key = "master of cruelties", class = "wrong_duration", clauses = ["This creature assigns no combat damage this combat."] },
   { key = "master of death", class = "wrong_object", clauses = ["At the beginning of your upkeep, if this card is in your graveyard, you may pay 1 life. If you do, return it to your hand."] },
   { key = "master of winds", class = "missing_effect", clauses = ["Whenever you cast an instant, sorcery, or Wizard spell, you may have this creature's base power and toughness become 4/1 or 1/4 until end of turn."] },
