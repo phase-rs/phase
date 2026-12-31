@@ -23883,13 +23883,19 @@ fn pay_with_life_announced(
     };
     let announced = std::iter::repeat_n(life_for_a_symbol, by_life);
     pending.unpaid_spell_costs.extend(announced);
+    // CR 601.2g: the prompt is answered, and mana abilities can be activated.
+    state.set_waiting_for(WaitingFor::Priority { player });
     if pending.payment_mode != CastPaymentMode::Manual {
         let (cost, none) = (&pending.cost, HashSet::new());
+        // Whether the player has life left after all that this spell costs.
         let survives = |state: &GameState| {
             let mut state = state.clone();
-            let pay = super::life_costs::pay_life_as_cast_or_activation_cost;
-            (0..by_life).all(|_| !pay(&mut state, player, 2, &mut Vec::new()).is_unpayable())
-                && super::players::team_life_total(&state, player) > 0
+            for leg in &pending.unpaid_spell_costs {
+                let life = committed_life_of(&state, player, spell_id, [Some(&leg.cost)]);
+                let pay = super::life_costs::pay_life_as_cast_or_activation_cost;
+                let _ = pay(&mut state, player, life, &mut Vec::new());
+            }
+            super::players::team_life_total(&state, player) > 0
         };
         match super::casting::after_auto_tap(state, player, spell_id, cost, &none) {
             // Auto-tap would take the player's last life, or finds no way: the player taps.

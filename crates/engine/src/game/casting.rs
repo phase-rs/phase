@@ -30379,21 +30379,15 @@ pub(super) fn life_counts_under_minimum<'a>(
     use super::mana_sources::{usable_mana_coverage, ManaCoverage};
 
     let most = life_payments_under_minimum(state, player, spell_id, cost)?;
-    // CR 601.2g: mana abilities are activated before the life is paid, so what depends on the
-    // life total (Death's Shadow) is derived before that life is set aside.
-    let before_payment = std::cell::OnceCell::new();
     let is_payable = move |by_life: usize, total: &ManaCost| {
-        let before_payment = before_payment.get_or_init(|| {
-            let mut settled = state.clone();
-            settled.set_waiting_for(WaitingFor::Priority { player });
-            super::layers::flush_layers(&mut settled);
-            settled
-        });
         let life = PaymentReservation::life(2 * by_life as u32);
-        let reserved = reserved_payment_state(before_payment, player, &life);
-        let scratch = reserved.as_ref().unwrap_or(before_payment);
+        let mut scratch =
+            reserved_payment_state(state, player, &life).unwrap_or_else(|| state.clone());
+        // CR 601.2g: mana abilities can be activated before the payment.
+        scratch.set_waiting_for(WaitingFor::Priority { player });
+        super::layers::flush_layers(&mut scratch);
         let life_after_auto_tap = |left_out: &HashSet<ObjectId>| {
-            after_auto_tap(scratch, player, spell_id, total, left_out)
+            after_auto_tap(&scratch, player, spell_id, total, left_out)
                 .map(|tapped| super::players::team_life_total(&tapped, player))
         };
         match life_after_auto_tap(&HashSet::new()) {
@@ -30403,7 +30397,7 @@ pub(super) fn life_counts_under_minimum<'a>(
             Some(..0) if by_life > 0 => {
                 use super::mana_sources::ManaSourcePenalty as Penalty;
                 let sources =
-                    super::mana_sources::activatable_mana_source_selections(scratch, player);
+                    super::mana_sources::activatable_mana_source_selections(&scratch, player);
                 let harm = |source: &ManaSourceSelection| match source.penalty {
                     Penalty::DealsDamageOnResolution { fixed_amount }
                     | Penalty::PaysLifeOnActivation { fixed_amount } => Some(fixed_amount),
@@ -30433,7 +30427,7 @@ pub(super) fn life_counts_under_minimum<'a>(
                 })
             }
             Some(_) => true,
-            None => payable(scratch, total),
+            None => payable(&scratch, total),
         }
     };
     let may_pay_by_hand = std::cell::OnceCell::new();

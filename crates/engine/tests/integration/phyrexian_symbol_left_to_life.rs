@@ -1168,6 +1168,24 @@ fn life_beside_trinisphere_is_counted_after_a_replacement_effect() {
 }
 
 #[test]
+fn a_life_tax_beside_trinisphere_counts_for_the_last_life() {
+    // Terror of the Peaks takes 3 life and Dismember 4 of the 9. Ancient Tomb would take the last
+    // 2, so the player taps.
+    let sources = ["Trinisphere", "Ancient Tomb", "Forest", "Forest", "Forest"];
+    let creatures = ["Terror of the Peaks"];
+    let mut dismember = board_against(&creatures, Zone::Hand, "Dismember", &sources, 9);
+    dismember.cast_to_prompt(&[LifeOnly, LifeOnly]);
+    dismember.answer(GameAction::SubmitPhyrexianChoices {
+        choices: vec![PayLife, PayLife],
+    });
+    for _ in 0..3 {
+        dismember.tap_for_mana("Forest");
+    }
+    dismember.answer(GameAction::PassPriority);
+    assert_eq!((dismember.mana_spent(), dismember.runner.life(P0)), (3, 2));
+}
+
+#[test]
 fn damage_beside_trinisphere_leaves_the_announced_life() {
     // After the announced life, each player has 1 to 3 life left. Auto-tap would take Ancient
     // Tomb (2 damage) too often: the listed lands pay the three mana, and 1 life is left.
