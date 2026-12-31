@@ -378,9 +378,25 @@ fn a_siege_and_its_protector_are_separate_to_the_restriction() {
             choice: P1.0.to_string(),
         })
         .expect("P1 can protect the Siege");
-    // The Siege's enters trigger searches an empty library and graveyard.
+    // The Siege's enters trigger asks which zones to search; both are empty.
+    runner.advance_until_stack_empty();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseOneOfBranch { player: P0, .. }
+        ),
+        "expected the search zone choice, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseBranch { index: 0 })
+        .expect("search the graveyard and library");
     runner.advance_until_stack_empty();
     assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { player: P0 }
+    ));
     assert_eq!(runner.state().phase, Phase::PreCombatMain);
     let object = &runner.state().objects[&siege];
     assert_eq!(object.zone, Zone::Battlefield);
