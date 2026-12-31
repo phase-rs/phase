@@ -22,8 +22,8 @@ use crate::analysis::resource::PeriodObjects;
 use crate::game::ability_utils::DistributionCoverage;
 use crate::types::ability::{
     AggregateFunction, ChoiceType, ChooseFromZoneConstraint, Comparator, CounterCostSelection,
-    DoorLockOp, EffectKind, LibraryPosition, ObjectProperty, SearchSelectionConstraint,
-    TapCreaturesAggregateStat, TapCreaturesSelectionMode, TargetRef,
+    DoorLockOp, EffectKind, LibraryPosition, ObjectProperty, ObjectSelectionCardinality,
+    SearchSelectionConstraint, TapCreaturesAggregateStat, TapCreaturesSelectionMode, TargetRef,
 };
 use crate::types::action_rejection::{ActionRejection, ActionRejectionCode};
 use crate::types::actions::{
@@ -286,6 +286,14 @@ fn human_response_model(waiting_for: &WaitingFor, semantic_owner: PlayerId) -> H
         | WaitingFor::SeparatePilesPartition { .. }
         | WaitingFor::DiscardChoice { .. }
         | WaitingFor::HeroEventChoice { .. } => HumanResponseModel::Select,
+        // CR 701.20a: a selection that is itself the reveal is a pick of n cards,
+        // so its schema is the whole candidate list, not the bounded actions
+        // enumerated for the AI.
+        WaitingFor::RevealChoice {
+            cardinality,
+            purpose,
+            ..
+        } if purpose.selection_is_the_reveal(*cardinality) => HumanResponseModel::Select,
         WaitingFor::DeclareAttackers { .. } => {
             HumanResponseModel::CombatRelations(CombatRelationAction::Attackers)
         }
@@ -603,6 +611,15 @@ fn classify_waiting_for(waiting_for: &WaitingFor) -> WaitingClassification {
         | WaitingFor::CollectEvidenceChoice { .. }
         | WaitingFor::SeparatePilesPartition { .. }
         | WaitingFor::HeroEventChoice { .. } => (
+            InteractionWaitingForCode::Select,
+            None,
+            Some(InteractionSlotKind::Single),
+        ),
+        WaitingFor::RevealChoice {
+            cardinality,
+            purpose,
+            ..
+        } if purpose.selection_is_the_reveal(*cardinality) => (
             InteractionWaitingForCode::Select,
             None,
             Some(InteractionSlotKind::Single),
@@ -5300,6 +5317,12 @@ fn selection_projection(
         | WaitingFor::DiscardToHandSize { cards, .. }
         | WaitingFor::WardDiscardChoice { cards, .. }
         | WaitingFor::CollectEvidenceChoice { cards, .. } => cards.len(),
+        WaitingFor::RevealChoice {
+            cards,
+            cardinality,
+            purpose,
+            ..
+        } if purpose.selection_is_the_reveal(*cardinality) => cards.len(),
         WaitingFor::DigChoice {
             selectable_cards, ..
         } => selectable_cards.len(),
@@ -5749,6 +5772,24 @@ fn selection_projection(
             intent: InteractionIntentCode::Choose,
             action: SelectionAction::SelectCards,
             source_id: Some(*source_id),
+        }),
+        WaitingFor::RevealChoice {
+            cards,
+            cardinality,
+            purpose,
+            ..
+        } if purpose.selection_is_the_reveal(*cardinality) => Some(SelectionProjection {
+            object_ids: cards.clone(),
+            constraint: match cardinality {
+                ObjectSelectionCardinality::Exactly { count } => {
+                    count_constraint(*count as usize, *count as usize)
+                }
+                ObjectSelectionCardinality::AnyNumber => count_constraint(0, cards.len()),
+            },
+            confirm: ConfirmSemantics::Explicit,
+            intent: InteractionIntentCode::Choose,
+            action: SelectionAction::SelectCards,
+            source_id: None,
         }),
         WaitingFor::ChooseFromZoneChoice {
             cards,
