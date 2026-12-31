@@ -2797,6 +2797,7 @@
     "unitCounter": "{{counter}} counter",
     "unitDamage": "damage",
     "unitLife": "life",
+    "unitPrevention": "damage prevention",
     "title": "Distribute {{total}} {{unit}}",
     "subtitle": "Assign at least 1 {{unit}} to each target. Remaining: {{remaining}}",
     "subtitleAnyNumber": "Assign at least 1 {{unit}} to each one you choose, among any number of them. Remaining: {{remaining}}"

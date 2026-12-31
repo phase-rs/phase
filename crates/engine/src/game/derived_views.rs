@@ -2730,6 +2730,8 @@ pub struct OwnTouchView {
 pub struct DerivedViews {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub choice_presentation: Option<ChoicePresentation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choice_source: Option<ChoiceSourceView>,
     /// Where the viewer's next pass leads. Serialized as an explicit `null` when
     /// the engine withholds it, so a display can tell "withheld" apart from an
     /// older writer that never carried the field.
@@ -5552,9 +5554,10 @@ pub fn derive_filtered_views(
     // of a beginning-of-game ability prompt (CR 103.6), so the turn owner is read
     // from the pre-filter state or a viewer would see it before the first turn.
     views.turn = turn_view(authoritative_state);
-    views.choice_presentation = viewer
-        .filter(|seat| Some(*seat) == views.unique_authorized_submitter)
-        .and_then(|seat| choice_presentation(authoritative_state, filtered_state, seat));
+    if let Some(seat) = viewer.filter(|seat| Some(*seat) == views.unique_authorized_submitter) {
+        views.choice_presentation = choice_presentation(authoritative_state, filtered_state, seat);
+        views.choice_source = choice_source(authoritative_state, filtered_state);
+    }
     views.departed_copy_order_details =
         departed_copy_order_details(authoritative_state, filtered_state, viewer);
     // CR 400.2: deck composition includes hidden library and hand information.
@@ -6572,7 +6575,8 @@ fn stack_source_token_image_ref(state: &GameState, entry: &StackEntry) -> Option
 /// A stack row's source label and printing from its selected, viewer-filtered authority.
 /// Ordinary printing follows the disclosed name. An emblem keeps its label but uses only
 /// the creator provenance already delivered in that emblem's `emblem_source`.
-struct StackRowSource {
+struct StackRowSource<'a> {
+    live: Option<&'a GameObject>,
     name: String,
     printing: DisplayOnly<Option<SharedPrinting>>,
     printed_ref: Option<PrintedCardRef>,
@@ -6604,8 +6608,243 @@ pub(super) fn live_source_printed_ref(object: &GameObject) -> Option<&PrintedCar
     }
 }
 
-fn stack_row_source(state: &GameState, entry: &StackEntry) -> StackRowSource {
-    let live = state.objects.get(&entry.source_id);
+fn choice_source(state: &GameState, filtered: &GameState) -> Option<ChoiceSourceView> {
+    let entry = filtered.resolving_stack_entry.as_ref()?;
+    let asking = match &state.waiting_for {
+        WaitingFor::DiscardChoice { source_id, .. }
+        | WaitingFor::EffectZoneChoice { source_id, .. }
+        | WaitingFor::ChooseFromZoneChoice { source_id, .. } => *source_id,
+        WaitingFor::DigChoice { source_id, .. } => (*source_id)?,
+        // CR 701.23i: the scoped search owns each participant's selection.
+        WaitingFor::SearchChoice { player, .. } => {
+            use crate::types::game_state::ScopedLibrarySearchPhase::{
+                CollectAcceptance, CollectSelections, Delivering,
+            };
+            let scoped = state.pending_scoped_library_search.as_ref();
+            match scoped.map(|search| (&search.phase, search.ability.source_id)) {
+                Some((CollectSelections { current_player, .. }, source))
+                    if *current_player == Some(*player) =>
+                {
+                    source
+                }
+                // Any other search parks the continuation that takes its cards.
+                Some((
+                    CollectSelections { .. } | CollectAcceptance { .. } | Delivering { .. },
+                    _,
+                ))
+                | None => state.active_ability_continuation()?.chain.source_id,
+            }
+        }
+        WaitingFor::RevealChoice {
+            pending_mana_ability: None,
+            ..
+        } => state.active_ability_continuation()?.chain.source_id,
+        WaitingFor::RevealChoice {
+            pending_mana_ability: Some(_),
+            ..
+        }
+        | WaitingFor::Priority { .. }
+        | WaitingFor::ResolveAllConsent { .. }
+        | WaitingFor::ResolveAllReady { .. }
+        | WaitingFor::MeldPairChoice { .. }
+        | WaitingFor::MeldAttackTargetChoice { .. }
+        | WaitingFor::EntryAttackTargetChoice { .. }
+        | WaitingFor::EntryBlockingAttackerChoice { .. }
+        | WaitingFor::MulliganDecision { .. }
+        | WaitingFor::OpeningHandBottomCards { .. }
+        | WaitingFor::ManaPayment { .. }
+        | WaitingFor::ManaSourceSelection { .. }
+        | WaitingFor::AssistChoosePlayer { .. }
+        | WaitingFor::AssistPayment { .. }
+        | WaitingFor::ChooseXValue { .. }
+        | WaitingFor::TargetSelection { .. }
+        | WaitingFor::DeclareAttackers { .. }
+        | WaitingFor::DeclareBlockers { .. }
+        | WaitingFor::UntapChoice { .. }
+        | WaitingFor::ChooseUntapSubset { .. }
+        | WaitingFor::ExertChoice { .. }
+        | WaitingFor::EnlistChoice { .. }
+        | WaitingFor::GameOver { .. }
+        | WaitingFor::ReplacementChoice { .. }
+        | WaitingFor::ReplacementDecisionOrder { .. }
+        | WaitingFor::EntryControllerChoice { .. }
+        | WaitingFor::OrderTriggers { .. }
+        | WaitingFor::CopyTargetChoice { .. }
+        | WaitingFor::ExploreChoice { .. }
+        | WaitingFor::ReturnAsAuraTarget { .. }
+        | WaitingFor::ChooseTokenHost { .. }
+        | WaitingFor::EquipTarget { .. }
+        | WaitingFor::CrewVehicle { .. }
+        | WaitingFor::StationTarget { .. }
+        | WaitingFor::SaddleMount { .. }
+        | WaitingFor::LibraryTopArrangement { .. }
+        | WaitingFor::ScryChoice { .. }
+        | WaitingFor::RippleRevealChoice { .. }
+        | WaitingFor::RippleBottomOrder { .. }
+        | WaitingFor::RevealUntilBottomOrder { .. }
+        | WaitingFor::DigBottomOrder { .. }
+        | WaitingFor::ArrangePlanarDeckTopChoice { .. }
+        | WaitingFor::RedistributeLifeTotals { .. }
+        | WaitingFor::CoinFlipKeepChoice { .. }
+        | WaitingFor::DieKeepChoice { .. }
+        | WaitingFor::DigRestSplitChoice { .. }
+        | WaitingFor::SurveilChoice { .. }
+        | WaitingFor::SearchPartitionChoice { .. }
+        | WaitingFor::OutsideGameChoice { .. }
+        | WaitingFor::BeholdChoice { .. }
+        | WaitingFor::EmpowerJaceChoice { .. }
+        | WaitingFor::MemberOrderChoice { .. }
+        | WaitingFor::ChooseOneOfBranch { .. }
+        | WaitingFor::ConniveDiscard { .. }
+        | WaitingFor::HeroEventChoice { .. }
+        | WaitingFor::DrawnThisTurnTopdeckChoice { .. }
+        | WaitingFor::LearnChoice { .. }
+        | WaitingFor::ManifestDreadChoice { .. }
+        | WaitingFor::TriggerTargetSelection { .. }
+        | WaitingFor::BetweenGamesSideboard { .. }
+        | WaitingFor::BetweenGamesChoosePlayDraw { .. }
+        | WaitingFor::ChooseStartingPlayer { .. }
+        | WaitingFor::ChooseDrawStepOrder { .. }
+        | WaitingFor::NamedChoice { .. }
+        | WaitingFor::OpponentGuess { .. }
+        | WaitingFor::SpellbookDraft { .. }
+        | WaitingFor::DamageSourceChoice { .. }
+        | WaitingFor::ModeChoice { .. }
+        | WaitingFor::DiscardToHandSize { .. }
+        | WaitingFor::OptionalCostChoice { .. }
+        | WaitingFor::ChooseGiftRecipient { .. }
+        | WaitingFor::SpliceOffer { .. }
+        | WaitingFor::DefilerPayment { .. }
+        | WaitingFor::OrderCostReductions { .. }
+        | WaitingFor::CastOffer { .. }
+        | WaitingFor::ModalFaceChoice { .. }
+        | WaitingFor::AlternativeCastChoice { .. }
+        | WaitingFor::MutateMergeChoice { .. }
+        | WaitingFor::CipherEncodeChoice { .. }
+        | WaitingFor::CastingVariantChoice { .. }
+        | WaitingFor::ChoosePermanentTypeSlot { .. }
+        | WaitingFor::MultiTargetSelection { .. }
+        | WaitingFor::AbilityModeChoice { .. }
+        | WaitingFor::OptionalEffectChoice { .. }
+        | WaitingFor::ResolutionOptionalPaymentChoice { .. }
+        | WaitingFor::PairChoice { .. }
+        | WaitingFor::TributeChoice { .. }
+        | WaitingFor::MiracleReveal { .. }
+        | WaitingFor::OpponentMayChoice { .. }
+        | WaitingFor::LoopShortcut { .. }
+        | WaitingFor::RespondToShortcut { .. }
+        | WaitingFor::PrecastCopyShortcutOffer { .. }
+        | WaitingFor::RespondToPrecastCopyShortcut { .. }
+        | WaitingFor::UnlessPayment { .. }
+        | WaitingFor::UnlessPaymentChooseCost { .. }
+        | WaitingFor::WardDiscardChoice { .. }
+        | WaitingFor::UnlessBlightChoice { .. }
+        | WaitingFor::WardSacrificeChoice { .. }
+        | WaitingFor::UnlessBounceChoice { .. }
+        | WaitingFor::ChooseRingBearer { .. }
+        | WaitingFor::ChooseRoomDoor { .. }
+        | WaitingFor::ChooseDungeon { .. }
+        | WaitingFor::ChooseDungeonRoom { .. }
+        | WaitingFor::SpecializeColor { .. }
+        | WaitingFor::PayCost { .. }
+        | WaitingFor::ActivationCostOneOfChoice { .. }
+        | WaitingFor::CostTypeChoice { .. }
+        | WaitingFor::BlightChoice { .. }
+        | WaitingFor::PayManaAbilityMana { .. }
+        | WaitingFor::ManaAbilityManaPayment { .. }
+        | WaitingFor::ChooseManaColor { .. }
+        | WaitingFor::CollectEvidenceChoice { .. }
+        | WaitingFor::HarmonizeTapChoice { .. }
+        | WaitingFor::RevealUntilKeptChoice { .. }
+        | WaitingFor::RepeatDecision { .. }
+        | WaitingFor::TopOrBottomChoice { .. }
+        | WaitingFor::PopulateChoice { .. }
+        | WaitingFor::ClashChooseOpponent { .. }
+        | WaitingFor::ChooseFromZoneOpponentChooser { .. }
+        | WaitingFor::ChooseAnnouncingOpponent { .. }
+        | WaitingFor::ClashCardPlacement { .. }
+        | WaitingFor::PhysicalContest { .. }
+        | WaitingFor::VoteChoice { .. }
+        | WaitingFor::SeparatePilesChooseOpponent { .. }
+        | WaitingFor::SeparatePilesPartition { .. }
+        | WaitingFor::SeparatePilesChoice { .. }
+        | WaitingFor::SecretAgendaChoice { .. }
+        | WaitingFor::CompanionReveal { .. }
+        | WaitingFor::ChooseLegend { .. }
+        | WaitingFor::CommanderZoneChoice { .. }
+        | WaitingFor::BattleProtectorChoice { .. }
+        | WaitingFor::ProliferateChoice { .. }
+        | WaitingFor::TimeTravelChoice { .. }
+        | WaitingFor::ChooseObjectsSelection { .. }
+        | WaitingFor::CategoryChoice { .. }
+        | WaitingFor::EachPlayerCopyChosenSelection { .. }
+        | WaitingFor::KeepWithinTotalPowerChoice { .. }
+        | WaitingFor::KeepExactPermanentsChoice { .. }
+        | WaitingFor::CopyRetarget { .. }
+        | WaitingFor::AssignCombatDamage { .. }
+        | WaitingFor::AssignBlockerDamage { .. }
+        | WaitingFor::DistributeAmong { .. }
+        | WaitingFor::MoveCountersDistribution { .. }
+        | WaitingFor::RemoveCountersChoice { .. }
+        | WaitingFor::PayAmountChoice { .. }
+        | WaitingFor::RetargetChoice { .. }
+        | WaitingFor::CombatTaxPayment { .. }
+        | WaitingFor::PhyrexianPayment { .. } => return None,
+    };
+    if asking == ObjectId(0) || asking != entry.source_id {
+        return None;
+    }
+    // CR 708.2 + CR 708.5: a face-down source is nameless, even to the player who may look at it.
+    if matches!(&entry.kind, StackEntryKind::ActivatedAbility { .. }) {
+        super::filter::name_value(&state.objects.get(&asking)?.name)?;
+    }
+    let source = stack_row_source(filtered, entry);
+    // CR 400.7 + CR 113.7a: a successor cannot stand in for the original source.
+    match &entry.kind {
+        StackEntryKind::TriggeredAbility {
+            source_name,
+            ability,
+            ..
+        } => {
+            // CR 708.2: a nameless attacker may since have turned face up.
+            let context = ability.trigger_source.as_ref()?;
+            if source_name.is_empty() || context.identity.reference.object_id != asking {
+                return None;
+            }
+        }
+        StackEntryKind::ActivatedAbility { ability, .. } => {
+            if source.live?.incarnation != ability.announced_source_incarnation? {
+                return None;
+            }
+        }
+        StackEntryKind::Spell { .. } => {
+            if !super::stack::resolving_spell_is_still_on_the_stack(filtered, asking) {
+                return None;
+            }
+        }
+        StackEntryKind::KeywordAction { .. } | StackEntryKind::CombatDamage { .. } => return None,
+    }
+    source.into_choice()
+}
+
+impl StackRowSource<'_> {
+    fn into_choice(self) -> Option<ChoiceSourceView> {
+        let name = self.name;
+        if name.trim().is_empty()
+            || name == super::visibility::HIDDEN_CARD_NAME
+            || self
+                .live
+                .is_some_and(|obj| obj.name == super::visibility::HIDDEN_CARD_NAME)
+        {
+            return None;
+        }
+        let object_id = self.live.filter(|obj| obj.name == name).map(|obj| obj.id);
+        Some(ChoiceSourceView { name, object_id })
+    }
+}
+
+fn stack_row_source<'a>(state: &'a GameState, entry: &StackEntry) -> StackRowSource<'a> {
+    let mut live = None;
     let live_art = |object| {
         (
             live_source_printing(object),
@@ -6622,19 +6861,22 @@ fn stack_row_source(state: &GameState, entry: &StackEntry) -> StackRowSource {
             // discloses the latched name. Never borrow from a newer incarnation.
             let (printing, printed_ref) = match ability.trigger_source.as_ref() {
                 Some(context) => match context.source_read(state) {
-                    TriggerSourceRead::ExactLive(object) if object.name == *source_name => {
-                        live_art(object)
+                    TriggerSourceRead::ExactLive(object) => {
+                        live = Some(object);
+                        if object.name == *source_name {
+                            live_art(object)
+                        } else {
+                            (DisplayOnly::default(), None)
+                        }
                     }
                     TriggerSourceRead::Latched(context) if context.lki.name == *source_name => {
                         (context.printing.clone(), context.printed_ref.as_ref())
                     }
-                    TriggerSourceRead::ExactLive(_) | TriggerSourceRead::Latched(_) => {
-                        (DisplayOnly::default(), None)
-                    }
+                    TriggerSourceRead::Latched(_) => (DisplayOnly::default(), None),
                 },
                 // Legacy/synthetic rows read the live source; a departed source without a context has no latched
                 // printing or printed identity, so the row discloses neither.
-                None => match live {
+                None => match state.objects.get(&entry.source_id) {
                     Some(object) => live_art(object),
                     None => (DisplayOnly::default(), None),
                 },
@@ -6645,8 +6887,9 @@ fn stack_row_source(state: &GameState, entry: &StackEntry) -> StackRowSource {
         | StackEntryKind::ActivatedAbility { .. }
         | StackEntryKind::Spell { .. }
         | StackEntryKind::KeywordAction { .. }
-        | StackEntryKind::CombatDamage { .. } => match live {
+        | StackEntryKind::CombatDamage { .. } => match state.objects.get(&entry.source_id) {
             Some(object) => {
+                live = Some(object);
                 let (printing, printed_ref) = live_art(object);
                 (object.name.clone(), printing, printed_ref)
             }
@@ -6656,6 +6899,7 @@ fn stack_row_source(state: &GameState, entry: &StackEntry) -> StackRowSource {
     // Retained contexts may keep identity after their printing is concealed.
     let printed_ref = printed_ref.filter(|_| printing.get().is_some()).cloned();
     StackRowSource {
+        live,
         name,
         printing,
         printed_ref,

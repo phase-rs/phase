@@ -2753,6 +2753,7 @@
     "unitCounter": "marcador {{counter}}",
     "unitDamage": "dano",
     "unitLife": "vida",
+    "unitPrevention": "dano a prevenir",
     "title": "Distribuir {{total}} de {{unit}}",
     "subtitle": "Atribua pelo menos 1 de {{unit}} a cada alvo. Restante: {{remaining}}",
     "subtitleAnyNumber": "Atribua pelo menos 1 de {{unit}} a cada um que escolher, entre qualquer número deles. Restante: {{remaining}}"

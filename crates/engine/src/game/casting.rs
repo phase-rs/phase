@@ -42981,8 +42981,9 @@ fn activate_with_cost_carrier_inner(
         pending_target.target_constraints = target_constraints;
         // CR 601.2d: propagate the divided-effect flag so a targeted activated
         // ability that divides damage/counters among its targets (Captain
-        // America's Throw) reaches the `DistributeAmong` step after its costs are
-        // paid. Mirrors the spell target-selection path (`pending_targets.distribute`).
+        // America's Throw) reaches the `DistributeAmong` step: before its costs are
+        // paid, or after them when the total depends on the cost. Mirrors the spell
+        // target-selection path (`pending_targets.distribute`).
         pending_target.distribute = ability_def.distribute.clone();
         return super::casting_targets::begin_activated_target_selection(
             state,
