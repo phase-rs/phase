@@ -3379,7 +3379,12 @@ mod tests {
                 ),
                 takes(4, &["Plains", "Jerren, Corrupted Bishop"], &[COLOSSUS]),
                 takes(18, &["Island", "Near-Death Experience"], &["Opt"]).at(Moment::OpposingEnd),
-                takes(7, &["Plains"], &["Mountain", "Blaze"]),
+                takes(8, &["Mountain"], &["Blaze", COLOSSUS]),
+                takes(7, &["Plains"], &["Mountain", "Blaze", COLOSSUS]),
+                // The Sovereign wins without a repetition.
+                declines(&["Plains", "Felidar Sovereign"], &[SCOUR])
+                    .life(60)
+                    .at(Moment::OpposingEnd),
             ]);
         }
 
@@ -3568,6 +3573,18 @@ mod tests {
                 takes(5, &["Mountain", "Shivan Hellkite"], &[COLOSSUS]).against(&["Frost Titan"]),
                 // 3 pay for it, but the Hatchling can counter it.
                 takes(18, &["Plains", "Plains"], &[COLOSSUS]).against(&["Spiketail Hatchling"]),
+                // All of the mana pays for the spell but not for the tax, and P1 only draws.
+                takes(2, &["Plains", "Plains"], &[COLOSSUS])
+                    .against(&["Rhystic Study"])
+                    .life(4),
+                takes(2, &[], &[SCOUR]).against(&["Mystic Remora"]).life(4),
+                takes(2, &["Mountain"], &["Heat Ray"])
+                    .against(&["Rhystic Study", "Eldrazi Devastator"])
+                    .life(4),
+                // Here the spell would be countered.
+                declines(&["Mountain"], &["Heat Ray"])
+                    .against(&["Frost Titan"])
+                    .life(3),
             ]);
         }
 

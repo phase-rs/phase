@@ -531,6 +531,7 @@ impl<'a> Table<'a> {
         loop {
             match finish(state, self.player, play.clone(), &mut answers, self.work) {
                 Err(Stop::Unknown) if !pays_for_nothing(state, play) => return Err(NotInFull),
+                Err(Stop::Unpaid) => return Err(NotInFull),
                 Err(_) => {}
                 Ok(made)
                     if shows_hidden_cards(state, &made.state)
@@ -708,8 +709,10 @@ fn shows_hidden_cards(before: &GameState, after: &GameState) -> bool {
 enum Stop {
     /// The engine doesn't take it.
     Refused,
-    /// It leaves too little mana for what an opponent's effect asks.
+    /// It leaves too little mana for what an opponent's effect asks, and is countered.
     Short,
+    /// It leaves too little for that, but happens all the same.
+    Unpaid,
     /// An X that does nothing where a smaller one, this, does.
     Matches(u32),
     /// It asks for a choice this doesn't make, or shows what the proposer can't know.
@@ -842,7 +845,11 @@ fn answer(
             ..
         } if is_opponent(state, player, pending_effect.controller) => {
             if !can_pay_what_is_asked(state) {
-                return Err(Stop::Short);
+                // CR 118.12a: only a counter keeps the play from happening.
+                return Err(match pending_effect.effect {
+                    Effect::Counter { .. } => Stop::Short,
+                    _ => Stop::Unpaid,
+                });
             }
             Some(GameAction::PayUnlessCost { pay: true })
         }
@@ -1136,18 +1143,19 @@ fn awaits_life(line: &[Rc<Played>], player: PlayerId) -> bool {
             })
 }
 
-/// The least X that takes out as many opposing permanents and players as `greatest` does, asked at
-/// `player`'s own X prompt. Refused when `greatest` takes out none; unknown when anything but
+/// The least X that takes out as many opposing permanents and players as `most` does, asked at
+/// `player`'s own X prompt. Refused when `most` takes out none; unknown when anything but
 /// damage and life already lost still grows with X.
-fn x_end(state: &GameState, player: PlayerId, greatest: u32, work: &Work) -> Result<u32, Stop> {
+fn x_end(state: &GameState, player: PlayerId, most: u32, work: &Work) -> Result<u32, Stop> {
     let WaitingFor::ChooseXValue { min, .. } = state.waiting_for else {
         return Err(Stop::Unknown);
     };
     let ends = |x: u32| ends_of(x, state, player, work);
     // CR 601.2f + CR 118.12a: a target chosen after X may cost more, or be taxed, which the
     // greatest X leaves no mana for.
-    let mut payable = (min..=greatest).rev().map(|x| Ok((x, ends(x)?)));
+    let payable = (min..=most).rev().map(|x| Ok((x, ends(x)?)));
     let (greatest, mut best) = payable
+        .filter(|found| !matches!(found, Err(Stop::Unpaid)))
         .find(|found| !matches!(found, Ok((_, ends)) if ends.is_empty()))
         .ok_or(Stop::Unknown)??;
     if min >= greatest {
@@ -1197,6 +1205,7 @@ fn x_end(state: &GameState, player: PlayerId, greatest: u32, work: &Work) -> Res
     if least >= Some(standing(state, player)) {
         // An X that has to match something does nothing below it either.
         return Err(match exact.rev().find(|&x| !is_as_good(x)) {
+            None if matches!(ends(most), Err(Stop::Unpaid)) => Stop::Unknown,
             None => Stop::Refused,
             Some(x) if (min..x).any(is_as_good) => Stop::Matches(x),
             Some(_) => Stop::Unknown,
@@ -1228,7 +1237,7 @@ fn ends_of(
             }
             Err(Stop::Refused) => {}
             Err(Stop::Short) => return Ok(Vec::new()),
-            Err(_) => return Err(Stop::Unknown),
+            Err(stop) => return Err(stop),
         }
         if !answers.step() {
             is_known |= ends.is_empty();
