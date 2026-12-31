@@ -3262,6 +3262,29 @@ describe("WebSocketAdapter", () => {
       }
     });
 
+    it("cancels the ping interval a completed handshake scheduled when the socket closes", async () => {
+      vi.useFakeTimers();
+      let clear: ReturnType<typeof vi.spyOn> | undefined;
+      try {
+        const { subject, socket } = await liveReconnectFixture(SERVER_HELLO);
+        try {
+          const handle = (subject as unknown as { pingInterval: unknown }).pingInterval;
+          expect(handle).not.toBeNull();
+          clear = vi.spyOn(globalThis, "clearInterval");
+
+          socket.dispatchSynthetic("close");
+
+          expect(clear).toHaveBeenCalledWith(handle);
+          expect((subject as unknown as { pingInterval: unknown }).pingInterval).toBeNull();
+        } finally {
+          clear?.mockRestore();
+          subject.dispose();
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("does not close legacy servers during sixty seconds of visible AI silence", async () => {
       vi.useFakeTimers();
       const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
