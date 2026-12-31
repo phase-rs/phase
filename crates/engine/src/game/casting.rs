@@ -44498,7 +44498,8 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::LandsPlayedThisTurn { player, .. }
         | QuantityRef::PlayerChosenNumber { player }
         | QuantityRef::CardsDiscardedThisTurn { player }
-        | QuantityRef::PlayerActionsThisTurn { player, .. } => {
+        | QuantityRef::PlayerActionsThisTurn { player, .. }
+        | QuantityRef::SinglePlayerCounter { player, .. } => {
             player_scope_reads_chosen_target(player, read)
         }
         QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
@@ -44515,7 +44516,6 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         }
         // Named for a target outright.
         QuantityRef::TargetObjectManaValue { .. }
-        | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::TargetZoneCardCount { .. } => read.includes_bindable(),
         // CR 601.2h: "mana spent to cast" the ability's target.
         QuantityRef::ManaSpentToCast { scope, .. } => {
