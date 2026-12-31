@@ -477,6 +477,7 @@ mod council_of_four_nth_per_turn;
 mod councils_dilemma_vote_sentences;
 mod count_form_draw_replacement;
 mod count_slot_fail_closed_runtime;
+mod counted_hand_reveal_choice;
 mod counted_return_to_hand_cost;
 mod counted_returns_this_way;
 mod counter_added_ledger_repeats;
