@@ -12245,6 +12245,8 @@ pub fn ledger_filter_is_evaluable(filter: &TargetFilter) -> bool {
                             | FilterProp::WithKeyword { .. }
                             | FilterProp::FaceDown
                             | FilterProp::Another
+                            // CR 400.7: answered by object id only; a triggering object that
+                            // left and returned this turn is undercounted by one (#13280).
                             | FilterProp::OtherThanTriggerObject
                             | FilterProp::Token
                             | FilterProp::NonToken

@@ -942,7 +942,10 @@ pub(crate) fn battlefield_entry_matches_filter(
                 // object that entered and left this turn is excluded too, although it
                 // is a different object; this ledger path does not meet
                 // `FilterProp::OtherThanTriggerObject`'s id+incarnation identity
-                // contract.
+                // contract. So if the triggering object entered, left and returned
+                // this turn, its earlier entry is not counted and the count is one
+                // short. Tracked in #13280: store the incarnation on
+                // `BattlefieldEntryRecord` and compare id + incarnation here.
                 FilterProp::OtherThanTriggerObject => {
                     triggering_object.is_some_and(|t| record.object_id != t)
                 }
