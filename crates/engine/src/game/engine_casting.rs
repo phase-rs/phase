@@ -1005,6 +1005,7 @@ impl ManaStep {
             journal: start..state.resolved_rules_journal.entries().len(),
             next_pip_id: before.next_pip_id,
             next_object_id: before.next_object_id,
+            check_waited: super::sba::check_waits_for_reversal(before),
         }
     }
 
@@ -1073,7 +1074,7 @@ impl ManaHistory {
     pub(super) fn eligible(&self) -> Option<&[usize]> {
         match &self.phase {
             ManaHistoryPhase::Offered { eligible, .. } => Some(eligible),
-            ManaHistoryPhase::InProgress { .. } => None,
+            ManaHistoryPhase::InProgress { .. } | ManaHistoryPhase::Replaying { .. } => None,
         }
     }
 
@@ -1193,10 +1194,6 @@ impl ManaHistory {
         for step in &mut kept.steps {
             step.replay(live, &mut game)?;
         }
-        let live_loss = super::sba::has_pending_player_loss_sba(live, Some(&[self.owner]));
-        if live_loss || super::sba::has_pending_player_loss_sba(&game, Some(&[self.owner])) {
-            kept.clone().install(&mut game);
-        }
         let ManaHistoryPhase::Offered {
             leaver,
             later,
@@ -1206,6 +1203,7 @@ impl ManaHistory {
             return None;
         };
         eligible.clear();
+        Self::hold_undecided_losses(live, later, &mut game)?;
         game.next_object_id = game.next_object_id.max(live.next_object_id);
         game.next_pip_id = game.next_pip_id.max(live.next_pip_id);
         let mut events = Vec::new();
@@ -1222,30 +1220,117 @@ impl ManaHistory {
             &pending,
             ActionDisposition::Reversed,
         );
-        // CR 704.3 + CR 734.1: the concession itself may have removed a loss
-        // prohibition. Compare libraries before a newly due departure removes
-        // its owner's cards. The live boundary settles that batch on commit.
-        let loss_on_commit =
-            live_loss && later.is_empty() && !super::sba::ready_player_losses(&game).is_empty();
-        if !loss_on_commit && matches!(game.waiting_for, WaitingFor::Priority { .. }) {
-            game.trigger_construction_finisher_ran_this_action = false;
-            let start = events.len();
-            super::engine::settle_owed_boundary_after_departure(
-                &mut game,
-                &mut events,
-                start,
-                Some(self.owner),
-            );
+        let mut settle = |game: &mut GameState| {
+            if matches!(game.waiting_for, WaitingFor::Priority { .. }) {
+                game.trigger_construction_finisher_ran_this_action = false;
+                let start = events.len();
+                super::engine::settle_owed_boundary_after_departure(
+                    game,
+                    &mut events,
+                    start,
+                    Some(self.owner),
+                );
+            }
+        };
+        settle(&mut game);
+        super::un_actions::announce_pending_tells(&mut game);
+        for i in 0..later.len() {
+            Self::hold_undecided_losses(live, &later[i..], &mut game)?;
+            later[i].replay(live, &mut game)?;
+        }
+        Self::hold_undecided_losses(live, &[], &mut game)?;
+        if later.last().is_some_and(|step| step.check_waited)
+            || super::sba::player_loss_ready(&game)
+        {
+            settle(&mut game);
         }
         game.activation_reversal = None;
-        for step in later {
-            step.replay(live, &mut game)?;
+        // CR 734.2: a later departure and its triggers leave priority with the reversing player.
+        if matches!(game.waiting_for, WaitingFor::Priority { .. }) {
+            game.set_waiting_for(WaitingFor::Priority { player: self.owner });
+        } else if super::triggers::is_trigger_construction_prompt(&game.waiting_for) {
+            super::triggers::preserve_trigger_construction_priority_recipient(
+                &mut game, self.owner,
+            );
         }
         game.next_object_id = game.next_object_id.max(live.next_object_id);
         game.next_pip_id = game.next_pip_id.max(live.next_pip_id);
         frame.discard();
         same_library_play(live, &game).then_some((game, kept))
     }
+
+    // CR 704.3 + CR 734.1: a replay applies only losses that the live game has
+    // applied. Whoever acts in the `rest` of the replay was still playing then.
+    fn hold_undecided_losses(
+        live: &GameState,
+        rest: &[ManaStep],
+        game: &mut GameState,
+    ) -> Option<()> {
+        let mut undecided = super::players::apnap_order(live);
+        undecided.extend(rest.iter().map(|step| step.action.authenticated_actor));
+        let mut marker = Self::new(live)?;
+        marker.phase = ManaHistoryPhase::Replaying {
+            undecided,
+            check_waits: rest.first().is_some_and(|step| step.check_waited),
+        };
+        marker.install(game);
+        Some(())
+    }
+}
+
+/// Whether `action` leaves a pending mana reversal to its player and is replayed
+/// with it: a concession, or a capability of the submitting seat itself, such as
+/// an Un-card gesture and the opt-in that allows it.
+pub(super) fn independent_of_decision(action: &GameAction) -> bool {
+    matches!(
+        action,
+        GameAction::Concede { .. } | GameAction::UnAction { .. }
+    ) || (action.is_submitter_scoped() && !action.is_actor_scoped_preference())
+}
+
+/// CR 734.1: the player gave up the choice, so the taps it covered stand. The
+/// ordinary untap can't replace it: it misses a departed source's extra mana.
+pub(super) fn end_mana_reversal(state: &mut GameState) {
+    let root = state.activation_reversal.take();
+    if let Some(h) = root.as_deref().and_then(|root| root.history.as_ref()) {
+        if let Some(taps) = state.lands_tapped_for_mana.get_mut(&h.owner) {
+            taps.retain(|id| h.abilities.iter().all(|a| a.object_id != *id));
+        }
+    }
+}
+
+/// On a private replay board, the players whose loss waits for the live game.
+pub(super) fn replay_undecided(state: &GameState) -> Option<&[PlayerId]> {
+    match &state.activation_reversal.as_ref()?.history.as_ref()?.phase {
+        ManaHistoryPhase::Replaying { undecided, .. } => Some(undecided),
+        _ => None,
+    }
+}
+
+/// On a private replay board, whether the check waits as it did in the live game.
+pub(super) fn replay_holds_check(state: &GameState) -> bool {
+    let history = state
+        .activation_reversal
+        .as_ref()
+        .and_then(|root| root.history.as_ref());
+    history.is_some_and(|h| {
+        matches!(
+            h.phase,
+            ManaHistoryPhase::Replaying {
+                check_waits: true,
+                ..
+            }
+        )
+    })
+}
+
+/// Whether mana abilities activated now are recorded so that each can be reversed.
+pub(super) fn records_mana_abilities(state: &GameState) -> bool {
+    state
+        .activation_reversal
+        .as_ref()
+        .and_then(|root| root.history.as_ref())
+        .is_some_and(|h| matches!(h.phase, ManaHistoryPhase::InProgress { .. }))
 }
 
 pub(super) fn offer(state: &GameState) -> Option<&ManaHistory> {
@@ -1272,9 +1357,10 @@ impl super::scenario::GameRunner {
 
 pub(super) fn reverse_offered_mana(
     state: &mut GameState,
+    player: PlayerId,
     source: ObjectId,
 ) -> Result<bool, EngineError> {
-    let Some(h) = offer(state) else {
+    let Some(h) = offer(state).filter(|h| h.owner == player) else {
         return Ok(false);
     };
     let Some(index) = h.newest(source) else {
@@ -1283,20 +1369,6 @@ pub(super) fn reverse_offered_mana(
     let (mut game, history) = h.replay(state, index).ok_or_else(|| {
         EngineError::InvalidAction("Mana ability can no longer be reversed".into())
     })?;
-    // Use the ordinary tap undo only when it also withdraws every coupled effect.
-    if super::mana_sources::check_tracked_tap(state, h.owner, source).is_ok() {
-        let mut local = state.clone();
-        let frame = super::lifecycle::enter_action_frame();
-        if super::engine::undo_tracked_tap(&mut local, h.owner, source, &mut Vec::new()).is_ok()
-            && boards_differ_only_in_records(&local, &game)
-        {
-            frame.discard();
-            let mut kept = h.clone();
-            kept.remove(index);
-            kept.install(state);
-            return Ok(false);
-        }
-    }
     let edits = rebased_undo(&mut game, state)?;
     restore_sparse_cast_fields(state, &edits, None)?;
     state.next_object_id = game.next_object_id;
@@ -1330,6 +1402,9 @@ pub(super) fn finish_mana_history(
     before: &GameState,
     action: Option<Box<ResolutionPaymentTranscriptEntry>>,
 ) {
+    if replay_undecided(state).is_some() {
+        return;
+    }
     let Some(root) = state.activation_reversal.take() else {
         return;
     };
@@ -1351,13 +1426,45 @@ pub(super) fn finish_mana_history(
         }
         if let Some(entry) = action {
             match &mut h.phase {
-                ManaHistoryPhase::InProgress { open }
-                    if matches!(entry.action, GameAction::Concede { .. }) =>
-                {
-                    h.steps.push(ManaStep::new(before, state, *entry, None));
-                    if matches!(state.waiting_for, WaitingFor::ManaPayment { .. }) {
-                        open.clear();
+                ManaHistoryPhase::InProgress { open } if independent_of_decision(&entry.action) => {
+                    if matches!(entry.action, GameAction::Concede { .. }) {
+                        if matches!(state.waiting_for, WaitingFor::ManaPayment { .. }) {
+                            open.clear();
+                        }
+                    } else if !root.undo.is_empty() {
+                        // CR 734.1: keep the independent action on both sides of
+                        // the refund, even when payment already edited its fields.
+                        let frame = super::lifecycle::enter_action_frame();
+                        let Ok(undo) = independent_action_on_inverse_base(
+                            before,
+                            &root.undo,
+                            None,
+                            entry.authenticated_actor,
+                            entry.semantic_owner,
+                            entry.action.clone(),
+                        )
+                        .and_then(|mut retained| rebased_undo(&mut retained, state)) else {
+                            return;
+                        };
+                        frame.discard();
+                        root.undo = undo;
                     }
+                    let mut step = ManaStep::new(before, state, *entry, None);
+                    // CR 734.1: the refund drops the payment's own journal entries.
+                    let prior = before.activation_reversal.as_deref();
+                    let base = |game, undo: &[SpellCastUndo]| {
+                        let game = inverse_base(game, undo, None).ok()?;
+                        Some(game.resolved_rules_journal.entries().len())
+                    };
+                    if let Some(prior) = prior.filter(|_| !root.undo.is_empty()) {
+                        let (Some(start), Some(end)) =
+                            (base(before, &prior.undo), base(state, &root.undo))
+                        else {
+                            return;
+                        };
+                        step.journal = start..end;
+                    }
+                    h.steps.push(step);
                 }
                 ManaHistoryPhase::Offered { later, .. }
                     if offer(before)
@@ -1404,7 +1511,7 @@ pub(super) fn settle_activation_reversal(
     retain: bool,
     action: Option<&ResolutionPaymentTranscriptEntry>,
 ) {
-    if offer(state).is_some() {
+    if offer(state).is_some() || replay_undecided(state).is_some() {
         return;
     }
     state.activation_reversal = None;
@@ -1673,7 +1780,7 @@ pub(super) fn preserve_independent_activation_action(
     retain: bool,
     action: &GameAction,
 ) -> Option<Vec<GameEvent>> {
-    if offer(state).is_some() {
+    if offer(state).is_some() || replay_undecided(state).is_some() {
         return None;
     }
     if !retain {

@@ -3195,12 +3195,11 @@ fn display_spell_costs(state: &GameState) -> HashMap<ObjectId, ManaCost> {
     // Objects are overwhelmingly single-owner (hands), so the merge rarely
     // collides; a shared-permission object both members can cast keeps the
     // last member's cost (viewer-scoped costs are the follow-up).
-    let cost_owners: Vec<PlayerId> =
-        if crate::game::topology::side_takes_shared_turn(state, *player) {
-            crate::game::topology::team_members(state, *player)
-        } else {
-            vec![*player]
-        };
+    let cost_owners: Vec<PlayerId> = if crate::game::engine::team_shares_window(state, *player) {
+        crate::game::topology::team_members(state, *player)
+    } else {
+        vec![*player]
+    };
     // Zone pre-filter is performance-only: skips the battlefield/stack/library
     // walk that has no chance of yielding a castable spell. Eligibility
     // (controller, foreign-cast permissions, zone) is decided centrally by
@@ -3778,7 +3777,7 @@ fn activatable_object_mana_actions(state: &GameState) -> Vec<GameAction> {
     // no collisions) instead of the holder's alone. The grouped map is what
     // the frontend offers each player (CR 605.3a).
     if matches!(&state.waiting_for, WaitingFor::Priority { .. })
-        && crate::game::topology::side_takes_shared_turn(state, player)
+        && crate::game::engine::team_shares_window(state, player)
     {
         return crate::game::topology::team_members(state, player)
             .into_iter()

@@ -625,7 +625,7 @@ pub fn authorized_submitter(state: &GameState) -> Option<PlayerId> {
 /// its decider.
 pub fn authorized_submitters(state: &GameState) -> Vec<PlayerId> {
     if let WaitingFor::Priority { player } = &state.waiting_for {
-        if super::topology::side_takes_shared_turn(state, *player) {
+        if super::engine::team_shares_window(state, *player) {
             let mut submitters: Vec<PlayerId> = super::topology::team_members(state, *player)
                 .into_iter()
                 .map(|member| authorized_submitter_for_player(state, member))
@@ -677,7 +677,7 @@ pub fn is_authorized_submitter(state: &GameState, actor: PlayerId) -> bool {
 /// their own single decider and are not expanded here.
 pub fn decision_owners(state: &GameState) -> Vec<PlayerId> {
     if let WaitingFor::Priority { player } = &state.waiting_for {
-        if super::topology::side_takes_shared_turn(state, *player) {
+        if super::engine::team_shares_window(state, *player) {
             return super::topology::team_members(state, *player);
         }
     }

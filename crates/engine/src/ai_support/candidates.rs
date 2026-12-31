@@ -1093,7 +1093,7 @@ pub fn candidate_actions_broad_with_probe(
                 // their own candidates with their own semantic owner. The shared
                 // cast probe belongs to the holder; teammates enumerate without
                 // it (direct castability, same result, no wrong-player reuse).
-                if crate::game::topology::side_takes_shared_turn(state, *player) {
+                if crate::game::engine::team_shares_window(state, *player) {
                     let members = crate::game::topology::team_members(state, *player);
                     let mut actions = Vec::new();
                     for member in members {

@@ -1551,14 +1551,6 @@ pub(crate) fn check_mana_tap_undoable(
         .then_some(())
         .ok_or_else(|| EngineError::InvalidAction("Mana ability cannot be reversed".into()));
     }
-    check_tracked_tap(state, player, object_id)
-}
-
-pub(super) fn check_tracked_tap(
-    state: &GameState,
-    player: PlayerId,
-    object_id: ObjectId,
-) -> Result<(), EngineError> {
     let tracked = state
         .lands_tapped_for_mana
         .get(&player)

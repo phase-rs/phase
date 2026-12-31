@@ -753,7 +753,7 @@ fn semantic_slots(state: &GameState) -> Vec<(PlayerId, InteractionSlotKind)> {
         // while the reducer accepts their submission.
         _ => {
             if let WaitingFor::Priority { player } = &state.waiting_for {
-                if super::topology::side_takes_shared_turn(state, *player) {
+                if super::engine::team_shares_window(state, *player) {
                     return super::topology::team_members(state, *player)
                         .into_iter()
                         .map(|member| (member, slot_kind))

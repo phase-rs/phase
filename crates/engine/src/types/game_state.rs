@@ -15512,6 +15512,13 @@ pub(crate) enum ManaHistoryPhase {
         later: Vec<ManaStep>,
         eligible: Vec<usize>,
     },
+    /// CR 704.3 + CR 734.1: private replay must wait for the live loss decision.
+    #[serde(skip)]
+    Replaying {
+        undecided: Vec<PlayerId>,
+        /// The live check waited until the next step, whatever the replay changed.
+        check_waits: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -15521,6 +15528,8 @@ pub(crate) struct ManaStep {
     pub journal: std::ops::Range<usize>,
     pub next_pip_id: u64,
     pub next_object_id: u64,
+    /// CR 704.3: whether the state-based actions owed before this step waited.
+    pub check_waited: bool,
 }
 
 /// CR 734.1: inverse edits captured at the existing action boundary. Paths

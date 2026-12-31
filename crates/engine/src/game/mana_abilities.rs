@@ -4813,9 +4813,11 @@ fn finish_mana_ability_cost_payment(
             },
         );
         if let Some(choice) = prompt {
+            // CR 734.1: abilities that may have to be reversed one by one aren't batched.
             if matches!(choice, ManaChoicePrompt::SingleColor { .. })
                 && cost_resolves_without_choice(&ability_def.cost)
                 && crate::types::ability::inline_mana_preamble(&ability_def).is_none()
+                && !super::engine_casting::records_mana_abilities(state)
             {
                 pending.batch_siblings =
                     batch_eligible_siblings(state, pending.player, pending.source_id, &ability_def);

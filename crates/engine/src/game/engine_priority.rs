@@ -1361,6 +1361,12 @@ fn place_priority_batch(
     if batch.is_empty() && answer_delayed_events.is_none() {
         return None;
     }
+    // CR 117.5 + CR 734.1: as in `triggers::can_drain_deferred_triggers`.
+    if sba::check_waits_for_reversal(state) {
+        let origin = triggers::DeferredTriggerBatchOrigin::PriorityBoundary;
+        triggers::queue_parked_trigger_contexts(state, batch, origin);
+        return None;
+    }
     let outcome = match answer_delayed_events {
         Some(answer) => triggers::process_collected_triggers_with_sba_answer_events(
             state,

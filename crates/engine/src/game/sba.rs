@@ -352,7 +352,10 @@ fn run_state_based_action_iterations(
         }
         // CR 704.5a-c + CR 704.6c: collect every player-loss SBA from this
         // check before applying any of them.
-        let losses = ready_player_losses(state);
+        let losses = player_losses(state);
+        if losses_wait_for_reversal(state, &losses) {
+            return (DepartureResume::Settled, performed || any_performed);
+        }
         if !losses.is_empty() {
             any_performed = true;
             let outcome = super::elimination::eliminate_players(state, &losses, departures, events);
@@ -962,16 +965,30 @@ fn player_losses(state: &GameState) -> BTreeMap<PlayerId, BTreeSet<LossReason>> 
     losses
 }
 
-// CR 704.3 + CR 104.4a + CR 734.1: never split one loss event around a reversal.
-pub(super) fn ready_player_losses(state: &GameState) -> BTreeMap<PlayerId, BTreeSet<LossReason>> {
+/// CR 704.3 + CR 734.1: whether these losses wait until a reversal is finished.
+/// The other state-based actions of the same check are one event with them, so
+/// they wait too.
+fn losses_wait_for_reversal(
+    state: &GameState,
+    losses: &BTreeMap<PlayerId, BTreeSet<LossReason>>,
+) -> bool {
+    super::engine_casting::replay_holds_check(state)
+        || !losses.is_empty()
+            && (super::engine::mana_reversal_owner(state).is_some()
+                || super::engine_casting::replay_undecided(state)
+                    .is_some_and(|ids| losses.keys().any(|p| ids.contains(p))))
+}
+
+/// CR 704.3 + CR 117.5 + CR 734.1: whether the next check waits until a reversal
+/// is finished. Triggered abilities go on the stack after that check.
+pub(super) fn check_waits_for_reversal(state: &GameState) -> bool {
+    state.activation_reversal.is_some() && losses_wait_for_reversal(state, &player_losses(state))
+}
+
+/// Whether a player loses in the next check, with no reversal to wait for.
+pub(super) fn player_loss_ready(state: &GameState) -> bool {
     let losses = player_losses(state);
-    if losses
-        .keys()
-        .any(|&p| super::engine::mana_reversal_open(state, p))
-    {
-        return BTreeMap::new();
-    }
-    losses
+    !losses.is_empty() && !losses_wait_for_reversal(state, &losses)
 }
 
 /// CR 704.5a + CR 810.8c: A player (or, in a team-based format, a team) with 0
