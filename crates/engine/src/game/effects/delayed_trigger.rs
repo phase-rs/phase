@@ -1,9 +1,9 @@
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
-    generic_effect_application_filter, AbilityDefinition, DelayedTriggerCondition,
+    generic_effect_application_filter, AbilityDefinition, ControllerRef, DelayedTriggerCondition,
     DelayedTriggerKind, Effect, EffectError, EffectKind, ManaProduction, PtValue, QuantityExpr,
-    QuantityRef, ResolvedAbility, TargetFilter, TargetRef,
+    QuantityRef, ResolvedAbility, TargetFilter, TargetRef, TypedFilter,
 };
 #[cfg(test)]
 use crate::types::counter::CounterType;
@@ -1270,18 +1270,24 @@ pub fn resolve(
             ability.original_controller.unwrap_or(ability.controller),
         );
     }
-    // CR 109.5 + CR 701.21a: a phase-delayed "Sacrifice it" is told to this ability's
-    // controller, who can't sacrifice a permanent another player controls (Arms Race). The
-    // printed form "its controller sacrifices it" (Cauldron Dance) carries its own actor leg.
-    let sacrifices_bare_parent = matches!(
-        &delayed_ability.effect,
-        Effect::Sacrifice {
-            target: TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. },
+    // CR 109.5 + CR 701.21a: a phase-delayed "Sacrifice it" is told to "you", who can't
+    // sacrifice a permanent another player controls (Arms Race). Name that actor beside the
+    // pinned object, as the parser does for the printed form "its controller sacrifices it"
+    // (Cauldron Dance). `You` is read as the ability resolves, so a copy instructs the player
+    // who controls the copy (CR 707.10).
+    if creation_time_provenance {
+        if let Effect::Sacrifice {
+            target: target @ (TargetFilter::ParentTarget | TargetFilter::ParentTargetSlot { .. }),
             ..
+        } = &mut delayed_ability.effect
+        {
+            *target = TargetFilter::And {
+                filters: vec![
+                    target.clone(),
+                    TargetFilter::Typed(TypedFilter::permanent().controller(ControllerRef::You)),
+                ],
+            };
         }
-    );
-    if creation_time_provenance && sacrifices_bare_parent {
-        delayed_ability.scoped_player = Some(delayed_ability.controller);
     }
     // CR 603.7e: the delayed ability has the same source, so the same card.
     let copied_face = crate::game::token_presets::token_face(state, ability).cloned();

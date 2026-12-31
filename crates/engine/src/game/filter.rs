@@ -16471,8 +16471,9 @@ fn object_shares_quality_with_reference_filter(
     }
 
     // CR 608.2h: "shares a creature type with it" (Crown of Vigor) only reads
-    // the resolving ability's host, so a phased-out host answers with its
-    // current characteristics and a departed one with its last known information.
+    // the resolving ability's host. A host that left the battlefield or phased out
+    // (CR 702.26b: treated as though it does not exist) answers with its last known
+    // information; a phased-out object keeps it, frozen as it phased out.
     let host_ability = source.ability.filter(|ability| {
         ability.source_id == source.id && reference_filter.contains_source_attachment_host()
     });

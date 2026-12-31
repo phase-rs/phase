@@ -112,6 +112,7 @@ const BLUDGEON_BRAWL: &str = "Each noncreature, non-Equipment artifact is an Equ
 const BONESPLITTER: &str = "Equipped creature gets +2/+0.\nEquip {1}";
 const GENJU_OF_THE_CEDARS: &str = "Enchant Forest\n{2}: Enchanted Forest becomes a 4/4 green Spirit creature until end of turn. It's still a land.\nWhen enchanted Forest is put into a graveyard, you may return this card from your graveyard to your hand.";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
+const CLOUDSHIFT: &str = "Exile target creature you control, then return that card to the battlefield under your control.";
 
 fn free_cost() -> ManaCost {
     ManaCost::Cost {
@@ -3986,18 +3987,109 @@ fn wings_of_hubris_on_a_threatened_creature_sacrifices_it() {
     assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
 }
 
-/// When the equipped creature is gone, relative to Wings of Hubris's ability.
-#[derive(Clone, Copy, Debug)]
+/// Advance to the end step with Wings of Hubris's delayed trigger on the stack
+/// and P0, the active player, holding priority.
+fn to_wings_trigger(runner: &mut GameRunner, wings: ObjectId) {
+    drive_until(runner, wings, false, |r| trigger_on_stack(r.state(), wings));
+    let s = runner.state();
+    assert_eq!(s.phase, Phase::End, "reach: the end step");
+    assert_eq!(s.stack.len(), 1, "reach: only the Wings trigger");
+    assert!(
+        matches!(s.waiting_for, WaitingFor::Priority { player } if player == P0),
+        "reach: P0 may respond"
+    );
+}
+
+/// CR 707.10 + CR 109.5 + CR 701.21a: P1 copies the end-step trigger with Return
+/// the Favor. "Sacrifice it" tells each ability's own controller, so whichever
+/// one doesn't control the equipped creature leaves it alone. The copy resolves
+/// first.
+#[test]
+fn a_copied_wings_of_hubris_trigger_instructs_the_player_who_copied_it() {
+    let Some(db) = crate::support::shared_card_db() else {
+        return;
+    };
+    for (controller, after_the_copy) in [(P0, Zone::Battlefield), (P1, Zone::Graveyard)] {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let host = sc.add_creature(controller, "Grizzly Bears", 2, 2).id();
+        let giant = sc.add_creature(P0, "Hill Giant", 3, 3).id();
+        let bear = sc.add_creature(P1, "Runeclaw Bear", 2, 2).id();
+        let wings = equipment_on_battlefield(&mut sc, "Wings of Hubris", WINGS_OF_HUBRIS);
+        let favor = sc.add_real_card(P1, "Return the Favor", Zone::Hand, db);
+        for _ in 0..3 {
+            sc.add_basic_land(P1, ManaColor::Red);
+        }
+        let mut runner = sc.build();
+        attach(&mut runner, wings, host);
+        activate_moving_source(
+            &mut runner,
+            wings,
+            is_wings_sacrifice_ability,
+            Zone::Graveyard,
+        );
+        resolve_wings(&mut runner);
+        to_wings_trigger(&mut runner, wings);
+        let trigger = runner.state().stack[0].id;
+        runner.act(GameAction::PassPriority).expect("P0 passes");
+        runner
+            .cast(favor)
+            .modes(&[0])
+            .target_object(trigger)
+            .commit();
+        runner.pass_both_players();
+        let controllers: Vec<_> = runner
+            .state()
+            .stack
+            .iter()
+            .map(|entry| (entry.source_id, entry.controller))
+            .collect();
+        assert_eq!(
+            controllers,
+            [(wings, P0), (wings, P1)],
+            "reach: P1's copy is above P0's trigger"
+        );
+
+        runner.pass_both_players();
+        assert_eq!(runner.state().stack.len(), 1, "reach: the copy resolved");
+        assert_eq!(
+            runner.state().objects[&host].zone,
+            after_the_copy,
+            "{controller:?}'s creature after P1's copy"
+        );
+
+        runner.pass_both_players();
+        assert!(runner.state().stack.is_empty(), "reach: both resolved");
+        assert_eq!(runner.state().objects[&host].zone, Zone::Graveyard);
+        for other in [giant, bear] {
+            assert_eq!(runner.state().objects[&other].zone, Zone::Battlefield);
+        }
+    }
+}
+
+/// When the equipped creature leaves, relative to Wings of Hubris's ability.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WingsHostGone {
     /// The creature came back, but Wings of Hubris stayed unattached.
     BlinkedBeforeActivation,
     BouncedInResponse,
     BlinkedInResponse,
     BlinkedBeforeTheEndStep,
+    BlinkedWithTheTriggerOnTheStack,
 }
 
-/// CR 400.7 + CR 603.7c: a creature that left is not the one to sacrifice, and
-/// with no creature named nothing else is sacrificed or unblockable in its place.
+/// P0 casts `spell` at `target` and resolves it, leaving the stack below it.
+fn p0_responds(runner: &mut GameRunner, spell: ObjectId, target: ObjectId) {
+    let below = runner.state().stack.len();
+    runner.cast(spell).target_object(target).commit();
+    assert_eq!(runner.state().stack.len(), below + 1, "reach: it was cast");
+    runner.pass_both_players();
+    assert_eq!(runner.state().stack.len(), below, "reach: only it resolved");
+}
+
+/// CR 400.7 + CR 603.7c: a creature that left is not the one to sacrifice. The
+/// end-step trigger still goes on the stack, and as it resolves neither the
+/// creature Cloudshift returned nor a bystander is sacrificed in its place.
 #[test]
 fn wings_of_hubris_does_nothing_once_its_host_is_gone() {
     for gone in [
@@ -4005,18 +4097,27 @@ fn wings_of_hubris_does_nothing_once_its_host_is_gone() {
         WingsHostGone::BouncedInResponse,
         WingsHostGone::BlinkedInResponse,
         WingsHostGone::BlinkedBeforeTheEndStep,
+        WingsHostGone::BlinkedWithTheTriggerOnTheStack,
     ] {
         let mut sc = GameScenario::new();
         sc.at_phase(Phase::PreCombatMain);
-        sc.with_library_top(P0, &["Card A", "Card B", "Card C"]);
-        sc.with_library_top(P1, &["Card D", "Card E", "Card F"]);
         let host = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
         let bystander = sc.add_creature(P0, "Hill Giant", 3, 3).id();
         let wings = equipment_on_battlefield(&mut sc, "Wings of Hubris", WINGS_OF_HUBRIS);
+        let (name, text, expected) = match gone {
+            WingsHostGone::BouncedInResponse => ("Unsummon", UNSUMMON, Zone::Hand),
+            _ => ("Cloudshift", CLOUDSHIFT, Zone::Battlefield),
+        };
+        let response = sc
+            .add_spell_to_hand_from_oracle(P0, name, true, text)
+            .with_mana_cost(free_cost())
+            .id();
         let mut runner = sc.build();
         attach(&mut runner, wings, host);
-        if let WingsHostGone::BlinkedBeforeActivation = gone {
-            blink(&mut runner, host);
+        let equipped = runner.state().objects[&host].incarnation;
+
+        if gone == WingsHostGone::BlinkedBeforeActivation {
+            p0_responds(&mut runner, response, host);
             assert_eq!(
                 runner.state().objects[&wings].attached_to,
                 None,
@@ -4029,47 +4130,41 @@ fn wings_of_hubris_does_nothing_once_its_host_is_gone() {
             is_wings_sacrifice_ability,
             Zone::Graveyard,
         );
-        let expected = match gone {
-            WingsHostGone::BlinkedBeforeActivation => {
-                resolve_stack(&mut runner);
-                Zone::Battlefield
-            }
-            WingsHostGone::BouncedInResponse => {
-                let mut events = Vec::new();
-                engine::game::zones::move_to_zone(
-                    runner.state_mut(),
-                    host,
-                    Zone::Hand,
-                    &mut events,
-                );
-                resolve_stack(&mut runner);
-                Zone::Hand
-            }
-            WingsHostGone::BlinkedInResponse => {
-                blink(&mut runner, host);
-                resolve_stack(&mut runner);
-                Zone::Battlefield
-            }
-            WingsHostGone::BlinkedBeforeTheEndStep => {
-                resolve_wings(&mut runner);
-                assert!(unblockable(&runner, host), "reach: the ability resolved");
-                blink(&mut runner, host);
-                Zone::Battlefield
-            }
-        };
-        engine::game::layers::evaluate_layers(runner.state_mut());
+        if matches!(
+            gone,
+            WingsHostGone::BouncedInResponse | WingsHostGone::BlinkedInResponse
+        ) {
+            p0_responds(&mut runner, response, host);
+        }
+        resolve_wings(&mut runner);
+        if gone == WingsHostGone::BlinkedBeforeTheEndStep {
+            assert!(unblockable(&runner, host), "reach: the ability resolved");
+            p0_responds(&mut runner, response, host);
+        }
+        to_wings_trigger(&mut runner, wings);
+        if gone == WingsHostGone::BlinkedWithTheTriggerOnTheStack {
+            p0_responds(&mut runner, response, host);
+        }
+
+        assert_ne!(
+            runner.state().objects[&host].incarnation,
+            equipped,
+            "reach: {gone:?}: a new object"
+        );
+        assert_eq!(runner.state().objects[&host].zone, expected, "{gone:?}");
         for id in [host, bystander] {
             assert!(
                 !unblockable(&runner, id),
                 "{gone:?}: nothing is unblockable"
             );
         }
-        into_next_turn(&mut runner, wings);
-        let s = runner.state();
         assert!(
-            s.delayed_triggers.is_empty(),
-            "reach: no trigger is left waiting"
+            trigger_on_stack(runner.state(), wings),
+            "reach: {gone:?}: the trigger is about to resolve"
         );
+        runner.pass_both_players();
+        let s = runner.state();
+        assert!(s.stack.is_empty(), "reach: {gone:?}: the trigger resolved");
         assert_eq!(s.objects[&host].zone, expected, "{gone:?}");
         assert_eq!(s.objects[&bystander].zone, Zone::Battlefield, "{gone:?}");
     }
