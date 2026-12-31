@@ -610,6 +610,177 @@ fn taigam_rebound_survives_a_free_cast_in_the_free_cast_window() {
     assert_eq!(state.delayed_triggers.len(), 1, "one rebound installation");
 }
 
+/// CR 702.88a: printed Taigam, Collected Conjuring and Preordain. Saving at
+/// Collected Conjuring's free-cast window round-trips: Preordain resolves
+/// through its printed Scry and reaches the graveyard, Collected Conjuring is
+/// exiled by the selected Rebound rule (not merely because an exile link was
+/// recorded), and its next-upkeep delayed trigger casts the card from exile.
+#[test]
+fn taigam_collected_conjuring_preordain_roundtrips_to_next_upkeep_rebound_cast() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let taigam = scenario
+        .add_creature_from_oracle(P0, "Taigam, Ojutai Master", 3, 4, TAIGAM)
+        .id();
+    let conjuring = scenario
+        .add_spell_to_hand_from_oracle(P0, "Collected Conjuring", false, COLLECTED_CONJURING)
+        .with_mana_cost(ManaCost::zero())
+        .id();
+    scenario.with_library_top(P0, &["Island"; 20]);
+    scenario.with_library_top(P1, &["Island"; 20]);
+    for i in 0..5 {
+        scenario.add_land_to_library_top(P0, &format!("Land {i}"));
+    }
+    let preordain = scenario
+        .add_spell_to_library_top(P0, "Preordain", false)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text(PREORDAIN)
+        .id();
+    let mut runner = taigam_attacks(scenario, taigam);
+    cast(&mut runner, conjuring);
+    pass_to_window(&mut runner);
+    let candidates = window_candidates(&runner).expect("reach: the free-cast window is open");
+    assert!(
+        candidates.contains(&preordain),
+        "reach: printed Preordain is offered from the exiled top six"
+    );
+    let at_window = runner.state().clone();
+    assert_eq!(
+        at_window.owed_spell_final_part(),
+        Some(&OwedSpellFinalPart { spell: conjuring }),
+        "reach: Collected Conjuring keeps its final part owed at the window"
+    );
+
+    let forms: [(&str, Value, bool); 3] = [
+        ("raw", raw_json(&at_window), false),
+        ("trusted", trusted_json(&at_window), false),
+        ("plain", plain_json(&at_window), true),
+    ];
+    for (form, json, plain) in forms {
+        let restored = if plain {
+            restore_plain(json)
+        } else {
+            restore_persisted(json)
+        }
+        .unwrap_or_else(|error| panic!("{form}: save at the window restores: {error}"));
+        let mut runner = GameRunner::from_state(restored);
+        runner
+            .act(GameAction::FreeCastWindowChoice {
+                selection: Some(preordain),
+            })
+            .expect("cast Preordain from Collected Conjuring's window");
+        let mut saw_scry = false;
+        for _ in 0..96 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::ScryChoice { .. } => {
+                    saw_scry = true;
+                    runner
+                        .act(GameAction::SelectCards { cards: vec![] })
+                        .expect("keep both cards on top for Preordain's Scry 2");
+                }
+                WaitingFor::CastOffer { .. } => {
+                    runner
+                        .act(GameAction::FreeCastWindowChoice { selection: None })
+                        .expect("decline the remaining free cast");
+                }
+                WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass priority while Preordain and Collected Conjuring resolve");
+                }
+                other => panic!("{form}: unexpected state while resolving Preordain: {other:?}"),
+            }
+        }
+        assert!(
+            saw_scry,
+            "{form}: Preordain resolves through its printed Scry instruction"
+        );
+        let state = runner.state();
+        assert_eq!(
+            state.objects[&preordain].zone,
+            Zone::Graveyard,
+            "{form}: Preordain was cast from exile, not from hand, so it does not gain rebound"
+        );
+        assert_eq!(
+            state.objects[&conjuring].zone,
+            Zone::Exile,
+            "{form}: selecting the Rebound rule exiles Collected Conjuring despite its own ExiledBySource link"
+        );
+        assert_eq!(
+            state
+                .delayed_triggers
+                .iter()
+                .filter(|trigger| trigger.source_id == conjuring)
+                .count(),
+            1,
+            "{form}: Collected Conjuring arms exactly one next-upkeep Rebound delayed trigger"
+        );
+
+        let mut reached_rebound_offer = false;
+        for _ in 0..400 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    reached_rebound_offer = true;
+                    break;
+                }
+                WaitingFor::Priority { .. } => {
+                    let state = runner.state();
+                    if state.phase == Phase::DeclareAttackers {
+                        runner
+                            .act(GameAction::DeclareAttackers {
+                                attacks: vec![],
+                                bands: vec![],
+                            })
+                            .expect("declare no attackers");
+                    } else if state.phase == Phase::DeclareBlockers {
+                        runner
+                            .act(GameAction::DeclareBlockers {
+                                assignments: vec![],
+                            })
+                            .expect("declare no blockers");
+                    } else if state.stack.is_empty() {
+                        runner.act(GameAction::PassPriority).expect("pass priority");
+                        runner.act(GameAction::PassPriority).expect("pass priority");
+                    } else {
+                        runner.act(GameAction::PassPriority).expect("pass priority");
+                    }
+                }
+                WaitingFor::DeclareAttackers { .. } => {
+                    runner
+                        .act(GameAction::DeclareAttackers {
+                            attacks: vec![],
+                            bands: vec![],
+                        })
+                        .expect("declare no attackers");
+                }
+                WaitingFor::DeclareBlockers { .. } => {
+                    runner
+                        .act(GameAction::DeclareBlockers {
+                            assignments: vec![],
+                        })
+                        .expect("declare no blockers");
+                }
+                other => {
+                    panic!("{form}: unexpected state while advancing to the next upkeep: {other:?}")
+                }
+            }
+        }
+        assert!(
+            reached_rebound_offer,
+            "{form}: Collected Conjuring's Rebound delayed trigger offers its next-upkeep cast"
+        );
+        runner
+            .act(GameAction::DecideOptionalEffect { accept: true })
+            .expect("accept the next-upkeep Rebound cast");
+        assert_eq!(
+            runner.state().objects[&conjuring].zone,
+            Zone::Stack,
+            "{form}: the next-upkeep Rebound cast puts Collected Conjuring on the stack"
+        );
+    }
+}
+
 struct PauseCase {
     name: &'static str,
     oracle: &'static str,

@@ -98,7 +98,25 @@ fn respond(commit: &mut CastCommit<'_>, spell: ObjectId, target: ObjectId) {
     ));
     commit.cast(spell).target_object(target).commit();
     commit.act(GameAction::PassPriority).unwrap();
-    let result = commit.act(GameAction::PassPriority).unwrap();
+    let mut result = commit.act(GameAction::PassPriority).unwrap();
+    if let WaitingFor::ReplacementChoice { candidates, .. } = &commit.state().waiting_for {
+        // CR 702.88a + CR 614.1a: Ephemerate's own Rebound rule competes with
+        // Rest in Peace's graveyard redirect for the spell's exit. Choose
+        // Rebound so the response resolves and arms its delayed recast.
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.description.contains("Rebound rule"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no Rebound rule candidate among {:?}",
+                    candidates
+                        .iter()
+                        .map(|candidate| candidate.description.as_str())
+                        .collect::<Vec<_>>()
+                )
+            });
+        result = commit.act(GameAction::ChooseReplacement { index }).unwrap();
+    }
     assert_eq!(reports(&result.events, spell), [Resolved]);
 }
 

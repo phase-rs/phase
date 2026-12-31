@@ -141,7 +141,20 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// and Mages' Contest also require targets (CR 601.2c). Earlier recordings
 /// skipped bidding and cast these spells without targets. `ReplayPlayer`
 /// rejects them at the first changed cast, offer, priority stop, or bid.
-pub const REPLAY_FORMAT_VERSION: u32 = LIFE_AUCTION_FORMAT_VERSION;
+/// Version 25 tracks a paid Buyback cost as its own additional-cost payment
+/// (CR 702.27a), so only Buyback — not another paid optional additional cost
+/// such as casualty — returns the resolving spell to hand, lets Rod of
+/// Absorption's linked exile replacement and self-scoped Rebound/Adventure
+/// replacements compete in stack-exit replacement ordering (CR 614.1a,
+/// CR 616.1e/f), and resolves Paradigm's "Exile this spell" through its printed
+/// spell-ability instruction (CR 702.192a). `ReplayPlayer` rejects earlier
+/// recordings at affected stack-exit choices and resolutions.
+pub const REPLAY_FORMAT_VERSION: u32 = PAID_BUYBACK_EXIT_FORMAT_VERSION;
+
+/// First format version with Buyback tracked as its own payment, Rod of
+/// Absorption and rule stack-exit replacements participating in replacement
+/// ordering, and Paradigm's explicit exile instruction.
+pub const PAID_BUYBACK_EXIT_FORMAT_VERSION: u32 = 25;
 
 /// First format version with life auctions and their targets.
 pub const LIFE_AUCTION_FORMAT_VERSION: u32 = 24;

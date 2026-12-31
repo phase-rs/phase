@@ -8742,6 +8742,9 @@ impl ResolutionStateWire {
         }
 
         let decode_mode = Self::decode_mode_for_version(version, RESOLUTION_STATE_WIRE_VERSION)?;
+        if version < RESOLUTION_STATE_WIRE_VERSION {
+            crate::game::casting_costs::migrate_legacy_paid_buyback_wire_payments(&mut value)?;
+        }
         if version <= LEGACY_UNSCOPED_PHASE_EFFECT_RESOLUTION_STATE_WIRE_VERSION {
             crate::types::game_state::migrate_legacy_phase_out_phase_in_scopes(&mut value);
         }
@@ -9156,11 +9159,6 @@ impl ResolutionStateWire {
         })();
         decoded
             .and_then(|mut wire: Self| {
-                if version < RESOLUTION_STATE_WIRE_VERSION {
-                    crate::game::casting_costs::migrate_legacy_paid_buyback_payments(
-                        &mut wire.state,
-                    )?;
-                }
                 let terminal = wire.state.game_end.is_some()
                     || wire.state.match_phase != crate::types::match_config::MatchPhase::InGame
                     || matches!(

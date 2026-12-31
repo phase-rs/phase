@@ -204,6 +204,36 @@ pub fn resolve_all_ready_prefix(
     resolve_all_ready_prefix_with(state, requester, ResolveAllContinuation::AutoPassRemainder)
 }
 
+/// Why the consented prefix proof stopped short of the whole stack. Replay
+/// needs this to tell a changed stack-exit resolution apart from an unchanged
+/// mid-resolution prompt: the live state is rolled back to the priority
+/// checkpoint either way.
+#[derive(Debug, Clone)]
+pub(crate) struct ResolveAllReadyStop {
+    /// Proof state at the point the consented prefix stopped, before the live
+    /// state rolls back to its priority checkpoint.
+    pub(crate) state: Box<GameState>,
+}
+
+/// [`resolve_all_ready_prefix`] plus the proof state that stopped the prefix.
+pub(crate) fn resolve_all_ready_prefix_observing_stop(
+    state: &mut GameState,
+    requester: PlayerId,
+) -> Result<(ResolveAllFastForwardResult, Option<ResolveAllReadyStop>), EngineError> {
+    let mut stop = None;
+    let result = resolve_all_ready_prefix_with_inner(
+        state,
+        requester,
+        ResolveAllContinuation::AutoPassRemainder,
+        &mut |proof| {
+            stop = Some(ResolveAllReadyStop {
+                state: Box::new(proof.clone()),
+            });
+        },
+    )?;
+    Ok((result, stop))
+}
+
 /// What to do with the remainder of the stack when the prefix proof stops
 /// short.
 ///
@@ -247,7 +277,7 @@ pub fn resolve_all_ready_prefix_with(
     // enclosing prospective parent.
     let lifecycle = super::lifecycle::enter_action_frame();
     let entry = state.clone();
-    match resolve_all_ready_prefix_with_inner(state, requester, continuation) {
+    match resolve_all_ready_prefix_with_inner(state, requester, continuation, &mut |_| {}) {
         Ok(result) => {
             lifecycle.commit_into_parent();
             Ok(result)
@@ -264,6 +294,7 @@ fn resolve_all_ready_prefix_with_inner(
     state: &mut GameState,
     requester: PlayerId,
     continuation: ResolveAllContinuation,
+    on_stop: &mut dyn FnMut(&GameState),
 ) -> Result<ResolveAllFastForwardResult, EngineError> {
     let total = state.stack.len() as u32;
     let mut events = Vec::new();
@@ -313,6 +344,7 @@ fn resolve_all_ready_prefix_with_inner(
         let (boundary, mut actions) = match materialized {
             Ok(Some(materialized)) => materialized,
             Ok(None) => {
+                on_stop(&proof);
                 proof_lifecycle.discard();
                 proof_stopped = true;
                 break;
@@ -333,6 +365,7 @@ fn resolve_all_ready_prefix_with_inner(
             || !stack::priority_checkpoint_is_settled(&proof)
             || !consent_authorization_matches(&proof, &run)
         {
+            on_stop(&proof);
             proof_lifecycle.discard();
             proof_stopped = true;
             break;

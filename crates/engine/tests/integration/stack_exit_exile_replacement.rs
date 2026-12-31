@@ -1,4 +1,7 @@
+use std::sync::Arc;
+
 use engine::database::card_db::CardDatabase;
+use engine::database::ComboTable;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::stack_reach::stack_entry_node_reach;
 use engine::game::engine::apply;
@@ -17,18 +20,26 @@ use engine::types::game_state::{
     PriorityPassingMode, StackEntryKind, TurnBoundary, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::replay::{
-    ReplayHeader, ReplayLog, REPLAY_FORMAT_VERSION, SOLVED_TRIGGER_FORMAT_VERSION,
-    STACK_EXIT_EXILE_FORMAT_VERSION, TARGET_LIFE_CHECK_FORMAT_VERSION,
+    ReplayHeader, ReplayLog, PAID_BUYBACK_EXIT_FORMAT_VERSION, REPLAY_FORMAT_VERSION,
+    SOLVED_TRIGGER_FORMAT_VERSION, STACK_EXIT_EXILE_FORMAT_VERSION,
+    TARGET_LIFE_CHECK_FORMAT_VERSION,
 };
 use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::statics::CastFrequency;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
+
+const RELEASED_F23_WHISPERS: &str =
+    include_str!("../fixtures/ur_sphinx_v0_154_f23_casualty_paid_buyback_declined.json");
+const RELEASED_F23_KESS_PAID_BUYBACK: &str =
+    include_str!("../fixtures/ur_sphinx_v0_154_f23_kess_paid_buyback.json");
+const RELEASED_F23_KESS_CASUALTY_DECLINED: &str =
+    include_str!("../fixtures/ur_sphinx_v0_154_f23_kess_casualty_buyback_declined.json");
 
 const DAUTHI: &str = "Dauthi Voidwalker";
 const KESS: &str = "Kess, Dissident Mage";
@@ -856,7 +867,25 @@ fn paid_buyback_payment_origin_and_kess_destination_choices() {
             Zone::Hand,
             "Whispers still resolves and draws before leaving the stack"
         );
-        recording.check(spell, expected_zone, Some(1));
+        let mut legacy_log = recording.log.clone();
+        legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+        let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+        legacy.seek(1).expect("the unaffected prefix replays");
+        let error = legacy
+            .seek(2)
+            .expect_err("format 24 must not replay a format-25 Kess/Buyback choice");
+        assert!(
+            matches!(
+                &error,
+                ReplayError::Desync { index, message }
+                    if *index == 1
+                        && message.contains(&format!(
+                            "version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"
+                        ))
+            ),
+            "{error:?}"
+        );
+        recording.check_current(spell, expected_zone);
     }
 }
 
@@ -1269,7 +1298,7 @@ fn version_22_replays_buyback_cast_and_resolved_in_one_action() {
 }
 
 #[test]
-fn version_22_replays_casualty_paid_and_buyback_declined() {
+fn casualty_paid_and_buyback_declined_puts_whispers_in_graveyard() {
     let mut scenario = board();
     scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db());
     let sacrifice = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
@@ -1320,7 +1349,180 @@ fn version_22_replays_casualty_paid_and_buyback_declined() {
     )));
     recording.resolve();
     recording.resolve();
-    recording.check(spell, Zone::Graveyard, None);
+    recording.check_current(spell, Zone::Graveyard);
+}
+
+/// A real v0.154.0 writer recording (format 23) of Anhelo granting casualty to
+/// Whispers of the Muse, the casualty paid and buyback declined. The released
+/// engine returned Whispers to hand; the corrected current-format result is the
+/// graveyard. The older recording is refused at the resolving step, while the
+/// same actions under the current format replay to the corrected destination.
+#[test]
+fn released_v154_format_23_casualty_paid_and_buyback_declined_is_refused() {
+    let db = Arc::new(CardDatabase::from_integration_fixture().expect("integration card database"));
+    let combos = ComboTable::default();
+    let log: ReplayLog =
+        serde_json::from_str(RELEASED_F23_WHISPERS).expect("decode the released recording");
+    assert_eq!(log.format_version, Some(23), "the released writer's format");
+    assert_eq!(
+        log.actions.len(),
+        376,
+        "the frozen recording's action count"
+    );
+    let refused_at = 375;
+    let mut player =
+        ReplayPlayer::load(log.clone(), Some(&db), &combos).expect("released recording loads");
+    let before = player.seek(refused_at).expect("prefix replays");
+    let whispers = before
+        .objects
+        .iter()
+        .find_map(|(id, object)| {
+            (object.name == "Whispers of the Muse"
+                && object.zone == Zone::Stack
+                && object.is_represented_by_a_card())
+            .then_some(*id)
+        })
+        .expect("Whispers of the Muse is still on the stack before it resolves");
+    let error = player
+        .seek(refused_at + 1)
+        .expect_err("the format-23 recording is refused at the changed resolution");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { index, message }
+                if *index == refused_at
+                    && message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+        ),
+        "{error:?}"
+    );
+
+    let mut current_log = log;
+    current_log.format_version = Some(REPLAY_FORMAT_VERSION);
+    let mut current =
+        ReplayPlayer::load(current_log, Some(&db), &combos).expect("current recording loads");
+    let replayed = current
+        .seek(376)
+        .expect("current-format actions replay to the corrected destination");
+    assert_eq!(
+        replayed.objects[&whispers].zone,
+        Zone::Graveyard,
+        "the corrected resolution puts Whispers in its owner's graveyard"
+    );
+}
+
+/// The same affected resolution inside a recorded Resolve All burst is refused
+/// at the replay boundary instead of silently changing the recorded result.
+#[test]
+fn format_23_casualty_paid_and_buyback_declined_is_refused_at_resolve_all() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db());
+    let sacrifice = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Hand, db());
+    let mut runner = start(scenario);
+    let card_id = runner.state().objects[&spell].card_id;
+    act(
+        &mut runner,
+        GameAction::CastSpell {
+            object_id: spell,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    let mut paid_casualty = false;
+    let mut declined_buyback = false;
+    while let WaitingFor::OptionalCostChoice { origin, .. } = &runner.state().waiting_for {
+        match origin {
+            AdditionalCostOrigin::Casualty => {
+                act(&mut runner, GameAction::DecideOptionalCost { index: 0 });
+                act(
+                    &mut runner,
+                    GameAction::SelectCards {
+                        cards: vec![sacrifice],
+                    },
+                );
+                paid_casualty = true;
+            }
+            _ => {
+                act(&mut runner, GameAction::DecideOptionalCost { index: 1 });
+                declined_buyback = true;
+            }
+        }
+    }
+    assert!(paid_casualty && declined_buyback);
+    // Resolve the casualty copy normally first, leaving the original Whispers
+    // on the stack for the recorded Resolve All boundary.
+    for _ in 0..8 {
+        if runner.state().stack.len() == 1 {
+            break;
+        }
+        act(&mut runner, GameAction::PassPriority);
+    }
+    assert_eq!(runner.state().stack.len(), 1);
+    assert_eq!(zone(&runner, spell), Zone::Stack);
+    act(&mut runner, GameAction::PassPriority);
+    for player in [P0, P1] {
+        runner.state_mut().auto_pass.insert(
+            player,
+            AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            },
+        );
+    }
+    act(
+        &mut runner,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Shared,
+        },
+    );
+    let WaitingFor::ResolveAllConsent { epoch, .. } = runner.state().waiting_for else {
+        panic!(
+            "expected Resolve All consent, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    // Construct the legacy Ready state consumed by the recorded boundary.
+    runner
+        .state_mut()
+        .resolve_all_consent_run
+        .as_mut()
+        .unwrap()
+        .auto_pass_baseline = None;
+    runner.state_mut().auto_pass.remove(&P1);
+    let mut recording = ExitRecording::new(runner);
+    recording.act(GameAction::RespondResolveAllConsent {
+        epoch,
+        decision: ResolveAllConsentDecision::Grant,
+    });
+    assert!(matches!(
+        recording.runner.state().waiting_for,
+        WaitingFor::ResolveAllReady { .. }
+    ));
+    resolve_all_ready_prefix(recording.runner.state_mut(), P1)
+        .expect("recorded Resolve All boundary");
+    recording.log.push_resolve_all_boundary(P1);
+    assert_eq!(
+        zone(&recording.runner, spell),
+        Zone::Graveyard,
+        "the current engine resolves the original Whispers to the corrected destination: {:?}",
+        recording.runner.state().waiting_for
+    );
+    recording.log.format_version = Some(STACK_EXIT_EXILE_FORMAT_VERSION);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(recording.log, recording.initial);
+    legacy.seek(0).expect("prefix replays");
+    let error = legacy
+        .seek(1)
+        .expect_err("the Resolve All boundary must refuse the changed resolution");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { index, message }
+                if *index == 0
+                    && message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+        ),
+        "{error:?}"
+    );
 }
 
 #[test]
@@ -1576,6 +1778,7 @@ impl ExitRecording {
         for version in [
             TARGET_LIFE_CHECK_FORMAT_VERSION,
             SOLVED_TRIGGER_FORMAT_VERSION,
+            STACK_EXIT_EXILE_FORMAT_VERSION,
             REPLAY_FORMAT_VERSION,
         ] {
             let mut log = self.log.clone();
@@ -1597,6 +1800,21 @@ impl ExitRecording {
                 assert_eq!(replayed.waiting_for, self.runner.state().waiting_for);
             }
         }
+    }
+
+    fn check_current(self, spell: ObjectId, destination: Zone) {
+        assert_settled(&self.runner);
+        assert_eq!(zone(&self.runner, spell), destination);
+        let mut log = self.log;
+        log.format_version = Some(REPLAY_FORMAT_VERSION);
+        let mut player = ReplayPlayer::from_test_checkpoint(log, self.initial);
+        let replayed = player
+            .seek(player.len())
+            .expect("the current-format recording replays");
+        assert_eq!(replayed.objects[&spell].zone, destination);
+        assert!(replayed.stack.is_empty());
+        assert!(replayed.pending_replacement.is_none());
+        assert_eq!(replayed.waiting_for, self.runner.state().waiting_for);
     }
 }
 
@@ -1974,4 +2192,1773 @@ fn older_recordings_replay_when_the_stack_exit_result_is_unchanged() {
     let mut recording = ExitRecording::new(runner);
     recording.resolve();
     recording.check(spell, Zone::Graveyard, None);
+}
+
+/// CR 702.27a + 614.1a + 616.1: under Kess, paid Buyback now offers a Hand
+/// replacement alongside Kess's graveyard-exile replacement, so a format-23
+/// Resolve All boundary that relied on the old automatic exile is refused at
+/// that boundary with the version-25 refusal.
+#[test]
+fn format_23_kess_paid_buyback_choice_is_refused_at_resolve_all_boundary() {
+    let mut scenario = board();
+    let kess = scenario.add_real_card(P0, KESS, Zone::Battlefield, db());
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Graveyard, db());
+    let mut runner = start(scenario);
+    runner
+        .cast(spell)
+        .accept_optional()
+        .casting_variant(kess_variant(kess))
+        .commit();
+    for player in [P0, P1] {
+        runner.state_mut().auto_pass.insert(
+            player,
+            AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            },
+        );
+    }
+    act(
+        &mut runner,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Shared,
+        },
+    );
+    let WaitingFor::ResolveAllConsent { epoch, .. } = runner.state().waiting_for else {
+        panic!(
+            "expected Resolve All consent, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    runner
+        .state_mut()
+        .resolve_all_consent_run
+        .as_mut()
+        .unwrap()
+        .auto_pass_baseline = None;
+    runner.state_mut().auto_pass.remove(&P0);
+    let mut recording = ExitRecording::new(runner);
+    recording.act(GameAction::RespondResolveAllConsent {
+        epoch,
+        decision: ResolveAllConsentDecision::Grant,
+    });
+    assert!(matches!(
+        recording.runner.state().waiting_for,
+        WaitingFor::ResolveAllReady { .. }
+    ));
+    resolve_all_ready_prefix(recording.runner.state_mut(), P1)
+        .expect("the current Resolve All boundary stops at the new hand/exile choice");
+    assert!(
+        matches!(
+            recording.runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "{:?}",
+        recording.runner.state().waiting_for
+    );
+    recording.log.push_resolve_all_boundary(P1);
+
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    legacy.seek(0).expect("empty prefix replays");
+    let error = legacy
+        .seek(1)
+        .expect_err("format 23 must refuse the changed Resolve All resolution");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { index, message }
+                if *index == 0
+                    && message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+        ),
+        "{error:?}"
+    );
+}
+
+/// A real v0.154.0 writer recording (format 23) of Whispers of the Muse cast
+/// from the graveyard through Kess, Dissident Mage with Buyback paid. The
+/// released engine auto-exiled the spell through Kess's stack-exit replacement;
+/// the corrected engine installs paid Buyback's Hand replacement alongside it
+/// and asks for a CR 616.1 choice. The older recording is refused at the
+/// resolving action with the version-25 refusal.
+#[test]
+fn released_v154_format_23_kess_paid_buyback_is_refused() {
+    let db = Arc::new(CardDatabase::from_integration_fixture().expect("integration card database"));
+    let combos = ComboTable::default();
+    let log: ReplayLog = serde_json::from_str(RELEASED_F23_KESS_PAID_BUYBACK)
+        .expect("decode the released Kess recording");
+    assert_eq!(log.format_version, Some(23));
+    assert_eq!(
+        log.actions.len(),
+        406,
+        "the frozen recording's action count"
+    );
+    let refused_at = 405;
+    let mut player =
+        ReplayPlayer::load(log.clone(), Some(&db), &combos).expect("released recording loads");
+    let before = player.seek(refused_at).expect("prefix replays");
+    let whispers = before
+        .objects
+        .iter()
+        .find_map(|(id, object)| {
+            (object.name == "Whispers of the Muse"
+                && object.zone == Zone::Stack
+                && object.is_represented_by_a_card())
+            .then_some(*id)
+        })
+        .expect("Whispers is still on the stack before the paid-buyback resolution");
+    assert_eq!(before.objects[&whispers].zone, Zone::Stack);
+    let error = player
+        .seek(refused_at + 1)
+        .expect_err("format 23 must refuse the new Kess paid-buyback choice");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { index, message }
+                if *index == refused_at
+                    && message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+        ),
+        "{error:?}"
+    );
+}
+
+/// A real v0.154.0 writer recording (format 23) of Whispers cast from the
+/// graveyard through Kess with Anhelo's casualty paid and Buyback declined.
+/// The old engine skipped Buyback's destination because Kess's variant exiled
+/// graveyard moves, and the corrected engine reaches the same exile result
+/// without offering a paid-Buyback Hand choice. The format-23 recording still
+/// replays to Exile.
+#[test]
+fn released_v154_format_23_kess_casualty_paid_buyback_declined_replays_exile() {
+    let db = Arc::new(CardDatabase::from_integration_fixture().expect("integration card database"));
+    let combos = ComboTable::default();
+    let log: ReplayLog = serde_json::from_str(RELEASED_F23_KESS_CASUALTY_DECLINED)
+        .expect("decode the released Kess/casualty recording");
+    assert_eq!(log.format_version, Some(23));
+    assert_eq!(
+        log.actions.len(),
+        253,
+        "the frozen recording's action count"
+    );
+    let mut player =
+        ReplayPlayer::load(log.clone(), Some(&db), &combos).expect("released recording loads");
+    let replayed = player
+        .seek(253)
+        .expect("the unchanged Kess/casualty recording replays under format 23");
+    let exiled: Vec<_> = replayed
+        .objects
+        .iter()
+        .filter_map(|(id, object)| {
+            (object.name == "Whispers of the Muse"
+                && object.zone == Zone::Exile
+                && object.is_represented_by_a_card())
+            .then_some(*id)
+        })
+        .collect();
+    assert_eq!(
+        exiled.len(),
+        1,
+        "the original Whispers must still be exiled"
+    );
+    assert!(
+        !replayed.players[0].hand.contains(&exiled[0]),
+        "declined Buyback must not return that card to hand"
+    );
+}
+
+/// CR 603.7a + 616.1: Feather's on-exile return must survive the parked choice
+/// between her exile replacement and paid Buyback's Hand return. This is the
+/// public-action Capsize line from the review: targeting P0's own creature,
+/// paying Buyback, choosing Feather's Exile, then returning the card at the
+/// next end step.
+#[test]
+fn feather_capsize_buyback_exile_choice_arms_and_resolves_return() {
+    let mut scenario = board();
+    let feather = scenario.add_real_card(P0, "Feather, the Redeemed", Zone::Battlefield, db());
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let capsize = scenario.add_real_card(P0, "Capsize", Zone::Hand, db());
+    let mut runner = start(scenario);
+    runner
+        .cast(capsize)
+        .target_object(bears)
+        .accept_optional()
+        .commit();
+    let candidates = loop {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice { candidates, .. } => break candidates,
+            WaitingFor::OrderTriggers { .. } => {
+                engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                act(&mut runner, GameAction::PassPriority);
+            }
+            other => panic!("unexpected waiting state before Capsize's exit choice: {other:?}"),
+        }
+    };
+    assert_eq!(candidates.len(), 2, "{candidates:?}");
+    let index = candidates
+        .iter()
+        .position(|candidate| candidate.source_id == feather)
+        .expect("Feather's exile replacement must be offered");
+    act(&mut runner, GameAction::ChooseReplacement { index });
+    assert_eq!(runner.state().objects[&capsize].zone, Zone::Exile);
+    assert_eq!(
+        runner.state().delayed_triggers.len(),
+        1,
+        "choosing Feather's replacement must arm her return delayed trigger"
+    );
+
+    runner.advance_to_combat();
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![],
+            bands: vec![],
+        })
+        .expect("declare no attackers");
+    runner.advance_to_end_step();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&capsize].zone,
+        Zone::Hand,
+        "the delayed trigger must return Capsize at the next end step"
+    );
+    assert!(runner.state().delayed_triggers.is_empty());
+}
+
+/// CR 614.1a + 607.2b + 616.1: Kess's cast-this-way exile rule and Rod of
+/// Absorption's linked exile are distinct Exile riders for the same spell.
+/// Both are selectable, and only choosing Rod's rider links the exiled card to
+/// Rod.
+#[test]
+fn kess_and_rod_exile_choices_remain_distinct() {
+    for choose_rod in [true, false] {
+        let mut scenario = board();
+        let kess = scenario.add_real_card(P0, KESS, Zone::Battlefield, db());
+        let rod = scenario.add_real_card(P0, "Rod of Absorption", Zone::Battlefield, db());
+        let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Graveyard, db());
+        let mut runner = start(scenario);
+        runner
+            .cast(spell)
+            .casting_variant(kess_variant(kess))
+            .decline_optional()
+            .commit();
+        let candidates = loop {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::ReplacementChoice { candidates, .. } => break candidates,
+                WaitingFor::OrderTriggers { .. } => {
+                    engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
+                }
+                WaitingFor::Priority { .. } => {
+                    act(&mut runner, GameAction::PassPriority);
+                }
+                other => panic!("unexpected waiting state before Kess/Rod choice: {other:?}"),
+            }
+        };
+        assert_eq!(candidates.len(), 2, "{candidates:?}");
+        let source = if choose_rod { rod } else { spell };
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == source)
+            .unwrap_or_else(|| panic!("no candidate from {source:?}: {candidates:?}"));
+        act(&mut runner, GameAction::ChooseReplacement { index });
+        let state = runner.state();
+        assert_eq!(state.objects[&spell].zone, Zone::Exile);
+        let linked = engine::game::players::linked_exile_cards_for_source(state, rod)
+            .iter()
+            .any(|snapshot| snapshot.exiled_id == spell);
+        assert_eq!(
+            linked, choose_rod,
+            "only selecting Rod's own replacement may link the exiled spell"
+        );
+    }
+}
+
+/// CR 614.1a + 607.2b: a format-23 recording in which Rod of Absorption has
+/// already resolved over a spell that pauses for its own mid-resolution choice
+/// (Faithless Looting's discard) must still replay a Resolve All boundary.
+/// The current engine stops at the same unchanged choice; it must not treat
+/// the still-stacked Rod-marked spell as a changed parked stack exit.
+#[test]
+fn format_23_rod_marked_mid_resolution_choice_replays_resolve_all_boundary() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Rod of Absorption", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Island", Zone::Hand, db());
+    let looting = scenario.add_real_card(P0, "Faithless Looting", Zone::Hand, db());
+    let mut runner = start(scenario);
+    runner.cast(looting).commit();
+    let mut marked = false;
+    for _ in 0..64 {
+        let state = runner.state();
+        if state.objects[&looting]
+            .exile_from_stack_linked_source
+            .is_some()
+            && state.stack.len() == 1
+            && state.stack[0].id == looting
+        {
+            marked = true;
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                engine::game::triggers::drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                act(&mut runner, GameAction::PassPriority);
+            }
+            other => panic!("unexpected waiting state before Rod's marker resolves: {other:?}"),
+        }
+    }
+    assert!(
+        marked,
+        "Rod of Absorption's trigger must resolve over Faithless Looting"
+    );
+    for player in [P0, P1] {
+        runner.state_mut().auto_pass.insert(
+            player,
+            AutoPassMode::UntilTurnBoundary {
+                until: TurnBoundary::EndOfCurrentTurn,
+            },
+        );
+    }
+    act(
+        &mut runner,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Shared,
+        },
+    );
+    let WaitingFor::ResolveAllConsent { epoch, .. } = runner.state().waiting_for else {
+        panic!(
+            "expected Resolve All consent, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    runner
+        .state_mut()
+        .resolve_all_consent_run
+        .as_mut()
+        .unwrap()
+        .auto_pass_baseline = None;
+    runner.state_mut().auto_pass.remove(&P0);
+    let mut recording = ExitRecording::new(runner);
+    recording.act(GameAction::RespondResolveAllConsent {
+        epoch,
+        decision: ResolveAllConsentDecision::Grant,
+    });
+    assert!(matches!(
+        recording.runner.state().waiting_for,
+        WaitingFor::ResolveAllReady { .. }
+    ));
+    resolve_all_ready_prefix(recording.runner.state_mut(), P1)
+        .expect("the current Resolve All boundary stops at Faithless Looting's discard choice");
+    assert_eq!(
+        zone(&recording.runner, looting),
+        Zone::Stack,
+        "the prefix stops while Faithless Looting still awaits its discard choice"
+    );
+    assert!(
+        !matches!(
+            recording.runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ),
+        "the boundary must actually materialize into the discard prompt, got {:?}",
+        recording.runner.state().waiting_for
+    );
+    recording.log.push_resolve_all_boundary(P1);
+
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(STACK_EXIT_EXILE_FORMAT_VERSION);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    legacy.seek(0).expect("empty prefix replays");
+    let replayed = legacy
+        .seek(1)
+        .expect("the unchanged mid-resolution choice must replay under format 23");
+    assert_eq!(replayed.objects[&looting].zone, Zone::Stack);
+    assert_eq!(replayed.waiting_for, recording.runner.state().waiting_for);
+}
+
+/// CR 702.27a + 614.1a + 616.1: when a cast finalizes and auto-pass resolves
+/// the spell within one recorded action, a format-23 recording still must be
+/// refused at that action once the current engine stops on the new Kess/paid
+/// Buyback stack-exit replacement choice.
+#[test]
+fn format_23_auto_pass_cast_and_resolve_pause_is_refused_at_the_cast() {
+    let mut scenario = board();
+    let _kess = scenario.add_real_card(P0, KESS, Zone::Battlefield, db());
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Graveyard, db());
+    let mut runner = start(scenario);
+    for player in [P0, P1] {
+        let boundary = runner.state().auto_pass_boundary(player);
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::AutoPass,
+                boundary: Some(boundary),
+            },
+        )
+        .expect("enable auto-pass for the cast+resolve action");
+    }
+    let mut recording = ExitRecording::new(runner);
+    let card_id = recording.runner.state().objects[&spell].card_id;
+    recording.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    });
+    assert!(
+        matches!(
+            recording.runner.state().waiting_for,
+            WaitingFor::OptionalCostChoice { .. }
+        ),
+        "expected Whispers' buyback choice, got {:?}",
+        recording.runner.state().waiting_for
+    );
+    let events = recording.act(GameAction::DecideOptionalCost { index: 0 });
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::SpellCast { object_id, .. } if *object_id == spell
+        )),
+        "the cast must finalize in this action: {events:?}"
+    );
+    assert!(
+        matches!(
+            recording.runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { .. }
+        ),
+        "auto-pass resolution must stop at the new Kess/Hand choice, got {:?}",
+        recording.runner.state().waiting_for
+    );
+    let refused_at = recording.log.actions.len() as u32 - 1;
+
+    let mut current_log = recording.log.clone();
+    current_log.format_version = Some(REPLAY_FORMAT_VERSION);
+    let mut current = ReplayPlayer::from_test_checkpoint(current_log, recording.initial.clone());
+    let current_after = current
+        .seek(refused_at + 1)
+        .expect("format 25 replays to the new replacement choice");
+    assert!(matches!(
+        current_after.waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    legacy.seek(refused_at).expect("the prefix replays");
+    let error = legacy
+        .seek(refused_at + 1)
+        .expect_err("format 23 must refuse the cast+resolve change at the cast");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { index, message }
+                if *index == refused_at
+                    && message.contains(&format!(
+                        "version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"
+                    ))
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 614.1a + 702.88a + 607.2b + 616.1: a Rod-marked Rebound spell now
+/// competes with its own Rebound exile replacement. A format-23 recording
+/// where old Rod auto-exiled it is refused at the resolving action, while the
+/// current format pauses on the new choice.
+#[test]
+fn format_23_rod_marked_rebound_choice_is_refused_where_the_spell_is_resolved() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Rod of Absorption", Zone::Battlefield, db());
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let spell = scenario.add_real_card(P0, "Distortion Strike", Zone::Hand, db());
+    let runner = start(scenario);
+    let mut recording = ExitRecording::new(runner);
+    let card_id = recording.runner.state().objects[&spell].card_id;
+    recording.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![bear],
+        payment_mode: CastPaymentMode::Auto,
+    });
+    let mut paused = false;
+    for _ in 0..32 {
+        match recording.runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice {
+                candidate_count,
+                candidates,
+                ..
+            } => {
+                assert_eq!(candidate_count, 2, "{candidates:?}");
+                assert!(candidates.iter().any(|candidate| {
+                    candidate.source_id != spell
+                        && candidate.description.to_ascii_lowercase().contains("exile")
+                }));
+                paused = true;
+                break;
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                engine::game::triggers::drain_order_triggers_with_identity(
+                    recording.runner.state_mut(),
+                );
+            }
+            WaitingFor::Priority { .. } => {
+                recording.act(GameAction::PassPriority);
+            }
+            other => panic!("unexpected waiting state before Rebound choice: {other:?}"),
+        }
+    }
+    assert!(
+        paused,
+        "Rod and Rebound must offer distinct stack-exit exile replacements: {:?}",
+        recording.runner.state().waiting_for
+    );
+    let refused_at = recording.log.actions.len() as u32 - 1;
+
+    let mut current_log = recording.log.clone();
+    current_log.format_version = Some(REPLAY_FORMAT_VERSION);
+    let mut current = ReplayPlayer::from_test_checkpoint(current_log, recording.initial.clone());
+    let current_after = current
+        .seek(refused_at + 1)
+        .expect("format 25 replays to the Rebound/Rod choice");
+    assert!(matches!(
+        current_after.waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    legacy.seek(refused_at).expect("the prefix replays");
+    let error = legacy
+        .seek(refused_at + 1)
+        .expect_err("format 23 must refuse the new marked Rebound replacement choice");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { index, message }
+                if *index == refused_at
+                    && message.contains(&format!(
+                        "version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"
+                    ))
+        ),
+        "{error:?}"
+    );
+}
+
+fn pass_recording_to_stack_exit_choice(recording: &mut ExitRecording, expected_candidates: usize) {
+    let mut paused = false;
+    for _ in 0..64 {
+        match recording.runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice {
+                candidate_count,
+                candidates,
+                ..
+            } => {
+                assert_eq!(candidate_count, expected_candidates, "{candidates:?}");
+                paused = true;
+                break;
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                engine::game::triggers::drain_order_triggers_with_identity(
+                    recording.runner.state_mut(),
+                );
+            }
+            WaitingFor::Priority { .. } => {
+                recording.act(GameAction::PassPriority);
+            }
+            other => panic!("unexpected waiting state before stack-exit choice: {other:?}"),
+        }
+    }
+    assert!(
+        paused,
+        "expected a stack-exit replacement choice, got {:?}",
+        recording.runner.state().waiting_for
+    );
+}
+
+fn assert_format_23_pending_stack_exit_refused(recording: ExitRecording) {
+    let refused_at = recording.log.actions.len() as u32 - 1;
+    let mut current_log = recording.log.clone();
+    current_log.format_version = Some(REPLAY_FORMAT_VERSION);
+    let mut current = ReplayPlayer::from_test_checkpoint(current_log, recording.initial.clone());
+    let current_after = current
+        .seek(refused_at + 1)
+        .expect("format 25 replays to the new replacement choice");
+    assert!(matches!(
+        current_after.waiting_for,
+        WaitingFor::ReplacementChoice { .. }
+    ));
+
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    legacy.seek(refused_at).expect("the prefix replays");
+    let error = legacy
+        .seek(refused_at + 1)
+        .expect_err("format 23 must refuse the new stack-exit replacement choice");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { index, message }
+                if *index == refused_at
+                    && message.contains(&format!(
+                        "version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"
+                    ))
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 702.27a + 614.1a + 616.1: a normal paid Buyback spell now competes
+/// with Rest in Peace; the old engine returned it directly to hand. Format 23
+/// refuses the new prompt at the resolving action.
+#[test]
+fn format_23_buyback_paid_and_rest_in_peace_choice_is_refused() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db());
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Hand, db());
+    let runner = start(scenario);
+    let mut recording = ExitRecording::new(runner);
+    let card_id = recording.runner.state().objects[&spell].card_id;
+    recording.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    });
+    let WaitingFor::OptionalCostChoice { .. } = recording.runner.state().waiting_for else {
+        panic!(
+            "expected Whispers' buyback choice, got {:?}",
+            recording.runner.state().waiting_for
+        );
+    };
+    recording.act(GameAction::DecideOptionalCost { index: 0 });
+    pass_recording_to_stack_exit_choice(&mut recording, 2);
+    assert_format_23_pending_stack_exit_refused(recording);
+}
+
+/// CR 702.88a + 614.1a + 616.1: a Rebound spell now competes with Rest in
+/// Peace instead of short-circuiting straight to exile. Format 23 refuses the
+/// new prompt at the resolving action.
+#[test]
+fn format_23_rule_exile_and_rest_in_peace_choice_is_refused() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db());
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let spell = scenario.add_real_card(P0, "Distortion Strike", Zone::Hand, db());
+    let runner = start(scenario);
+    let mut recording = ExitRecording::new(runner);
+    let card_id = recording.runner.state().objects[&spell].card_id;
+    recording.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![bear],
+        payment_mode: CastPaymentMode::Auto,
+    });
+    pass_recording_to_stack_exit_choice(&mut recording, 2);
+    assert_format_23_pending_stack_exit_refused(recording);
+}
+
+/// CR 702.88a + 702.27a + 616.1: a paid Buyback spell granted Rebound by Cast
+/// Through Time now chooses between Buyback's Hand return and Rebound's own
+/// exile rule. The old engine auto-exiled it, so format 23 refuses the prompt.
+#[test]
+fn format_23_buyback_paid_rule_exile_choice_is_refused() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Cast Through Time", Zone::Battlefield, db());
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Hand, db());
+    let runner = start(scenario);
+    let mut recording = ExitRecording::new(runner);
+    let card_id = recording.runner.state().objects[&spell].card_id;
+    recording.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    });
+    let WaitingFor::OptionalCostChoice { .. } = recording.runner.state().waiting_for else {
+        panic!(
+            "expected Whispers' buyback choice, got {:?}",
+            recording.runner.state().waiting_for
+        );
+    };
+    recording.act(GameAction::DecideOptionalCost { index: 0 });
+    pass_recording_to_stack_exit_choice(&mut recording, 2);
+    assert_format_23_pending_stack_exit_refused(recording);
+}
+
+fn drive_auto_pass_casualty_buyback_declined(
+    recording: &mut ExitRecording,
+    spell: ObjectId,
+    sacrifice: ObjectId,
+) -> Vec<Vec<GameEvent>> {
+    let mut action_events = Vec::new();
+    for _ in 0..64 {
+        if recording.runner.state().objects[&spell].zone == Zone::Exile {
+            break;
+        }
+        match recording.runner.state().waiting_for.clone() {
+            WaitingFor::OptionalCostChoice { origin, .. } => match origin {
+                AdditionalCostOrigin::Casualty => {
+                    action_events.push(recording.act(GameAction::DecideOptionalCost { index: 0 }));
+                }
+                _ => {
+                    action_events.push(recording.act(GameAction::DecideOptionalCost { index: 1 }));
+                }
+            },
+            WaitingFor::PayCost { .. } => {
+                action_events.push(recording.act(GameAction::SelectCards {
+                    cards: vec![sacrifice],
+                }));
+            }
+            WaitingFor::Priority { .. } => {
+                action_events.push(recording.act(GameAction::PassPriority));
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                action_events.push(recording.act(GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                }));
+            }
+            other => panic!("unexpected waiting state during auto-pass line: {other:?}"),
+        }
+    }
+    action_events
+}
+
+fn enable_auto_pass(runner: &mut GameRunner) {
+    for player in [P0, P1] {
+        let boundary = runner.state().auto_pass_boundary(player);
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::AutoPass,
+                boundary: Some(boundary),
+            },
+        )
+        .expect("enable auto-pass for the resolving action");
+    }
+}
+
+/// CR 702.27a + 614.1a: Kess + Anhelo with casualty paid and Buyback declined
+/// still exiles Whispers (format 23 and current), even when the cast finalizes
+/// and resolves in one auto-pass action. The format-25 fence must not refuse.
+#[test]
+fn format_23_auto_pass_kess_casualty_declined_replays_exile() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, KESS, Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db());
+    let sacrifice = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Graveyard, db());
+    let mut runner = start(scenario);
+    enable_auto_pass(&mut runner);
+    let mut recording = ExitRecording::new(runner);
+    let card_id = recording.runner.state().objects[&spell].card_id;
+    recording.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    });
+    let action_events = drive_auto_pass_casualty_buyback_declined(&mut recording, spell, sacrifice);
+    assert_eq!(
+        zone(&recording.runner, spell),
+        Zone::Exile,
+        "the Kess/casualty line must still exile Whispers"
+    );
+    assert!(
+        action_events.iter().any(|events| {
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::SpellCast { object_id, .. } if *object_id == spell
+            )) && events.iter().any(|event| matches!(
+                event,
+                GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Exile, .. }
+                    if *object_id == spell
+            ))
+        }),
+        "the auto-pass cast finalizes and resolves in one recorded action"
+    );
+
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let replayed = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect("the unchanged format-23 Kess/casualty line must replay");
+    assert_eq!(replayed.objects[&spell].zone, Zone::Exile);
+}
+
+/// CR 702.27a + 614.1a + 607.2b: a casualty-paid, Buyback-declined Whispers
+/// with Rod of Absorption above it resolves under auto-pass in one action:
+/// Rod's marker is installed during that action and exiles the spell, as the
+/// old engine did. The format-25 fence must not refuse it.
+#[test]
+fn format_23_auto_pass_marker_installed_during_action_replays_exile() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Rod of Absorption", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Anhelo, the Painter", Zone::Battlefield, db());
+    let sacrifice = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Hand, db());
+    let mut runner = start(scenario);
+    enable_auto_pass(&mut runner);
+    let mut recording = ExitRecording::new(runner);
+    let card_id = recording.runner.state().objects[&spell].card_id;
+    recording.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    });
+    let action_events = drive_auto_pass_casualty_buyback_declined(&mut recording, spell, sacrifice);
+    assert_eq!(
+        zone(&recording.runner, spell),
+        Zone::Exile,
+        "Rod's linked exile must still settle the spell in exile"
+    );
+    assert!(
+        action_events.iter().any(|events| {
+            events.iter().any(|event| matches!(
+                event,
+                GameEvent::EffectResolved {
+                    kind: engine::types::ability::EffectKind::ExileResolvingSpellInsteadOfGraveyard,
+                    ..
+                }
+            )) && events.iter().any(|event| matches!(
+                event,
+                GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Exile, .. }
+                    if *object_id == spell
+            ))
+        }),
+        "Rod's trigger and Whispers' resolution must occur in the same recorded action"
+    );
+
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let replayed = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect("the unchanged format-23 Rod/casualty line must replay");
+    assert_eq!(replayed.objects[&spell].zone, Zone::Exile);
+}
+
+/// CR 721.3d + 614.1a: an Omen spell marked by Rod of Absorption still shuffles
+/// into its owner's library (the old Omen destination precedes the old marker
+/// shortcut), so an unchanged format-23 recording must replay to Library.
+#[test]
+fn format_23_marked_omen_spell_replays_to_library() {
+    let mut scenario = board();
+    let rod = scenario.add_real_card(P0, "Rod of Absorption", Zone::Battlefield, db());
+    let spell = scenario
+        .add_spell_to_hand(P0, "Omen Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text("Draw a card.")
+        .id();
+    let mut runner = start(scenario);
+    runner.cast(spell).commit();
+    {
+        let state = runner.state_mut();
+        let entry = state
+            .stack
+            .iter_mut()
+            .find(|entry| entry.id == spell)
+            .expect("Omen Probe on stack");
+        let StackEntryKind::Spell {
+            casting_variant, ..
+        } = &mut entry.kind
+        else {
+            panic!("Omen Probe is a spell");
+        };
+        *casting_variant = CastingVariant::Omen;
+        let rod_incarnation = state.objects[&rod].incarnation;
+        let object = state.objects.get_mut(&spell).expect("Omen Probe object");
+        object.exile_from_stack_linked_source = Some(
+            engine::types::identifiers::ObjectIncarnationRef::of(rod, rod_incarnation),
+        );
+    }
+    let mut recording = ExitRecording::new(runner);
+    for _ in 0..8 {
+        if zone(&recording.runner, spell) == Zone::Library {
+            break;
+        }
+        recording.act(GameAction::PassPriority);
+    }
+    assert_eq!(
+        zone(&recording.runner, spell),
+        Zone::Library,
+        "the marked Omen spell must shuffle into its owner's library"
+    );
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let replayed = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect("the marked format-23 Omen spell must replay to Library");
+    assert_eq!(replayed.objects[&spell].zone, Zone::Library);
+}
+
+/// CR 702.192a: two same-name Paradigm spells resolve in one auto-pass action;
+/// each resolution executes "Exile this spell", while the released format-23
+/// engine sent the second same-name spell to the graveyard. Format 23 must
+/// refuse the changed second destination.
+#[test]
+fn format_23_two_same_name_paradigm_resolutions_in_one_action_replay() {
+    let mut scenario = board();
+    let first = scenario
+        .add_spell_to_hand(P0, "Paradigm Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text_with_keywords(&["Paradigm"], "Draw a card.")
+        .id();
+    let second = scenario
+        .add_spell_to_hand(P0, "Paradigm Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text_with_keywords(&["Paradigm"], "Draw a card.")
+        .id();
+    let mut runner = start(scenario);
+    runner.cast(first).commit();
+    runner.cast(second).commit();
+    assert_eq!(runner.state().stack.len(), 2);
+    for player in [P0, P1] {
+        let boundary = runner.state().auto_pass_boundary(player);
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::AutoPass,
+                boundary: Some(boundary),
+            },
+        )
+        .expect("enable auto-pass for the double Paradigm action");
+    }
+    let mut recording = ExitRecording::new(runner);
+    let events = recording.act(GameAction::PassPriority);
+    assert_eq!(
+        zone(&recording.runner, second),
+        Zone::Exile,
+        "the top same-name Paradigm spell resolves first and primes the name"
+    );
+    assert_eq!(
+        zone(&recording.runner, first),
+        Zone::Exile,
+        "the second same-name Paradigm spell also executes 'Exile this spell'"
+    );
+    assert!(recording.runner.state().stack.is_empty());
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Exile, .. }
+            if *object_id == first
+    )));
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let error = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect_err("format 23 must refuse the changed second Paradigm destination");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { message, .. }
+                if message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+                    && message.contains("Paradigm")
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 616.1 + 702.88a: a Resolve All proof that stops on the new Rebound-rule
+/// vs Rest in Peace choice must be refused under format 23 even though the
+/// live state rolls back before installing the rule replacement definition.
+#[test]
+fn format_23_resolve_all_rule_exile_with_rest_in_peace_is_refused() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db());
+    let bear = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db());
+    scenario.add_real_card(P0, "Opt", Zone::Hand, db());
+    scenario.add_real_card(P1, "Opt", Zone::Hand, db());
+    let spell = scenario.add_real_card(P0, "Distortion Strike", Zone::Hand, db());
+    let mut runner = start(scenario);
+    runner.cast(spell).target_object(bear).commit();
+    act(&mut runner, GameAction::PassPriority);
+    assert_eq!(runner.state().priority_player, P1);
+    runner.state_mut().auto_pass.insert(
+        P0,
+        AutoPassMode::UntilTurnBoundary {
+            until: TurnBoundary::EndOfCurrentTurn,
+        },
+    );
+    act(
+        &mut runner,
+        GameAction::BeginResolveAll {
+            max_resolutions: 0,
+            scope: ResolveAllScope::Shared,
+        },
+    );
+    let WaitingFor::ResolveAllConsent {
+        epoch,
+        representative,
+        ..
+    } = runner.state().waiting_for
+    else {
+        panic!(
+            "expected Resolve All consent, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(representative, P0);
+    runner
+        .state_mut()
+        .resolve_all_consent_run
+        .as_mut()
+        .unwrap()
+        .auto_pass_baseline = None;
+    let mut recording = ExitRecording::new(runner);
+    recording.act(GameAction::RespondResolveAllConsent {
+        epoch,
+        decision: ResolveAllConsentDecision::Grant,
+    });
+    assert!(matches!(
+        recording.runner.state().waiting_for,
+        WaitingFor::ResolveAllReady { .. }
+    ));
+    resolve_all_ready_prefix(recording.runner.state_mut(), P0)
+        .expect("the boundary proof stops on the rule/Rest in Peace choice");
+    recording.log.push_resolve_all_boundary(P0);
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    legacy.seek(0).expect("empty prefix replays");
+    let error = legacy
+        .seek(1)
+        .expect_err("format 23 must refuse the rule/Rest in Peace Resolve All choice");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { index, message }
+                if *index == 0
+                    && message.contains(&format!(
+                        "version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"
+                    ))
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 702.192a: a same-name Paradigm spell cast and resolved inside one
+/// auto-pass action primes the name before an older snapshotted copy resolves;
+/// both explicitly execute "Exile this spell", while the released format-23
+/// engine sent the older copy to the graveyard. Format 23 must refuse it.
+#[test]
+fn format_23_newly_cast_paradigm_primes_before_older_copy_replay() {
+    let mut scenario = board();
+    let older = scenario
+        .add_spell_to_hand(P0, "Paradigm Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text_with_keywords(&["Paradigm"], "Draw a card.")
+        .id();
+    let newer = scenario
+        .add_spell_to_hand(P0, "Paradigm Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text_with_keywords(&["Paradigm"], "Draw a card.")
+        .id();
+    let mut runner = start(scenario);
+    runner.cast(older).commit();
+    assert_eq!(runner.state().stack.len(), 1);
+    for player in [P0, P1] {
+        let boundary = runner.state().auto_pass_boundary(player);
+        apply(
+            runner.state_mut(),
+            player,
+            GameAction::SetPriorityPassingMode {
+                mode: PriorityPassingMode::AutoPass,
+                boundary: Some(boundary),
+            },
+        )
+        .expect("enable auto-pass before casting the newer copy");
+    }
+    let mut recording = ExitRecording::new(runner);
+    let newer_card_id = recording.runner.state().objects[&newer].card_id;
+    let events = recording.act(GameAction::CastSpell {
+        object_id: newer,
+        card_id: newer_card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    });
+    assert_eq!(
+        zone(&recording.runner, newer),
+        Zone::Exile,
+        "the newly cast same-name copy resolves first and primes the name"
+    );
+    assert_eq!(
+        zone(&recording.runner, older),
+        Zone::Exile,
+        "the older same-name copy also executes 'Exile this spell'"
+    );
+    assert!(recording.runner.state().stack.is_empty());
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Exile, .. }
+            if *object_id == older
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::ZoneChanged { object_id, from: Some(Zone::Stack), to: Zone::Exile, .. }
+            if *object_id == newer
+    )));
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let error = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect_err("format 23 must refuse the changed older Paradigm destination");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { message, .. }
+                if message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+                    && message.contains("Paradigm")
+        ),
+        "{error:?}"
+    );
+}
+
+fn drain_recording_to_empty_priority(recording: &mut ExitRecording) {
+    for _ in 0..96 {
+        if matches!(
+            recording.runner.state().waiting_for,
+            WaitingFor::Priority { .. }
+        ) && recording.runner.state().stack.is_empty()
+        {
+            return;
+        }
+        match recording.runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                recording.act(GameAction::PassPriority);
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                recording.act(GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                });
+            }
+            other => panic!("unexpected waiting state while draining recording: {other:?}"),
+        }
+    }
+    panic!(
+        "recording did not settle; waiting_for={:?} stack={}",
+        recording.runner.state().waiting_for,
+        recording.runner.state().stack.len()
+    );
+}
+
+fn cast_recording_spell(recording: &mut ExitRecording, spell: ObjectId) {
+    let card_id = recording.runner.state().objects[&spell].card_id;
+    recording.act(GameAction::CastSpell {
+        object_id: spell,
+        card_id,
+        targets: vec![],
+        payment_mode: CastPaymentMode::Auto,
+    });
+}
+
+/// CR 702.192a + CR 702.88a: the released engine armed Rebound for a
+/// Paradigm spell cast from hand with Rebound, while the explicit "Exile this
+/// spell" instruction now moves it off the stack before the Rebound hook.
+#[test]
+fn format_23_paradigm_with_rebound_is_refused() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Cast Through Time", Zone::Battlefield, db());
+    let spell = scenario
+        .add_spell_to_hand(P0, "Paradigm Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text_with_keywords(&["Paradigm"], "Draw a card.")
+        .id();
+    let runner = start(scenario);
+    let mut recording = ExitRecording::new(runner);
+    cast_recording_spell(&mut recording, spell);
+    drain_recording_to_empty_priority(&mut recording);
+    assert_eq!(
+        zone(&recording.runner, spell),
+        Zone::Exile,
+        "the Paradigm spell executes its explicit exile instruction"
+    );
+    assert_eq!(
+        recording
+            .runner
+            .state()
+            .delayed_triggers
+            .iter()
+            .filter(|trigger| trigger.source_id == spell)
+            .count(),
+        0,
+        "explicit exile runs before Rebound's hook, so no next-upkeep trigger is armed"
+    );
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let error = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect_err("format 23 must refuse the lost released Rebound trigger");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { message, .. }
+                if message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+                    && message.contains("Rebound")
+                    && message.contains("Paradigm")
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 702.192a + CR 707.10: a token copy of a Paradigm spell went to the
+/// graveyard in the released engine, while the explicit "Exile this spell"
+/// instruction now sends the copy to exile; format 23 must refuse it.
+#[test]
+fn format_23_token_paradigm_copy_exit_is_refused() {
+    let mut scenario = board();
+    let probe = scenario
+        .add_spell_to_hand(P0, "Paradigm Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text_with_keywords(&["Paradigm"], "Draw a card.")
+        .id();
+    let twincast = scenario.add_real_card(P0, "Twincast", Zone::Hand, db());
+    let runner = start(scenario);
+    let mut recording = ExitRecording::new(runner);
+    cast_recording_spell(&mut recording, probe);
+    let twincast_card_id = recording.runner.state().objects[&twincast].card_id;
+    recording.act(GameAction::CastSpell {
+        object_id: twincast,
+        card_id: twincast_card_id,
+        targets: vec![probe],
+        payment_mode: CastPaymentMode::Auto,
+    });
+    let mut copy = None;
+    for _ in 0..32 {
+        if let Some(top) = recording.runner.state().stack.back() {
+            if top.id != probe
+                && matches!(top.kind, StackEntryKind::Spell { .. })
+                && recording.runner.state().objects[&top.id].is_token
+            {
+                copy = Some(top.id);
+                break;
+            }
+        }
+        match recording.runner.state().waiting_for.clone() {
+            WaitingFor::Priority { .. } => {
+                recording.act(GameAction::PassPriority);
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                recording.act(GameAction::OrderTriggers {
+                    order: (0..triggers.len()).collect(),
+                });
+            }
+            other => panic!("unexpected waiting state before the copy resolves: {other:?}"),
+        }
+    }
+    let copy = copy.expect("Twincast creates a token copy of the Paradigm spell");
+    drain_recording_to_empty_priority(&mut recording);
+    assert_eq!(zone(&recording.runner, probe), Zone::Exile);
+    assert!(
+        !recording.runner.state().objects.contains_key(&copy),
+        "the token copy ceases after leaving the stack"
+    );
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let error = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect_err("format 23 must refuse the token Paradigm copy's changed exit");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { message, .. }
+                if message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+                    && message.contains("Paradigm")
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 702.192a + CR 702.88a: a same-name Paradigm spell cast and resolved
+/// inside one auto-pass action with Rebound armed by the released engine is
+/// also refused through the action-start-absent-spell path.
+#[test]
+fn format_23_newly_cast_paradigm_with_rebound_is_refused() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Cast Through Time", Zone::Battlefield, db());
+    let spell = scenario
+        .add_spell_to_hand(P0, "Paradigm Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text_with_keywords(&["Paradigm"], "Draw a card.")
+        .id();
+    let mut runner = start(scenario);
+    enable_auto_pass(&mut runner);
+    let mut recording = ExitRecording::new(runner);
+    cast_recording_spell(&mut recording, spell);
+    assert_eq!(
+        zone(&recording.runner, spell),
+        Zone::Exile,
+        "the auto-pass action resolves the newly cast Paradigm spell"
+    );
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let error = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect_err("format 23 must refuse a newly cast Paradigm spell that armed Rebound");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { message, .. }
+                if message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+                    && message.contains("Rebound")
+                    && message.contains("Paradigm")
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 702.192a + CR 607.2b: a Paradigm spell marked by Rod of Absorption
+/// recorded a linked exile in the released engine; the explicit exile
+/// instruction no longer applies that marker's consequence.
+#[test]
+fn format_23_paradigm_marked_by_rod_is_refused() {
+    let mut scenario = board();
+    let rod = scenario.add_real_card(P0, "Rod of Absorption", Zone::Battlefield, db());
+    let spell = scenario
+        .add_spell_to_hand(P0, "Paradigm Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text_with_keywords(&["Paradigm"], "Draw a card.")
+        .id();
+    let runner = start(scenario);
+    let mut recording = ExitRecording::new(runner);
+    cast_recording_spell(&mut recording, spell);
+    drain_recording_to_empty_priority(&mut recording);
+    assert_eq!(zone(&recording.runner, spell), Zone::Exile);
+    assert!(
+        !recording
+            .runner
+            .state()
+            .exile_links
+            .iter()
+            .any(|link| link.source_id == rod && link.exiled_id == spell),
+        "the explicit exile instruction does not apply Rod's linked-exile consequence"
+    );
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let error = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect_err("format 23 must refuse the lost Rod linked exile");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { message, .. }
+                if message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+                    && message.contains("Rod of Absorption")
+                    && message.contains("Paradigm")
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 702.192a + CR 614.6: the released engine sent the second same-name
+/// Paradigm spell to the graveyard and Rest in Peace redirected it to exile;
+/// the current explicit exile has the same unchanged result, so format 23
+/// must replay both spells to exile.
+#[test]
+fn format_23_double_paradigm_under_rest_in_peace_replays_exile() {
+    let mut scenario = board();
+    scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db());
+    let first = scenario
+        .add_spell_to_hand(P0, "Paradigm Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text_with_keywords(&["Paradigm"], "Draw a card.")
+        .id();
+    let second = scenario
+        .add_spell_to_hand(P0, "Paradigm Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text_with_keywords(&["Paradigm"], "Draw a card.")
+        .id();
+    let runner = start(scenario);
+    let mut recording = ExitRecording::new(runner);
+    for spell in [first, second] {
+        cast_recording_spell(&mut recording, spell);
+        drain_recording_to_empty_priority(&mut recording);
+        assert_eq!(zone(&recording.runner, spell), Zone::Exile);
+    }
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let replayed = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect("format 23 double Paradigm under Rest in Peace replays unchanged");
+    assert_eq!(replayed.objects[&first].zone, Zone::Exile);
+    assert_eq!(replayed.objects[&second].zone, Zone::Exile);
+}
+
+fn add_paradigm_probe_card(scenario: &mut GameScenario) -> ObjectId {
+    scenario
+        .add_spell_to_hand(P0, "Paradigm Probe", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text_with_keywords(&["Paradigm"], "Draw a card.")
+        .id()
+}
+
+fn ensure_p0_priority(runner: &mut GameRunner) {
+    for _ in 0..8 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::Priority { player: P0 } => return,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority to P0");
+            }
+            WaitingFor::OrderTriggers { triggers, .. } => {
+                runner
+                    .act(GameAction::OrderTriggers {
+                        order: (0..triggers.len()).collect(),
+                    })
+                    .expect("order triggers");
+            }
+            other => panic!("unexpected waiting state before casting: {other:?}"),
+        }
+    }
+    panic!("P0 priority not reached: {:?}", runner.state().waiting_for);
+}
+
+/// CR 614.6: a scoped graveyard replacement that does not apply to the spell
+/// (Gisa's opponent creature, or the caster's own Leyline of the Void) must
+/// not mask the old Graveyard-versus-current-exile divergence.
+#[test]
+fn format_23_scoped_graveyard_redirect_does_not_hide_paradigm_graveyard_exit() {
+    for redirect in ["Gisa, Glorious Resurrector", "Leyline of the Void"] {
+        let mut scenario = board();
+        scenario.add_real_card(P0, redirect, Zone::Battlefield, db());
+        let first = add_paradigm_probe_card(&mut scenario);
+        let second = add_paradigm_probe_card(&mut scenario);
+        let runner = start(scenario);
+        let mut recording = ExitRecording::new(runner);
+        for spell in [first, second] {
+            cast_recording_spell(&mut recording, spell);
+            drain_recording_to_empty_priority(&mut recording);
+            assert_eq!(zone(&recording.runner, spell), Zone::Exile);
+        }
+        let mut legacy_log = recording.log.clone();
+        legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+        let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+        let error = legacy
+            .seek(recording.log.actions.len() as u32)
+            .expect_err("an inapplicable scoped redirect must not hide the changed exit");
+        assert!(
+            matches!(
+                &error,
+                ReplayError::Desync { message, .. }
+                    if message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+                        && message.contains("Paradigm")
+                        && message.contains("graveyard")
+            ),
+            "{redirect}: {error:?}"
+        );
+    }
+}
+
+/// CR 614.6: an opponent's Leyline of the Void applies to the caster's
+/// graveyard, so the released second-name Paradigm Graveyard move already
+/// became Exile; the current explicit exile is unchanged and must replay.
+#[test]
+fn format_23_double_paradigm_under_opponent_leyline_replays_exile() {
+    let mut scenario = board();
+    scenario.add_real_card(P1, "Leyline of the Void", Zone::Battlefield, db());
+    let first = add_paradigm_probe_card(&mut scenario);
+    let second = add_paradigm_probe_card(&mut scenario);
+    let runner = start(scenario);
+    let mut recording = ExitRecording::new(runner);
+    for spell in [first, second] {
+        cast_recording_spell(&mut recording, spell);
+        drain_recording_to_empty_priority(&mut recording);
+        assert_eq!(zone(&recording.runner, spell), Zone::Exile);
+    }
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let replayed = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect("format 23 double Paradigm under an opponent Leyline replays unchanged");
+    assert_eq!(replayed.objects[&first].zone, Zone::Exile);
+    assert_eq!(replayed.objects[&second].zone, Zone::Exile);
+}
+
+/// CR 614.6: the redirect is sampled at each resolution, not at action end.
+/// Rest in Peace is still present when the second-name Paradigm resolves and
+/// is destroyed afterwards; the unchanged format-23 exit must replay.
+#[test]
+fn format_23_paradigm_redirect_destroyed_after_resolution_replays_exile() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db());
+    let rip = scenario.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db());
+    let disenchant = scenario.add_real_card(P0, "Disenchant", Zone::Hand, db());
+    let first = add_paradigm_probe_card(&mut scenario);
+    let second = add_paradigm_probe_card(&mut scenario);
+    let mut runner = start(scenario);
+    runner.cast(first).commit();
+    runner.resolve_top();
+    assert_eq!(zone(&runner, first), Zone::Exile);
+    runner.cast(disenchant).target_object(rip).commit();
+    ensure_p0_priority(&mut runner);
+    runner.cast(second).commit();
+    enable_auto_pass(&mut runner);
+    let mut recording = ExitRecording::new(runner);
+    recording.act(GameAction::PassPriority);
+    drain_recording_to_empty_priority(&mut recording);
+    assert_eq!(zone(&recording.runner, second), Zone::Exile);
+    assert_eq!(
+        zone(&recording.runner, rip),
+        Zone::Exile,
+        "Disenchant destroyed Rest in Peace after the Paradigm spell resolved"
+    );
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let replayed = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect("redirect present at resolution but destroyed afterwards replays unchanged");
+    assert_eq!(replayed.objects[&second].zone, Zone::Exile);
+    assert_eq!(replayed.objects[&rip].zone, Zone::Exile);
+}
+
+/// CR 614.6: the redirect entering after the Paradigm resolution must not be
+/// sampled from action end. The released second-name Paradigm spell went to
+/// the graveyard while Rest in Peace was still on the stack; format 23 must
+/// refuse the changed exit.
+#[test]
+fn format_23_paradigm_redirect_entered_after_resolution_is_refused() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db());
+    let rip_spell = scenario.add_real_card(P0, "Rest in Peace", Zone::Hand, db());
+    let first = add_paradigm_probe_card(&mut scenario);
+    let second = add_paradigm_probe_card(&mut scenario);
+    let mut runner = start(scenario);
+    runner.cast(first).commit();
+    runner.resolve_top();
+    assert_eq!(zone(&runner, first), Zone::Exile);
+    runner.cast(rip_spell).commit();
+    ensure_p0_priority(&mut runner);
+    runner.cast(second).commit();
+    enable_auto_pass(&mut runner);
+    let mut recording = ExitRecording::new(runner);
+    recording.act(GameAction::PassPriority);
+    drain_recording_to_empty_priority(&mut recording);
+    assert_eq!(
+        zone(&recording.runner, rip_spell),
+        Zone::Battlefield,
+        "Rest in Peace entered after the Paradigm spell resolved"
+    );
+    assert_eq!(zone(&recording.runner, second), Zone::Exile);
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let error = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect_err("a redirect entering after the Paradigm resolution must not hide the change");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { message, .. }
+                if message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+                    && message.contains("Paradigm")
+                    && message.contains("graveyard")
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 607.2b + CR 702.192a: a Rod/Feather/Lilah trigger resolving for one
+/// spell in an auto-pass action must not be attributed to an unmarked Paradigm
+/// spell that resolves later in the same action.
+#[test]
+fn format_23_unmarked_paradigm_in_action_with_rod_marked_spell_replays_exile() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db());
+    let rod = scenario.add_real_card(P0, "Rod of Absorption", Zone::Hand, db());
+    let paradigm = add_paradigm_probe_card(&mut scenario);
+    let marked = scenario
+        .add_spell_to_hand(P0, "Quick Study", true)
+        .with_mana_cost(ManaCost::zero())
+        .from_oracle_text("Draw a card.")
+        .id();
+    let mut runner = start(scenario);
+    runner.cast(paradigm).commit();
+    ensure_p0_priority(&mut runner);
+    runner.cast(rod).commit();
+    runner.resolve_top();
+    assert_eq!(zone(&runner, rod), Zone::Battlefield);
+    assert_eq!(zone(&runner, paradigm), Zone::Stack);
+    assert!(runner.state().objects[&paradigm]
+        .exile_from_stack_linked_source
+        .is_none());
+    enable_auto_pass(&mut runner);
+    let mut recording = ExitRecording::new(runner);
+    cast_recording_spell(&mut recording, marked);
+    if !recording.runner.state().stack.is_empty() {
+        drain_recording_to_empty_priority(&mut recording);
+    }
+    assert_eq!(zone(&recording.runner, paradigm), Zone::Exile);
+    assert!(
+        !recording
+            .runner
+            .state()
+            .exile_links
+            .iter()
+            .any(|link| link.source_id == rod && link.exiled_id == paradigm),
+        "the unmarked Paradigm spell is not linked to Rod"
+    );
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let replayed = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect("unmarked Paradigm beside Rod's marked spell replays unchanged");
+    assert_eq!(replayed.objects[&paradigm].zone, Zone::Exile);
+}
+
+/// CR 702.26b + CR 614.6: a redirect source that enters phased in and is
+/// phased out later in the same action still applies at the Paradigm
+/// resolution between the two events.
+#[test]
+fn format_23_paradigm_redirect_phased_out_after_resolution_replays_exile() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db());
+    let teferis = scenario.add_real_card(P0, "Teferi's Protection", Zone::Hand, db());
+    let rip = scenario.add_real_card(P0, "Rest in Peace", Zone::Hand, db());
+    let first = add_paradigm_probe_card(&mut scenario);
+    let second = add_paradigm_probe_card(&mut scenario);
+    let mut runner = start(scenario);
+    runner.cast(first).commit();
+    runner.resolve_top();
+    assert_eq!(zone(&runner, first), Zone::Exile);
+    runner.cast(teferis).commit();
+    ensure_p0_priority(&mut runner);
+    runner.cast(second).commit();
+    ensure_p0_priority(&mut runner);
+    runner.cast(rip).commit();
+    enable_auto_pass(&mut runner);
+    let mut recording = ExitRecording::new(runner);
+    recording.act(GameAction::PassPriority);
+    assert!(
+        recording.runner.state().stack.is_empty(),
+        "one auto-pass action resolves Rest in Peace entry, the Paradigm spell, then Teferi's Protection"
+    );
+    assert_eq!(zone(&recording.runner, second), Zone::Exile);
+    assert_eq!(zone(&recording.runner, rip), Zone::Battlefield);
+    assert!(
+        recording.runner.state().objects[&rip].is_phased_out(),
+        "Teferi's Protection phased Rest in Peace out after the Paradigm resolution"
+    );
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let replayed = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect("phasing out the redirect after resolution leaves the earlier redirect intact");
+    assert_eq!(replayed.objects[&second].zone, Zone::Exile);
+    assert!(replayed.objects[&rip].is_phased_out());
+}
+
+/// CR 614.6 + CR 800.4: gaining control of Leyline of the Void before the
+/// Paradigm resolution makes it the caster's own Leyline, so the released
+/// engine sent the spell to the graveyard; format 23 must refuse the explicit
+/// Exile.
+#[test]
+fn format_23_paradigm_redirect_control_changed_away_after_resolution_is_refused() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db());
+    let leyline = scenario.add_real_card(P1, "Leyline of the Void", Zone::Battlefield, db());
+    let thievery = scenario.add_real_card(P0, "Blatant Thievery", Zone::Hand, db());
+    let first = add_paradigm_probe_card(&mut scenario);
+    let second = add_paradigm_probe_card(&mut scenario);
+    let mut runner = start(scenario);
+    runner.cast(first).commit();
+    runner.resolve_top();
+    assert_eq!(zone(&runner, first), Zone::Exile);
+    runner.cast(second).commit();
+    ensure_p0_priority(&mut runner);
+    runner.cast(thievery).target_object(leyline).commit();
+    enable_auto_pass(&mut runner);
+    let mut recording = ExitRecording::new(runner);
+    recording.act(GameAction::PassPriority);
+    assert!(
+        recording.runner.state().stack.is_empty(),
+        "one auto-pass action resolves Blatant Thievery then the Paradigm spell"
+    );
+    assert_eq!(
+        recording.runner.state().objects[&leyline].controller,
+        P0,
+        "Blatant Thievery stole the Leyline before the Paradigm resolution"
+    );
+    assert_eq!(zone(&recording.runner, second), Zone::Exile);
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let error = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect_err("the now-owned Leyline makes the released exit a graveyard move");
+    assert!(
+        matches!(
+            &error,
+            ReplayError::Desync { message, .. }
+                if message.contains(&format!("version {PAID_BUYBACK_EXIT_FORMAT_VERSION}"))
+                    && message.contains("Paradigm")
+                    && message.contains("graveyard")
+        ),
+        "{error:?}"
+    );
+}
+
+/// CR 614.6: giving the opponent control of the caster's own Leyline of the
+/// Void before the Paradigm resolution makes it apply to the caster's
+/// graveyard; the released Graveyard move already ended in Exile and format
+/// 23 must replay unchanged.
+#[test]
+fn format_23_paradigm_redirect_control_changed_to_opponent_after_resolution_replays_exile() {
+    let mut scenario = board();
+    scenario.add_real_card(P0, "Leyline of Anticipation", Zone::Battlefield, db());
+    let leyline = scenario.add_real_card(P0, "Leyline of the Void", Zone::Battlefield, db());
+    let offering = scenario.add_real_card(P0, "Harmless Offering", Zone::Hand, db());
+    let first = add_paradigm_probe_card(&mut scenario);
+    let second = add_paradigm_probe_card(&mut scenario);
+    let mut runner = start(scenario);
+    runner.cast(first).commit();
+    runner.resolve_top();
+    assert_eq!(zone(&runner, first), Zone::Exile);
+    runner.cast(second).commit();
+    ensure_p0_priority(&mut runner);
+    runner
+        .cast(offering)
+        .target_player(P1)
+        .target_object(leyline)
+        .commit();
+    enable_auto_pass(&mut runner);
+    let mut recording = ExitRecording::new(runner);
+    recording.act(GameAction::PassPriority);
+    assert!(
+        recording.runner.state().stack.is_empty(),
+        "one auto-pass action resolves Harmless Offering then the Paradigm spell"
+    );
+    assert_eq!(
+        recording.runner.state().objects[&leyline].controller,
+        P1,
+        "Harmless Offering gave the Leyline away before the Paradigm resolution"
+    );
+    assert_eq!(zone(&recording.runner, second), Zone::Exile);
+    let mut legacy_log = recording.log.clone();
+    legacy_log.format_version = Some(PAID_BUYBACK_EXIT_FORMAT_VERSION - 1);
+    let mut legacy = ReplayPlayer::from_test_checkpoint(legacy_log, recording.initial.clone());
+    let replayed = legacy
+        .seek(recording.log.actions.len() as u32)
+        .expect("the opponent-controlled Leyline already exiled the released Paradigm spell");
+    assert_eq!(replayed.objects[&second].zone, Zone::Exile);
 }

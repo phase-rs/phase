@@ -4786,6 +4786,10 @@ mod tests {
             spell: ObjectIncarnationRef::of(id, object.incarnation),
             destination: Zone::Graveyard,
             outcome: StackResolutionOutcome::AllTargetsIllegal,
+            exile_link_source: None,
+            exile_rider: None,
+            exile_controller: None,
+            rule_exile_selected: None,
         });
         before.resolving_stack_entry = Some(StackEntry {
             id,

@@ -3090,8 +3090,13 @@ impl GameObject {
         // the redirect by purpose when its host leaves the stack. Effects
         // without either lifetime stay live-only and fall away at reseed.
         let expires_on_stack_exit = self.zone == Zone::Stack
-            && def.purpose
-                == Some(crate::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect)
+            && matches!(
+                def.purpose,
+                Some(
+                    crate::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect
+                        | crate::types::ability::ReplacementPurpose::RuleStackExitExile
+                )
+            )
             && def.active_zones.as_slice() == [Zone::Stack];
         if def.expiry.is_none() && !expires_on_stack_exit {
             self.replacement_definitions.push(def);

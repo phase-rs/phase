@@ -5037,6 +5037,8 @@ impl AdvanceOperands for ReplacementDefinition {
             granting_object,
             entry_payment_max: _,
             purpose: _,
+            rule_stack_exit: _,
+            stack_exit_exile: _,
         } = self;
         triggering_spell.operands(f);
         chosen_damage_source.operands(f);

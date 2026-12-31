@@ -14095,7 +14095,7 @@ pub struct OwedSpellFinalPart {
 }
 
 /// CR 608.2n: unfinished instructions or the exact terminal move owns the report.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) enum StackReportDebt {
     Instructions {
@@ -14105,6 +14105,26 @@ pub(crate) enum StackReportDebt {
         spell: ObjectIncarnationRef,
         destination: Zone,
         outcome: crate::types::events::StackResolutionOutcome,
+        /// CR 607.2b + CR 406.6: source to link if a parked stack exit lands
+        /// the spell in exile after a replacement choice. For a selected
+        /// Rod/Feather/Lilah replacement this is that replacement's source;
+        /// a plain exile redirect (Rest in Peace) clears it before delivery.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exile_link_source: Option<ObjectIncarnationRef>,
+        /// CR 603.7a + CR 702.170c: on-exile consequence selected by the parked
+        /// stack-exit replacement, applied only if the delivered spell lands in
+        /// exile. Carried across the pause so a choice cannot drop Feather's
+        /// return trigger or Lilah's plotted permission.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exile_rider: Option<crate::types::ability::ExiledSpellRider>,
+        /// CR 603.7e: controller for the selected on-exile consequence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exile_controller: Option<PlayerId>,
+        /// CR 702.88a + CR 716.3d: which rule-based stack-exit exile
+        /// replacement (Rebound or Adventure) was selected for a parked
+        /// delivery; each selected rule owns only its own consequence.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rule_exile_selected: Option<crate::types::ability::RuleStackExitKind>,
     },
 }
 
@@ -25650,12 +25670,12 @@ fn validate_final_part_at_boundary(
         .as_ref()
         .and_then(PendingReplacement::terminal_spell_report)
     {
-        if !matches!(state.resolving_stack_outcome, Some(StackReportDebt::SpellDelivery { outcome: owed, .. }) if owed == outcome)
+        if !matches!(state.resolving_stack_outcome.as_ref(), Some(StackReportDebt::SpellDelivery { outcome: owed, .. }) if *owed == outcome)
         {
             return Err("final spell move has no matching report obligation".into());
         }
     }
-    if let Some(debt) = state.resolving_stack_outcome {
+    if let Some(debt) = state.resolving_stack_outcome.clone() {
         use crate::types::events::StackResolutionOutcome;
         let entry = state
             .resolving_stack_entry
@@ -25674,6 +25694,7 @@ fn validate_final_part_at_boundary(
                 spell,
                 destination,
                 outcome,
+                ..
             } if entry.id == spell.object_id
                 && state.resolving_stack_object == Some(spell)
                 && state.objects.get(&spell.object_id).is_some_and(|obj| {

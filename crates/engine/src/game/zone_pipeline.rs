@@ -1548,8 +1548,37 @@ pub(crate) fn move_object_with_terminal(
     event_members: &[ObjectIncarnationRef],
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
+    let mut ignored_rule_stack_exit = None;
+    move_object_with_terminal_tracking_rule(
+        state,
+        req,
+        event_members,
+        &mut ignored_rule_stack_exit,
+        events,
+    )
+    .0
+}
+
+pub(crate) fn move_object_with_terminal_tracking_rule(
+    state: &mut GameState,
+    req: ZoneMoveRequest,
+    event_members: &[ObjectIncarnationRef],
+    trace_rule_stack_exit: &mut Option<crate::types::ability::RuleStackExitKind>,
+    events: &mut Vec<GameEvent>,
+) -> (
+    ZoneMoveTerminalResult,
+    Option<crate::types::ability::RuleStackExitKind>,
+) {
     let attack_seat = PausedEntryAttackSeat::seat_frame(state);
-    move_object_with_attack_seat(state, req, attack_seat, event_members, events)
+    let result = move_object_with_attack_seat(
+        state,
+        req,
+        attack_seat,
+        event_members,
+        Some(trace_rule_stack_exit),
+        events,
+    );
+    (result, *trace_rule_stack_exit)
 }
 
 fn move_object_with_terminal_and_exit_layers(
@@ -1567,6 +1596,7 @@ fn move_object_with_terminal_and_exit_layers(
         None,
         exit_layers,
         event_members,
+        None,
         events,
     )
 }
@@ -1576,6 +1606,7 @@ pub(crate) fn move_object_with_attack_seat(
     req: ZoneMoveRequest,
     attack_seat: PausedEntryAttackSeat,
     event_members: &[ObjectIncarnationRef],
+    capture_rule_stack_exit: Option<&mut Option<crate::types::ability::RuleStackExitKind>>,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
     move_batch_member_with_terminal(
@@ -1585,6 +1616,7 @@ pub(crate) fn move_object_with_attack_seat(
         None,
         ExitLayersFlush::BeforeExit,
         event_members,
+        capture_rule_stack_exit,
         events,
     )
 }
@@ -1604,6 +1636,7 @@ pub(crate) struct MemberDeliveryOwner {
     pub inherited_arrangements: Vec<StagedLibraryArrangement>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn move_batch_member_with_terminal(
     state: &mut GameState,
     req: ZoneMoveRequest,
@@ -1614,6 +1647,7 @@ fn move_batch_member_with_terminal(
     exit_layers: ExitLayersFlush,
     // CR 614.4 + CR 614.12: the announced members of the entry event this move belongs to.
     event_members: &[ObjectIncarnationRef],
+    capture_rule_stack_exit: Option<&mut Option<crate::types::ability::RuleStackExitKind>>,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
     let Some(object) = state.objects.get(&req.object_id) else {
@@ -1761,6 +1795,7 @@ fn move_batch_member_with_terminal(
                         owner,
                         exit_layers,
                         DeliveryAttachView::Unchecked,
+                        capture_rule_stack_exit,
                         events,
                     ) {
                         ZoneDeliveryResult::Done => ZoneMoveTerminalResult::Completed(
@@ -1840,6 +1875,7 @@ fn move_batch_member_with_terminal(
                     owner,
                     exit_layers,
                     DeliveryAttachView::Unchecked,
+                    capture_rule_stack_exit,
                     events,
                 ) {
                     ZoneDeliveryResult::Done => ZoneMoveTerminalResult::Completed(
@@ -1984,6 +2020,7 @@ fn move_batch_member_with_terminal(
             },
             owner,
             exit_layers,
+            capture_rule_stack_exit,
             events,
         ) {
             ZoneDeliveryResult::Done => ZoneMoveTerminalResult::Completed(
@@ -2031,6 +2068,7 @@ fn move_batch_member_with_terminal(
         req.replacement_applied,
         owner,
         exit_layers,
+        capture_rule_stack_exit,
         events,
     )
 }
@@ -3048,6 +3086,7 @@ fn deliver_batch(
                 owner,
                 ExitLayersFlush::GroupAlreadyFlushed,
                 logical_zone_change_group.announced_members(),
+                None,
                 events,
             )
         }) {
@@ -6590,6 +6629,7 @@ fn deliver_staged_members_inner(
                 explicit_index,
                 delivery_owner,
                 ExitLayersFlush::GroupAlreadyFlushed,
+                None,
                 events,
             )
         });
@@ -9366,6 +9406,7 @@ pub(crate) fn deliver(
         ctx,
         None,
         ExitLayersFlush::BeforeExit,
+        None,
         events,
     )
 }
@@ -9376,6 +9417,7 @@ pub(crate) fn deliver_batch_member(
     ctx: DeliveryCtx,
     owner: Option<MemberDeliveryOwner>,
     exit_layers: ExitLayersFlush,
+    capture_rule_stack_exit: Option<&mut Option<crate::types::ability::RuleStackExitKind>>,
     events: &mut Vec<GameEvent>,
 ) -> ZoneDeliveryResult {
     let track_exiled_by_source = matches!(
@@ -9395,6 +9437,7 @@ pub(crate) fn deliver_batch_member(
         owner,
         exit_layers,
         DeliveryAttachView::Unchecked,
+        capture_rule_stack_exit,
         events,
     )
 }
@@ -9452,6 +9495,7 @@ pub(crate) fn deliver_resumed_zone_change(
             None,
             owner,
             ExitLayersFlush::BeforeExit,
+            None,
             events,
         );
     }
@@ -9462,6 +9506,7 @@ pub(crate) fn deliver_resumed_zone_change(
         ctx,
         owner,
         ExitLayersFlush::BeforeExit,
+        None,
         events,
     ) {
         ZoneDeliveryResult::Done => AuraAwareZoneDelivery::Completed(
@@ -10845,6 +10890,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
     explicit_library_index: Option<usize>,
     mut owner: Option<MemberDeliveryOwner>,
     exit_layers: ExitLayersFlush,
+    capture_rule_stack_exit: Option<&mut Option<crate::types::ability::RuleStackExitKind>>,
     events: &mut Vec<GameEvent>,
 ) -> AuraAwareZoneDelivery {
     let host = consult_aura_host_post_replace(state, &mut event, source_id);
@@ -10910,6 +10956,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
                 owner,
                 exit_layers,
                 &[],
+                capture_rule_stack_exit,
                 events,
             ) {
                 ZoneMoveTerminalResult::Completed(completion) => {
@@ -10945,6 +10992,7 @@ pub(crate) fn deliver_replaced_zone_change_with_aura_host(
         owner,
         exit_layers,
         DeliveryAttachView::HostChecked(judged),
+        capture_rule_stack_exit,
         events,
     ) {
         ZoneDeliveryResult::Done => {}
@@ -11773,6 +11821,7 @@ mod entering_aura_attachment_tests {
                     inherited_arrangements: Vec::new(),
                 }),
                 ExitLayersFlush::BeforeExit,
+                None,
                 &mut events,
             );
             if host_count == 0 {
@@ -12265,6 +12314,7 @@ mod entering_aura_attachment_tests {
             None,
             None,
             ExitLayersFlush::BeforeExit,
+            None,
             events,
         )
     }
@@ -12472,6 +12522,7 @@ mod entering_aura_attachment_tests {
             None,
             ExitLayersFlush::BeforeExit,
             DeliveryAttachView::Unchecked,
+            None,
             &mut events,
         );
 
@@ -12814,6 +12865,7 @@ mod entering_aura_attachment_tests {
                 None,
                 None,
                 ExitLayersFlush::BeforeExit,
+                None,
                 &mut Vec::new(),
             );
             if with_co_entrants {
@@ -13212,8 +13264,40 @@ pub(crate) fn deliver_replaced_zone_change(
         None,
         ExitLayersFlush::BeforeExit,
         DeliveryAttachView::Unchecked,
+        None,
         events,
     )
+}
+
+/// CR 702.88a + CR 716.3d: which of the spell's own Rebound/Adventure exile
+/// rules was the applied stack-exit replacement (if any), rather than a
+/// linked-exile, buyback or external redirect. The typed kind is read from
+/// the selected replacement definition so each rule owns only its own
+/// consequence.
+fn selected_rule_stack_exit(
+    state: &GameState,
+    event: &ProposedEvent,
+) -> Option<crate::types::ability::RuleStackExitKind> {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        to: Zone::Exile,
+        applied,
+        ..
+    } = event
+    else {
+        return None;
+    };
+    let object = state.objects.get(object_id)?;
+    applied.iter().find_map(|key| {
+        if key.source() != *object_id {
+            return None;
+        }
+        let index = key.as_replacement_id().index_as_usize()?;
+        let definition = object.replacement_definitions.iter_all().nth(index)?;
+        (definition.purpose == Some(crate::types::ability::ReplacementPurpose::RuleStackExitExile))
+            .then_some(definition.rule_stack_exit)
+            .flatten()
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -13231,8 +13315,43 @@ fn deliver_replaced_batch_member(
     owner: Option<MemberDeliveryOwner>,
     exit_layers: ExitLayersFlush,
     attach_view: DeliveryAttachView,
+    capture_rule_stack_exit: Option<&mut Option<crate::types::ability::RuleStackExitKind>>,
     events: &mut Vec<GameEvent>,
 ) -> ZoneDeliveryResult {
+    let stack_exit_object = match &event {
+        ProposedEvent::ZoneChange {
+            object_id,
+            from: Zone::Stack,
+            ..
+        } => Some(*object_id),
+        _ => None,
+    };
+    // CR 614.1a + CR 607.2b + CR 603.7a: the linked consequence rides the
+    // selected replacement's proposed event. Never infer it from the spell's
+    // pre-move marker: a countered or fizzled spell carrying an unrelated
+    // cast-granted exile rider (Jetsam/Kess) still has that marker.
+    let stack_exit_effect = event.stack_exit_exile_effect().cloned();
+    let selected_rule_stack_exit = selected_rule_stack_exit(state, &event);
+    if let Some(capture) = capture_rule_stack_exit {
+        *capture = selected_rule_stack_exit;
+    }
+    let parked_spell_delivery = stack_exit_object.is_some_and(|object_id| {
+        matches!(
+            &state.resolving_stack_outcome,
+            Some(crate::types::game_state::StackReportDebt::SpellDelivery { spell, .. })
+                if spell.object_id == object_id
+        )
+    });
+    if parked_spell_delivery {
+        if let Some(object_id) = stack_exit_object {
+            super::stack::bind_parked_spell_exile_effect(
+                state,
+                object_id,
+                stack_exit_effect.as_ref(),
+            );
+            super::stack::bind_parked_spell_rule_exile(state, object_id, selected_rule_stack_exit);
+        }
+    }
     // A merged permanent's departure is the only path that consumes the
     // component-delivery parent, so ordinary batch members never clone the
     // proposed event for it.
@@ -14145,6 +14264,21 @@ fn deliver_replaced_batch_member(
         {
             attack_seat.park_seat_frame_for_stamp(state, object_id);
         }
+        if matches!(result, ZoneDeliveryResult::Done)
+            && !parked_spell_delivery
+            && from == Zone::Stack
+            && to == Zone::Exile
+            && state
+                .objects
+                .get(&object_id)
+                .is_some_and(|object| object.zone == Zone::Exile)
+        {
+            if let Some(effect) = stack_exit_effect.as_ref() {
+                crate::game::effects::exile_resolving_spell::apply_stack_exit_exile_effect(
+                    state, object_id, effect, events,
+                );
+            }
+        }
         return result;
     }
     ZoneDeliveryResult::Done
@@ -14415,6 +14549,7 @@ pub(crate) fn execute_zone_move_with_terminal_and_controller(
         HashSet::new(),
         owner,
         exit_layers,
+        None,
         events,
     )
 }
@@ -14800,6 +14935,7 @@ fn execute_zone_move_with_applied_terminal(
     replacement_applied: HashSet<AppliedReplacementKey>,
     owner: Option<MemberDeliveryOwner>,
     exit_layers: ExitLayersFlush,
+    capture_rule_stack_exit: Option<&mut Option<crate::types::ability::RuleStackExitKind>>,
     events: &mut Vec<GameEvent>,
 ) -> ZoneMoveTerminalResult {
     let Some(member) = state
@@ -14878,6 +15014,7 @@ fn execute_zone_move_with_applied_terminal(
                 None,
                 owner,
                 exit_layers,
+                capture_rule_stack_exit,
                 events,
             ) {
                 AuraAwareZoneDelivery::Completed(completion) => {
@@ -24265,7 +24402,8 @@ mod entry_attack_seat_frame_tests {
         request.mods.enters_attacking = true;
         request.mods.enter_with_counters = vec![(CounterType::Finality, 1)];
         let mut events = Vec::new();
-        let result = move_object_with_attack_seat(state, request, attack_seat, &[], &mut events);
+        let result =
+            move_object_with_attack_seat(state, request, attack_seat, &[], None, &mut events);
         assert!(
             matches!(result, ZoneMoveTerminalResult::NeedsChoice(_)),
             "{name}: the finality counter's placement pauses"

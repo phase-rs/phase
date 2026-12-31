@@ -5,9 +5,9 @@ use crate::game::period_batch::{apply_slice_settling, with_tally};
 use crate::types::ability::{
     cost_paid_object_snapshot_ids_eq, AbilityKind, ContinuousEffectOnset, ContinuousModification,
     CopyCountStatus, DetachedRemainder, Duration, Effect, EffectKind, IllegalTargetsDisposition,
-    InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr, ResolvedAbility, SiblingCondition,
-    SpellContext, SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetReadOrigin, TargetRef,
-    TargetSelectionMode, TriggerCondition, TriggerDefinitionRef,
+    InstructionJoin, KeywordAction, PlayerFilter, QuantityExpr, ResolvedAbility, RuleStackExitKind,
+    SiblingCondition, SpellContext, SubAbilityLink, TargetChoiceTiming, TargetFilter,
+    TargetReadOrigin, TargetRef, TargetSelectionMode, TriggerCondition, TriggerDefinitionRef,
 };
 use crate::types::card_type::CoreType;
 use crate::types::counter::CounterType;
@@ -1410,6 +1410,7 @@ pub(crate) fn restore_alternative_spell_normal_face(
 /// CR 702.27a: buyback applies only "as it resolves", so its replacement is
 /// installed here (not when the spell was cast), keeping countered and fizzled
 /// spells from ever seeing it.
+#[allow(clippy::too_many_arguments)]
 fn deliver_resolved_spell_off_stack(
     state: &mut GameState,
     spell_id: ObjectId,
@@ -1417,102 +1418,71 @@ fn deliver_resolved_spell_off_stack(
     casting_variant: CastingVariant,
     ability: Option<&ResolvedAbility>,
     dest: Zone,
+    rule_exiles: &[crate::types::ability::RuleStackExitKind],
     events: &mut Vec<GameEvent>,
-) -> ZoneMoveTerminalResult {
-    if dest == Zone::Graveyard
-        && ability.is_some_and(|ability| ability.context.buyback_paid())
-        // CR 702.34a + CR 702.127a + CR 702.133a: an all-destination stack-exit
-        // exile (flashback, harmonize, jump-start, aftermath) takes precedence
-        // over buyback and settles in Exile without a replacement choice.
-        // CR 702.27a + CR 614.1a: graveyard-only riders (Kess) replace only a
-        // Graveyard move, so paid buyback's Hand replacement is installed and
-        // competes with them under CR 616.1e/f.
-        && !casting_variant.exiles_when_leaving_stack_for_any_reason()
-        && !super::casting::aftermath_spell_cast_from_graveyard(state, spell_id)
-    {
-        // CR 702.27a + CR 616.1e/f: the paid buyback is an applicable
-        // stack-exit replacement alongside any cast-this-way rider (Jetsam).
-        super::casting_costs::apply_spell_graveyard_replacement_rider(
-            state,
-            spell_id,
-            crate::types::ability::SpellStackToGraveyardReplacement::Hand,
-        );
-    }
-    let stack_exile_link_source = stack_exile_linked_source(state, spell_id);
-    // CR 603.7a + CR 702.170c: snapshot the exile-instead
-    // consequence rider BEFORE the move — every zone exit clears the
-    // transient rider fields (zones.rs), so the post-move apply site
-    // below must read the pre-move value.
-    let exile_rider = state
-        .objects
-        .get(&spell_id)
-        .and_then(|o| o.exile_from_stack_rider.clone());
-    let req = ZoneMoveRequest::spell_resolution_default(spell_id, dest);
-    let result = zone_pipeline::move_object_with_terminal(state, req, &[], events);
-    if matches!(
-        result,
-        ZoneMoveTerminalResult::Completed(crate::types::game_state::ZoneMoveCompletion::Moved)
-    ) {
-        // CR 607.2b + CR 406.6: a spell exiled by Rod of
-        // Absorption's per-object linked-source rider is "exiled
-        // with" the trigger source that stamped it. Now that the
-        // pipeline has delivered the move, record the linked-exile
-        // association so the source's linked ability ("cast any
-        // number of cards exiled with this artifact") sees the
-        // accumulating set.
-        // Gate on the object's ACTUAL post-move zone (not the
-        // requested `dest`) so a redirect that diverted the card
-        // away from exile never records a spurious link, while a
-        // redirect INTO exile still records correctly.
-        if spell_in_zone(state, spell_id, Zone::Exile) {
-            if let Some(link_source) = stack_exile_link_source {
-                // CR 607.2b + CR 113.7a: exiled with the Rod that stamped the
-                // rider, which may have left since (CR 400.7).
-                super::exile_links::push_with_kind_as(
-                    state,
-                    spell_id,
-                    link_source.object_id,
-                    Some(link_source.incarnation),
-                    ExileLinkKind::TrackedBySource,
-                );
-            }
-            // CR 603.7a + CR 702.170c: the exile-instead
-            // replacement has now actually been APPLIED (the
-            // spell landed in exile), so this is the moment the
-            // "If you do, ..." consequence is applied — Feather's
-            // return-to-hand delayed trigger, or Lilah's plotted
-            // grant — never earlier (a countered or fizzled
-            // spell's marker was cleared on its stack exit and
-            // never reaches here).
-            // CR 603.7a + CR 603.7e (r5: was 603.7d — the rider is created
-            // by a TRIGGERED ability's replacement, so CR 603.7e is the
-            // rule and CR 603.7d, the spell-created case, is not;
-            // `exile_resolving_spell::arm_return_to` already cites CR
-            // 603.7e, and this annotation now agrees with it rather than
-            // contradicting it three frames away). Chooser: the controller
-            // of the REPLACEMENT EFFECT'S SOURCE (Feather, Lilah) — whose
-            // id this call already carries as the fourth argument — NOT
-            // the resolving spell's controller. `spell_controller`
-            // approximates it correctly, because those sources trigger on
-            // "whenever YOU cast", so the caster IS the source's
-            // controller. Routing this to `live_controller` would hand a
-            // stolen spell's Feather-return to the THIEF, which is wrong.
-            // KNOWN LIMITATION (CR 603.7e): the exact authority is that
-            // source's controller; deriving it here means resolving the
-            // link source's controller at rider-apply time.
-            if let Some(rider) = exile_rider {
-                effects::exile_resolving_spell::apply_exile_rider(
-                    state,
-                    spell_id,
-                    spell_controller,
-                    stack_exile_link_source.map_or(spell_id, |source| source.object_id),
+) -> (
+    ZoneMoveTerminalResult,
+    Option<crate::types::ability::RuleStackExitKind>,
+) {
+    if dest == Zone::Graveyard {
+        for rule in rule_exiles {
+            // CR 702.88a + CR 716.3d: Rebound and an Adventure spell's own
+            // "exile it instead" rule are separate self-scoped graveyard
+            // replacements, so each gets its own identity and competes with
+            // Rod/Feather/Lilah, paid Buyback and each other under CR 616.1e/f.
+            super::casting_costs::apply_spell_rule_exile_rider(state, spell_id, *rule);
+        }
+        if let Some(source) = stack_exile_linked_source(state, spell_id)
+            .filter(|_| !is_permanent_spell(state, spell_id))
+        {
+            // CR 614.1a + CR 616.1e/f: a linked source such as Rod of
+            // Absorption, Feather, or Lilah requests exile as the spell
+            // resolves; let it compete with buyback's return-to-hand and other
+            // applicable stack-exit replacements instead of short-circuiting
+            // the destination. Its linked consequence rides the definition so
+            // a different selected exile redirect (Rest in Peace) owns none.
+            let rider = state
+                .objects
+                .get(&spell_id)
+                .and_then(|object| object.exile_from_stack_rider.clone());
+            super::casting_costs::apply_spell_graveyard_exile_rider(
+                state,
+                spell_id,
+                crate::types::ability::StackExitExileEffect {
+                    source,
+                    controller: spell_controller,
                     rider,
-                    events,
-                );
-            }
+                },
+            );
+        }
+        if ability.is_some_and(|ability| ability.context.buyback_paid())
+            // CR 702.34a + CR 702.127a + CR 702.133a: when the flashback
+            // (harmonize, jump-start, aftermath) cost was paid, the card's
+            // final destination is Exile any time it would leave the stack,
+            // including when buyback was also paid. No Hand replacement is
+            // installed, so the spell settles in Exile without a replacement
+            // choice. CR 702.27a + CR 614.1a: every other paid buyback is a
+            // Hand replacement competing with any stack-exit exile under
+            // CR 616.1e/f (including Rebound/Adventure rule exile).
+            && !casting_variant.exiles_when_leaving_stack_for_any_reason()
+            && !super::casting::aftermath_spell_cast_from_graveyard(state, spell_id)
+        {
+            super::casting_costs::apply_spell_graveyard_replacement_rider(
+                state,
+                spell_id,
+                crate::types::ability::SpellStackToGraveyardReplacement::Hand,
+            );
         }
     }
-    result
+    let req = ZoneMoveRequest::spell_resolution_default(spell_id, dest);
+    let (result, rule_exile_selected) =
+        zone_pipeline::move_object_with_terminal_tracking_rule(state, req, &[], &mut None, events);
+    if matches!(result, ZoneMoveTerminalResult::Completed(_))
+        && rule_exile_selected == Some(crate::types::ability::RuleStackExitKind::Rebound)
+    {
+        super::effects::rebound::arm_rebound(state, spell_id, spell_controller, events);
+    }
+    (result, rule_exile_selected)
 }
 
 /// CR 400.7 + CR 712.8a + CR 716.3d + CR 721.3d: the bookkeeping a spell's
@@ -1523,6 +1493,7 @@ fn finish_spell_stack_exit(
     state: &mut GameState,
     spell_id: ObjectId,
     casting_variant: CastingVariant,
+    rule_exile_selected: Option<crate::types::ability::RuleStackExitKind>,
     events: &mut Vec<GameEvent>,
 ) {
     // CR 400.7 + CR 712.8a: face-swapped stack spells revert to front
@@ -1541,7 +1512,9 @@ fn finish_spell_stack_exit(
     // A Vengeance spell (Dark Tutor) states only "Then exile it." — it has no
     // Comprehensive Rules entry, so the Adventure follow-on cast (CR 716.3d,
     // which names "a spell that was cast as an Adventure") isn't granted.
-    if casting_variant == CastingVariant::Adventure {
+    if casting_variant == CastingVariant::Adventure
+        && rule_exile_selected == Some(crate::types::ability::RuleStackExitKind::Adventure)
+    {
         if let Some(obj) = state.objects.get_mut(&spell_id) {
             let vengeance = obj.back_face.as_ref().is_some_and(|face| {
                 face.card_types
@@ -2401,12 +2374,40 @@ fn resolution_is_paused(state: &GameState) -> bool {
 /// rule (`resolved_spell_destination`) reads it.
 #[derive(Debug, Clone, Copy, Default)]
 struct OnResolutionArming {
-    /// CR 702.192a: Paradigm primed — the spell is exiled instead of going to
-    /// the graveyard.
-    paradigm_armed: bool,
     /// CR 702.88a: rebound's next-upkeep delayed trigger is queued — the spell
     /// is exiled instead of going to the graveyard.
     rebound_armed: bool,
+}
+
+/// CR 702.192a: Paradigm's first-resolution delayed-trigger ability. Pushes a
+/// `ParadigmPrime` record and mints an `ExileLinkKind::ParadigmSource` link the
+/// first time a non-token spell with this name resolves for its controller.
+/// Copies (`is_token`) never arm Paradigm because they are not "the" spell per
+/// the reminder text.
+fn arm_paradigm_first_resolution(
+    state: &mut GameState,
+    spell_id: ObjectId,
+    live_controller: PlayerId,
+) {
+    let card_name = state.objects.get(&spell_id).and_then(|object| {
+        (!object.is_token
+            && super::keywords::has_keyword(object, &crate::types::keywords::Keyword::Paradigm))
+        .then(|| object.name.clone())
+    });
+    let Some(card_name) = card_name else {
+        return;
+    };
+    // CR 702.192a: Paradigm means "If this is the first time a spell YOU
+    // control with this spell's name has resolved this game, at the beginning
+    // of each of YOUR precombat main phases for the rest of the game, create a
+    // copy of this object in exile. You may cast the copy without paying its
+    // mana cost". ONE "you", both halves, no historical-cast clause — the same
+    // shape as epic's CR 702.50a below. Per CR 608.2c and CR 109.5 that "you"
+    // is the spell's controller AS IT RESOLVES, so a stolen Paradigm spell
+    // primes its THIEF and offers the free copy on the thief's precombat main
+    // phases. This argument is BOTH the `state.paradigm_primed` key and the
+    // `already_primed` gate inside `arm_paradigm` itself — one value, one site.
+    let _ = super::effects::paradigm::arm_paradigm(state, spell_id, live_controller, &card_name);
 }
 
 /// The on-resolution keyword hooks of a resolving spell — cipher (CR 702.99a),
@@ -2447,40 +2448,12 @@ fn arm_on_resolution_hooks(
         return None;
     }
 
-    // CR 702.192a: Paradigm — first-resolution hook. If the
-    // resolving spell carries `Keyword::Paradigm` and this is the first
-    // resolution of any spell with this name by the controller (per the
-    // reminder text: "After you first resolve a spell with this name"), arm
-    // the Paradigm offer: push a `ParadigmPrime` record and mint an
-    // `ExileLinkKind::ParadigmSource` link, then override destination routing
-    // to Exile. Copies (`is_token`) never arm Paradigm because their card
-    // name is derived but they are not "the" spell per the reminder.
-    let paradigm_armed = {
-        let obj = state.objects.get(&entry.id);
-        let has_paradigm = obj.is_some_and(|o| {
-            !o.is_token
-                && super::keywords::has_keyword(o, &crate::types::keywords::Keyword::Paradigm)
-        });
-        if has_paradigm {
-            let card_name = obj.map(|o| o.name.clone()).unwrap_or_default();
-            // CR 702.192a: Paradigm means "If this is the first time a spell YOU
-            // control with this spell's name has resolved this game, at the
-            // beginning of each of YOUR precombat main phases for the rest of the
-            // game, create a copy of this object in exile. You may cast the copy
-            // without paying its mana cost". ONE "you", both halves, no
-            // historical-cast clause — the same shape as epic's CR 702.50a below.
-            // Per CR 608.2c and CR 109.5 that "you" is the spell's controller AS IT
-            // RESOLVES, so a stolen Paradigm spell primes its THIEF and offers the
-            // free copy on the thief's precombat main phases. This argument is BOTH
-            // the `state.paradigm_primed` key and the `already_primed` gate that
-            // reads it three lines earlier inside `arm_paradigm` itself — one
-            // value, one site, so routing keeps the pair in agreement by
-            // construction rather than splitting it.
-            super::effects::paradigm::arm_paradigm(state, entry.id, live_controller, &card_name)
-        } else {
-            false
-        }
-    };
+    // CR 702.192a: Paradigm — first-resolution delayed-trigger ability. The
+    // second spell ability, "Exile this spell", is an explicit resolution
+    // instruction executed before this final part (`execute_paradigm_exile_instruction`),
+    // not a graveyard replacement, so it never competes with Rest in Peace.
+    // This hook only records the first-resolution offer.
+    arm_paradigm_first_resolution(state, entry.id, live_controller);
 
     // CR 702.88a: Rebound — on-resolve hook. If the resolving spell is a
     // non-permanent spell that carries `Keyword::Rebound`, was cast from
@@ -2522,11 +2495,7 @@ fn arm_on_resolution_hooks(
         // no such move left to replace, so no upkeep cast is set up.
         let final_move_is_still_due =
             resolving_spell_presence(state, entry) == ResolvingSpellPresence::OnTheStack;
-        if has_rebound && cast_from_zone == Some(Zone::Hand) && final_move_is_still_due {
-            super::effects::rebound::arm_rebound(state, entry.id, entry.controller, events)
-        } else {
-            false
-        }
+        has_rebound && cast_from_zone == Some(Zone::Hand) && final_move_is_still_due
     } else {
         false
     };
@@ -2556,10 +2525,7 @@ fn arm_on_resolution_hooks(
         }
     }
 
-    Some(OnResolutionArming {
-        paradigm_armed,
-        rebound_armed,
-    })
+    Some(OnResolutionArming { rebound_armed })
 }
 
 /// Finds a spell's casting variant while it is on the stack or resolving.
@@ -2639,29 +2605,17 @@ fn resolved_spell_destination(
     casting_variant: CastingVariant,
     arming: OnResolutionArming,
 ) -> Zone {
-    if arming.paradigm_armed {
-        // CR 702.192a: Paradigm-armed spell exiles instead of going to
-        // graveyard. The ExileLink is already created by arm_paradigm.
-        Zone::Exile
-    } else if arming.rebound_armed {
-        // CR 702.88a: Rebound-armed non-permanent spell exiles instead
-        // of going to graveyard — the delayed trigger is already
-        // queued by `arm_rebound`.
-        Zone::Exile
-    } else if casting_variant == CastingVariant::Adventure {
-        // CR 716.3d: an Adventure spell is exiled as it resolves. A Vengeance spell
-        // (Dark Tutor) shares this destination for its printed "Then exile it." The
-        // follow-on casting permission is handled at stack exit.
-        Zone::Exile
+    if arming.rebound_armed || casting_variant == CastingVariant::Adventure {
+        // CR 702.88a + CR 716.3d: Rebound and an Adventure spell propose the
+        // normal graveyard move so their own "exile it instead" rule competes
+        // as a separate self-scoped replacement at delivery
+        // (`deliver_resolved_spell_off_stack`). Paradigm's "Exile this spell"
+        // is an explicit resolution instruction executed before this point, so
+        // it never proposes a graveyard move or competes with Rest in Peace.
+        Zone::Graveyard
     } else if casting_variant == CastingVariant::Omen {
         // CR 721.3d: Omen spell resolves → shuffle into owner's library.
         Zone::Library
-    } else if stack_exile_linked_source(state, entry_id).is_some()
-        && !is_permanent_spell(state, entry_id)
-    {
-        // CR 614.1a: a linked source such as Rod of Absorption requests exile
-        // as the spell resolves.
-        Zone::Exile
     } else if is_permanent_spell(state, entry_id) {
         // CR 608.3: Permanent spells enter the battlefield.
         Zone::Battlefield
@@ -2673,6 +2627,49 @@ fn resolved_spell_destination(
         // cast-this-way exile rider.
         Zone::Graveyard
     }
+}
+
+fn rule_stack_exit_rules(
+    casting_variant: CastingVariant,
+    arming: OnResolutionArming,
+) -> Vec<RuleStackExitKind> {
+    let mut rules = Vec::new();
+    if arming.rebound_armed {
+        rules.push(RuleStackExitKind::Rebound);
+    }
+    if casting_variant == CastingVariant::Adventure {
+        rules.push(RuleStackExitKind::Adventure);
+    }
+    rules
+}
+
+/// CR 702.192a: Paradigm's second printed spell ability, "Exile this spell."
+/// Executed as the resolving spell's own instruction on the printed
+/// spell-ability path rather than as a graveyard replacement, so it moves the
+/// card directly to exile without consulting Rest in Peace or other
+/// graveyard-only redirects. Returns whether the instruction displaced the
+/// spell from the stack.
+fn execute_paradigm_exile_instruction(
+    state: &mut GameState,
+    spell_id: ObjectId,
+    controller: PlayerId,
+    events: &mut Vec<GameEvent>,
+) -> bool {
+    let has_paradigm = state.objects.get(&spell_id).is_some_and(|object| {
+        object.zone == Zone::Stack
+            && super::keywords::has_keyword(object, &crate::types::keywords::Keyword::Paradigm)
+    });
+    if !has_paradigm {
+        return false;
+    }
+    let ability = ResolvedAbility::new(
+        super::casting_costs::self_ref_change_zone(Zone::Exile),
+        Vec::new(),
+        spell_id,
+        controller,
+    );
+    execute_effect(state, &ability, events);
+    !spell_still_on_stack(state, spell_id)
 }
 
 /// What `finish_deferred_spell_resolution` did.
@@ -2783,14 +2780,141 @@ pub(super) fn complete_parked_spell_delivery(
     member: ObjectIncarnationRef,
     events: &mut Vec<GameEvent>,
 ) {
-    if let Some(StackReportDebt::SpellDelivery { spell, outcome, .. }) =
-        state.resolving_stack_outcome.take_if(|debt| {
-            matches!(
-                debt, StackReportDebt::SpellDelivery { spell, .. } if *spell == member
-            )
-        })
-    {
+    if let Some(StackReportDebt::SpellDelivery {
+        spell,
+        outcome,
+        exile_link_source,
+        exile_rider,
+        exile_controller,
+        rule_exile_selected,
+        destination: _,
+    }) = state.resolving_stack_outcome.take_if(|debt| {
+        matches!(
+            debt, StackReportDebt::SpellDelivery { spell, .. } if *spell == member
+        )
+    }) {
+        if state
+            .objects
+            .get(&spell.object_id)
+            .is_some_and(|object| object.zone == Zone::Exile)
+        {
+            if let Some(link_source) = exile_link_source {
+                // CR 607.2b + CR 113.7a: exiled with the selected replacement's
+                // source, which may have left since (CR 400.7).
+                super::exile_links::push_with_kind_as(
+                    state,
+                    spell.object_id,
+                    link_source.object_id,
+                    Some(link_source.incarnation),
+                    ExileLinkKind::TrackedBySource,
+                );
+            }
+            if let Some(rider) = exile_rider {
+                let controller = exile_controller.unwrap_or_else(|| {
+                    state
+                        .objects
+                        .get(&spell.object_id)
+                        .map(|object| object.controller_or_owner())
+                        .unwrap_or(state.active_player)
+                });
+                let source_id =
+                    exile_link_source.map_or(spell.object_id, |source| source.object_id);
+                effects::exile_resolving_spell::apply_exile_rider(
+                    state,
+                    spell.object_id,
+                    controller,
+                    source_id,
+                    rider,
+                    events,
+                );
+            }
+        }
+        if outcome == StackResolutionOutcome::Resolved {
+            let spell_exit = state
+                .resolving_stack_entry
+                .as_ref()
+                .filter(|entry| entry.id == spell.object_id)
+                .and_then(|entry| match &entry.kind {
+                    StackEntryKind::Spell {
+                        casting_variant, ..
+                    } => Some((*casting_variant, entry.controller)),
+                    _ => None,
+                });
+            if let Some((casting_variant, controller)) = spell_exit {
+                if rule_exile_selected == Some(RuleStackExitKind::Rebound) {
+                    super::effects::rebound::arm_rebound(
+                        state,
+                        spell.object_id,
+                        controller,
+                        events,
+                    );
+                }
+                finish_spell_stack_exit(
+                    state,
+                    spell.object_id,
+                    casting_variant,
+                    rule_exile_selected,
+                    events,
+                );
+            }
+        }
         TerminalStackReport::without_chapter(spell.object_id).publish(outcome, events);
+    }
+}
+
+/// CR 702.88a + CR 716.3d: bind which rule-based exile replacement was
+/// actually selected for a parked spell delivery.
+pub(super) fn bind_parked_spell_rule_exile(
+    state: &mut GameState,
+    object_id: ObjectId,
+    selected: Option<RuleStackExitKind>,
+) {
+    if let Some(StackReportDebt::SpellDelivery {
+        spell,
+        rule_exile_selected,
+        ..
+    }) = state.resolving_stack_outcome.as_mut()
+    {
+        if spell.object_id == object_id {
+            *rule_exile_selected = selected;
+        }
+    }
+}
+
+/// CR 614.1a + CR 607.2b + CR 603.7a: bind the consequence of the stack-exit
+/// replacement actually selected by a paused spell delivery. Called by the zone
+/// pipeline once the final event exists; a plain exile redirect clears the
+/// pre-pause marker so a parked choice cannot infer a consequence from zone
+/// alone.
+pub(super) fn bind_parked_spell_exile_effect(
+    state: &mut GameState,
+    object_id: ObjectId,
+    effect: Option<&crate::types::ability::StackExitExileEffect>,
+) {
+    let Some(StackReportDebt::SpellDelivery {
+        spell,
+        exile_link_source,
+        exile_rider,
+        exile_controller,
+        ..
+    }) = state.resolving_stack_outcome.as_mut()
+    else {
+        return;
+    };
+    if spell.object_id != object_id {
+        return;
+    }
+    match effect {
+        Some(effect) => {
+            *exile_link_source = Some(effect.source);
+            *exile_rider = effect.rider.clone();
+            *exile_controller = Some(effect.controller);
+        }
+        None => {
+            *exile_link_source = None;
+            *exile_rider = None;
+            *exile_controller = None;
+        }
     }
 }
 
@@ -2833,10 +2957,34 @@ pub(super) fn owe_spell_delivery(
     {
         pending.bind_terminal_spell_report(outcome);
     }
+    let (exile_link_source, exile_rider, exile_controller) = state
+        .objects
+        .get(&spell.object_id)
+        .filter(|object| {
+            object.zone == Zone::Stack && object.exile_from_stack_linked_source.is_some()
+        })
+        .map(|object| {
+            (
+                object.exile_from_stack_linked_source,
+                object.exile_from_stack_rider.clone(),
+                Some(
+                    state
+                        .resolving_stack_entry
+                        .as_ref()
+                        .map(|entry| entry.controller)
+                        .unwrap_or(object.controller),
+                ),
+            )
+        })
+        .unwrap_or((None, None, None));
     state.resolving_stack_outcome = Some(StackReportDebt::SpellDelivery {
         spell,
         destination,
         outcome,
+        exile_link_source,
+        exile_rider,
+        exile_controller,
+        rule_exile_selected: None,
     });
 }
 
@@ -2937,6 +3085,11 @@ pub(super) fn finish_deferred_spell_resolution(
         }
         ability
     });
+    execute_paradigm_exile_instruction(state, entry.id, live_controller, events);
+    if resolution_is_paused(state) {
+        arm_paradigm_first_resolution(state, entry.id, live_controller);
+        return DeferredFinalPart::Parked;
+    }
     let Some(arming) =
         arm_on_resolution_hooks(state, &entry, ability.as_ref(), live_controller, events)
     else {
@@ -2946,21 +3099,38 @@ pub(super) fn finish_deferred_spell_resolution(
         state.resolving_stack_outcome = Some(StackReportDebt::Instructions { entry: owed.spell });
         return DeferredFinalPart::Parked;
     };
+    if !spell_still_on_stack(state, entry.id) {
+        // CR 702.192a: Paradigm's explicit "Exile this spell" instruction
+        // already moved the card off the stack; its destination is settled and
+        // no graveyard replacement is consulted.
+        finish_spell_stack_exit(state, entry.id, casting_variant, None, events);
+        let owed = take_final_part(state, entry.id);
+        TerminalStackReport::without_chapter(owed.spell)
+            .publish(StackResolutionOutcome::Resolved, events);
+        return DeferredFinalPart::Completed;
+    }
     let dest = resolved_spell_destination(state, entry.id, casting_variant, arming);
-    // `spell_awaiting_final_part` admits only a spell still on the stack, so
-    // the inline path's stack-residency guard holds here by construction.
     let start = events.len();
-    match deliver_resolved_spell_off_stack(
+    let rule_exiles = rule_stack_exit_rules(casting_variant, arming);
+    let (delivery, rule_exile_selected) = deliver_resolved_spell_off_stack(
         state,
         entry.id,
         entry.controller,
         casting_variant,
         ability.as_ref(),
         dest,
+        &rule_exiles,
         events,
-    ) {
+    );
+    match delivery {
         ZoneMoveTerminalResult::Completed(_) => {
-            finish_spell_stack_exit(state, entry.id, casting_variant, events);
+            finish_spell_stack_exit(
+                state,
+                entry.id,
+                casting_variant,
+                rule_exile_selected,
+                events,
+            );
             let owed = take_final_part(state, entry.id);
             TerminalStackReport::without_chapter(owed.spell)
                 .publish(StackResolutionOutcome::Resolved, events);
@@ -3023,7 +3193,23 @@ fn finish_deferred_resolution_of_departed_spell(
         // CR 608.2m: it keeps resolving fully, so it owes the stack-exit
         // bookkeeping of how it was cast; only the move is skipped (issue #323).
         ResolvingSpellPresence::LeftTheStack => {
-            finish_spell_stack_exit(state, spell_id, casting_variant, events);
+            // CR 702.192a: when the spell's own "Exile this spell" instruction
+            // moved it off the stack (including after that instruction resumed
+            // from a pause), the first-resolution Paradigm delayed-trigger
+            // ability is still owed before the carrier retires.
+            let controller = state
+                .resolving_stack_entry
+                .as_ref()
+                .map(|entry| stack_object_controller(state, entry))
+                .or_else(|| {
+                    state
+                        .objects
+                        .get(&spell_id)
+                        .map(|object| object.controller_or_owner())
+                })
+                .unwrap_or(state.active_player);
+            arm_paradigm_first_resolution(state, spell_id, controller);
+            finish_spell_stack_exit(state, spell_id, casting_variant, None, events);
         }
         // CR 400.7 + CR 601.2a + CR 608.2g: its card was cast again during this
         // resolution. That spell is a new object with its own characteristics and
@@ -3703,6 +3889,19 @@ fn finish_stack_resolution(
         } => (true, *casting_variant, *actual_mana_spent),
         _ => (false, CastingVariant::Normal, 0),
     };
+    if is_spell && !is_permanent_spell(state, entry.id) {
+        execute_paradigm_exile_instruction(state, entry.id, live_controller, events);
+        if resolution_is_paused(state) {
+            arm_paradigm_first_resolution(state, entry.id, live_controller);
+            state.resolving_spell_final_part = Some(OwedSpellFinalPart { spell: entry.id });
+            state.current_trigger_event = None;
+            state.current_trigger_events.clear();
+            state.current_trigger_match_count = None;
+            state.current_trigger_damage_total = None;
+            state.die_result_this_resolution = None;
+            return;
+        }
+    }
     let arming = if is_spell {
         match arm_on_resolution_hooks(state, &entry, ability.as_deref(), live_controller, events) {
             Some(arming) => arming,
@@ -3723,6 +3922,7 @@ fn finish_stack_resolution(
         OnResolutionArming::default()
     };
 
+    let mut resolved_rule_exile_selected: Option<RuleStackExitKind> = None;
     // CR 608.2g + CR 608.3: A permanent spell paused on a during-resolution
     // free-cast window remains on the stack and targetable until its
     // continuation ends. (A non-permanent spell paused there never reaches this
@@ -4272,26 +4472,23 @@ fn finish_stack_resolution(
                 // default move through the pipeline — see
                 // `deliver_resolved_spell_off_stack`.
                 let start = events.len();
-                match deliver_resolved_spell_off_stack(
+                let rule_exiles = rule_stack_exit_rules(casting_variant, arming);
+                let (delivery, rule_exile_selected) = deliver_resolved_spell_off_stack(
                     state,
                     entry.id,
                     entry.controller,
                     casting_variant,
                     ability.as_deref(),
                     dest,
+                    &rule_exiles,
                     events,
-                ) {
-                    ZoneMoveTerminalResult::Completed(_) => {}
+                );
+                match delivery {
+                    ZoneMoveTerminalResult::Completed(_) => {
+                        resolved_rule_exile_selected = rule_exile_selected;
+                    }
                     ZoneMoveTerminalResult::NeedsChoice(_)
                     | ZoneMoveTerminalResult::NeedsAuraAttachmentChoice => {
-                        // NOTE: the `exile_rider` snapshot is intentionally
-                        // dropped on this bail — a parked move here can only be
-                        // a Graveyard-destination replacement-ordering prompt
-                        // (RIP/Leyline redirects match Graveyard destinations
-                        // only), so no stack→Exile move that could apply the
-                        // consequence rider can currently park. If a stack→Exile
-                        // replacement choice is ever added, the rider must be
-                        // carried through the pending-resolution resume path.
                         if report.is_some() {
                             owe_spell_delivery(state, dest, StackResolutionOutcome::Resolved);
                         }
@@ -4307,7 +4504,13 @@ fn finish_stack_resolution(
             }
         }
 
-        finish_spell_stack_exit(state, entry.id, casting_variant, events);
+        finish_spell_stack_exit(
+            state,
+            entry.id,
+            casting_variant,
+            resolved_rule_exile_selected,
+            events,
+        );
 
         // CR 608.3c: An Aura spell resolving becomes a permanent put onto the
         // battlefield attached to the player or object it was targeting.

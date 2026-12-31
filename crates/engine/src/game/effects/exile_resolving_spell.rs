@@ -13,7 +13,8 @@
 use crate::game::targeting::extract_source_from_event;
 use crate::types::ability::{
     CastingPermission, DelayedTriggerCondition, DelayedTriggerKind, Effect, EffectError,
-    EffectKind, ExiledSpellRider, PermissionGrantee, ResolvedAbility, TargetFilter, TargetRef,
+    EffectKind, ExiledSpellRider, PermissionGrantee, ResolvedAbility, StackExitExileEffect,
+    TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{DelayedTrigger, GameState};
@@ -80,7 +81,9 @@ pub fn resolve(
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ExileResolvingSpellInsteadOfGraveyard,
         source_id: ability.source_id,
-        subject: None,
+        subject: spell_id
+            .and_then(|spell_id| state.capture_event_object_snapshot(spell_id))
+            .map(Box::new),
     });
     Ok(())
 }
@@ -95,6 +98,36 @@ pub fn resolve(
 /// run when the trigger resolves (a spell countered or fizzled in response
 /// never reaches this hook — the marker is cleared on its zone exit). Dispatch:
 /// Feather arms a delayed return; Lilah grants the plotted permission.
+/// CR 614.1a + CR 607.2b + CR 603.7a: apply the linked consequence of the
+/// stack-exit replacement that actually sent `exiled_id` to exile. Records the
+/// `TrackedBySource` link under the selected replacement's pinned source
+/// incarnation, then applies any "If you do, ..." rider. Caller has already
+/// verified that the spell actually landed in Exile.
+pub fn apply_stack_exit_exile_effect(
+    state: &mut GameState,
+    exiled_id: ObjectId,
+    effect: &StackExitExileEffect,
+    events: &mut Vec<GameEvent>,
+) {
+    crate::game::exile_links::push_with_kind_as(
+        state,
+        exiled_id,
+        effect.source.object_id,
+        Some(effect.source.incarnation),
+        crate::types::game_state::ExileLinkKind::TrackedBySource,
+    );
+    if let Some(rider) = effect.rider.clone() {
+        apply_exile_rider(
+            state,
+            exiled_id,
+            effect.controller,
+            effect.source.object_id,
+            rider,
+            events,
+        );
+    }
+}
+
 pub fn apply_exile_rider(
     state: &mut GameState,
     exiled_id: ObjectId,

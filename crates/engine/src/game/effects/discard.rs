@@ -107,6 +107,7 @@ fn deliver_discard_to_graveyard(
         host_restriction: None,
         co_entrants: None,
         merged_departure: None,
+        stack_exit_exile: None,
         face_down_in_exile: crate::types::ability::ExileConcealment::Public,
         chain_referent: crate::types::zones::ChainReferentIntent::Silent,
         enter_as_copy: None,

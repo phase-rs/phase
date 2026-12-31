@@ -2384,13 +2384,7 @@ impl PreparedResolutionCastWindow {
 
     fn eligible_candidates(&self, state: &GameState, controller: PlayerId) -> Vec<ObjectId> {
         let request = self.request(controller);
-        super::free_cast_from_zones::eligible_candidates(
-            state,
-            &self.zones,
-            self.max_total_mv,
-            &self.pool,
-            &request,
-        )
+        super::free_cast_from_zones::eligible_candidates(state, &self.zones, &self.pool, &request)
     }
 
     /// CR 608.2g + CR 614.1a: one selected cast from this prepared window. The

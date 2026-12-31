@@ -15058,6 +15058,8 @@ fn replacement_matchers_read_filter_population(
         chosen_damage_source: _,
         redirect_destination: _,
         purpose: _,
+        rule_stack_exit: _,
+        stack_exit_exile: _,
         description: _,
         condition,
         destination_zone: _,

@@ -20,9 +20,9 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{
     extract_target_filter_from_effect, graveyard_destination_rider, CardPlayMode,
-    CastFromZoneDriver, CastingRestriction, ControllerRef, Effect, EffectKind, FilterProp,
-    PlayerFilter, QuantityExpr, SpellStackToGraveyardReplacement, StaticCondition, SubAbilityLink,
-    TargetChoiceTiming, TargetFilter, TargetRef, TypeFilter,
+    CastFromZoneDriver, CastingPermission, CastingRestriction, ControllerRef, Effect, EffectKind,
+    FilterProp, PlayerFilter, QuantityExpr, SpellStackToGraveyardReplacement, StaticCondition,
+    SubAbilityLink, TargetChoiceTiming, TargetFilter, TargetRef, TypeFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
@@ -33,7 +33,7 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{parse_mtgjson_mana_cost, ManaColor, ManaCost, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::resolution::{ResolutionStateWire, RESOLUTION_STATE_WIRE_VERSION};
@@ -3442,7 +3442,10 @@ fn jetsam_can_cast_concentrate_then_counterspell_after_recheck() {
 /// milled Whispers of the Muse through Jetsam, paying buyback {5}, and leaving
 /// the cast spell on the stack with P0 holding priority. `with_cancel` gives
 /// P1 Cancel and the mana to cast it.
-fn jetsam_whispers_with_buyback(with_cancel: bool) -> (GameRunner, ObjectId, Option<ObjectId>) {
+fn jetsam_whispers_with_buyback(
+    with_cancel: bool,
+    with_rod: bool,
+) -> (GameRunner, ObjectId, Option<ObjectId>) {
     let db = shared_db();
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -3451,6 +3454,9 @@ fn jetsam_whispers_with_buyback(with_cancel: bool) -> (GameRunner, ObjectId, Opt
     let _p0_lands = add_lands(&mut scenario, P0, ManaColor::Blue, 12);
     let _p0_library = add_library_cards(&mut scenario, P0, &["Island", "Island"], db);
     let jetsam = scenario.add_real_card(P0, "Jetsam", Zone::Hand, db);
+    if with_rod {
+        scenario.add_real_card(P0, "Rod of Absorption", Zone::Battlefield, db);
+    }
     let p1_library = add_library_cards(
         &mut scenario,
         P1,
@@ -3539,6 +3545,7 @@ fn jetsam_whispers_with_buyback(with_cancel: bool) -> (GameRunner, ObjectId, Opt
 fn pass_to_spell_exit_replacement_choice(
     runner: &mut GameRunner,
     events: &mut Vec<GameEvent>,
+    expected_count: usize,
 ) -> Vec<engine::types::game_state::ReplacementCandidateSummary> {
     for _ in 0..240 {
         match runner.state().waiting_for.clone() {
@@ -3550,10 +3557,10 @@ fn pass_to_spell_exit_replacement_choice(
             } => {
                 assert_eq!(player, P0, "the resolving spell's controller chooses");
                 assert_eq!(
-                    candidate_count, 2,
-                    "buyback and Jetsam's exile rider must both be offered"
+                    candidate_count, expected_count,
+                    "every applicable stack-exit replacement must be offered"
                 );
-                assert_eq!(candidates.len(), 2);
+                assert_eq!(candidates.len(), expected_count);
                 return candidates;
             }
             WaitingFor::OrderTriggers { .. } => {
@@ -3605,9 +3612,9 @@ fn choose_spell_exit_replacement(
 /// replacements; choosing exile sends P1's card to exile, not its owner's hand.
 #[test]
 fn jetsam_bought_back_whispers_chooses_exile() {
-    let (mut runner, whispers, _) = jetsam_whispers_with_buyback(false);
+    let (mut runner, whispers, _) = jetsam_whispers_with_buyback(false, false);
     let mut events = Vec::new();
-    let candidates = pass_to_spell_exit_replacement_choice(&mut runner, &mut events);
+    let candidates = pass_to_spell_exit_replacement_choice(&mut runner, &mut events, 2);
     let mut choice_events =
         choose_spell_exit_replacement(&mut runner, &candidates, "exile it instead.");
     events.append(&mut choice_events);
@@ -3640,9 +3647,9 @@ fn jetsam_bought_back_whispers_chooses_exile() {
 /// the spell to its owner's hand instead of Jetsam's exile rider.
 #[test]
 fn jetsam_bought_back_whispers_returns_to_owners_hand() {
-    let (mut runner, whispers, _) = jetsam_whispers_with_buyback(false);
+    let (mut runner, whispers, _) = jetsam_whispers_with_buyback(false, false);
     let mut events = Vec::new();
-    let candidates = pass_to_spell_exit_replacement_choice(&mut runner, &mut events);
+    let candidates = pass_to_spell_exit_replacement_choice(&mut runner, &mut events, 2);
     assert_eq!(candidates.len(), 2);
     let wire = save_via_resolution_wire(&mut runner);
     assert!(
@@ -3700,7 +3707,7 @@ fn jetsam_bought_back_whispers_returns_to_owners_hand() {
 /// with no replacement-ordering choice.
 #[test]
 fn jetsam_countered_bought_back_whispers_exiles_without_buyback_choice() {
-    let (mut runner, whispers, cancel) = jetsam_whispers_with_buyback(true);
+    let (mut runner, whispers, cancel) = jetsam_whispers_with_buyback(true, false);
     let cancel = cancel.expect("Cancel setup");
     let mut events = Vec::new();
     let pass = runner
@@ -3762,5 +3769,1284 @@ fn jetsam_countered_bought_back_whispers_exiles_without_buyback_choice() {
         state.objects[&cancel].zone,
         Zone::Graveyard,
         "Cancel resolves into its owner's graveyard"
+    );
+}
+
+/// CR 702.27a + CR 614.1a + CR 616.1e/f: Rod of Absorption's cast trigger
+/// resolves over P1's Whispers of the Muse, cast by P0 through Jetsam with
+/// buyback paid. Choosing buyback's replacement returns the spell to P1's
+/// hand and never records it among the cards exiled with Rod.
+#[test]
+fn jetsam_bought_back_whispers_with_rod_returns_to_hand_without_rod_link() {
+    let (mut runner, whispers, _) = jetsam_whispers_with_buyback(false, true);
+    let rod = runner
+        .state()
+        .objects
+        .iter()
+        .find_map(|(id, object)| (object.name == "Rod of Absorption").then_some(*id))
+        .expect("Rod of Absorption is on the battlefield");
+    let mut events = Vec::new();
+    let candidates = pass_to_spell_exit_replacement_choice(&mut runner, &mut events, 3);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: EffectKind::ExileResolvingSpellInsteadOfGraveyard,
+                ..
+            }
+        )),
+        "Rod of Absorption's cast trigger must have resolved before Whispers"
+    );
+    let mut choice_events = choose_spell_exit_replacement(
+        &mut runner,
+        &candidates,
+        "return it to its owner's hand instead.",
+    );
+    events.append(&mut choice_events);
+    drain_to_empty_priority(&mut runner, &mut events);
+
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&whispers].zone,
+        Zone::Hand,
+        "choosing paid buyback must return the spell to its owner's hand"
+    );
+    assert!(
+        state.players[1].hand.contains(&whispers),
+        "Whispers must be in its owner P1's hand"
+    );
+    assert!(
+        !engine::game::players::linked_exile_cards_for_source(state, rod)
+            .iter()
+            .any(|snapshot| snapshot.exiled_id == whispers),
+        "the buyback return must not record Whispers as exiled with Rod of Absorption"
+    );
+}
+
+/// CR 702.27a + CR 614.1a + CR 616.1e/f: Rod of Absorption and paid buyback
+/// both compete for Whispers of the Muse; choosing Rod's exile replacement
+/// sends the spell to exile and records it among Rod's linked-exile cards.
+#[test]
+fn rod_bought_back_whispers_exile_choice_links_the_card() {
+    let db = shared_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let _lands = add_lands(&mut scenario, P0, ManaColor::Blue, 12);
+    let _library = add_library_cards(&mut scenario, P0, &["Island", "Island"], db);
+    let rod = scenario.add_real_card(P0, "Rod of Absorption", Zone::Battlefield, db);
+    let whispers = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Hand, db);
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&whispers].card_id;
+    let cast = runner
+        .act(GameAction::CastSpell {
+            object_id: whispers,
+            card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("cast Whispers of the Muse");
+    let mut events = cast.events;
+    let mut paid_buyback = false;
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OptionalCostChoice { player, cost, .. } => {
+                assert_eq!(player, P0);
+                assert!(
+                    matches!(
+                        cost,
+                        engine::types::ability::AdditionalCost::Optional { .. }
+                    ),
+                    "expected Whispers' buyback choice, got {cost:?}"
+                );
+                paid_buyback = true;
+                let result = runner
+                    .act(GameAction::DecideOptionalCost { index: 0 })
+                    .expect("pay buyback");
+                events.extend(result.events);
+            }
+            WaitingFor::Priority { .. } => break,
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            other => panic!("unexpected waiting state while casting Whispers: {other:?}"),
+        }
+    }
+    assert!(paid_buyback, "buyback must be offered and paid");
+    let candidates = pass_to_spell_exit_replacement_choice(&mut runner, &mut events, 2);
+    let mut choice_events =
+        choose_spell_exit_replacement(&mut runner, &candidates, "exile it instead.");
+    events.append(&mut choice_events);
+    drain_to_empty_priority(&mut runner, &mut events);
+
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&whispers].zone,
+        Zone::Exile,
+        "choosing Rod's exile replacement must exile the spell"
+    );
+    assert!(
+        engine::game::players::linked_exile_cards_for_source(state, rod)
+            .iter()
+            .any(|snapshot| snapshot.exiled_id == whispers),
+        "the exiled spell must be recorded among the cards exiled with Rod"
+    );
+}
+
+/// CR 614.1a + 607.2b + 616.1: Jetsam's cast-granted exile and Rod's linked
+/// exile are distinct stack-exit replacements even though both exile the
+/// spell. Both remain selectable, and only selecting Rod's replacement records
+/// the exiled card among the cards exiled with Rod.
+#[test]
+fn jetsam_with_rod_exile_riders_remain_distinct_and_selectable() {
+    for choose_rod in [true, false] {
+        let (mut runner, whispers, _) = jetsam_whispers_with_buyback(false, true);
+        let rod = runner
+            .state()
+            .objects
+            .iter()
+            .find_map(|(id, object)| (object.name == "Rod of Absorption").then_some(*id))
+            .expect("Rod of Absorption is on the battlefield");
+        let mut events = Vec::new();
+        let candidates = pass_to_spell_exit_replacement_choice(&mut runner, &mut events, 3);
+        let rod_index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == rod)
+            .expect("Rod's linked exile rider must be offered");
+        let jetsam_index = candidates
+            .iter()
+            .position(|candidate| {
+                candidate.source_id != rod
+                    && candidate
+                        .description
+                        .to_ascii_lowercase()
+                        .ends_with("exile it instead.")
+            })
+            .expect("Jetsam's cast-granted exile rider must remain selectable separately");
+        let index = if choose_rod { rod_index } else { jetsam_index };
+        let choice = runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("choose one of the competing exile riders");
+        events.extend(choice.events);
+        drain_to_empty_priority(&mut runner, &mut events);
+
+        let state = runner.state();
+        assert_eq!(state.objects[&whispers].zone, Zone::Exile);
+        let linked = engine::game::players::linked_exile_cards_for_source(state, rod)
+            .iter()
+            .any(|snapshot| snapshot.exiled_id == whispers);
+        assert_eq!(
+            linked, choose_rod,
+            "only Rod's own replacement may link the exiled card to Rod"
+        );
+    }
+}
+
+/// CR 614.1a + 607.2b + 616.1: Rest in Peace and Rod of Absorption are distinct
+/// exile replacements for a resolving spell. Choosing Rest in Peace sends the
+/// spell to exile without linking it to Rod; choosing Rod still links it.
+#[test]
+fn rod_with_rest_in_peace_attributes_exile_only_to_selected_replacement() {
+    let db = shared_db();
+    for choose_rod in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let _lands = add_lands(&mut scenario, P0, ManaColor::Blue, 12);
+        let _library = add_library_cards(&mut scenario, P0, &["Island", "Island"], db);
+        let rod = scenario.add_real_card(P0, "Rod of Absorption", Zone::Battlefield, db);
+        let rip = scenario.add_real_card(P0, "Rest in Peace", Zone::Battlefield, db);
+        let whispers = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.cast(whispers).decline_optional().commit();
+        let mut events = Vec::new();
+        let candidates = pass_to_spell_exit_replacement_choice(&mut runner, &mut events, 2);
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == rod));
+        assert!(candidates
+            .iter()
+            .any(|candidate| candidate.source_id == rip));
+        let source = if choose_rod { rod } else { rip };
+        let index = candidates
+            .iter()
+            .position(|candidate| candidate.source_id == source)
+            .unwrap();
+        let choice = runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("choose the selected exile replacement");
+        events.extend(choice.events);
+        drain_to_empty_priority(&mut runner, &mut events);
+
+        let state = runner.state();
+        assert_eq!(state.objects[&whispers].zone, Zone::Exile);
+        let linked = engine::game::players::linked_exile_cards_for_source(state, rod)
+            .iter()
+            .any(|snapshot| snapshot.exiled_id == whispers);
+        assert_eq!(
+            linked, choose_rod,
+            "Rest in Peace's plain exile must not link the card to Rod"
+        );
+    }
+}
+
+const LILAH_RUNTIME_TEXT: &str = "Whenever you cast a multicolored instant or sorcery spell from \
+     your hand, exile that spell instead of putting it into your graveyard as it resolves. If you \
+     do, it becomes plotted.";
+const INVOKE_CALAMITY_TEXT: &str = "You may cast up to two instant and/or sorcery spells with \
+     total mana value 6 or less from your graveyard and/or hand without paying their mana costs. \
+     If those spells would be put into your graveyard, exile them instead. Exile Invoke Calamity.";
+
+fn object_named(state: &GameState, name: &str) -> ObjectId {
+    state
+        .objects
+        .iter()
+        .find_map(|(id, object)| (object.name == name).then_some(*id))
+        .unwrap_or_else(|| panic!("{name} must be in the game"))
+}
+
+fn pass_priority_to(runner: &mut GameRunner, player: PlayerId) {
+    for _ in 0..32 {
+        if runner.state().priority_player == player {
+            return;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                runner.act(GameAction::PassPriority).expect("pass priority");
+            }
+            other => panic!("unexpected waiting state while giving {player:?} priority: {other:?}"),
+        }
+    }
+    panic!("priority never reached {player:?}");
+}
+
+fn drain_stack_to_priority(runner: &mut GameRunner) {
+    for _ in 0..320 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } if runner.state().stack.is_empty() => return,
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while draining the stack");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept the optional effect");
+            }
+            other => panic!("unexpected waiting state while draining the stack: {other:?}"),
+        }
+    }
+    panic!(
+        "stack did not drain; waiting_for={:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// Cast P1's `spell_name` through P0's Jetsam, decline any buyback, and pass
+/// priority until `marker_name`'s cast trigger has resolved over the spell.
+/// The spell is left on the stack with P0 holding priority.
+fn jetsam_cast_p1_spell_with_marker(
+    marker_name: &str,
+    spell_name: &str,
+) -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let db = shared_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let _p0_lands = add_lands(&mut scenario, P0, ManaColor::Blue, 12);
+    let _p1_blue = add_lands(&mut scenario, P1, ManaColor::Blue, 4);
+    let _p1_black = add_lands(&mut scenario, P1, ManaColor::Black, 2);
+    let _p0_library = add_library_cards(&mut scenario, P0, &["Island", "Island"], db);
+    let jetsam = scenario.add_real_card(P0, "Jetsam", Zone::Hand, db);
+    let marker = scenario.add_real_card(P0, marker_name, Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let _cancel = scenario.add_real_card(P1, "Cancel", Zone::Hand, db);
+    let _doom_blade = scenario.add_real_card(P1, "Doom Blade", Zone::Hand, db);
+    let p1_library = add_library_cards(
+        &mut scenario,
+        P1,
+        &[spell_name, "Island", "Island", "Island", "Island", "Island"],
+        db,
+    );
+    let spell = p1_library[0];
+    let mut runner = scenario.build();
+    cast_jetsam_from_hand(&mut runner, jetsam);
+    let candidates = expect_zone_choice(&runner, P0);
+    assert!(
+        candidates.contains(&spell),
+        "Jetsam must offer P1's milled {spell_name}: {candidates:?}"
+    );
+    runner
+        .act(GameAction::SelectCards { cards: vec![spell] })
+        .expect("select P1's milled spell");
+    let mut stamped = false;
+    for _ in 0..96 {
+        let state = runner.state();
+        if state.objects[&spell]
+            .exile_from_stack_linked_source
+            .is_some()
+            && state.stack.len() == 1
+            && state.stack[0].id == spell
+        {
+            stamped = true;
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(bears)),
+                    })
+                    .expect("target P0's own creature");
+            }
+            WaitingFor::OptionalCostChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalCost { index: 1 })
+                    .expect("decline buyback");
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the cast trigger");
+            }
+            other => panic!("unexpected waiting state before marker resolves: {other:?}"),
+        }
+    }
+    assert!(
+        stamped,
+        "{marker_name}'s cast trigger must resolve over {spell_name}"
+    );
+    assert_eq!(runner.state().objects[&spell].zone, Zone::Stack);
+    (runner, marker, spell, bears)
+}
+
+fn lilah_invoke_calamity_spell() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
+    let db = shared_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let _p1_blue = add_lands(&mut scenario, P1, ManaColor::Blue, 4);
+    let _p1_black = add_lands(&mut scenario, P1, ManaColor::Black, 2);
+    let _p0_library = add_library_cards(&mut scenario, P0, &["Island", "Island"], db);
+    let lilah = scenario
+        .add_creature(P0, "Lilah, Undefeated Slickshot", 2, 2)
+        .from_oracle_text(LILAH_RUNTIME_TEXT)
+        .id();
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+    let helix = scenario.add_real_card(P0, "Lightning Helix", Zone::Hand, db);
+    let _cancel = scenario.add_real_card(P1, "Cancel", Zone::Hand, db);
+    let _doom_blade = scenario.add_real_card(P1, "Doom Blade", Zone::Hand, db);
+    let invoke = scenario
+        .add_spell_to_hand_from_oracle(P0, "Invoke Calamity", true, INVOKE_CALAMITY_TEXT)
+        .with_mana_cost(ManaCost::generic(1))
+        .id();
+    scenario.with_mana_pool(
+        P0,
+        vec![ManaUnit::new(
+            ManaType::Colorless,
+            ObjectId(0),
+            false,
+            vec![],
+        )],
+    );
+    let mut runner = scenario.build();
+    let card_id = runner.state().objects[&invoke].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: invoke,
+            card_id,
+            targets: vec![],
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
+        .expect("cast Invoke Calamity");
+    let mut window_open = false;
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::CastOffer {
+                kind: CastOfferKind::FreeCastWindow { .. },
+                ..
+            } => {
+                window_open = true;
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while Invoke Calamity resolves");
+            }
+            WaitingFor::OptionalEffectChoice { .. } => {
+                runner
+                    .act(GameAction::DecideOptionalEffect { accept: true })
+                    .expect("accept Invoke Calamity's free casts");
+            }
+            other => panic!("unexpected waiting state while Invoke Calamity resolves: {other:?}"),
+        }
+    }
+    assert!(
+        window_open,
+        "Invoke Calamity must open its free-cast window"
+    );
+    let WaitingFor::CastOffer {
+        kind: CastOfferKind::FreeCastWindow { candidates, .. },
+        ..
+    } = runner.state().waiting_for.clone()
+    else {
+        unreachable!()
+    };
+    assert!(
+        candidates.contains(&helix),
+        "Lightning Helix must be offered: {candidates:?}"
+    );
+    runner
+        .act(GameAction::FreeCastWindowChoice {
+            selection: Some(helix),
+        })
+        .expect("free-cast Lightning Helix from hand");
+    let mut targeted = false;
+    for _ in 0..32 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::TargetSelection { .. } => {
+                runner
+                    .act(GameAction::ChooseTarget {
+                        target: Some(TargetRef::Object(bears)),
+                    })
+                    .expect("target P0's own creature with Lightning Helix");
+                targeted = true;
+                break;
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority while the free cast finalizes");
+            }
+            other => panic!("unexpected waiting state before Lightning Helix targets: {other:?}"),
+        }
+    }
+    assert!(targeted, "Lightning Helix must ask for its target");
+    let mut stamped = false;
+    for _ in 0..96 {
+        let state = runner.state();
+        if state.objects[&helix]
+            .exile_from_stack_linked_source
+            .is_some()
+            && state.stack.len() == 1
+            && state.stack[0].id == helix
+        {
+            stamped = true;
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward Lilah's trigger");
+            }
+            other => panic!("unexpected waiting state before Lilah's marker resolves: {other:?}"),
+        }
+    }
+    assert!(
+        stamped,
+        "Lilah's cast trigger must resolve over Lightning Helix"
+    );
+    assert_eq!(runner.state().objects[&helix].zone, Zone::Stack);
+    (runner, lilah, helix, bears)
+}
+
+fn plotted(runner: &GameRunner, card: ObjectId) -> bool {
+    runner.state().objects[&card]
+        .casting_permissions
+        .iter()
+        .any(|permission| matches!(permission, CastingPermission::Plotted { .. }))
+}
+
+#[test]
+fn jetsam_countered_spell_with_rod_marker_does_not_link() {
+    let (mut runner, rod, whispers, _) =
+        jetsam_cast_p1_spell_with_marker("Rod of Absorption", "Whispers of the Muse");
+    pass_priority_to(&mut runner, P1);
+    let cancel = object_named(runner.state(), "Cancel");
+    runner.cast(cancel).target_object(whispers).commit();
+    drain_stack_to_priority(&mut runner);
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&whispers].zone,
+        Zone::Exile,
+        "Jetsam's cast-this-way rider still exiles the countered spell"
+    );
+    assert!(
+        !engine::game::players::linked_exile_cards_for_source(state, rod)
+            .iter()
+            .any(|snapshot| snapshot.exiled_id == whispers),
+        "a countered Jetsam spell must not inherit Rod's link from the stale cast marker"
+    );
+    assert!(state.delayed_triggers.is_empty());
+}
+
+#[test]
+fn jetsam_fizzled_spell_with_rod_marker_does_not_link() {
+    let (mut runner, rod, bolt, bears) =
+        jetsam_cast_p1_spell_with_marker("Rod of Absorption", "Lightning Bolt");
+    pass_priority_to(&mut runner, P1);
+    let doom_blade = object_named(runner.state(), "Doom Blade");
+    runner.cast(doom_blade).target_object(bears).commit();
+    drain_stack_to_priority(&mut runner);
+    let state = runner.state();
+    assert_eq!(state.objects[&bears].zone, Zone::Graveyard);
+    assert_eq!(
+        state.objects[&bolt].zone,
+        Zone::Exile,
+        "Jetsam's cast-this-way rider still exiles the fizzled spell"
+    );
+    assert!(
+        !engine::game::players::linked_exile_cards_for_source(state, rod)
+            .iter()
+            .any(|snapshot| snapshot.exiled_id == bolt),
+        "a fizzled Jetsam spell must not inherit Rod's link from the stale cast marker"
+    );
+}
+
+#[test]
+fn jetsam_countered_spell_with_feather_marker_does_not_arm_return() {
+    let (mut runner, _feather, bolt, _) =
+        jetsam_cast_p1_spell_with_marker("Feather, the Redeemed", "Lightning Bolt");
+    assert!(runner.state().objects[&bolt]
+        .exile_from_stack_rider
+        .is_some());
+    pass_priority_to(&mut runner, P1);
+    let cancel = object_named(runner.state(), "Cancel");
+    runner.cast(cancel).target_object(bolt).commit();
+    drain_stack_to_priority(&mut runner);
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&bolt].zone,
+        Zone::Exile,
+        "Jetsam's cast-this-way rider still exiles the countered spell"
+    );
+    assert!(
+        state.delayed_triggers.is_empty(),
+        "a countered Jetsam spell must not arm Feather's return from the stale cast marker"
+    );
+}
+
+#[test]
+fn jetsam_fizzled_spell_with_feather_marker_does_not_arm_return() {
+    let (mut runner, _feather, bolt, bears) =
+        jetsam_cast_p1_spell_with_marker("Feather, the Redeemed", "Lightning Bolt");
+    assert!(runner.state().objects[&bolt]
+        .exile_from_stack_rider
+        .is_some());
+    pass_priority_to(&mut runner, P1);
+    let doom_blade = object_named(runner.state(), "Doom Blade");
+    runner.cast(doom_blade).target_object(bears).commit();
+    drain_stack_to_priority(&mut runner);
+    let state = runner.state();
+    assert_eq!(state.objects[&bears].zone, Zone::Graveyard);
+    assert_eq!(
+        state.objects[&bolt].zone,
+        Zone::Exile,
+        "Jetsam's cast-this-way rider still exiles the fizzled spell"
+    );
+    assert!(
+        state.delayed_triggers.is_empty(),
+        "a fizzled Jetsam spell must not arm Feather's return from the stale cast marker"
+    );
+}
+
+#[test]
+fn invoke_calamity_countered_spell_with_lilah_marker_is_not_plotted() {
+    let (mut runner, _lilah, helix, _) = lilah_invoke_calamity_spell();
+    assert!(runner.state().objects[&helix]
+        .exile_from_stack_rider
+        .is_some());
+    pass_priority_to(&mut runner, P1);
+    let cancel = object_named(runner.state(), "Cancel");
+    runner.cast(cancel).target_object(helix).commit();
+    drain_stack_to_priority(&mut runner);
+    let state = runner.state();
+    assert_eq!(
+        state.objects[&helix].zone,
+        Zone::Exile,
+        "Invoke Calamity's cast-this-way rider still exiles the countered spell"
+    );
+    assert!(
+        !plotted(&runner, helix),
+        "a countered cast-this-way spell must not become plotted from the stale Lilah marker"
+    );
+}
+
+#[test]
+fn invoke_calamity_fizzled_spell_with_lilah_marker_is_not_plotted() {
+    let (mut runner, _lilah, helix, bears) = lilah_invoke_calamity_spell();
+    assert!(runner.state().objects[&helix]
+        .exile_from_stack_rider
+        .is_some());
+    pass_priority_to(&mut runner, P1);
+    let doom_blade = object_named(runner.state(), "Doom Blade");
+    runner.cast(doom_blade).target_object(bears).commit();
+    drain_stack_to_priority(&mut runner);
+    let state = runner.state();
+    assert_eq!(state.objects[&bears].zone, Zone::Graveyard);
+    assert_eq!(
+        state.objects[&helix].zone,
+        Zone::Exile,
+        "Invoke Calamity's cast-this-way rider still exiles the fizzled spell"
+    );
+    assert!(
+        !plotted(&runner, helix),
+        "a fizzled cast-this-way spell must not become plotted from the stale Lilah marker"
+    );
+}
+
+fn pass_to_post_marker_resolution_choice(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+) -> Vec<engine::types::game_state::ReplacementCandidateSummary> {
+    let mut marked = false;
+    for _ in 0..64 {
+        let state = runner.state();
+        if state.objects[&spell]
+            .exile_from_stack_linked_source
+            .is_some()
+            && state.stack.len() == 1
+            && state.stack[0].id == spell
+        {
+            marked = true;
+            break;
+        }
+        match runner.state().waiting_for.clone() {
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the cast trigger");
+            }
+            other => panic!("unexpected waiting state before marker resolves: {other:?}"),
+        }
+    }
+    assert!(marked, "the exile marker must resolve over the spell");
+    for _ in 0..96 {
+        match runner.state().waiting_for.clone() {
+            WaitingFor::ReplacementChoice {
+                candidate_count,
+                candidates,
+                ..
+            } => {
+                assert_eq!(
+                    candidate_count, 2,
+                    "the spell's own exile rule and the linked replacement must both be offered: {candidates:?}"
+                );
+                return candidates;
+            }
+            WaitingFor::OrderTriggers { .. } => {
+                drain_order_triggers_with_identity(runner.state_mut());
+            }
+            WaitingFor::Priority { .. } => {
+                runner
+                    .act(GameAction::PassPriority)
+                    .expect("pass priority toward the stack-exit choice");
+            }
+            other => panic!("unexpected waiting state before stack-exit choice: {other:?}"),
+        }
+    }
+    panic!("stack-exit replacement choice not reached");
+}
+
+fn advance_through_combat_to_end_step(runner: &mut GameRunner) {
+    runner.advance_to_combat();
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![],
+            bands: vec![],
+        })
+        .expect("declare no attackers");
+    runner.advance_to_end_step();
+    runner.advance_until_stack_empty();
+}
+
+fn choose_rule_exile_or_linked_replacement(
+    runner: &mut GameRunner,
+    candidates: &[engine::types::game_state::ReplacementCandidateSummary],
+    marker: ObjectId,
+    choose_linked: bool,
+) {
+    let index = candidates
+        .iter()
+        .position(|candidate| (candidate.source_id == marker) == choose_linked)
+        .unwrap_or_else(|| {
+            panic!(
+                "no candidate with linked={choose_linked}: {:?}",
+                candidates
+                    .iter()
+                    .map(|candidate| (candidate.source_id, candidate.description.as_str()))
+                    .collect::<Vec<_>>()
+            )
+        });
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("choose the stack-exit replacement");
+}
+
+/// CR 702.88a + 614.1a + 616.1: a Rebound spell's own exile rule is a
+/// self-scoped stack-exit replacement that competes with Feather's return
+/// rider and Rod's linked exile; choosing the rule keeps the spell off
+/// Feather/Rod, choosing the linked replacement arms/links it.
+#[test]
+fn feather_and_rod_rebound_exile_participates_in_stack_exit_choice() {
+    let db = shared_db();
+    for marker_name in ["Feather, the Redeemed", "Rod of Absorption"] {
+        for choose_linked in [true, false] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let _lands = add_lands(&mut scenario, P0, ManaColor::Blue, 12);
+            let _library = add_library_cards(&mut scenario, P0, &["Island", "Island"], db);
+            let marker = scenario.add_real_card(P0, marker_name, Zone::Battlefield, db);
+            let bear = scenario.add_creature(P0, "Sturdy Bear", 3, 3).id();
+            let spell = scenario.add_real_card(P0, "Distortion Strike", Zone::Hand, db);
+            let mut runner = scenario.build();
+            runner.cast(spell).target_object(bear).commit();
+            let candidates = pass_to_post_marker_resolution_choice(&mut runner, spell);
+            choose_rule_exile_or_linked_replacement(
+                &mut runner,
+                &candidates,
+                marker,
+                choose_linked,
+            );
+            assert_eq!(
+                runner.state().objects[&spell].zone,
+                Zone::Exile,
+                "{marker_name} choose_linked={choose_linked}"
+            );
+            if marker_name == "Rod of Absorption" {
+                let linked =
+                    engine::game::players::linked_exile_cards_for_source(runner.state(), marker)
+                        .iter()
+                        .any(|snapshot| snapshot.exiled_id == spell);
+                assert_eq!(
+                    linked, choose_linked,
+                    "only selecting Rod's own replacement may link the Rebound spell"
+                );
+                if choose_linked {
+                    assert!(
+                        runner.state().delayed_triggers.is_empty(),
+                        "choosing Rod's replacement over Rebound must not arm Rebound's delayed trigger"
+                    );
+                } else {
+                    assert_eq!(
+                        runner.state().delayed_triggers.len(),
+                        1,
+                        "selecting Rebound's own replacement arms its delayed trigger"
+                    );
+                    assert_eq!(runner.state().delayed_triggers[0].source_id, spell);
+                }
+            } else {
+                assert_eq!(
+                    runner.state().delayed_triggers.len(),
+                    1,
+                    "Feather's return or Rebound's trigger, not both, follows the selected replacement"
+                );
+                assert_eq!(
+                    runner.state().delayed_triggers[0].source_id,
+                    if choose_linked { marker } else { spell },
+                    "only the selected replacement owns its delayed consequence"
+                );
+                advance_through_combat_to_end_step(&mut runner);
+                assert_eq!(
+                    runner.state().objects[&spell].zone,
+                    if choose_linked {
+                        Zone::Hand
+                    } else {
+                        Zone::Exile
+                    },
+                    "Feather's return must fire only when her replacement was selected"
+                );
+            }
+        }
+    }
+}
+
+/// CR 716.3d + 614.1a + 616.1: an Adventure spell's own exile rule is a
+/// self-scoped stack-exit replacement that competes with Feather's return
+/// rider and Rod's linked exile; choosing the rule keeps the spell off
+/// Feather/Rod, choosing the linked replacement arms/links it.
+#[test]
+fn feather_and_rod_adventure_exile_participates_in_stack_exit_choice() {
+    let db = shared_db();
+    for marker_name in ["Feather, the Redeemed", "Rod of Absorption"] {
+        for choose_linked in [true, false] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let _lands = add_lands(&mut scenario, P0, ManaColor::Red, 4);
+            let _library = add_library_cards(&mut scenario, P0, &["Island", "Island"], db);
+            let marker = scenario.add_real_card(P0, marker_name, Zone::Battlefield, db);
+            let bear = scenario.add_creature(P0, "Sturdy Bear", 3, 3).id();
+            let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+            let mut runner = scenario.build();
+            runner
+                .cast(giant)
+                .adventure_face(false)
+                .target_object(bear)
+                .commit();
+            let candidates = pass_to_post_marker_resolution_choice(&mut runner, giant);
+            choose_rule_exile_or_linked_replacement(
+                &mut runner,
+                &candidates,
+                marker,
+                choose_linked,
+            );
+            assert_eq!(
+                runner.state().objects[&giant].zone,
+                Zone::Exile,
+                "{marker_name} choose_linked={choose_linked}"
+            );
+            assert_eq!(
+                runner.state().objects[&giant].name,
+                "Bonecrusher Giant",
+                "the parked Adventure delivery must still restore the creature face"
+            );
+            let has_adventure_permission = runner.state().objects[&giant]
+                .casting_permissions
+                .iter()
+                .any(|permission| matches!(permission, CastingPermission::AdventureCreature));
+            assert_eq!(
+                has_adventure_permission, !choose_linked,
+                "only selecting the Adventure rule-exile replacement grants the Adventure creature permission"
+            );
+            if marker_name == "Rod of Absorption" {
+                let linked =
+                    engine::game::players::linked_exile_cards_for_source(runner.state(), marker)
+                        .iter()
+                        .any(|snapshot| snapshot.exiled_id == giant);
+                assert_eq!(
+                    linked, choose_linked,
+                    "only selecting Rod's own replacement may link the Adventure spell"
+                );
+            } else {
+                assert_eq!(
+                    runner.state().delayed_triggers.len(),
+                    if choose_linked { 1 } else { 0 },
+                    "Feather's return is armed only when selected over the Adventure rule"
+                );
+                advance_through_combat_to_end_step(&mut runner);
+                assert_eq!(
+                    runner.state().objects[&giant].zone,
+                    if choose_linked {
+                        Zone::Hand
+                    } else {
+                        Zone::Exile
+                    },
+                    "Feather's return must fire only when her replacement was selected"
+                );
+            }
+        }
+    }
+}
+
+/// CR 702.88a + 702.27a + 616.1: Cast Through Time grants Whispers of the
+/// Muse Rebound. Paying Buyback must offer both Rebound's own exile rule and
+/// Buyback's return to hand; choosing the rule arms Rebound, choosing Hand
+/// returns the card and arms no Rebound trigger.
+#[test]
+fn cast_through_time_buyback_offers_rebound_or_hand() {
+    let db = shared_db();
+    for choose_hand in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let _lands = add_lands(&mut scenario, P0, ManaColor::Blue, 12);
+        let _library = add_library_cards(&mut scenario, P0, &["Island", "Island"], db);
+        let _cast_through_time =
+            scenario.add_real_card(P0, "Cast Through Time", Zone::Battlefield, db);
+        let spell = scenario.add_real_card(P0, "Whispers of the Muse", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner.cast(spell).accept_optional().commit();
+        let mut events = Vec::new();
+        let candidates = pass_to_spell_exit_replacement_choice(&mut runner, &mut events, 2);
+        let choice_events = choose_spell_exit_replacement(
+            &mut runner,
+            &candidates,
+            if choose_hand {
+                "return it to its owner's hand instead."
+            } else {
+                "(Rebound rule)."
+            },
+        );
+        events.extend(choice_events);
+        drain_to_empty_priority(&mut runner, &mut events);
+        let state = runner.state();
+        assert_eq!(
+            state.objects[&spell].zone,
+            if choose_hand { Zone::Hand } else { Zone::Exile },
+            "choose_hand={choose_hand}"
+        );
+        if choose_hand {
+            assert!(
+                state.delayed_triggers.is_empty(),
+                "choosing Buyback's Hand replacement must not arm Rebound"
+            );
+        } else {
+            assert_eq!(
+                state.delayed_triggers.len(),
+                1,
+                "choosing Rebound's rule must arm Rebound's delayed recast trigger"
+            );
+            assert_eq!(state.delayed_triggers[0].source_id, spell);
+        }
+    }
+}
+
+/// CR 702.88a + 614.1a + 616.1: Rebound's rule replacement and Invoke
+/// Calamity's cast-granted exile rider are two distinct stack-exit choices on
+/// the same spell. Choosing the Rebound rule arms the delayed recast trigger;
+/// choosing the cast-granted rider leaves it unarmed.
+#[test]
+fn invoke_calamity_rebound_rule_and_cast_granted_exile_are_distinct() {
+    let db = shared_db();
+    for choose_rule in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let _library = add_library_cards(&mut scenario, P0, &["Island", "Island"], db);
+        let bear = scenario.add_creature(P0, "Sturdy Bear", 3, 3).id();
+        let spell = scenario.add_real_card(P0, "Distortion Strike", Zone::Hand, db);
+        let invoke = scenario
+            .add_spell_to_hand_from_oracle(P0, "Invoke Calamity", true, INVOKE_CALAMITY_TEXT)
+            .with_mana_cost(ManaCost::generic(1))
+            .id();
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(
+                ManaType::Colorless,
+                ObjectId(0),
+                false,
+                vec![],
+            )],
+        );
+        let mut runner = scenario.build();
+        let card_id = runner.state().objects[&invoke].card_id;
+        runner
+            .act(GameAction::CastSpell {
+                object_id: invoke,
+                card_id,
+                targets: vec![],
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            })
+            .expect("cast Invoke Calamity");
+        let mut window_open = false;
+        for _ in 0..64 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::CastOffer {
+                    kind: CastOfferKind::FreeCastWindow { .. },
+                    ..
+                } => {
+                    window_open = true;
+                    break;
+                }
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass priority while Invoke Calamity resolves");
+                }
+                WaitingFor::OptionalEffectChoice { .. } => {
+                    runner
+                        .act(GameAction::DecideOptionalEffect { accept: true })
+                        .expect("accept Invoke Calamity's free casts");
+                }
+                other => {
+                    panic!("unexpected waiting state while Invoke Calamity resolves: {other:?}")
+                }
+            }
+        }
+        assert!(
+            window_open,
+            "Invoke Calamity must open its free-cast window"
+        );
+        runner
+            .act(GameAction::FreeCastWindowChoice {
+                selection: Some(spell),
+            })
+            .expect("free-cast Distortion Strike from hand");
+        let mut ready_to_resolve = false;
+        for _ in 0..64 {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::TargetSelection { .. } => {
+                    runner
+                        .act(GameAction::ChooseTarget {
+                            target: Some(TargetRef::Object(bear)),
+                        })
+                        .expect("target Sturdy Bear with Distortion Strike");
+                }
+                WaitingFor::CastOffer {
+                    kind: CastOfferKind::FreeCastWindow { .. },
+                    ..
+                } => {
+                    runner
+                        .act(GameAction::FreeCastWindowChoice { selection: None })
+                        .expect("decline any remaining free cast");
+                }
+                WaitingFor::Priority { .. }
+                    if runner.state().objects[&invoke].zone == Zone::Exile
+                        && runner.state().stack.len() == 1
+                        && runner.state().stack[0].id == spell =>
+                {
+                    ready_to_resolve = true;
+                    break;
+                }
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass priority after the free cast");
+                }
+                WaitingFor::OrderTriggers { .. } => {
+                    drain_order_triggers_with_identity(runner.state_mut());
+                }
+                other => panic!("unexpected waiting state after the free cast: {other:?}"),
+            }
+        }
+        assert!(
+            ready_to_resolve,
+            "Distortion Strike must be ready to resolve on the stack"
+        );
+        let candidates = loop {
+            match runner.state().waiting_for.clone() {
+                WaitingFor::ReplacementChoice {
+                    candidate_count,
+                    candidates,
+                    ..
+                } => {
+                    assert_eq!(candidate_count, 2, "{candidates:?}");
+                    break candidates;
+                }
+                WaitingFor::OrderTriggers { .. } => {
+                    drain_order_triggers_with_identity(runner.state_mut());
+                }
+                WaitingFor::Priority { .. } => {
+                    runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass priority toward the stack-exit choice");
+                }
+                other => panic!("unexpected waiting state before stack-exit choice: {other:?}"),
+            }
+        };
+        let rule_index = candidates
+            .iter()
+            .position(|candidate| candidate.description.contains("Rebound rule"))
+            .unwrap_or_else(|| {
+                panic!(
+                    "no Rebound rule candidate: {:?}",
+                    candidates
+                        .iter()
+                        .map(|candidate| candidate.description.as_str())
+                        .collect::<Vec<_>>()
+                )
+            });
+        let cast_granted_index = candidates
+            .iter()
+            .position(|candidate| {
+                !candidate.description.contains("Rebound rule")
+                    && candidate
+                        .description
+                        .to_ascii_lowercase()
+                        .ends_with("exile it instead.")
+            })
+            .unwrap_or_else(|| {
+                panic!(
+                    "no cast-granted exile candidate: {:?}",
+                    candidates
+                        .iter()
+                        .map(|candidate| candidate.description.as_str())
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert_ne!(rule_index, cast_granted_index);
+        let index = if choose_rule {
+            rule_index
+        } else {
+            cast_granted_index
+        };
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("choose the stack-exit exile replacement");
+        let state = runner.state();
+        assert_eq!(state.objects[&spell].zone, Zone::Exile);
+        assert_eq!(
+            state.delayed_triggers.len(),
+            if choose_rule { 1 } else { 0 },
+            "only selecting Rebound's own labeled rule replacement may arm Rebound"
+        );
+        if choose_rule {
+            assert_eq!(state.delayed_triggers[0].source_id, spell);
+        }
+    }
+}
+
+/// CR 702.88a + CR 716.3d + CR 616.1e: Cast Through Time grants Stomp
+/// (Bonecrusher Giant's Adventure) Rebound. Both the Adventure rule and the
+/// Rebound rule are distinct stack-exit replacements with distinct follow-on
+/// consequences: choosing the Adventure rule grants only the Adventure
+/// creature cast permission, while choosing Rebound arms only its delayed
+/// next-upkeep recast.
+#[test]
+fn cast_through_time_stomp_adventure_and_rebound_are_distinct_replacements() {
+    let db = shared_db();
+    for choose_adventure in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let _lands = add_lands(&mut scenario, P0, ManaColor::Red, 4);
+        let _library = add_library_cards(&mut scenario, P0, &["Island", "Island"], db);
+        let _cast_through_time =
+            scenario.add_real_card(P0, "Cast Through Time", Zone::Battlefield, db);
+        let bear = scenario.add_creature(P0, "Sturdy Bear", 3, 3).id();
+        let giant = scenario.add_real_card(P0, "Bonecrusher Giant", Zone::Hand, db);
+        let mut runner = scenario.build();
+        runner
+            .cast(giant)
+            .adventure_face(false)
+            .target_object(bear)
+            .commit();
+        let mut events = Vec::new();
+        let candidates = pass_to_spell_exit_replacement_choice(&mut runner, &mut events, 2);
+        let labels: Vec<_> = candidates
+            .iter()
+            .map(|candidate| candidate.description.as_str())
+            .collect();
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.ends_with("(Adventure rule).")),
+            "the Adventure rule must be its own candidate: {labels:?}"
+        );
+        assert!(
+            labels
+                .iter()
+                .any(|label| label.ends_with("(Rebound rule).")),
+            "the Rebound rule must be its own candidate: {labels:?}"
+        );
+        let chosen = if choose_adventure {
+            "(Adventure rule)."
+        } else {
+            "(Rebound rule)."
+        };
+        let choice_events = choose_spell_exit_replacement(&mut runner, &candidates, chosen);
+        events.extend(choice_events);
+        drain_to_empty_priority(&mut runner, &mut events);
+        let state = runner.state();
+        assert_eq!(
+            state.objects[&giant].zone,
+            Zone::Exile,
+            "choose_adventure={choose_adventure}"
+        );
+        assert_eq!(
+            state.objects[&giant].name, "Bonecrusher Giant",
+            "the Adventure spell restores its creature face after leaving the stack"
+        );
+        let has_adventure_permission = state.objects[&giant]
+            .casting_permissions
+            .iter()
+            .any(|permission| matches!(permission, CastingPermission::AdventureCreature));
+        assert_eq!(
+            has_adventure_permission,
+            choose_adventure,
+            "choosing {} must {} grant the Adventure creature permission",
+            chosen,
+            if choose_adventure { "" } else { "not" }
+        );
+        let rebound_triggers = state
+            .delayed_triggers
+            .iter()
+            .filter(|trigger| trigger.source_id == giant)
+            .count();
+        assert_eq!(
+            rebound_triggers,
+            usize::from(!choose_adventure),
+            "choosing {} must {} arm Rebound",
+            chosen,
+            if choose_adventure { "not" } else { "" }
+        );
+    }
+}
+
+/// CR 702.192a: Paradigm's second printed spell ability, "Exile this spell",
+/// resolves through the spell-ability instruction path. Rest in Peace replaces
+/// only graveyard moves, so it must not open a replacement question for the
+/// first resolution of Decorum Dissertation.
+#[test]
+fn paradigm_explicit_exile_with_rest_in_peace_asks_no_replacement_question() {
+    let db = shared_db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let _lands = add_lands(&mut scenario, P0, ManaColor::Black, 10);
+    let _p0_library = add_library_cards(&mut scenario, P0, &["Island"; 10], db);
+    let _p1_library = add_library_cards(&mut scenario, P1, &["Island"; 10], db);
+    let _rest_in_peace = scenario.add_real_card(P1, "Rest in Peace", Zone::Battlefield, db);
+    let spell = scenario.add_real_card(P0, "Decorum Dissertation", Zone::Hand, db);
+    let second = scenario.add_real_card(P0, "Decorum Dissertation", Zone::Hand, db);
+    let mut runner = scenario.build();
+    let mut events = Vec::new();
+    for (index, cast_spell) in [spell, second].into_iter().enumerate() {
+        runner.cast(cast_spell).target_player(P1).commit();
+        for _ in 0..16 {
+            if matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+                && runner.state().stack.is_empty()
+            {
+                break;
+            }
+            match runner.state().waiting_for.clone() {
+                WaitingFor::Priority { .. } => {
+                    let result = runner
+                        .act(GameAction::PassPriority)
+                        .expect("pass priority while Decorum Dissertation resolves");
+                    events.extend(result.events);
+                }
+                other => panic!(
+                    "Rest in Peace must not open a replacement question for Paradigm's explicit exile ({index}): {other:?}"
+                ),
+            }
+        }
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(
+            runner.state().objects[&cast_spell].zone,
+            Zone::Exile,
+            "Paradigm's explicit exile instruction moves the spell to exile ({index})"
+        );
+    }
+    assert_eq!(
+        runner
+            .state()
+            .paradigm_primed
+            .iter()
+            .filter(|prime| {
+                prime.player == P0 && prime.card_name.eq_ignore_ascii_case("Decorum Dissertation")
+            })
+            .count(),
+        1,
+        "only the first resolution primes the Paradigm delayed trigger"
+    );
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            GameEvent::ReplacementApplied { source_id, .. }
+                if *source_id == spell || *source_id == second
+        )),
+        "the explicit exile is not a replacement effect"
+    );
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            GameEvent::EffectResolved {
+                kind: engine::types::ability::EffectKind::ChangeZone,
+                source_id,
+                ..
+            } if *source_id == spell
+        )),
+        "the explicit exile resolves through the spell-ability effect path"
     );
 }

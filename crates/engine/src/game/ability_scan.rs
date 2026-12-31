@@ -10216,6 +10216,10 @@ fn replacement_definition_axes<'a>(
         chosen_damage_source: _,
         redirect_destination: _,
         purpose: _,
+        // Fixed source/controller/consequence metadata carried to delivery; no
+        // dynamic object read at match time.
+        rule_stack_exit: _,
+        stack_exit_exile: _,
         description: _,
         destination_zone: _,
         active_zones: _,

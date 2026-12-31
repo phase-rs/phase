@@ -15,8 +15,8 @@ use crate::types::ability::{
     ManaProduction, NotedManaPayment, ObjectProperty, PlayerRecipientCost, QuantityExpr,
     QuantityRef, ReplacementDefinition, ResolutionCastCleanup, ResolvedAbility, SacrificeCost,
     SacrificeRequirement, SpellCastingOptionKind, SpellContext, SpellStackToGraveyardReplacement,
-    StaticCondition, TapCreaturesSelectionMode, TapStateChange, TargetFilter, TargetRef,
-    ThisWayCause, TypeFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
+    StackExitExileEffect, StaticCondition, TapCreaturesSelectionMode, TapStateChange, TargetFilter,
+    TargetRef, ThisWayCause, TypeFilter, TypedFilter, EXILE_COST_ANY_NUMBER, EXILE_COST_X,
 };
 use crate::types::card_type::CoreType;
 use crate::types::casting_costs::{CostReductionElection, CostReductionEntry, ReductionProvenance};
@@ -26307,13 +26307,83 @@ pub(crate) fn apply_spell_graveyard_replacement_rider(
     cast_object: ObjectId,
     dest: SpellStackToGraveyardReplacement,
 ) {
+    install_spell_graveyard_replacement_rider(
+        state,
+        cast_object,
+        spell_graveyard_replacement_def(dest),
+    );
+}
+
+/// CR 614.1a + CR 607.2b + CR 603.7a: install the linked-exile stack-exit
+/// replacement for a resolving spell stamped by Rod of Absorption, Feather, or
+/// Lilah. The effect rides the definition so the selected replacement — not
+/// merely the spell's final Exile zone — owns its link and on-exile rider.
+pub(crate) fn apply_spell_graveyard_exile_rider(
+    state: &mut GameState,
+    cast_object: ObjectId,
+    effect: StackExitExileEffect,
+) {
+    let mut replacement = spell_graveyard_replacement_def(SpellStackToGraveyardReplacement::Exile);
+    replacement.stack_exit_exile = Some(Box::new(effect));
+    install_spell_graveyard_replacement_rider(state, cast_object, replacement);
+}
+
+/// CR 702.88a + CR 716.3d: install the resolving spell's own plain exile
+/// replacement for Rebound or Adventure. Each rule is a separate definition
+/// with its own identity/consequence (CR 616.1e), so choosing one never grants
+/// the other's follow-on permission or delayed trigger.
+pub(crate) fn apply_spell_rule_exile_rider(
+    state: &mut GameState,
+    cast_object: ObjectId,
+    rule: crate::types::ability::RuleStackExitKind,
+) {
+    use crate::types::ability::RuleStackExitKind;
+    let rule_label = match rule {
+        RuleStackExitKind::Rebound => "Rebound",
+        RuleStackExitKind::Adventure => "Adventure",
+    };
+    let mut replacement = spell_graveyard_replacement_def(SpellStackToGraveyardReplacement::Exile);
+    replacement.purpose = Some(crate::types::ability::ReplacementPurpose::RuleStackExitExile);
+    replacement.rule_stack_exit = Some(rule);
+    replacement.description = Some(format!(
+        "{SPELL_GRAVEYARD_RIDER_DESCRIPTION_PREFIX}exile it instead ({rule_label} rule)."
+    ));
+    install_spell_graveyard_replacement_rider(state, cast_object, replacement);
+}
+
+fn install_spell_graveyard_replacement_rider(
+    state: &mut GameState,
+    cast_object: ObjectId,
+    mut replacement: ReplacementDefinition,
+) {
     if let Some(obj) = state.objects.get_mut(&cast_object) {
+        replacement.source_object = Some(cast_object);
+        if replacement.purpose.is_none() {
+            replacement.purpose =
+                Some(crate::types::ability::ReplacementPurpose::CastGrantedGraveyardRedirect);
+        }
+        // CR 616.1 + 614.5: only a structurally identical rider on this same
+        // spell with the same purpose is a duplicate. Never collapse by
+        // description alone: a cast-granted exile (Jetsam/Kess), Rod's linked
+        // exile, Feather/Lilah's exile with an on-exile rider, and a
+        // rule-based Rebound/Adventure exile have distinct consequences even
+        // when their redirect text is identical.
+        let already_installed = obj.replacement_definitions.iter_all().any(|existing| {
+            existing.source_object == Some(cast_object)
+                && is_spell_graveyard_replacement(existing)
+                && existing.purpose == replacement.purpose
+                && existing.event == replacement.event
+                && existing.execute == replacement.execute
+                && existing.description == replacement.description
+                && existing.rule_stack_exit == replacement.rule_stack_exit
+                && existing.stack_exit_exile == replacement.stack_exit_exile
+        });
         obj.replacement_definitions.retain(|replacement| {
             replacement.source_object.is_some() || !is_spell_graveyard_replacement(replacement)
         });
-        let mut replacement = spell_graveyard_replacement_def(dest);
-        replacement.source_object = Some(cast_object);
-        obj.install_resolution_replacement(replacement);
+        if !already_installed {
+            obj.install_resolution_replacement(replacement);
+        }
     }
 }
 
@@ -26391,33 +26461,51 @@ pub(crate) fn restore_legacy_spell_graveyard_replacements(state: &mut GameState)
 const LEGACY_PAID_BUYBACK_RESTORE_ERROR: &str =
     "RESTORE_INCOMPATIBLE_LEGACY_BUYBACK_PAYMENT: This saved game was made by an earlier version that recorded a paid Buyback cost as an unspecified additional cost, and the saved payment ledger cannot be identified unambiguously. Load a save from before the spell was cast or start a new game.";
 
-fn legacy_buyback_optional_on_object(object: &super::game_object::GameObject) -> bool {
-    let Some(AdditionalCost::Optional {
-        cost,
-        printed_additional_cost_ordinal: None,
-        ..
-    }) = object.additional_cost.as_ref()
+fn legacy_buyback_optional_json_object(object: &serde_json::Value) -> bool {
+    let Some(additional_cost) = object.get("additional_cost") else {
+        return false;
+    };
+    let Ok(additional_cost) = serde_json::from_value::<AdditionalCost>(additional_cost.clone())
     else {
         return false;
     };
-    unique_buyback(&object.keywords, cost)
+    let AdditionalCost::Optional {
+        cost,
+        printed_additional_cost_ordinal: None,
+        ..
+    } = additional_cost
+    else {
+        return false;
+    };
+    let Some(keywords) = object.get("keywords") else {
+        return false;
+    };
+    let Ok(keywords) = serde_json::from_value::<Vec<Keyword>>(keywords.clone()) else {
+        return false;
+    };
+    unique_buyback(&keywords, &cost)
 }
 
-fn legacy_buyback_other_payment_index(
-    payments: &[AdditionalCostInstancePayment],
-) -> Result<Option<usize>, String> {
-    if payments
+fn migrate_legacy_buyback_payment_array(payments: &mut [serde_json::Value]) -> Result<(), String> {
+    let parsed = payments
+        .iter()
+        .map(|payment| {
+            serde_json::from_value::<AdditionalCostInstancePayment>(payment.clone())
+                .map_err(|error| error.to_string())
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if parsed
         .iter()
         .any(|payment| payment.origin == AdditionalCostOrigin::Buyback)
     {
-        return Ok(None);
+        return Ok(());
     }
-    let mut others = payments
+    let mut others = parsed
         .iter()
         .enumerate()
         .filter(|(_, payment)| payment.origin == AdditionalCostOrigin::Other);
     let Some((index, payment)) = others.next() else {
-        return Ok(None);
+        return Ok(());
     };
     if others.next().is_some()
         || payment.origin_ordinal != 0
@@ -26427,84 +26515,200 @@ fn legacy_buyback_other_payment_index(
     {
         return Err(LEGACY_PAID_BUYBACK_RESTORE_ERROR.to_string());
     }
-    Ok(Some(index))
-}
-
-fn migrate_legacy_buyback_payment_ledger(
-    payments: &mut [AdditionalCostInstancePayment],
-) -> Result<bool, String> {
-    let Some(index) = legacy_buyback_other_payment_index(payments)? else {
-        return Ok(false);
+    let Some(fields) = payments
+        .get_mut(index)
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return Err(LEGACY_PAID_BUYBACK_RESTORE_ERROR.to_string());
     };
-    payments[index].origin = AdditionalCostOrigin::Buyback;
-    Ok(true)
+    fields.insert(
+        "origin".to_string(),
+        serde_json::Value::String("Buyback".to_string()),
+    );
+    Ok(())
 }
 
-fn migrate_legacy_buyback_context_tree(ability: &mut ResolvedAbility) -> Result<(), String> {
-    migrate_legacy_buyback_payment_ledger(&mut ability.context.additional_cost_payments)?;
-    for (_, child) in ability.child_links_mut() {
-        migrate_legacy_buyback_context_tree(child)?;
+fn migrate_legacy_buyback_payment_ledgers_in(value: &mut serde_json::Value) -> Result<(), String> {
+    match value {
+        serde_json::Value::Object(fields) => {
+            if let Some(serde_json::Value::Array(payments)) =
+                fields.get_mut("additional_cost_payments")
+            {
+                migrate_legacy_buyback_payment_array(payments)?;
+            }
+            for child in fields.values_mut() {
+                migrate_legacy_buyback_payment_ledgers_in(child)?;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                migrate_legacy_buyback_payment_ledgers_in(item)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+fn legacy_buyback_object_in(
+    objects: &serde_json::Map<String, serde_json::Value>,
+    object_id: u64,
+) -> Option<&serde_json::Value> {
+    objects
+        .get(&object_id.to_string())
+        .filter(|object| legacy_buyback_optional_json_object(object))
+}
+
+fn collect_legacy_buyback_pending_ids(
+    value: &serde_json::Value,
+    objects: &serde_json::Map<String, serde_json::Value>,
+    candidates: &mut HashSet<u64>,
+) {
+    match value {
+        serde_json::Value::Object(fields) => {
+            if let Some(object_id) = fields
+                .get("object_id")
+                .and_then(serde_json::Value::as_u64)
+                .filter(|object_id| {
+                    fields.contains_key("ability")
+                        && legacy_buyback_object_in(objects, *object_id).is_some()
+                })
+            {
+                candidates.insert(object_id);
+            }
+            for child in fields.values() {
+                collect_legacy_buyback_pending_ids(child, objects, candidates);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_legacy_buyback_pending_ids(item, objects, candidates);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn migrate_legacy_buyback_pending_casts_in(
+    value: &mut serde_json::Value,
+    candidates: &HashSet<u64>,
+) -> Result<(), String> {
+    match value {
+        serde_json::Value::Object(fields) => {
+            let pending_cast_for_candidate = fields
+                .get("object_id")
+                .and_then(serde_json::Value::as_u64)
+                .is_some_and(|object_id| candidates.contains(&object_id))
+                && fields.contains_key("ability");
+            if pending_cast_for_candidate {
+                if let Some(ability) = fields.get_mut("ability") {
+                    migrate_legacy_buyback_payment_ledgers_in(ability)?;
+                }
+            }
+            for child in fields.values_mut() {
+                migrate_legacy_buyback_pending_casts_in(child, candidates)?;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                migrate_legacy_buyback_pending_casts_in(item, candidates)?;
+            }
+        }
+        _ => {}
     }
     Ok(())
 }
 
 /// CR 702.27a: a pre-change save recorded a paid Buyback cost in the generic
 /// `AdditionalCostOrigin::Other` ledger, so `SpellContext::buyback_paid()` cannot
-/// see it. Convert the one unambiguous paid-Buyback record on a spell whose
-/// printed synthesized optional cost is Buyback; refuse an ambiguous legacy
-/// ledger rather than load a spell that would miss its return to hand.
-pub(crate) fn migrate_legacy_paid_buyback_payments(state: &mut GameState) -> Result<(), String> {
-    let mut spell_ids = Vec::new();
-    for entry in state.stack.iter().chain(state.resolving_stack_entry.iter()) {
-        if matches!(&entry.kind, StackEntryKind::Spell { .. }) && !spell_ids.contains(&entry.id) {
-            spell_ids.push(entry.id);
+/// see it. Rewrite the one unambiguous paid-Buyback record at the wire-decode
+/// boundary on a spell whose printed synthesized optional cost is Buyback;
+/// refuse an ambiguous legacy ledger rather than load a spell that would miss
+/// its return to hand.
+pub(crate) fn migrate_legacy_paid_buyback_wire_payments(
+    value: &mut serde_json::Value,
+) -> Result<(), String> {
+    let Some(objects) = value.get("objects").and_then(serde_json::Value::as_object) else {
+        return Ok(());
+    };
+    let stack_spell_ids = |entry: &serde_json::Value| {
+        let is_spell = entry
+            .get("kind")
+            .and_then(|kind| kind.get("type"))
+            .and_then(serde_json::Value::as_str)
+            == Some("Spell");
+        is_spell
+            .then(|| entry.get("id").and_then(serde_json::Value::as_u64))
+            .flatten()
+            .filter(|id| legacy_buyback_object_in(objects, *id).is_some())
+    };
+    let mut stack_candidates = HashSet::new();
+    for entry in value
+        .get("stack")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(id) = stack_spell_ids(entry) {
+            stack_candidates.insert(id);
         }
     }
-    for spell_id in spell_ids {
-        if !state
-            .objects
-            .get(&spell_id)
-            .is_some_and(legacy_buyback_optional_on_object)
-        {
-            continue;
+    if let Some(entry) = value
+        .get("resolving_stack_entry")
+        .filter(|entry| !entry.is_null())
+    {
+        if let Some(id) = stack_spell_ids(entry) {
+            stack_candidates.insert(id);
         }
-        if let Some(object) = state.objects.get_mut(&spell_id) {
-            migrate_legacy_buyback_payment_ledger(&mut object.additional_cost_payments)?;
+    }
+    let mut pending_candidates = HashSet::new();
+    for field in ["pending_cast", "waiting_for"] {
+        if let Some(pending) = value.get(field) {
+            collect_legacy_buyback_pending_ids(pending, objects, &mut pending_candidates);
         }
-        for entry in state
-            .stack
-            .iter_mut()
-            .chain(state.resolving_stack_entry.iter_mut())
-        {
-            if entry.id == spell_id {
-                if let Some(ability) = entry.ability_mut() {
-                    migrate_legacy_buyback_context_tree(ability)?;
-                }
+    }
+    if stack_candidates.is_empty() && pending_candidates.is_empty() {
+        return Ok(());
+    }
+    if let Some(objects) = value
+        .get_mut("objects")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        for id in &stack_candidates {
+            if let Some(payments) = objects
+                .get_mut(&id.to_string())
+                .and_then(|object| object.get_mut("additional_cost_payments"))
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                migrate_legacy_buyback_payment_array(payments)?;
             }
         }
     }
-    if state.pending_cast.as_ref().is_some_and(|pending| {
-        state
-            .objects
-            .get(&pending.object_id)
-            .is_some_and(legacy_buyback_optional_on_object)
-    }) {
-        if let Some(pending) = state.pending_cast.as_deref_mut() {
-            migrate_legacy_buyback_context_tree(&mut pending.ability)?;
+    for entry in value
+        .get_mut("stack")
+        .and_then(serde_json::Value::as_array_mut)
+        .into_iter()
+        .flatten()
+    {
+        if entry
+            .get("id")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|id| stack_candidates.contains(&id))
+        {
+            migrate_legacy_buyback_payment_ledgers_in(entry)?;
         }
     }
-    let waiting_object_id = state
-        .waiting_for
-        .pending_cast_ref()
-        .map(|pending| pending.object_id);
-    if waiting_object_id.is_some_and(|object_id| {
-        state
-            .objects
-            .get(&object_id)
-            .is_some_and(legacy_buyback_optional_on_object)
+    if let Some(entry) = value.get_mut("resolving_stack_entry").filter(|entry| {
+        entry
+            .get("id")
+            .and_then(serde_json::Value::as_u64)
+            .is_some_and(|id| stack_candidates.contains(&id))
     }) {
-        if let Some(pending) = state.waiting_for.pending_cast_mut() {
-            migrate_legacy_buyback_context_tree(&mut pending.ability)?;
+        migrate_legacy_buyback_payment_ledgers_in(entry)?;
+    }
+    for field in ["pending_cast", "waiting_for"] {
+        if let Some(pending) = value.get_mut(field) {
+            migrate_legacy_buyback_pending_casts_in(pending, &pending_candidates)?;
         }
     }
     Ok(())
@@ -26514,7 +26718,10 @@ fn is_spell_graveyard_replacement(replacement: &ReplacementDefinition) -> bool {
     use crate::types::ability::ReplacementPurpose;
 
     match replacement.purpose {
-        Some(ReplacementPurpose::CastGrantedGraveyardRedirect) => true,
+        Some(
+            ReplacementPurpose::CastGrantedGraveyardRedirect
+            | ReplacementPurpose::RuleStackExitExile,
+        ) => true,
         // Saved riders from before purpose was serialized used this label.
         None => {
             replacement.event == ReplacementEvent::Moved
@@ -26578,7 +26785,7 @@ fn spell_graveyard_replacement_def(
 
 /// CR 614.1a: a self-scoped `ChangeZone` move to `destination` — the redirect
 /// body for the exile and hand graveyard-replacement riders.
-fn self_ref_change_zone(destination: Zone) -> Effect {
+pub(crate) fn self_ref_change_zone(destination: Zone) -> Effect {
     Effect::ChangeZone {
         actor: crate::types::ability::LibraryInstructionActor::Controller,
         library_shuffle: Default::default(),

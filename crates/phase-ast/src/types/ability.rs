@@ -26111,6 +26111,36 @@ pub enum ExiledSpellRider {
     BecomePlotted,
 }
 
+/// CR 702.88a + CR 716.3d: which rule-based stack-exit exile replacement was
+/// selected for a resolving spell. Rebound and an Adventure spell's own
+/// "exile it instead" rule are distinct replacement effects (CR 616.1e) with
+/// separate follow-on consequences, so the selected kind travels with the
+/// replacement result instead of being inferred from the final zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum RuleStackExitKind {
+    Rebound,
+    Adventure,
+}
+
+/// CR 614.1a + CR 607.2b + CR 603.7a: the linked consequence carried by a
+/// stack-exit replacement that exiles the resolving spell. The selected
+/// replacement, not the final zone alone, decides whether the exiled card is
+/// linked to its source ("exiled with [this object]") and whether an on-exile
+/// consequence such as Feather's return or Lilah's plotted permission is armed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StackExitExileEffect {
+    /// CR 607.2b + CR 400.7: the ability source whose link records the exile,
+    /// pinned to the incarnation that created the replacement.
+    pub source: ObjectIncarnationRef,
+    /// CR 603.7e: controller of the replacement effect's source, used for the
+    /// delayed trigger or permission created when the exile actually happens.
+    pub controller: PlayerId,
+    /// CR 603.7a + CR 702.170c: optional "If you do, ..." consequence applied
+    /// only once the spell lands in exile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rider: Option<ExiledSpellRider>,
+}
+
 /// CR 608.2c + CR 122.1: A resolution-time predicate over the number of
 /// counters of the kind selected by a preceding `ChooseCounterKind` instruction.
 /// `rhs` is explicit so "no counter of that kind" (`EQ 0`) and future numeric
@@ -50059,6 +50089,12 @@ pub enum ReplacementPurpose {
     /// and a paid buyback's return-to-hand replacement (CR 702.27a); all share
     /// the spell's stack-exit lifetime.
     CastGrantedGraveyardRedirect,
+    /// CR 702.88a + CR 716.3d: A Rebound or Adventure spell's own "exile it
+    /// instead" rule, installed when the spell resolves so it competes with
+    /// linked-exile and other stack-exit replacements under CR 616.1 rather
+    /// than short-circuiting the final move. Paradigm's "Exile this spell" is
+    /// an explicit spell-ability instruction, not a replacement.
+    RuleStackExitExile,
 }
 
 /// CR 700.1 + CR 615.5: the event that a prevention rider applies to.
@@ -50123,6 +50159,20 @@ pub struct ReplacementDefinition {
     pub triggering_spell: Option<ObjectIncarnationRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub purpose: Option<ReplacementPurpose>,
+    /// CR 702.88a + CR 716.3d: for a `RuleStackExitExile` replacement, which
+    /// rule owns the selected consequence (Rebound's delayed recast or the
+    /// Adventure creature cast permission). Distinct definitions can therefore
+    /// carry distinct consequences under the same purpose.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_stack_exit: Option<RuleStackExitKind>,
+    /// CR 614.1a + CR 607.2b + CR 603.7a: linked consequence when this
+    /// replacement is the stack-exit effect that sends the resolving spell to
+    /// exile. Keeping it on the definition preserves the selected replacement's
+    /// identity and source through the replacement result and any CR 616.1
+    /// pause instead of inferring a Rod/Feather/Lilah consequence from the
+    /// spell merely ending up in exile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stack_exit_exile: Option<Box<StackExitExileEffect>>,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -50542,6 +50592,8 @@ impl ReplacementDefinition {
             valid_card: None,
             triggering_spell: None,
             purpose: None,
+            rule_stack_exit: None,
+            stack_exit_exile: None,
             description: None,
             condition: None,
             destination_zone: None,
