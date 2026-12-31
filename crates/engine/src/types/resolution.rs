@@ -9392,7 +9392,15 @@ fn migrate_shared_resolution_counts(state: &mut GameState, terminal: bool) -> Re
             }
         } else if count != 0
             && state.zone_changes_this_turn.iter().any(|row| {
-                row.object_id == key.source() && row.from_zone == Some(Zone::Battlefield)
+                row.object_id == key.source()
+                    && row.from_zone.is_some_and(|zone| {
+                        // CR 707.5: entering as a copy can replace the ability in this slot.
+                        zone == Zone::Battlefield
+                            || state
+                                .objects
+                                .get(&row.object_id)
+                                .is_some_and(|obj| obj.name != row.name)
+                    })
             })
         {
             if limits.get(key).is_some() || pending.contains(key) {

@@ -681,6 +681,14 @@ fn terminal_save_needs_no_split() {
 }
 
 #[test]
+fn released_graveyard_resolution_is_not_the_new_cubs() {
+    let save = include_bytes!(
+        "../fixtures/legacy_saves/v0_145_0/bloodghast_returned_as_scythecat_cub.json.gz"
+    );
+    assert_shared_count_refused(released_wire(save, 25));
+}
+
+#[test]
 fn retired_commands_preclude_attribution_only_after_a_move() {
     assert_shared_count_refused(with_gap(BLINKED));
     let mut r = resume(with_gap(ONE_LANDFALL));
