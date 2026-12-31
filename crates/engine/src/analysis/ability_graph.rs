@@ -1628,11 +1628,14 @@ fn trigger_halves(trig: &TriggerDefinition) -> Vec<(AxisKey, Option<&TargetFilte
 fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
     match &trig.mode {
         // CR 601.2a: cast/copy triggers (storm, magecraft) consume the cast axis.
+        // CR 601.1a: "playing a card" includes casting it as a spell, so a play-card trigger
+        // consumes the cast axis too (its land-play half has no modeled producer axis).
         TriggerMode::SpellCast
         | TriggerMode::SpellCopy
         | TriggerMode::SpellCastOrCopy
         | TriggerMode::SpellAbilityCast
-        | TriggerMode::SpellAbilityCopy => Some(AxisKey::Casts),
+        | TriggerMode::SpellAbilityCopy
+        | TriggerMode::PlayCard => Some(AxisKey::Casts),
         // CR 122.1: counter-added triggers fire on any counter producer (R3-COUNTER-FUNGIBILITY).
         TriggerMode::CounterAdded
         | TriggerMode::CounterAddedOnce
@@ -1763,7 +1766,6 @@ fn trigger_axis(trig: &TriggerDefinition) -> Option<AxisKey> {
         | TriggerMode::Enlisted
         | TriggerMode::ManaExpend
         | TriggerMode::LandPlayed
-        | TriggerMode::PlayCard
         | TriggerMode::Attached
         | TriggerMode::Unattach
         | TriggerMode::Adapt
@@ -5787,6 +5789,36 @@ mod tests {
         assert_eq!(
             trigger_axis(&TriggerDefinition::new(TriggerMode::LifeLost)),
             Some(AxisKey::Life)
+        );
+    }
+
+    // CR 601.1a: "playing a card" includes casting it as a spell, so a `PlayCard`
+    // trigger consumes the cast axis, the same answer a `SpellCast` trigger gets.
+    // The whole-card parser represents "whenever you play a land or cast a spell"
+    // as one `PlayCard` trigger (#13260), so this keeps the Casts edge The
+    // Endstone, Infernal Sovereign, Flubs the Fool, Cemetery Protector and
+    // Duelists' Convocation International had through their old `SpellCast` half.
+    // The land-play half has no modeled producer axis, so `LandPlayed` stays inert.
+    //
+    // Discrimination: pre-fix `PlayCard` sat in the inert `None` bucket, so the
+    // first two assertions returned `None` / an empty set and flip red under a revert.
+    #[test]
+    fn play_card_trigger_consumes_casts_axis() {
+        let play_card = TriggerDefinition::new(TriggerMode::PlayCard);
+        assert_eq!(trigger_axis(&play_card), Some(AxisKey::Casts));
+        assert_eq!(
+            trigger_requirements(&play_card),
+            BTreeSet::from([AxisKey::Casts])
+        );
+        // Paired positive: the cast trigger the class cards' old half used.
+        assert_eq!(
+            trigger_axis(&TriggerDefinition::new(TriggerMode::SpellCast)),
+            Some(AxisKey::Casts)
+        );
+        // Adjacent variant: no land-play axis exists.
+        assert_eq!(
+            trigger_axis(&TriggerDefinition::new(TriggerMode::LandPlayed)),
+            None
         );
     }
 

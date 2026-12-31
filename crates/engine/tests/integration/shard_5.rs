@@ -177,6 +177,7 @@ mod serpent_society_ward_poison_cost;
 mod serras_emissary_chosen_card_type_protection;
 mod sewer_nemesis_chosen_caster;
 mod shadow_kin_milled_copy;
+mod shadow_of_the_goblin_play_origin;
 mod shadowfax_lesser_power_put;
 mod shakedown_heavy;
 mod shared_budget_pile_election_gap;

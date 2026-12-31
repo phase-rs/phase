@@ -15443,6 +15443,106 @@ fn trigger_shadow_of_the_goblin_play_or_cast_from_non_hand() {
     assert!(def.valid_card.is_none());
 }
 
+// CR 601.1a + #13260: through the whole-line entry (which runs the compound
+// splitters), Shadow of the Goblin's "play a land or cast a spell from anywhere
+// other than your hand" must stay one `PlayCard` trigger. Splitting at
+// " or cast" left an origin-less `LandPlayed` half that fired on every land
+// played from hand.
+#[test]
+fn trigger_lines_shadow_of_the_goblin_stays_one_play_card() {
+    let defs = parse_trigger_lines(
+        "Whenever you play a land or cast a spell from anywhere other than your hand, this enchantment deals 1 damage to each opponent.",
+        "Shadow of the Goblin",
+    );
+    assert!(
+        defs.iter().all(|def| def.mode != TriggerMode::LandPlayed),
+        "no origin-less land half: {defs:?}"
+    );
+    assert_eq!(defs.len(), 1, "got {defs:?}");
+    let def = &defs[0];
+    assert_eq!(def.mode, TriggerMode::PlayCard);
+    assert_eq!(def.valid_target, Some(TargetFilter::Controller));
+    assert_eq!(
+        def.spell_cast_origin,
+        OriginConstraint::NotEquals(Zone::Hand)
+    );
+    assert!(def.valid_card.is_none());
+}
+
+// CR 601.1a + #13260: the plain form (The Endstone) is one `PlayCard` trigger
+// through the whole-line entry, not a `LandPlayed` + `SpellCast` pair.
+#[test]
+fn trigger_lines_play_a_land_or_cast_a_spell_stays_one_play_card() {
+    let defs = parse_trigger_lines(
+        "Whenever you play a land or cast a spell, draw a card.",
+        "The Endstone",
+    );
+    assert_eq!(defs.len(), 1, "got {defs:?}");
+    assert_eq!(defs[0].mode, TriggerMode::PlayCard);
+    assert_eq!(defs[0].spell_cast_origin, OriginConstraint::Any);
+}
+
+/// CR 601.1a + #13260: synthetic text — no printed card joins playing a land to
+/// casting from an owner-named zone. Nearest printed card: Shadow of the Goblin
+/// ("Whenever you play a land or cast a spell from anywhere other than your
+/// hand, this enchantment deals 1 damage to each opponent."). This is a
+/// strict-failure guard: the owner-named origin must keep the line whole and
+/// honestly `Unknown`, instead of splitting off a live origin-less `LandPlayed`
+/// half.
+#[test]
+fn trigger_lines_play_land_or_cast_from_owned_zone_stays_one_unknown() {
+    let defs = parse_trigger_lines(
+        "Whenever you play a land or cast a spell from your graveyard, draw a card.",
+        "Test Card",
+    );
+    assert_eq!(defs.len(), 1, "got {defs:?}");
+    assert!(
+        matches!(defs[0].mode, TriggerMode::Unknown(_)),
+        "got {:?}",
+        defs[0].mode
+    );
+}
+
+// CR 601.1a + CR 607.2a + #13260: The Matrix of Time's linked-exile origin is a
+// separate grammar gap. The PlayCard gate must not claim it, and coverage must
+// stay red (some definition is `Unknown`).
+#[test]
+fn trigger_lines_play_land_or_cast_from_linked_exile_not_claimed() {
+    let defs = parse_trigger_lines(
+        "Whenever you play a land or cast a spell from among cards exiled with The Matrix of Time, that card's owner loses 3 life and exiles the top card of their library.",
+        "The Matrix of Time",
+    );
+    assert!(!defs.is_empty());
+    assert!(
+        defs.iter().all(|def| def.mode != TriggerMode::PlayCard),
+        "got {defs:?}"
+    );
+    assert!(
+        defs.iter()
+            .any(|def| matches!(def.mode, TriggerMode::Unknown(_))),
+        "got {defs:?}"
+    );
+}
+
+// CR 601.1a + #13260: the third-person "a player plays a land or casts a spell"
+// (Cemetery Gatekeeper) is not read by the PlayCard subject parser, so it stays
+// two disjoint triggers — equivalent in play, since one play is never both a
+// land play and a cast.
+#[test]
+fn trigger_lines_player_plays_land_or_casts_spell_stays_split() {
+    let defs = parse_trigger_lines(
+        "Whenever a player plays a land or casts a spell, if it shares a card type with the exiled card, this creature deals 2 damage to that player.",
+        "Cemetery Gatekeeper",
+    );
+    assert_eq!(defs.len(), 2, "got {defs:?}");
+    let modes: Vec<_> = defs.iter().map(|def| def.mode.clone()).collect();
+    assert!(modes.contains(&TriggerMode::LandPlayed), "got {modes:?}");
+    assert!(modes.contains(&TriggerMode::SpellCast), "got {modes:?}");
+    for def in &defs {
+        assert!(def.valid_target.is_none(), "got {:?}", def.valid_target);
+    }
+}
+
 #[test]
 fn trigger_you_cast_target_player_mill_instead_keeps_chosen_player() {
     let def = parse_trigger_line(
@@ -56826,23 +56926,24 @@ fn linked_shares_quality_condition(
     }
 }
 
-/// CR 603.4 + CR 607.2a (#12435): the leading guard is hoisted onto both halves
-/// of "play a land or cast a spell" and reads the linked exile.
+/// CR 603.4 + CR 607.2a (#12435): the leading guard is hoisted onto the single
+/// `PlayCard` trigger for "play a land or cast a spell" (CR 601.1a, #13260) and
+/// reads the linked exile.
 #[test]
-fn leading_shares_card_type_guard_is_hoisted_on_both_halves() {
+fn leading_shares_card_type_guard_is_hoisted_on_play_card() {
     let defs = parse_trigger_lines(
         "Whenever you play a land or cast a spell, if it shares a card type with the exiled card, create a 1/1 white Human creature token.",
         "Cemetery Protector",
     );
-    assert_eq!(defs.len(), 2);
+    assert_eq!(defs.len(), 1, "got {defs:?}");
+    let def = &defs[0];
+    assert_eq!(def.mode, TriggerMode::PlayCard);
     let expected =
         linked_shares_quality_condition(SharedQuality::CardType, TargetFilter::ExiledBySource);
-    for def in &defs {
-        assert_eq!(def.condition.as_ref(), Some(&expected));
-        let execute = def.execute.as_ref().expect("effect survives");
-        assert!(matches!(*execute.effect, Effect::Token { .. }));
-        assert!(execute.condition.is_none());
-    }
+    assert_eq!(def.condition.as_ref(), Some(&expected));
+    let execute = def.execute.as_ref().expect("effect survives");
+    assert!(matches!(*execute.effect, Effect::Token { .. }));
+    assert!(execute.condition.is_none());
 }
 
 /// CR 603.4: the same guard with another quality and a self reference.
@@ -56868,11 +56969,11 @@ fn leading_shares_quality_guard_with_unread_reference_declines() {
         "Whenever you play a land or cast a spell, if it shares a mana value with one or more uncrossed digits in the chosen number, cross out one of those digits and draw a card. Then if all ten digits are crossed out, you win the game.",
         "Duelists' Convocation International",
     );
-    assert_eq!(defs.len(), 2);
-    for def in &defs {
-        assert!(def.condition.is_none(), "got {:?}", def.condition);
-        assert!(format!("{:?}", def.execute).contains("Unimplemented"));
-    }
+    assert_eq!(defs.len(), 1, "got {defs:?}");
+    let def = &defs[0];
+    assert_eq!(def.mode, TriggerMode::PlayCard);
+    assert!(def.condition.is_none(), "got {:?}", def.condition);
+    assert!(format!("{:?}", def.execute).contains("Unimplemented"));
 }
 
 /// CR 108.3 + CR 102.2 + CR 102.3: Jon Irenicus, Shattered One, second ability,
