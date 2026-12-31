@@ -6,10 +6,12 @@ use crate::support::{restore, save, shared_card_db};
 use engine::game::ability_utils::declared_targets_in_chain;
 use engine::game::coverage::card_face_coverage;
 use engine::game::object_reads::Reader;
+use engine::game::perf_counters::take_cost_snapshot;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, ResolvedAbility, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, StackEntryKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
@@ -165,6 +167,51 @@ fn counter_original(r: &mut GameRunner, source: ObjectId, original: ObjectId, co
     assert_eq!(r.state().objects[&original].zone, Zone::Graveyard);
     assert_eq!(r.state().stack.len(), 1);
     trigger(r, source);
+}
+
+#[test]
+fn countered_zada_spell_has_constant_state_copies() {
+    let db = shared_card_db().unwrap();
+    let [two, five] = [2, 5].map(|count| {
+        let (mut s, zada) = board();
+        for _ in 0..count {
+            s.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
+        }
+        let growth = s.add_real_card(P0, "Giant Growth", Zone::Hand, db);
+        let counter = s.add_real_card(P1, "Counterspell", Zone::Hand, db);
+        let mut r = s.build();
+        r.cast(growth).target_object(zada).commit();
+        counter_original(&mut r, zada, growth, counter);
+        r.pass_holding_team().unwrap();
+        trigger(&r, zada);
+
+        let before = take_cost_snapshot();
+        let events = r.pass_holding_team().unwrap();
+        let copies = take_cost_snapshot().since(before).state_copies;
+        // CR 707.10d: All copies are on the stack before any resolves.
+        assert_eq!(r.state().stack.len(), count);
+        assert!(r
+            .state()
+            .stack
+            .iter()
+            .all(|entry| r.state().objects[&entry.id].is_token));
+        // CR 608.2h: Each one copies the countered spell, not an earlier copy.
+        let originals: Vec<ObjectId> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::SpellCopied { original_id, .. } => Some(*original_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(originals, vec![growth; count]);
+        // Reading the countered spell uses up no object ids.
+        let ids: Vec<u64> = r.state().stack.iter().map(|entry| entry.id.0).collect();
+        assert!(ids.windows(2).all(|pair| pair[1] == pair[0] + 1));
+        assert!(matches!(r.state().waiting_for, WaitingFor::Priority { .. }));
+        copies
+    });
+    // One state copy per spell copy would make these differ by three.
+    assert_eq!(two, five);
 }
 
 // CR 400.7 + CR 707.10d: The returned creature can receive a copy of its Adventure.

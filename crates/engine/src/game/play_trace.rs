@@ -3345,6 +3345,7 @@ mod tests {
             optional: false,
             decline_runs_continuation: false,
             cardinality: crate::types::ability::ObjectSelectionCardinality::SINGLE,
+            purpose: crate::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         };
         let may = WaitingFor::OptionalEffectChoice {
