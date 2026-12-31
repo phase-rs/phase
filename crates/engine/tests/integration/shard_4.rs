@@ -586,6 +586,7 @@ mod nykthos_paragon_life_gain_counters;
 mod oath_cycle_target_restriction;
 mod oath_of_teferi;
 mod ob_nixilis_captive_kingpin_life_loss;
+mod obelisk_of_undoing;
 mod obliterate_regression;
 mod oblivions_hunger_conditional_draw;
 mod off_zone_keyword_instances;
