@@ -740,7 +740,7 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.prompt-family-display-acks-unsupported",
         area: "prompts",
-        reason: "Corrected: the previous text claimed Phase has no matching WaitingFor for RevealCards. It does — WaitingFor::RevealChoice { cards, filter, optional, decline_runs_continuation } (game_state.rs). The mismatch is the response payload, not the state's existence. RevealChoice is answered by GameAction::SelectCards { cards }: a normal reveal picks exactly one card, and under `optional` an EMPTY selection is not a no-op but an explicit decline that runs the source's decline branch (CR 701.20a). RevealCardsOutput has exactly one variant, RevealCardsAcknowledged, a bare ack with no card payload — so routing RevealChoice through RevealCards would submit an empty selection every time, silently declining every optional reveal and submitting an illegal count for every mandatory one. Re-verified: this is a FIDELITY gap, not a coverage one. RevealChoice does NOT fall to local.prompt-unsupported — it classifies as HumanResponseModel::ExactCandidates (interaction.rs), so the generic projection serves it as ChooseFromSelection: one labelled option per revealable card at min/max 1, plus a third option carrying the empty decline when `optional`, each resolving back to the SelectCards above. What is lost is presentation — every card reaches the client as its name, where ChooseCards would carry the card itself. The card family is unreachable from here because only a Select schema is reclassified as cards (card_selection_candidates) and a one-of list is not one. Both halves are exhibited by a_mandatory_reveal_renders_as_a_selection_and_answers_with_the_chosen_card and an_optional_reveal_offers_the_decline_as_an_empty_selection rather than asserted here. DiceRolled is a separate case and is genuinely unreachable: none of the 127 WaitingFor variants reports a die roll, and game/effects/roll_die.rs sets no waiting_for at all — die results are applied inline, so there is no decision point to acknowledge.",
+        reason: "Corrected: the previous text claimed Phase has no matching WaitingFor for RevealCards. It does — WaitingFor::RevealChoice { cards, filter, optional, decline_runs_continuation } (game_state.rs). The mismatch is the response payload, not the state's existence. RevealChoice is answered by GameAction::SelectCards { cards }: a normal reveal picks exactly one card, and under `optional` an EMPTY selection is not a no-op but an explicit decline that runs the source's decline branch (CR 701.20a). RevealCardsOutput has exactly one variant, RevealCardsAcknowledged, a bare ack with no card payload — so routing RevealChoice through RevealCards would submit an empty selection every time, silently declining every optional reveal and submitting an illegal count for every mandatory one. Re-verified: this is a FIDELITY gap, not a coverage one. RevealChoice does NOT fall to local.prompt-unsupported. A selection that is itself the reveal (Blackmail, Metalworker) classifies as HumanResponseModel::Select and is served as cards through ChooseCards. A pick among already revealed cards classifies as HumanResponseModel::ExactCandidates (interaction.rs), so the generic projection serves it as ChooseFromSelection: one labelled option per revealable card at min/max 1, plus a third option carrying the empty decline when `optional`, each resolving back to the SelectCards above. What is lost is presentation — every card reaches the client as its name, where ChooseCards would carry the card itself. The card family is unreachable from here because only a Select schema is reclassified as cards (card_selection_candidates) and a one-of list is not one. Both halves are exhibited by a_mandatory_reveal_renders_as_a_selection_and_answers_with_the_chosen_card and an_optional_reveal_offers_the_decline_as_an_empty_selection rather than asserted here. DiceRolled is a separate case and is genuinely unreachable: none of the 127 WaitingFor variants reports a die roll, and game/effects/roll_die.rs sets no waiting_for at all — die results are applied inline, so there is no decision point to acknowledge.",
         suggested_protocol_extension: "None needed upstream for reveals — the prompt is already answerable, and raising it from labels to cards is local work: either a bespoke ChooseCards arm here (as DiscardChoice has, with its matching gate entry) or an engine projection that classifies the reveal as a card selection. For DiceRolled, treat it as a display event with audience and sequencing metadata rather than a prompt, since no engine pause backs it.",
     },
     UnsupportedCapability {
@@ -915,7 +915,7 @@ static UNSUPPORTED_PROTOCOL_CAPABILITIES: [UnsupportedCapability; 98] = [
     UnsupportedCapability {
         code: "local.prompt-unsupported",
         area: "prompts",
-        reason: "Narrowed: this is no longer the wildcard arm's blanket answer. The wildcard now routes to interaction_prompt(), which serves any waiting state the engine projects as a finite ExactChoices list — the largest response class by far — so an unnamed WaitingFor is no longer unmapped by default. What remains here is the degenerate projection: no opportunity for this viewer, or an opportunity whose choice list is empty. Neither is a missing protocol shape; both mean there is nothing for this seat to answer, which is an engine or sequencing condition rather than a capability gap.",
+        reason: "Narrowed: this is no longer the wildcard arm's blanket answer. The wildcard now routes to interaction_prompt(), which serves any waiting state the engine projects as a finite ExactChoices list — the largest response class by far — so an unnamed WaitingFor is no longer unmapped by default. What remains here is the degenerate projection: no opportunity for this viewer, or an opportunity that needs a pick from an empty choice list. Neither is a missing protocol shape; both mean there is nothing for this seat to answer, which is an engine or sequencing condition rather than a capability gap.",
         suggested_protocol_extension: "None needed upstream. If this is observed while the seat genuinely owes a decision, it is an interaction-projection defect to fix, not a family to add.",
     },
     UnsupportedCapability {
@@ -2009,7 +2009,10 @@ fn interaction_prompt(
             return unsupported_prompt(waiting_for, "local.interaction-schema-response-unmapped")
         }
     };
-    if choices.is_empty() {
+    // CR 107.1c: an empty list is answered by choosing nothing when zero is
+    // allowed. The engine still asks, because what a hidden zone holds is not
+    // public (CR 400.2): Metalworker with no artifact card in hand.
+    if choices.is_empty() && min_total > 0 {
         return unsupported_prompt(waiting_for, "local.prompt-unsupported");
     }
     // A subset over a list of objects is a card selection, which `ChooseCards`
@@ -5026,6 +5029,7 @@ mod tests {
     use engine::game::engine::apply_as_current;
     use engine::game::game_object::BackFaceData;
     use engine::game::interaction::bind_interaction_authority;
+    use engine::game::scenario::{GameScenario, P0};
     use engine::game::zones::create_object;
     use engine::types::ability::{
         AbilityCost, CounterTriggerFilter, Effect, EffectKind, ResolvedAbility, TargetFilter,
@@ -5035,9 +5039,10 @@ mod tests {
     use engine::types::card_type::CoreType;
     use engine::types::counter::CounterType;
     use engine::types::game_state::{
-        DamageSlot, MulliganDecisionEntry, MulliganDecisionPhase, OutsideGameChoiceEntry,
-        OutsideGameChoiceSource, PayableResource, PendingCast, PendingMulliganAction, PtDirection,
-        StackEntry, TargetEffectDetail, TargetSelectionProgress, TargetSelectionSlot,
+        CastPaymentMode, DamageSlot, MulliganDecisionEntry, MulliganDecisionPhase,
+        OutsideGameChoiceEntry, OutsideGameChoiceSource, PayableResource, PendingCast,
+        PendingMulliganAction, PtDirection, StackEntry, TargetEffectDetail,
+        TargetSelectionProgress, TargetSelectionSlot,
     };
     use engine::types::identifiers::CardId;
     use engine::types::interaction::InteractionSessionId;
@@ -7599,12 +7604,12 @@ mod tests {
     /// A reveal is answerable today, and the answer is the reveal action.
     ///
     /// The exhibit behind `local.prompt-family-display-acks-unsupported`, which
-    /// is a *fidelity* entry rather than a coverage one. `RevealChoice` — the
-    /// engine's pause for a CR 701.20a reveal — classifies as
-    /// `ExactCandidates`, so the generic projection
-    /// serves it: the engine materializes one candidate per revealable card and
-    /// the adapter renders them as labelled options. Both halves of that entry
-    /// are pinned here.
+    /// is a *fidelity* entry rather than a coverage one. A `RevealChoice` over
+    /// already revealed cards classifies as `ExactCandidates` (a selection that
+    /// is itself the reveal, as for Blackmail, classifies as `Select`), so the
+    /// generic projection serves it: the engine materializes one candidate per
+    /// revealable card and the adapter renders them as labelled options. Both
+    /// halves of that entry are pinned here.
     ///
     /// 1. The prompt is `ChooseFromSelection`, not `ChooseCards` — the residual
     ///    gap, since only the `Select` schema is reclassified as cards
@@ -7643,6 +7648,7 @@ mod tests {
             optional: false,
             decline_runs_continuation: false,
             cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
+            purpose: engine::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         };
         bind_interaction_authority(
@@ -7690,6 +7696,111 @@ mod tests {
         );
     }
 
+    /// CR 605.3b + CR 701.20a + CR 107.1c: Metalworker's "reveal any number of
+    /// artifact cards" with a hand that holds none. The engine still asks, because
+    /// what the hand holds is hidden (CR 400.2), and the only answer is to reveal
+    /// nothing. The second board offers its two artifacts and reveals the second.
+    #[test]
+    fn metalworker_with_only_a_forest_in_hand_is_answered_with_no_cards() {
+        for artifacts in [
+            &[][..],
+            &[("Phyrexian Walker", 0, 3), ("Memnite", 1, 1)][..],
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let metalworker = scenario
+                .add_creature_from_oracle(
+                    P0,
+                    "Metalworker",
+                    1,
+                    2,
+                    "{T}: Reveal any number of artifact cards in your hand. Add {C}{C} for \
+                     each card revealed this way.",
+                )
+                .as_artifact()
+                .id();
+            let forest = scenario.add_land_to_hand(P0, "Forest").id();
+            let artifacts: Vec<ObjectId> = artifacts
+                .iter()
+                .map(|&(name, power, toughness)| {
+                    scenario
+                        .add_creature_to_hand(P0, name, power, toughness)
+                        .as_artifact()
+                        .id()
+                })
+                .collect();
+            let mut runner = scenario.build();
+            bind_interaction_authority(
+                runner.state_mut(),
+                InteractionSessionId("metalworker".to_string()),
+            )
+            .expect("valid interaction authority binding");
+            runner
+                .act(GameAction::ActivateAbility {
+                    source_id: metalworker,
+                    ability_index: 0,
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("Metalworker's ability can be activated");
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::RevealChoice { player: P0, cards, .. } if *cards == artifacts
+                ),
+                "reach: P0 is asked which artifact cards to reveal, got {:?}",
+                runner.state().waiting_for
+            );
+
+            let prepared =
+                prepare_snapshot_with_prompt_id(runner.state(), P0, "game-a", 42).unwrap();
+            let prompt = build_prompt(&prepared, &lookup).unwrap().input;
+            let PromptInput::Upstream(UpstreamPromptInput::ChooseCards(input)) = prompt else {
+                panic!("the reveal is served as a card selection, got {prompt:?}");
+            };
+            assert_eq!(
+                (input.cards.len(), input.min, input.max),
+                (artifacts.len(), 0, artifacts.len())
+            );
+
+            let picked = artifacts.last().copied();
+            let action = translate_response(
+                42,
+                PromptOutput::ChooseCards(ChooseCardsOutput::ChooseCardsDecision {
+                    chosen_card_ids: input
+                        .cards
+                        .last()
+                        .map(|card| card.id.clone())
+                        .into_iter()
+                        .collect(),
+                }),
+                &prepared.prompt_context(),
+                runner.state(),
+            )
+            .expect("the selection resolves back through the engine");
+            assert_eq!(
+                action,
+                GameAction::SelectCards {
+                    cards: picked.into_iter().collect(),
+                }
+            );
+            runner.act(action).expect("the engine accepts the answer");
+
+            let state = runner.state();
+            assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+            let pool = &state.players[0].mana_pool;
+            assert_eq!(
+                (pool.total(), pool.count_color(ManaType::Colorless)),
+                if picked.is_some() { (2, 2) } else { (0, 0) }
+            );
+            assert!(state.objects[&metalworker].tapped);
+            for card in artifacts.iter().chain([&forest]) {
+                assert_eq!(state.objects[card].zone, Zone::Hand);
+            }
+            assert!(state.stack.is_empty());
+            assert!(state.resolution_stack.is_empty());
+        }
+    }
+
     /// The optional branch of the same prompt, which is what makes the
     /// `RevealCards` family actively wrong rather than merely low-fidelity.
     ///
@@ -7728,6 +7839,7 @@ mod tests {
             optional: true,
             decline_runs_continuation: false,
             cardinality: engine::types::ability::ObjectSelectionCardinality::SINGLE,
+            purpose: engine::types::game_state::RevealChoicePurpose::PickFromRevealed,
             pending_mana_ability: None,
         };
         bind_interaction_authority(

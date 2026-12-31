@@ -1775,6 +1775,10 @@
       "subtitleReveal": "Wähle eine Karte zum Aufdecken oder lehne ab",
       "subtitleChoose": "Wähle eine Karte",
       "subtitleRevealAnyNumber": "Wähle beliebig viele Karten zum Aufdecken",
+      "subtitleRevealCount_one": "Wähle {{count}} Karte zum Aufdecken",
+      "subtitleRevealCount_few": "Wähle {{count}} Karten zum Aufdecken",
+      "subtitleRevealCount_many": "Wähle {{count}} Karten zum Aufdecken",
+      "subtitleRevealCount_other": "Wähle {{count}} Karten zum Aufdecken",
       "subtitleChooseCount": "Wähle {{count}} Karten"
     },
     "search": {
