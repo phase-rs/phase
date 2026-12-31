@@ -29776,15 +29776,24 @@ fn player_scope_sacrifice_step(
     })
 }
 
+/// CR 101.4b: open the prompt of the parked player-scope sacrifice, showing the
+/// chooser what the players before them chose, forced picks included. Every caller
+/// parks the carrier first; its selections are the only record of those choices.
 pub(crate) fn set_player_scope_sacrifice_waiting_for(
     state: &mut GameState,
     prompt: PlayerScopeSacrificePrompt,
     source_id: ObjectId,
 ) {
+    let mut prior_choices = crate::types::resolution::PublicZoneChoices::default();
+    if let Some(pending) = &state.pending_player_scope_sacrifice_choice {
+        for (player, cards) in &pending.selections {
+            prior_choices.extend(public_zone_choices_for_selection(state, *player, cards));
+        }
+    }
     state.set_waiting_for(player_scope_sacrifice_waiting_for(
         prompt,
         source_id,
-        Default::default(),
+        prior_choices,
     ));
 }
 

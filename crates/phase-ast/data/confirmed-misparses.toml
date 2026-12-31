@@ -537,7 +537,6 @@ face = [
   { key = "fall of the impostor", class = "target_wrong", clauses = ["III — Exile a creature with the greatest power among creatures target opponent controls."] },
   { key = "fall of the thran", class = "wrong_count", clauses = ["II, III — Each player returns two land cards from their graveyard to the battlefield."] },
   { key = "farsight ritual", class = "missing_effect", clauses = ["Look at the top four cards of your library. If this spell was bargained, look at the top eight cards of your library instead. Put two of them into your hand and the rest on the bottom of your library in a random order."] },
-  { key = "fatal grudge", class = "missing_effect", clauses = ["Each opponent chooses a permanent they control that shares a card type with the sacrificed permanent and sacrifices it."] },
   { key = "fated clash", class = "missing_effect", clauses = ["Target creature you control and target creature an opponent controls each gain indestructible until end of turn."] },
   { key = "fateful handoff", class = "wrong_player", clauses = ["An opponent gains control of that permanent."] },
   { key = "faunsbane troll", class = "target_wrong", clauses = ["{1}, Sacrifice an Aura attached to this creature: This creature fights target creature you don't control."] },
