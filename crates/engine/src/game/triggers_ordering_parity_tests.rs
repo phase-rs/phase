@@ -24,9 +24,9 @@ use crate::game::game_object::GameObject;
 use crate::test_support::shared_card_db;
 use crate::types::ability::{
     AbilityCondition, AbilityDefinition, AggregateFunction, ChoiceType, Comparator, ControllerRef,
-    Effect, ObjectScope, PlayerFilter, PlayerScope, QuantityExpr, QuantityRef, ResolvedAbility,
-    SearchSelectionConstraint, TargetFilter, TargetSelectionMode, TriggerCondition,
-    TriggerConstraint, TriggerDefinition, TypedFilter,
+    Effect, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope, QuantityExpr, QuantityRef,
+    ResolvedAbility, SearchSelectionConstraint, TargetFilter, TargetSelectionMode,
+    TriggerCondition, TriggerConstraint, TriggerDefinition, TypedFilter,
 };
 use crate::types::card::CardFace;
 use crate::types::card_type::Supertype;
@@ -1889,13 +1889,18 @@ fn defense_ability() -> ResolvedAbility {
     ra(sacrifice_self()).sub_ability(search)
 }
 
-/// S-1 — Defense of the Heart shape. POS: same-event 2-copy, both P0, sources
-/// installed owner==controller==P0; the opponents'-board census read is
-/// ctrl-disjoint (Opponents) from the your-library battlefield entry (You) ⇒
-/// AUTO. NEG reach-guard: flip the read's controller to `You` ⇒ ctrl spans
-/// overlap ⇒ PROMPT. The NEG also proves the auto is NOT a `source_independent`
-/// fast-path fluke — `Sacrifice{SelfRef}` keeps `source_independent` false in
-/// both, so only the membership-ctrl span differs.
+/// S-1 — Defense of the Heart's effect chain with an opponents'-board
+/// `ObjectCount` gate, which pins the controller span. The card's own gate is
+/// `PlayerCount(ControlsCount)`, which reports no board read; it is the added
+/// case. POS: same-event 2-copy, both P0, sources installed
+/// owner==controller==P0; the opponents'-board census read is ctrl-disjoint
+/// (Opponents) from the your-library battlefield entry (You) ⇒ AUTO. The added
+/// case is AUTO too: a copy only adds creatures you control, so it can't change
+/// the other copy's check of an opponent's creatures. NEG reach-guard: flip the
+/// read's controller to `You` ⇒ ctrl spans overlap ⇒ PROMPT. The NEG also proves
+/// the auto is NOT a `source_independent` fast-path fluke — `Sacrifice{SelfRef}`
+/// keeps `source_independent` false in both, so only the membership-ctrl span
+/// differs.
 #[test]
 fn s1_defense_membership_ctrl_span() {
     let mut state = empty_state();
@@ -1925,6 +1930,41 @@ fn s1_defense_membership_ctrl_span() {
     assert!(
         group_is_order_independent(&state, &pos),
         "S1 POS: opponents'-board read × your-library entry are ctrl-disjoint ⇒ auto"
+    );
+
+    let card_cond = || TriggerCondition::QuantityComparison {
+        lhs: qref(QuantityRef::PlayerCount {
+            filter: PlayerFilter::ControlsCount {
+                relation: PlayerRelation::Opponent,
+                filter: TargetFilter::Typed(TypedFilter::creature()),
+                comparator: Comparator::GE,
+                count: Box::new(qfix(3)),
+            },
+        }),
+        comparator: Comparator::GE,
+        rhs: qfix(1),
+    };
+    let card = vec![
+        ctx_c_from_observed_source(
+            &state,
+            10,
+            0,
+            defense_ability(),
+            Some(card_cond()),
+            ev.clone(),
+        ),
+        ctx_c_from_observed_source(
+            &state,
+            11,
+            0,
+            defense_ability(),
+            Some(card_cond()),
+            ev.clone(),
+        ),
+    ];
+    assert!(
+        group_is_order_independent(&state, &card),
+        "S1 card: a per-opponent creature threshold can't be fed by a your-library entry ⇒ auto"
     );
 
     let neg_cond = || obj_count_cmp(creatures_of(ControllerRef::You), Comparator::GE, 3);

@@ -1160,7 +1160,8 @@ fn feeds(reads: KindSet, writes: KindSet, context: FeedContext<'_>) -> bool {
     // CR 400.1 zones), and PR-6.75 controller-refined (`mctrl_ok`, CR 110.2). A
     // battlefield token creation cannot feed a graveyard read even though both
     // name "creature" — their zones are disjoint (Tombstone); and an opponents'-
-    // board count cannot feed a your-cards battlefield entry (Defense of the Heart).
+    // board count (an `ObjectCount` with controller `Opponent`) cannot feed a
+    // your-cards battlefield entry.
     if reads.set_membership
         && writes.set_membership
         && census_overlap(context.read_census, context.write_census)
@@ -4368,9 +4369,9 @@ fn board_membership_read(filter: &TargetFilter) -> RwProfile {
     // (Tombstone Stairwell's Zombie count reads the GRAVEYARD, not the battlefield
     // its own tokens enter). No `InZone` ⇒ `Any` (fail-closed, unchanged behavior).
     p.reads_membership_zones = zones_of_filter(filter);
-    // §4.3.7 (CR 110.2): the controller-field span the read observes (Defense of
-    // the Heart's "creatures an opponent controls" ⇒ Opponents). Unrefined /
-    // composite filters ⇒ Any.
+    // §4.3.7 (CR 110.2): the controller-field span the read observes (Smaug,
+    // Wicked Worm's "the number of artifacts your opponents control" ⇒ Opponents).
+    // Unrefined / composite filters ⇒ Any.
     p.reads_membership_ctrl = ctrl_span_of_filter(filter);
     // CR 603.10a (PR-6.75 c5): a read whose filter names a per-member-bound set /
     // attachment / chosen referent is member-distinct ⇒ refuses batch-T1.

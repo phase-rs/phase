@@ -7603,17 +7603,23 @@ fn self_cost_reduction_leading_if_opponent_controls_threshold() {
         "If an opponent controls seven or more lands, this spell costs {6} less to cast.",
     )
     .expect("Avatar of Fury cost reduction must parse");
-    assert!(
-        matches!(
-            def.condition,
-            Some(StaticCondition::QuantityComparison {
-                comparator: Comparator::GE,
-                rhs: QuantityExpr::Fixed { value: 7 },
-                ..
-            })
-        ),
-        "leading-if gate must survive as an opponent-controls >= 7 comparison, got {:?}",
-        def.condition
+    assert_eq!(
+        def.condition,
+        Some(StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::PlayerCount {
+                    filter: PlayerFilter::ControlsCount {
+                        relation: PlayerRelation::Opponent,
+                        filter: TargetFilter::Typed(TypedFilter::land()),
+                        comparator: Comparator::GE,
+                        count: Box::new(QuantityExpr::Fixed { value: 7 }),
+                    },
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        }),
+        "leading-if gate must survive as one opponent controlling >= 7 lands"
     );
 }
 

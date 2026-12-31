@@ -82,6 +82,7 @@ mod amass_the_components;
 mod ambitious_augmenter;
 mod ambuscade_one_sided_fight_anaphoric;
 mod amphin_mutineer_regression;
+mod an_opponent_controls_threshold;
 mod anax_instead_branch_not_chain;
 mod anchor_to_reality;
 mod ancient_cellarspawn_cost_matrix;

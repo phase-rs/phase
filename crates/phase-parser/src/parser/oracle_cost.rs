@@ -3244,9 +3244,10 @@ mod tests {
     use super::*;
     use crate::parser::oracle_util::GRANTING_SELF_PLACEHOLDER;
     use crate::types::ability::{
-        ControllerRef, DiscardSelfScope, FilterProp, ObjectScope, QuantityExpr,
+        ControllerRef, DiscardSelfScope, FilterProp, ObjectScope, ParsedCondition, QuantityExpr,
         SacrificeRequirement, SharedQuality, TypeFilter, TypedFilter,
     };
+    use crate::types::card_type::Supertype;
     use crate::types::counter::CounterMatch;
     use crate::types::mana::{ManaCost, ManaCostShard};
 
@@ -6989,7 +6990,28 @@ mod tests {
         .expect("opponent nonbasic land gate should parse");
         assert_eq!(reduction.amount_per, 4);
         assert_eq!(reduction.count, QuantityExpr::Fixed { value: 1 });
-        assert!(reduction.condition.is_some());
+        // CR 109.4 + CR 109.5: one single opponent must control the four lands.
+        assert_eq!(
+            reduction.condition,
+            Some(ParsedCondition::QuantityComparison {
+                lhs: QuantityExpr::Ref {
+                    qty: QuantityRef::PlayerCount {
+                        filter: PlayerFilter::ControlsCount {
+                            relation: PlayerRelation::Opponent,
+                            filter: TargetFilter::Typed(TypedFilter::land().properties(vec![
+                                FilterProp::NotSupertype {
+                                    value: Supertype::Basic,
+                                },
+                            ])),
+                            comparator: Comparator::GE,
+                            count: Box::new(QuantityExpr::Fixed { value: 4 }),
+                        },
+                    },
+                },
+                comparator: Comparator::GE,
+                rhs: QuantityExpr::Fixed { value: 1 },
+            })
+        );
     }
 
     /// Regression: the "for each" scaling form is unchanged and carries no
