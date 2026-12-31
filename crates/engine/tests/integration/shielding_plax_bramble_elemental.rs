@@ -3419,11 +3419,19 @@ fn venture_to_storeroom(paint_green: bool) -> Storeroom {
     }
 }
 
+/// P0 casts Acererak and both players pass once, so it enters and its ability triggers.
+fn cast_acererak(runner: &mut GameRunner, acererak: ObjectId) {
+    let waiting = runner.state().stack.len();
+    runner.cast(acererak).commit();
+    runner.pass_both_players();
+    assert_eq!(runner.state().objects[&acererak].zone, Zone::Battlefield);
+    assert_eq!(runner.state().stack.len(), waiting + 1);
+}
+
 /// P0 ventures into the dungeon: Acererak enters and returns to P0's hand.
 fn venture(runner: &mut GameRunner, acererak: ObjectId) {
-    runner.cast(acererak).commit();
-    runner.resolve_top();
-    runner.resolve_top();
+    cast_acererak(runner, acererak);
+    runner.pass_both_players();
     assert_eq!(runner.state().objects[&acererak].zone, Zone::Hand);
 }
 
@@ -3610,8 +3618,7 @@ fn waiting_dungeon_rooms_read_their_card_once() {
         assert_eq!(room.runner.state().stack.len(), 2);
 
         perf_counters::reset();
-        room.runner.cast(room.acererak).commit();
-        room.runner.resolve_top();
+        cast_acererak(&mut room.runner, room.acererak);
         let counted = perf_counters::snapshot();
         assert_eq!(room.runner.state().stack.len(), 3);
         let copies = counted.dungeon_card_projections;

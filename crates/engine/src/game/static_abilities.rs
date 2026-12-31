@@ -5021,7 +5021,7 @@ mod tests {
         // hand-discard shape with the later return under another controller.
         // Nearest printed route: Ghost-Lit Raider, "Channel — {3}{R}, Discard
         // this card: It deals 4 damage to target creature." Its public activation
-        // leaves an exit record, so it doesn't reach this fallback; see
+        // reads the card in the graveyard instead (CR 400.7j); see
         // redirected_channel_damage_from_a_discarded_card_is_prevented.
         let discarded = create_object(
             &mut state,
