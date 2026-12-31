@@ -6582,8 +6582,7 @@ async fn handle_socket(
     // The slot was reserved before the upgrade; from here the two `fetch_sub`
     // paths below own the release, so the guard must not also fire.
     slot.disarm();
-    let count = online_count;
-    info!(online_count = count, "client connected");
+    info!(online_count, "client connected");
 
     let mut identity = SocketIdentity {
         heartbeat_host: Some(heartbeat_host),
@@ -6614,8 +6613,8 @@ async fn handle_socket(
     let hello = native_server_hello(mode, public_url.clone(), None);
     if socket.enqueue_reply(hello).is_err() {
         transport.shutdown().await;
-        let count = player_count.fetch_sub(1, Ordering::Relaxed) - 1;
-        broadcast_player_count(&lobby_subscribers, count).await;
+        player_count.fetch_sub(1, Ordering::Relaxed);
+        broadcast_player_count(&lobby_subscribers, &player_count).await;
         return;
     }
 
@@ -6651,7 +6650,7 @@ async fn handle_socket(
         application,
     )));
     let mut closed = transport.closed();
-    broadcast_player_count(&lobby_subscribers, count).await;
+    broadcast_player_count(&lobby_subscribers, &player_count).await;
     let accepted = tokio::select! {
         biased;
         _ = closed.wait_for(Option::is_some) => None,
@@ -6835,12 +6834,16 @@ async fn handle_socket(
         .await;
     }
 
-    let count = player_count.fetch_sub(1, Ordering::Relaxed) - 1;
-    broadcast_player_count(&lobby_subscribers, count).await;
+    player_count.fetch_sub(1, Ordering::Relaxed);
+    broadcast_player_count(&lobby_subscribers, &player_count).await;
 }
 
-async fn broadcast_player_count(lobby_subscribers: &SharedLobbySubscribers, count: u32) {
+async fn broadcast_player_count(
+    lobby_subscribers: &SharedLobbySubscribers,
+    player_count: &SharedPlayerCount,
+) {
     let subs = lobby_subscribers.lock().await;
+    let count = player_count.load(Ordering::Relaxed);
     let msg = ServerMessage::PlayerCount { count };
     for sub in subs.iter() {
         let _ = sub.tx.send(msg.clone());
@@ -23721,8 +23724,7 @@ async fn seat_guest_and_start(
                     .await;
                 }
             }
-            let count = player_count.load(Ordering::Relaxed);
-            broadcast_player_count(lobby_subscribers, count).await;
+            broadcast_player_count(lobby_subscribers, player_count).await;
         }
         Ok(JoinOutcome::Started { public_before }) => {
             #[cfg(test)]
@@ -25866,8 +25868,7 @@ async fn handle_client_message(
                 // Send initial slot state so host sees themselves in the room.
                 broadcast_player_slots(state, connections, &game_code).await;
 
-                let count = player_count.load(Ordering::Relaxed);
-                broadcast_player_count(lobby_subscribers, count).await;
+                broadcast_player_count(lobby_subscribers, player_count).await;
             }
         }
 
@@ -34195,6 +34196,58 @@ mod issue_4548_full_create_tests {
         server.abort();
 
         assert!(result.is_ok(), "mixed-version lobby broadcast timed out");
+    }
+
+    #[tokio::test]
+    async fn lobby_player_count_uses_live_count_after_subscriber_lock() {
+        let (url, server, _temp_dir, app) = spawn_full_mode_server().await;
+        let result = tokio::time::timeout(Duration::from_secs(2), async {
+            let (mut subscriber, _) = subscribe(&url).await;
+            // Drain the count sent by the subscription itself, leaving the two
+            // connections' queued publications.
+            while !matches!(
+                recv_server_message(&mut subscriber).await,
+                ServerMessage::PlayerCount { .. }
+            ) {}
+            assert_eq!(app.player_count.load(Ordering::Relaxed), 1);
+
+            let held = app.lobby_subscribers.lock().await;
+            let mut first = tokio_tungstenite::connect_async(&url)
+                .await
+                .expect("first upgrade")
+                .0;
+            assert!(matches!(
+                recv_server_message(&mut first).await,
+                ServerMessage::ServerHello { .. }
+            ));
+            let mut second = tokio_tungstenite::connect_async(&url)
+                .await
+                .expect("second upgrade")
+                .0;
+            assert!(matches!(
+                recv_server_message(&mut second).await,
+                ServerMessage::ServerHello { .. }
+            ));
+            assert_eq!(app.player_count.load(Ordering::Relaxed), 3);
+            drop(held);
+
+            let mut published = Vec::new();
+            while published.len() < 2 {
+                if let ServerMessage::PlayerCount { count } =
+                    recv_server_message(&mut subscriber).await
+                {
+                    published.push(count);
+                }
+            }
+            assert_eq!(
+                published,
+                vec![3, 3],
+                "every queued publication must report the live count"
+            );
+        })
+        .await;
+        server.abort();
+        result.expect("lobby player count after subscriber lock");
     }
 
     #[tokio::test]

@@ -269,6 +269,15 @@ describe("DistributeAmongModal", () => {
     expect(screen.getByText("Distribute 2 lore counter")).toBeInTheDocument();
   });
 
+  it("calls a divided prevention shield prevention, not damage", () => {
+    render(<DistributeAmongModal data={distributeAmongData({ type: "Prevention" })} />);
+
+    expect(screen.getByText("Distribute 2 damage prevention")).toBeInTheDocument();
+    expect(
+      screen.getByText("Assign at least 1 damage prevention to each target. Remaining: 2"),
+    ).toBeInTheDocument();
+  });
+
   it("allows a resolution-time division among any number of candidates", () => {
     render(
       <DistributeAmongModal
