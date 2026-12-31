@@ -10931,10 +10931,9 @@ fn empty_mana_pool_applier(
 ///
 /// For the handler addressed by `rid.index` in
 /// `state.pending_step_end_mana_handlers`, walks `units` and flips each
-/// `Drop`-disposition unit whose color matches the handler filter to either
-/// `Keep` (CR 614.6, `StepEndManaAction::Retain`) or `Recolor(_)`
-/// (CR 614.1a, `StepEndManaAction::Transform(_)`). Records the handler on
-/// the event's `applied` set so CR 614.5 prevents re-application.
+/// `Drop`-disposition unit whose color matches the handler filter to
+/// `Recolor(_)` (CR 614.1a, `StepEndManaAction::Transform(_)`). Records the
+/// handler on the event's `applied` set so CR 614.5 prevents re-application.
 // clippy::result_large_err: see `apply_shield_counter_replacement` — the Err
 // arm carries an inherent `ProposedEvent` from the shared replacement pipeline.
 #[allow(clippy::result_large_err)]
@@ -10985,6 +10984,9 @@ fn apply_empty_mana_pool_replacement(
             }
         }
         match entry.action {
+            // CR 614.17: retention is no replacement and is settled when the event is
+            // built (`turns::UnspentManaEffects`). Only a choice saved before that was
+            // so can still hold such an entry; answering it keeps the mana.
             StepEndManaAction::Retain => unit.disposition = UnitDisposition::Keep,
             StepEndManaAction::Transform(t) => unit.disposition = UnitDisposition::Recolor(t),
         }
@@ -16578,7 +16580,8 @@ fn find_applicable_replacements_for_batch(
             // CR 614.5 secondary correctness: handler applies iff at least one
             // unit has `Drop` disposition AND the filter accepts that unit's
             // color. Handlers do not re-act on units they have already
-            // transformed (disposition is now Keep / Recolor).
+            // transformed (disposition is now Recolor), nor on units that can't be
+            // lost (Keep, CR 614.17c).
             let applicable = units.iter().any(|u| {
                 if !matches!(u.disposition, UnitDisposition::Drop) {
                     return false;
@@ -27427,7 +27430,7 @@ pub(crate) fn pending_replacement_needs_reconsult(
     state: &mut GameState,
     published_actor: Option<PlayerId>,
 ) -> bool {
-    super::turns::refresh_pending_unspent_mana_handlers(state);
+    let mana_loss_changed = super::turns::refresh_pending_unspent_mana_loss(state);
     prepare_replacement_index_for_pipeline(state);
     let pending = state
         .pending_replacement
@@ -27454,7 +27457,8 @@ pub(crate) fn pending_replacement_needs_reconsult(
                     || replacement_choice_player(state, &pending.proposed, *rid) != published_actor
             })
         } else {
-            replacement_order_choice_player(state, &pending.proposed) != published_actor
+            mana_loss_changed
+                || replacement_order_choice_player(state, &pending.proposed) != published_actor
                 || candidates.len() != pending.candidates.len()
                 || candidates
                     .iter()
@@ -31442,7 +31446,7 @@ mod tests {
                 source,
                 CardId(1),
                 PlayerId(0),
-                "Omnath, Locus of Mana".to_string(),
+                "Horizon Stone".to_string(),
                 Zone::Battlefield,
             ),
         );
@@ -31452,8 +31456,8 @@ mod tests {
                 source,
                 controller: PlayerId(0),
                 filter: None,
-                action: StepEndManaAction::Retain,
-                description: "Retain green mana".to_string(),
+                action: StepEndManaAction::Transform(ManaType::Colorless),
+                description: "becomes colorless instead".to_string(),
             }];
         state.pending_replacement = Some(PendingReplacement {
             damage_batch_id: Default::default(),
@@ -31506,8 +31510,8 @@ mod tests {
             ObjectId(0),
             "must not leak the EmptyManaPool ObjectId(0) sentinel to the frontend"
         );
-        assert_eq!(candidates[0].source_name, "Omnath, Locus of Mana");
-        assert_eq!(candidates[0].description, "Retain green mana");
+        assert_eq!(candidates[0].source_name, "Horizon Stone");
+        assert_eq!(candidates[0].description, "becomes colorless instead");
     }
 
     #[test]

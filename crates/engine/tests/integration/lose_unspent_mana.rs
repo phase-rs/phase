@@ -14,7 +14,7 @@ use engine::types::actions::GameAction;
 use engine::types::custom_format::old_school_93_94;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
     ManaColor, ManaCost, ManaCostShard, ManaExpiry, ManaRestriction, ManaType, ManaUnit,
@@ -25,12 +25,18 @@ use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
 const P2: PlayerId = PlayerId(2);
+const P3: PlayerId = PlayerId(3);
 
 const MANA_SHORT: &str =
     "Tap all lands target player controls and that player loses all unspent mana.";
 const UPWELLING: &str = "Players don't lose unspent mana as steps and phases end.";
 const HORIZON_STONE: &str = "If you would lose unspent mana, that mana becomes colorless instead.";
 const OMNATH_LOCUS_OF_ALL: &str = "If you would lose unspent mana, that mana becomes black instead.\nAt the beginning of your first main phase, look at the top card of your library. You may reveal that card if it has three or more colored mana symbols in its mana cost. If you do, add three mana in any combination of its colors and put it into your hand. If you don't reveal it, put it into your hand.";
+const OZAI: &str = "Trample, firebending 4, haste\nIf you would lose unspent mana, that mana becomes red instead.\nOzai has flying and indestructible as long as you have six or more unspent mana.";
+const CONTROL_MAGIC: &str = "Enchant creature\nYou control enchanted creature.";
+const DONATE: &str = "Target player gains control of target permanent you control.";
+const VEDALKEN_ORRERY: &str = "You may cast spells as though they had flash.";
+const MOX_SAPPHIRE: &str = "{T}: Add {U}.";
 const OMNATH_LOCUS_OF_MANA: &str = "You don't lose unspent green mana as steps and phases end.\nOmnath gets +1/+1 for each unspent green mana you have.";
 const THE_LAST_AGNI_KAI: &str = "Target creature you control fights target creature an opponent controls. If the creature the opponent controls is dealt excess damage this way, add that much {R}.\nUntil end of turn, you don't lose unspent red mana as steps and phases end.";
 const YURLOK: &str = "Vigilance\nA player losing unspent mana causes that player to lose that much life.\n{1}, {T}: Each player adds {B}{R}{G}.";
@@ -418,36 +424,181 @@ fn the_losing_players_departure_ends_the_loss() {
     assert!(runner.state().pending_step_end_mana_handlers.is_empty());
 }
 
-/// CR 616.1 + CR 614.5: at a phase end, the replacement P1 already applied keeps its effect
-/// when P2 leaves during the next choice, and the one still to apply is not lost.
-#[test]
-fn a_departure_keeps_the_replacements_already_applied_at_a_phase_end() {
+/// P1's phase-end board: Horizon Stone, Omnath, Locus of All and Omnath, Locus of Mana with
+/// a green and a red mana floating. P1 controls all three, but `departing` belongs to P2.
+fn retained_green_board(departing: &str) -> GameRunner {
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
+    let owner = |name| if name == departing { P2 } else { P1 };
     scenario
-        .add_artifact_from_oracle(P2, "Horizon Stone", HORIZON_STONE)
+        .add_artifact_from_oracle(owner("Horizon Stone"), "Horizon Stone", HORIZON_STONE)
         .controlled_by(P1);
-    scenario.add_creature_from_oracle(P1, "Omnath, Locus of Mana", 1, 1, OMNATH_LOCUS_OF_MANA);
+    scenario
+        .add_creature_from_oracle(
+            owner("Omnath, Locus of Mana"),
+            "Omnath, Locus of Mana",
+            1,
+            1,
+            OMNATH_LOCUS_OF_MANA,
+        )
+        .controlled_by(P1);
     scenario.add_creature_from_oracle(P1, "Omnath, Locus of All", 4, 4, OMNATH_LOCUS_OF_ALL);
     scenario.with_mana_pool(P1, mana(ManaType::Green, 1));
     scenario.with_mana_pool(P1, mana(ManaType::Red, 1));
     let mut runner = scenario.build();
-
     advance_one_phase(&mut runner);
-    let index = replacement_index_of(&runner, P1, 3, "green");
     runner
-        .act(GameAction::ChooseReplacement { index })
-        .expect("keep the green mana");
-    replacement_index(&runner, P1, "colorless");
-    concede(&mut runner, P2);
+}
 
+fn assert_combat_begins(runner: &GameRunner) {
     assert!(
         matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
         "{:?}",
         runner.state().waiting_for
     );
     assert_eq!(runner.state().phase, Phase::BeginCombat);
+}
+
+/// CR 101.2 + CR 614.17c: P1 can't lose the green mana, so no choice is about it. The two
+/// "becomes" replacements are offered for the red mana, and either leaves the green alone.
+#[test]
+fn mana_that_cant_be_lost_is_not_offered_to_a_replacement() {
+    for (description, color) in [
+        ("colorless", ManaType::Colorless),
+        ("black", ManaType::Black),
+    ] {
+        let mut runner = retained_green_board("Horizon Stone");
+        let index = replacement_index(&runner, P1, description);
+        runner
+            .act(GameAction::ChooseReplacement { index })
+            .expect("choose the replacement for the red mana");
+        assert_combat_begins(&runner);
+        assert_eq!(pool(&runner, P1), [ManaType::Green, color]);
+    }
+}
+
+/// CR 800.4a + CR 616.1: when Horizon Stone leaves with its owner during that choice, only
+/// Omnath, Locus of All still replaces the loss of the red mana. The phase goes on with
+/// green and black mana and without another choice.
+#[test]
+fn a_departure_at_a_phase_end_leaves_the_retained_mana_alone() {
+    let mut runner = retained_green_board("Horizon Stone");
+    replacement_index(&runner, P1, "colorless");
+    concede(&mut runner, P2);
+
+    assert_combat_begins(&runner);
     assert_eq!(pool(&runner, P1), [ManaType::Green, ManaType::Black]);
+}
+
+/// CR 614.17a + CR 800.4a: the mana isn't lost until the choice is made, so green mana that
+/// Omnath, Locus of Mana no longer protects is changed with the rest.
+#[test]
+fn mana_whose_protection_departs_is_lost_with_the_rest() {
+    let mut runner = retained_green_board("Omnath, Locus of Mana");
+    replacement_index(&runner, P1, "colorless");
+    concede(&mut runner, P2);
+
+    let index = replacement_index(&runner, P1, "colorless");
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("choose the replacement for both mana");
+    assert_combat_begins(&runner);
+    assert_eq!(pool(&runner, P1), vec![ManaType::Colorless; 2]);
+}
+
+fn pass_priority_to(runner: &mut GameRunner, player: PlayerId) {
+    for _ in 0..4 {
+        match runner.state().waiting_for {
+            WaitingFor::Priority { player: holder } if holder == player => return,
+            _ => runner
+                .act(GameAction::PassPriority)
+                .expect("the priority holder passes"),
+        };
+    }
+    panic!("{player:?} never got priority");
+}
+
+/// CR 616.1 + CR 614.5: a replacement that stops applying during the choice and later applies
+/// again is offered again, because it has not modified the event.
+///
+/// Omnath is P1's. P3 and then P2 enchant it with Control Magic, and P2 donates the newer
+/// Aura to P1, so P1 controls Omnath. When P2 leaves, the older Aura gives Omnath to P3; when
+/// P3 leaves too, it is P1's again.
+#[test]
+fn a_replacement_that_applies_again_is_offered_again() {
+    let mut scenario = GameScenario::new_n_player(4, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Mana Short", true, MANA_SHORT)
+        .id();
+    let omnath = scenario
+        .add_creature_from_oracle(P1, "Omnath, Locus of All", 4, 4, OMNATH_LOCUS_OF_ALL)
+        .id();
+    scenario.add_artifact_from_oracle(P1, "Horizon Stone", HORIZON_STONE);
+    scenario.add_creature_from_oracle(P1, "Ozai, the Phoenix King", 7, 7, OZAI);
+    let mox = scenario
+        .add_artifact_from_oracle(P1, "Mox Sapphire", MOX_SAPPHIRE)
+        .id();
+    let auras = [P3, P2].map(|player| {
+        scenario.add_artifact_from_oracle(player, "Vedalken Orrery", VEDALKEN_ORRERY);
+        let aura = scenario
+            .add_enchantment_to_hand_from_oracle(player, "Control Magic", "")
+            .with_subtypes(vec!["Aura"])
+            .from_oracle_text_with_keywords(&["Enchant"], CONTROL_MAGIC)
+            .id();
+        (player, aura)
+    });
+    let donate = scenario
+        .add_spell_to_hand_from_oracle(P2, "Donate", false, DONATE)
+        .id();
+    let mut runner = scenario.build();
+
+    for (player, aura) in auras {
+        pass_priority_to(&mut runner, player);
+        runner.cast(aura).target_object(omnath).resolve();
+        assert_eq!(runner.state().objects[&omnath].controller, player);
+    }
+    pass_priority_to(&mut runner, P2);
+    runner
+        .cast(donate)
+        .target_player(P1)
+        .target_object(auras[1].1)
+        .resolve();
+    assert_eq!(runner.state().objects[&omnath].controller, P1);
+
+    pass_priority_to(&mut runner, P0);
+    runner.cast(spell).target_player(P1).commit();
+    pass_priority_to(&mut runner, P1);
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: mox,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("P1 adds blue mana in response");
+    assert_eq!(pool(&runner, P1), [ManaType::Blue]);
+    runner.resolve_top();
+    for description in ["black", "colorless", "red"] {
+        replacement_index_of(&runner, P1, 3, description);
+    }
+
+    concede(&mut runner, P2);
+    assert_eq!(runner.state().objects[&omnath].controller, P3);
+    for description in ["colorless", "red"] {
+        replacement_index(&runner, P1, description);
+    }
+
+    concede(&mut runner, P3);
+    assert_eq!(runner.state().objects[&omnath].controller, P1);
+    for description in ["colorless", "red"] {
+        replacement_index_of(&runner, P1, 3, description);
+    }
+    let index = replacement_index_of(&runner, P1, 3, "black");
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("choose the replacement that applies again");
+    assert_finished(&runner, spell);
+    assert_eq!(pool(&runner, P1), [ManaType::Black]);
 }
 
 /// Yurlok ruling: "Multiple Yurloks on the battlefield won't cause additional life

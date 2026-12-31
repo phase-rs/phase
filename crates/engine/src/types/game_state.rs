@@ -43067,7 +43067,7 @@ declare_game_state! {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pending_damage_replacements: Vec<crate::types::ability::ReplacementDefinition>,
 
-    /// CR 106.4 + CR 616.1: the unspent-mana handlers that apply to the
+    /// CR 106.4 + CR 616.1: the unspent-mana replacements that apply to the
     /// `EmptyManaPool` event being processed, scanned for one player by
     /// `turns::propose_unspent_mana_loss`, at a step or phase end or for a
     /// resolving instruction. Indexed by `ReplacementId::index` with the sentinel
@@ -48900,7 +48900,7 @@ pub struct PendingDestroyProvenance {
     pub source_id: Option<ObjectId>,
 }
 
-/// CR 703.4q + CR 616.1 + CR 614.1a: One step-end mana handler entry pending
+/// CR 703.4q + CR 616.1 + CR 614.1a: One "becomes ... instead" replacement pending
 /// for the current unspent-mana loss. Built from the printed-static and
 /// transient-continuous-effect scans when that loss is proposed, and addressed by the replacement pipeline via `ReplacementId { source:
 /// ObjectId(0), index }`.

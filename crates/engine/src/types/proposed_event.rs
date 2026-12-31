@@ -1293,11 +1293,12 @@ pub enum ProposedEvent {
     /// CR 106.4 + CR 614.1a + CR 616.1: One player's loss of unspent mana. `cause`
     /// names why the pool empties: a step or phase ending (CR 500.5 + CR 703.4q)
     /// or a resolving instruction (CR 608.2c). Each entry in `units` describes one `ManaUnit` in the
-    /// affected player's pool and its tentative disposition. Step-end mana
-    /// handlers (Upwelling, Horizon Stone, Kruphix, Omnath, …) are
-    /// replacement effects that flip a unit's disposition from `Drop` to
-    /// `Keep` (CR 614.6) or `Recolor(_)` (CR 614.1a) when their filter
-    /// matches.
+    /// affected player's pool and its tentative disposition. "That mana becomes
+    /// ... instead" (Horizon Stone, Kruphix, Omnath, Locus of All, Ozai) is a
+    /// replacement effect: it flips a matching unit from `Drop` to `Recolor(_)`
+    /// (CR 614.1a). "You don't lose unspent mana" (Upwelling, Omnath, Locus of
+    /// Mana) is not (CR 101.2 + CR 614.17): the unit starts as `Keep`, so no
+    /// replacement applies to it (CR 614.17c) and none is offered for it.
     ///
     /// CR 616.1: When ≥2 handlers apply to the same emptying event, the
     /// affected player chooses ordering. The pipeline serializes choices in

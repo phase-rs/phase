@@ -160,10 +160,10 @@ pub struct UnitDecision {
 /// loss event will be resolved after the replacement pipeline finishes.
 ///
 /// - `Drop`: default — the unit empties per CR 703.4q. A handler matching this
-///   unit may flip the disposition to `Keep` (CR 614.6) or `Recolor(_)`
-///   (CR 614.1a).
-/// - `Keep`: a `StepEndManaAction::Retain` handler has applied; the unit stays
-///   in the pool.
+///   unit may flip the disposition to `Recolor(_)` (CR 614.1a).
+/// - `Keep`: the unit can't be lost, because of a `StepEndManaAction::Retain`
+///   static (CR 614.17) or a pool that never empties. It stays in the pool and no
+///   handler applies to it (CR 614.17c).
 /// - `Recolor(_)`: a `StepEndManaAction::Transform(_)` handler has applied; the
 ///   unit stays in the pool with its color rewritten to the target type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
