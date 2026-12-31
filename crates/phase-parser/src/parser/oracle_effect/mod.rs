@@ -83,7 +83,9 @@ use crate::parser::oracle_static::{
 };
 #[cfg(test)]
 use crate::parser::oracle_trigger::parse_trigger_line;
-use crate::parser::oracle_trigger::{split_spell_or_activation_disjunction, SubjectPerson};
+use crate::parser::oracle_trigger::{
+    split_spell_or_activation_disjunction, substitute_another_in_filter, SubjectPerson,
+};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, tag_no_case, take_till, take_until};
 use nom::character::complete::{
@@ -24500,7 +24502,8 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
         // using the REAL seeded `ctx` (not a fresh default) so
         // `token_created_in_chain` reaches it. Match the Odds ("... on it for each
         // creature your opponents control") and the "that token" for-each cluster
-        // flip from SelfRef/ParentTarget to the created token. `None` ⇒ keep the
+        // flip from SelfRef/ParentTarget to the created token. `None` ⇒ try the
+        // subject-gated bare-pronoun link below, then keep the
         // `parse_subject_application` path, which correctly yields explicit typed
         // targets (Immaculate Magistrate's "target creature" stays `Typed`).
         let counter_target_text_lower = counter_target_text.to_lowercase();
@@ -24509,6 +24512,23 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
             .map(|_| TargetFilter::TriggeringSource)
             .or_else(|| {
                 counter::counter_anaphor_created_token_binding(&counter_target_text_lower, ctx)
+            })
+            .or_else(|| {
+                // CR 608.2k: a bare singular 'it' in a non-self triggered ability
+                // names the untargeted triggering object — the same
+                // `resolve_it_pronoun` authority
+                // `counter::resolve_counter_placement_target` uses for the
+                // non-for-each form (Securitron Squadron). Gated on an
+                // event-object subject so self-triggers and spells keep the
+                // existing route byte-for-byte.
+                let bare_singular_pronoun = all_consuming(verify(
+                    nom_primitives::parse_object_recipient_pronoun_number,
+                    |number: &AnaphorNumber| *number == AnaphorNumber::Singular,
+                ))
+                .parse(counter_target_text_lower.trim())
+                .is_ok();
+                (bare_singular_pronoun && subject_binds_it_to_event_object(ctx.subject.as_ref()))
+                    .then(|| resolve_it_pronoun(ctx))
             })
             .unwrap_or_else(|| {
                 // CR 608.2c: "put a counter on that <type> for each X" — when the
@@ -24539,14 +24559,88 @@ fn try_parse_for_each_effect(text: &str, ctx: &mut ParseContext) -> Option<Parse
                         TargetFilter::Any
                     })
             });
+        let mut count = quantity;
+        bind_for_each_other_to_counter_recipient(&mut count, &target);
         return Some(parsed_clause(Effect::PutCounter {
             counter_type,
-            count: quantity,
+            count,
             target,
         }));
     }
 
     None
+}
+
+/// CR 608.2k + CR 608.2i: "for each other <type>" in a counter clause whose
+/// recipient is the triggering object counts objects other than THAT object
+/// (Geralf, the Fleshwright ruling: each trigger "will see each of those other
+/// Zombies"); rewrite source-relative `Another` through the shared
+/// `substitute_another_in_filter` authority. Other recipients keep `Another`.
+fn bind_for_each_other_to_counter_recipient(count: &mut QuantityExpr, recipient: &TargetFilter) {
+    if let (
+        TargetFilter::TriggeringSource,
+        QuantityExpr::Ref {
+            qty: QuantityRef::BattlefieldEntriesThisTurn { filter, .. },
+        },
+    ) = (recipient, count)
+    {
+        *filter = substitute_another_in_filter(filter);
+    }
+}
+
+#[cfg(test)]
+mod bind_for_each_other_tests {
+    use super::*;
+
+    fn ledger(properties: Vec<FilterProp>) -> QuantityExpr {
+        QuantityExpr::Ref {
+            qty: QuantityRef::BattlefieldEntriesThisTurn {
+                player: PlayerScope::Controller,
+                filter: TargetFilter::Typed(TypedFilter {
+                    type_filters: vec![TypeFilter::Subtype("Zombie".to_string())],
+                    controller: None,
+                    properties,
+                }),
+            },
+        }
+    }
+
+    // P8 (constructed AST, no card text): the "other" rebinding is keyed on the
+    // counter recipient and rewrites only the entry-ledger shape Geralf, the
+    // Fleshwright prints.
+    #[test]
+    fn bind_for_each_other_rewrites_only_under_triggering_source() {
+        let mut count = ledger(vec![FilterProp::Another]);
+        bind_for_each_other_to_counter_recipient(&mut count, &TargetFilter::TriggeringSource);
+        assert_eq!(
+            count,
+            ledger(vec![FilterProp::OtherThanTriggerObject]),
+            "CR 608.2k: under a triggering-object recipient, 'other' names that object"
+        );
+
+        for recipient in [
+            TargetFilter::SelfRef,
+            TargetFilter::ParentTarget,
+            TargetFilter::LastCreated,
+        ] {
+            let mut count = ledger(vec![FilterProp::Another]);
+            bind_for_each_other_to_counter_recipient(&mut count, &recipient);
+            assert_eq!(
+                count,
+                ledger(vec![FilterProp::Another]),
+                "{recipient:?}: a non-trigger recipient keeps the source-relative Another"
+            );
+        }
+
+        let party = QuantityExpr::Ref {
+            qty: QuantityRef::PartySize {
+                player: PlayerScope::Controller,
+            },
+        };
+        let mut count = party.clone();
+        bind_for_each_other_to_counter_recipient(&mut count, &TargetFilter::TriggeringSource);
+        assert_eq!(count, party, "a non-population ref is unchanged");
+    }
 }
 
 fn for_each_clause_target_controller_filter(for_each_clause: &str) -> Option<TargetFilter> {

@@ -19019,6 +19019,240 @@ fn trigger_other_than_first_possessive_full_tracker_oracle() {
     );
 }
 
+const GERALF_FLESHWRIGHT_ORACLE: &str = "Whenever you cast a spell during your turn other than your first spell that turn, create a 2/2 blue and black Zombie Rogue creature token.\nWhenever a Zombie you control enters, put a +1/+1 counter on it for each other Zombie that entered the battlefield under your control this turn.";
+
+// SHAPE (P1 + P6): Geralf, the Fleshwright, full verbatim Oracle text.
+// Trigger 1 — CR 603.2 + CR 102.1: the "other than your first spell" ordinal and
+// the "during your turn" window are both event qualifiers; the window rides as
+// `EventTime`, not a CR 603.4 intervening-if. Trigger 2 — CR 608.2k: the bare
+// "it" is the entering Zombie, and CR 608.2i: "other" counts entries other than
+// THAT Zombie (ruling: each trigger "will see each of those other Zombies").
+#[test]
+fn trigger_other_than_first_with_turn_window_full_geralf_oracle() {
+    let parsed = parse_oracle_text(
+        GERALF_FLESHWRIGHT_ORACLE,
+        "Geralf, the Fleshwright",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Warlock".to_string()],
+    );
+    // P6 reach guard + assertion: the Zombie-entry trigger.
+    let entry = parsed
+        .triggers
+        .iter()
+        .find(|def| def.mode == TriggerMode::ChangesZone)
+        .expect("the Zombie-entry trigger must parse");
+    match entry.valid_card.as_ref() {
+        Some(TargetFilter::Typed(tf)) => {
+            assert!(
+                tf.type_filters
+                    .contains(&TypeFilter::Subtype("Zombie".to_string())),
+                "{tf:?}"
+            );
+            assert_eq!(tf.controller, Some(ControllerRef::You), "{tf:?}");
+        }
+        other => panic!("Zombie-entry valid_card must be Typed: {other:?}"),
+    }
+    let entry_execute = entry.execute.as_deref().expect("counter payoff");
+    assert_no_unimplemented(entry_execute);
+    assert_eq!(
+        entry_execute.effect.as_ref(),
+        &Effect::PutCounter {
+            counter_type: CounterType::Plus1Plus1,
+            count: QuantityExpr::Ref {
+                qty: QuantityRef::BattlefieldEntriesThisTurn {
+                    player: PlayerScope::Controller,
+                    filter: TargetFilter::Typed(TypedFilter {
+                        type_filters: vec![TypeFilter::Subtype("Zombie".to_string())],
+                        controller: None,
+                        properties: vec![FilterProp::OtherThanTriggerObject],
+                    }),
+                },
+            },
+            target: TargetFilter::TriggeringSource,
+        },
+        "CR 608.2k + CR 608.2i: the counter goes on the entering Zombie and \
+         counts other Zombie entries than that one"
+    );
+
+    // P1: the non-first-spell cast trigger.
+    let cast = parsed
+        .triggers
+        .iter()
+        .find(|def| def.mode == TriggerMode::SpellCast)
+        .expect("trigger 1 must parse as a SpellCast trigger");
+    assert_eq!(
+        cast.valid_target,
+        Some(TargetFilter::Typed(
+            TypedFilter::default().controller(ControllerRef::You)
+        ))
+    );
+    assert_eq!(cast.valid_card, None);
+    assert_eq!(
+        cast.constraint,
+        Some(TriggerConstraint::NthSpellThisTurn {
+            n: 1,
+            comparator: Comparator::GT,
+            filter: None,
+        })
+    );
+    assert_eq!(
+        cast.condition,
+        Some(TriggerCondition::EventTime {
+            condition: Box::new(TriggerCondition::DuringPlayersTurn {
+                player: PlayerFilter::Controller,
+            }),
+        })
+    );
+    assert_no_unimplemented(cast.execute.as_deref().expect("token payoff"));
+}
+
+// SHAPE (P5): an untyped window between "spell" and "other than" is not the
+// windowed non-first form, so the head stays coverage-red. Unprinted input;
+// the nearest printed card is Geralf, the Fleshwright.
+#[test]
+fn trigger_other_than_first_untyped_window_fails_closed() {
+    let def = parse_trigger_line(
+        "Whenever you cast a spell during combat other than your first spell that turn, draw a card.",
+        "Untyped window nonfirst fixture",
+    );
+    assert!(matches!(def.mode, TriggerMode::Unknown(_)), "{def:?}");
+}
+
+/// The first `PutCounter` in a parsed card: triggers first (printed order),
+/// then spell abilities, each walked along its `sub_ability` chain.
+fn first_put_counter(
+    parsed: &crate::parser::oracle::ParsedAbilities,
+) -> (TargetFilter, QuantityExpr) {
+    let is_put = |effect: &Effect| matches!(effect, Effect::PutCounter { .. });
+    parsed
+        .triggers
+        .iter()
+        .filter_map(|def| def.execute.as_deref())
+        .chain(parsed.abilities.iter())
+        .find_map(|ability| find_in_execute_chain(ability, is_put))
+        .map(|effect| match effect {
+            Effect::PutCounter { target, count, .. } => (target.clone(), count.clone()),
+            _ => unreachable!(),
+        })
+        .expect("a PutCounter effect must parse")
+}
+
+// SHAPE (P7): the other members of the "put a counter on <anaphor> for each"
+// class keep their recipient. Self-subject triggers keep `SelfRef` (CR 608.2k:
+// "it" is the source), a chosen target keeps `ParentTarget`, a created token
+// keeps `LastCreated` (CR 111.10), and an already-bound triggering object keeps
+// `TriggeringSource`. Honored Dreyleader's source-relative "other" keeps
+// `FilterProp::Another`.
+#[test]
+fn trigger_put_counter_for_each_recipient_preserved_across_class() {
+    let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let cases = [
+        (
+            "Planet Killer",
+            "Flying, indestructible\nThis creature attacks each combat if able.\nWhenever this creature deals combat damage to a player, put a +1/+1 counter on it for each land that player controls.",
+            s(&["Flying", "Indestructible"]),
+            s(&["Artifact", "Creature"]),
+            s(&["Construct"]),
+            TargetFilter::SelfRef,
+        ),
+        (
+            "Rubblebelt Raiders",
+            "Whenever this creature attacks, put a +1/+1 counter on it for each attacking creature you control.",
+            vec![],
+            s(&["Creature"]),
+            s(&["Human", "Warrior"]),
+            TargetFilter::SelfRef,
+        ),
+        (
+            "Thought Gorger",
+            "Trample\nWhen this creature enters, put a +1/+1 counter on it for each card in your hand. If you do, discard your hand.\nWhen this creature leaves the battlefield, draw a card for each +1/+1 counter on it.",
+            s(&["Trample"]),
+            s(&["Creature"]),
+            s(&["Horror"]),
+            TargetFilter::SelfRef,
+        ),
+        (
+            "Honored Dreyleader",
+            "Trample\nWhen this creature enters, put a +1/+1 counter on it for each other Squirrel and/or Food you control.\nWhenever another Squirrel or Food you control enters, put a +1/+1 counter on this creature.",
+            s(&["Trample"]),
+            s(&["Creature"]),
+            s(&["Squirrel", "Warrior"]),
+            TargetFilter::SelfRef,
+        ),
+        (
+            "Strength of Solidarity",
+            "Choose target creature you control. Put a +1/+1 counter on it for each creature in your party. (Your party consists of up to one each of Cleric, Rogue, Warrior, and Wizard.)",
+            vec![],
+            s(&["Sorcery"]),
+            vec![],
+            TargetFilter::ParentTarget,
+        ),
+        (
+            "Match the Odds",
+            "Create a 1/1 white Ally creature token. Put a +1/+1 counter on it for each creature your opponents control.",
+            vec![],
+            s(&["Sorcery"]),
+            s(&["Lesson"]),
+            TargetFilter::LastCreated,
+        ),
+        (
+            "Jiang Yanggu, Alone",
+            "Menace (This creature can't be blocked except by two or more creatures.)\nWhenever a creature you control attacks a player alone, discard a card, then draw a card. Then put a +1/+1 counter on that creature for each card you've discarded this turn.",
+            s(&["Menace"]),
+            s(&["Creature"]),
+            s(&["Human", "Berserker"]),
+            TargetFilter::TriggeringSource,
+        ),
+        (
+            "Securitron Squadron",
+            "Squad {3} (As an additional cost to cast this spell, you may pay {3} any number of times. When this creature enters, create that many tokens that are copies of it.)\nVigilance\nWhenever a creature token you control enters, put a +1/+1 counter on it.",
+            s(&["Squad", "Vigilance"]),
+            s(&["Artifact", "Creature"]),
+            s(&["Robot"]),
+            TargetFilter::TriggeringSource,
+        ),
+    ];
+    for (name, oracle, keywords, types, subtypes, expected_target) in cases {
+        let parsed = parse_oracle_text(oracle, name, &keywords, &types, &subtypes);
+        let (target, count) = first_put_counter(&parsed);
+        assert_eq!(target, expected_target, "{name}: recipient");
+        match name {
+            "Honored Dreyleader" => match &count {
+                QuantityExpr::Ref {
+                    qty: QuantityRef::ObjectCount { filter },
+                } => {
+                    assert!(
+                        filter_contains_filter_prop(filter, &|p| *p == FilterProp::Another),
+                        "{name}: source-relative 'other' keeps Another: {filter:?}"
+                    );
+                    assert!(
+                        !filter_contains_filter_prop(filter, &|p| {
+                            *p == FilterProp::OtherThanTriggerObject
+                        }),
+                        "{name}: {filter:?}"
+                    );
+                }
+                other => panic!("{name}: expected an ObjectCount count, got {other:?}"),
+            },
+            "Securitron Squadron" => {
+                assert_eq!(count, QuantityExpr::Fixed { value: 1 }, "{name}");
+            }
+            _ => {}
+        }
+    }
+
+    // Guard: the changed member in the same test reads the triggering object.
+    let geralf = parse_oracle_text(
+        GERALF_FLESHWRIGHT_ORACLE,
+        "Geralf, the Fleshwright",
+        &[],
+        &["Creature".to_string()],
+        &["Human".to_string(), "Warlock".to_string()],
+    );
+    assert_eq!(first_put_counter(&geralf).0, TargetFilter::TriggeringSource);
+}
+
 // SHAPE: both grammatical forms share the same typed spell-quality axis.
 #[test]
 fn trigger_other_than_first_possessive_matches_repeated_quality() {
@@ -19053,6 +19287,8 @@ fn other_than_first_classifier_possessive_commitment_boundaries() {
         "you cast an instant spell other than your first instant spell each turn",
         "an opponent casts an instant spell other than the first instant spell that player casts each turn",
         "enchanted player casts a spell other than the first spell they cast each turn",
+        // Geralf, the Fleshwright's printed head: the only licensed windowed form.
+        "you cast a spell during your turn other than your first spell that turn",
     ] {
         assert!(matches!(
             parse_other_than_first_spell_trigger(accepted),
@@ -19091,6 +19327,16 @@ fn other_than_first_classifier_possessive_commitment_boundaries() {
         "an opponent casts a spell other than your first spell each turn",
         "a player casts a spell other than your first spell each turn",
         "enchanted player casts a spell other than your first spell each turn",
+        // Windowed forms other than Geralf's printed head (all unprinted; nearest
+        // printed cards: Geralf, the Fleshwright for the window, Arcbound Tracker
+        // for the possessive form, Ichneumon Druid for the definite form).
+        "you cast a spell during your turn other than your first spell each turn",
+        "you cast a spell during your turn other than your first spell",
+        "you cast an instant spell during your turn other than your first instant spell that turn",
+        "you cast an instant spell during your turn other than your first sorcery spell that turn",
+        "you cast a spell during an opponent's turn other than your first spell that turn",
+        "an opponent casts a spell during your turn other than the first spell that player casts that turn",
+        "you cast a spell during an opponent's turn other than the first spell you cast that turn",
     ] {
         assert!(
             matches!(

@@ -1178,6 +1178,7 @@ pub(crate) fn candidate_player_scalar_with_state(
                                 controller,
                                 &state.all_creature_types,
                                 None,
+                                None,
                             )
                     })
                     .count(),

@@ -7747,6 +7747,11 @@ fn resolve_ref_exact(
         // scoped player. CR 608.2i is the look-back exception that makes a
         // departed permanent still count.
         QuantityRef::BattlefieldEntriesThisTurn { player, ref filter } => {
+            // CR 608.2k + CR 608.2i: anchor for `OtherThanTriggerObject` — the
+            // current (or detection-time) trigger event's object, else the source;
+            // the same chain `object_count_matching_candidate_ids` uses.
+            let trigger_object =
+                triggering_event_source_object(state).or(Some(filter_ctx.source_id));
             resolve_per_player_scalar(
                 state,
                 player,
@@ -7767,6 +7772,7 @@ fn resolve_ref_exact(
                                         controller,
                                         &state.all_creature_types,
                                         Some(filter_ctx.source_id),
+                                        trigger_object,
                                     )
                             })
                             .count(),

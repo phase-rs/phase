@@ -12209,8 +12209,10 @@ pub fn filter_reads_declared_slot(filter: &TargetFilter) -> bool {
 /// `_ => false` arm that closes out that function's outer `match`, and the whole tally reads
 /// a silent constant 0 — but see the `Or` exception documented beside that function's
 /// `TargetFilter::Or` arm: an `Or` with one unsupported leaf yields a SILENT PARTIAL COUNT
-/// instead. Measured: 100
-/// `FilterProp` variants exist (`types::ability::FilterProp`); the matcher answers 5.
+/// instead. The matcher answers only the props listed in this function's `Typed`
+/// arm, out of every `FilterProp` variant (`types::ability::FilterProp`).
+/// `OtherThanTriggerObject` is answered from `record.object_id` against the
+/// caller-supplied triggering object (CR 608.2k + CR 608.2i).
 ///
 /// This is an ALLOW-LIST, deliberately not an exhaustive `match`. A `FilterProp` added later is
 /// absent from the list and therefore defaults to "not evaluable" — the conservative side, which
@@ -12243,6 +12245,7 @@ pub fn ledger_filter_is_evaluable(filter: &TargetFilter) -> bool {
                             | FilterProp::WithKeyword { .. }
                             | FilterProp::FaceDown
                             | FilterProp::Another
+                            | FilterProp::OtherThanTriggerObject
                             | FilterProp::Token
                             | FilterProp::NonToken
                     )
