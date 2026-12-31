@@ -27,9 +27,11 @@ use crate::game::casting_targets;
 use crate::game::combat;
 use crate::game::engine::{EngineError, PriorityAnnouncementFacadeAccess, PriorityPrincipal};
 use crate::game::keywords::ProtectionSourceRef;
+use crate::game::mana_payment;
 use crate::game::players;
 use crate::game::priority;
 use crate::game::range::{self, distance_in_seats};
+use crate::game::restrictions;
 use crate::game::stack;
 use crate::game::static_abilities;
 use crate::game::topology;
@@ -42,8 +44,11 @@ use crate::types::events::{
     AbilityTargeter, ActivatedAbilityKind, BoundActivationCost, GameEvent, Targeter,
 };
 use crate::types::format::{FormatTopology, WinRule};
-use crate::types::game_state::{GameState, RandomDraw, StackEntry, StackEntryKind, WaitingFor};
+use crate::types::game_state::{
+    CastPaymentMode, GameState, RandomDraw, StackEntry, StackEntryKind, WaitingFor,
+};
 use crate::types::identifiers::ObjectId;
+use crate::types::mana::{LifePaymentColors, ManaCost};
 use crate::types::phase::Phase;
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
@@ -127,6 +132,137 @@ fn deploy_ability_def() -> AbilityDefinition {
         },
     )
     .cost(AbilityCost::Tap)
+}
+
+/// CR 602.2b + CR 601.2f: price the granted Deploy ability through the
+/// activation-cost authority — the printed `{T}` plus every static raise or
+/// reduction that touches it (Suppression Field's `{2}`). `recipient` feeds
+/// target-gated modifiers, so the price matches the committed assignment.
+fn deploy_total_cost(
+    state: &GameState,
+    player: PlayerId,
+    creature: ObjectId,
+    recipient: PlayerId,
+) -> AbilityCost {
+    let def = deploy_ability_def();
+    let candidate = ResolvedAbility::new(
+        Effect::GiveControl {
+            target: TargetFilter::SelfRef,
+            recipient: TargetFilter::Any,
+        },
+        vec![TargetRef::Player(recipient)],
+        creature,
+        player,
+    );
+    let independent = casting::collect_activation_cost_modifiers(
+        state,
+        &def,
+        player,
+        creature,
+        casting::TargetGating::Independent,
+    );
+    let committed = casting::collect_activation_cost_modifiers(
+        state,
+        &def,
+        player,
+        creature,
+        casting::TargetGating::Committed(&candidate),
+    );
+    let mut reductions = independent.reductions;
+    reductions.extend(committed.reductions);
+    casting::fold_activation_cost(
+        &AbilityCost::Tap,
+        independent.raise_total + committed.raise_total,
+        &reductions,
+        None,
+        None,
+    )
+}
+
+/// CR 602.2b: whether `player` can pay Deploy's priced total right now.
+/// Drives both the offer gate and the action's refusal, so an unpaid
+/// increase never reaches the stack.
+fn deploy_cost_is_payable(
+    state: &GameState,
+    player: PlayerId,
+    creature: ObjectId,
+    recipient: PlayerId,
+) -> bool {
+    let total = deploy_total_cost(state, player, creature, recipient);
+    casting::can_pay_ability_cost_now(
+        state,
+        player,
+        creature,
+        &total,
+        None,
+        &casting::ActivationLifeWindow::for_payment_mode(player, creature, CastPaymentMode::Auto),
+    )
+}
+
+/// The mana Deploy's priced total demands: the sum of its mana legs. The
+/// printed ability has none; raises add generic (Suppression Field's `{2}`).
+/// Mirrors the prompt path's engine-authored locked totals.
+fn deploy_mana_component(total: &AbilityCost) -> ManaCost {
+    match total {
+        AbilityCost::Mana { cost } => cost.clone(),
+        AbilityCost::Composite { costs } => costs
+            .iter()
+            .map(deploy_mana_component)
+            .fold(ManaCost::zero(), |sum, leg| {
+                restrictions::add_mana_cost(&sum, &leg)
+            }),
+        _ => ManaCost::zero(),
+    }
+}
+
+/// CR 601.2h + CR 602.2b: collect Deploy's priced mana increase from
+/// `player`'s pool BEFORE tapping — no partial payments, so a failed
+/// collection leaves the creature untapped. Auto-selects from the pool like
+/// an Auto payment (Deploy has no payment UI) and refuses life payments it
+/// cannot prompt for.
+fn pay_deploy_mana_increase(
+    state: &mut GameState,
+    player: PlayerId,
+    creature: ObjectId,
+    total: &AbilityCost,
+) -> Result<(), EngineError> {
+    let mana = deploy_mana_component(total);
+    if mana.is_without_paying_mana() {
+        return Ok(());
+    }
+    state.restamp_pool_pip_ids(player);
+    let pool = &state
+        .players
+        .iter()
+        .find(|p| p.id == player)
+        .expect("player exists")
+        .mana_pool;
+    let activation_context = casting::activation_payment_context(state, creature, None);
+    let activation_ctx = activation_context.as_payment_context();
+    let (spent_units, _) = mana_payment::select_mana_payment_with_life_budget(
+        pool,
+        &mana,
+        None,
+        Some(&activation_ctx),
+        None,
+        None,
+        LifePaymentColors::EMPTY,
+        &[],
+        Some(0),
+    )
+    .map_err(|_| {
+        EngineError::ActionNotAllowed(
+            "Cannot pay Deploy Creatures' additional mana cost".to_string(),
+        )
+    })?;
+    let recipient = state.mana_payment_recipient(creature, player);
+    state
+        .resolve_and_apply_mana_spend(player, recipient, &spent_units)
+        .map_err(|_| {
+            EngineError::ActionNotAllowed(
+                "Mana pool changed before Deploy payment applied".to_string(),
+            )
+        })
 }
 
 /// CR 804.2 + CR 809.3b: validate Deploy Creatures —
@@ -223,6 +359,13 @@ pub(crate) fn validate_deploy_creature(
             "Target teammate cannot be targeted by Deploy Creatures".to_string(),
         ));
     }
+    // CR 602.2b: the priced increase must be payable now — a general with no
+    // mana cannot deploy under Suppression Field.
+    if !deploy_cost_is_payable(state, player, creature, recipient) {
+        return Err(EngineError::ActionNotAllowed(
+            "Cannot pay Deploy Creatures' additional mana cost".to_string(),
+        ));
+    }
     Ok(())
 }
 
@@ -237,6 +380,11 @@ pub(crate) fn handle_deploy_creature(
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
     validate_deploy_creature(state, player, creature, recipient)?;
+    // CR 601.2h + CR 602.2b: collect the priced mana increase BEFORE tapping —
+    // a failed collection leaves the creature untapped (validate already
+    // proved the total payable, so this only re-prices the same total).
+    let total = deploy_total_cost(state, player, creature, recipient);
+    pay_deploy_mana_increase(state, player, creature, &total)?;
     let incarnation = {
         let obj = state
             .objects
@@ -341,6 +489,8 @@ pub(crate) fn legal_deploy_creatures(
             && !casting::is_activated_ability_prohibited(state, player, cid, &deploy_def)
         {
             for &recipient in &recipients {
+                // CR 602.2b: only offer pairs whose priced total is payable
+                // now — an unpaid increase never reaches the menu.
                 if !static_abilities::player_cannot_be_targeted_from(
                     state,
                     recipient,
@@ -348,7 +498,8 @@ pub(crate) fn legal_deploy_creatures(
                     ProtectionSourceRef::Live(obj),
                     Some(obj.name.as_str()),
                     Some(player),
-                ) {
+                ) && deploy_cost_is_payable(state, player, cid, recipient)
+                {
                     out.push((cid, recipient));
                 }
             }

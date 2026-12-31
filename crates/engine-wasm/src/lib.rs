@@ -416,17 +416,29 @@ mod external_format_config_tests {
         );
     }
 
+    /// A two-seat Standard game with range zero passes the radius check
+    /// (`max_radius` 1): limited range is implemented, so the WASM boundary
+    /// admits it. A range above the radius still refuses.
     #[test]
-    fn external_initialization_rejects_limited_range_configuration() {
+    fn external_initialization_accepts_supported_limited_range_configuration() {
         let mut config = FormatConfig::standard();
         config.range_of_influence = Some(Box::new(RangeOfInfluenceConfig {
             default_range: 0,
             player_overrides: BTreeMap::new(),
         }));
 
-        assert!(validate_external_format_config(&config, 2)
-            .expect_err("limited range must remain disabled at the WASM boundary")
-            .contains("not supported"));
+        validate_external_format_config(&config, 2)
+            .expect("range 0 with 2 players passes the radius check");
+
+        let mut too_far = FormatConfig::standard();
+        too_far.range_of_influence = Some(Box::new(RangeOfInfluenceConfig {
+            default_range: 2,
+            player_overrides: BTreeMap::new(),
+        }));
+
+        assert!(validate_external_format_config(&too_far, 2)
+            .expect_err("range 2 with 2 players exceeds max_radius 1")
+            .contains("at most"));
     }
 
     /// `validate_external_format_config`'s `validate_for_player_count` call
@@ -702,7 +714,7 @@ mod external_format_config_tests {
     }
 
     #[test]
-    fn restored_state_with_limited_range_is_rejected_before_rehydration() {
+    fn restored_state_with_limited_range_restores_successfully() {
         let mut state = GameState::new_two_player(42);
         state.format_config.range_of_influence = Some(Box::new(RangeOfInfluenceConfig {
             default_range: 0,
@@ -710,23 +722,39 @@ mod external_format_config_tests {
         }));
         let json = serde_json::to_string(&state).expect("state serializes");
 
-        assert!(decode_restored_game_state(&json)
-            .expect_err("limited range must remain disabled at the restore boundary")
-            .contains("not supported"));
+        let decoded =
+            decode_restored_game_state(&json).expect("a supported limited-range state restores");
+        assert_eq!(
+            decoded
+                .state
+                .format_config
+                .range_of_influence
+                .as_ref()
+                .map(|range| range.default_range),
+            Some(0),
+            "the restored range survives the round trip"
+        );
     }
 
     #[test]
-    fn legacy_scalar_range_restore_reaches_the_feature_gate() {
+    fn legacy_scalar_range_restore_migrates_successfully() {
         let mut serialized =
             serde_json::to_value(GameState::new_two_player(42)).expect("state serializes");
         serialized["format_config"]["range_of_influence"] = serde_json::json!(1);
         let json = serde_json::to_string(&serialized).expect("legacy state serializes");
 
-        let error = decode_restored_game_state(&json)
-            .expect_err("legacy enabled range must be rejected after migration");
-
-        assert!(error.contains("not supported"));
-        assert!(!error.contains("deserialize"));
+        let decoded = decode_restored_game_state(&json)
+            .expect("a migrated legacy range restores now that range is implemented");
+        assert_eq!(
+            decoded
+                .state
+                .format_config
+                .range_of_influence
+                .as_ref()
+                .map(|range| range.default_range),
+            Some(1),
+            "the legacy scalar migrates (not a deserialize error) and restores"
+        );
     }
 }
 

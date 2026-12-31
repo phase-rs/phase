@@ -4058,7 +4058,7 @@ mod tests {
     }
 
     #[test]
-    fn persisted_session_with_limited_range_is_rejected() {
+    fn persisted_session_with_limited_range_restores() {
         let mut mgr = SessionManager::new();
         let (code, _token) = mgr.create_game(make_deck(), None);
         let mut persisted = mgr.try_session(&code).unwrap().to_persisted();
@@ -4073,15 +4073,22 @@ mod tests {
             }));
         persisted.state = PersistedGameState::capture(state);
 
-        let error = GameSession::from_persisted(
+        let restored = GameSession::from_persisted(
             persisted,
             &Arc::new(CardDatabase::default()),
             &ComboTable::default(),
         )
-        .err()
-        .expect("limited range must remain disabled at the restore boundary");
-
-        assert!(error.contains("not supported"));
+        .expect("a supported limited-range session restores");
+        assert_eq!(
+            restored
+                .state
+                .format_config
+                .range_of_influence
+                .as_ref()
+                .map(|range| range.default_range),
+            Some(0),
+            "the restored range survives the round trip"
+        );
     }
 
     #[test]
@@ -4139,7 +4146,7 @@ mod tests {
     }
 
     #[test]
-    fn create_game_rejects_limited_range_until_supported() {
+    fn create_game_opens_supported_limited_range() {
         let mut mgr = SessionManager::new();
         let mut format_config = FormatConfig::standard();
         format_config.range_of_influence =
@@ -4148,7 +4155,7 @@ mod tests {
                 player_overrides: std::collections::BTreeMap::new(),
             }));
 
-        assert!(mgr
+        let (code, _) = mgr
             .create_game_n_players(
                 make_deck(),
                 None,
@@ -4158,9 +4165,30 @@ mod tests {
                 MatchConfig::default(),
                 Some(format_config),
             )
-            .expect_err("limited range must remain disabled at the session boundary")
-            .contains("not supported"));
-        assert!(mgr.game_count() == 0);
+            .expect("range 0 with 2 players opens now that range is implemented");
+        assert!(!code.is_empty());
+        assert!(mgr.game_count() == 1);
+
+        // Negative: range 2 exceeds max_radius 1 for 2 players.
+        let mut too_far = FormatConfig::standard();
+        too_far.range_of_influence =
+            Some(Box::new(engine::types::format::RangeOfInfluenceConfig {
+                default_range: 2,
+                player_overrides: std::collections::BTreeMap::new(),
+            }));
+        assert!(mgr
+            .create_game_n_players(
+                make_deck(),
+                None,
+                "Host".to_string(),
+                None,
+                2,
+                MatchConfig::default(),
+                Some(too_far),
+            )
+            .expect_err("range 2 with 2 players exceeds max_radius 1")
+            .contains("at most"));
+        assert!(mgr.game_count() == 1);
     }
 
     /// Phase 1d production seam: `create_game_n_players` is the only inbound

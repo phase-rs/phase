@@ -23,14 +23,17 @@ use engine::game::sba;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::{create_object, move_to_zone};
-use engine::types::ability::{ChosenAttribute, TargetRef};
+use engine::types::ability::{
+    AbilityCost, AbilityDefinition, AbilityKind, ChosenAttribute, Effect, QuantityExpr,
+    TargetFilter, TargetRef,
+};
 use engine::types::actions::{GameAction, SectorAssignment};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::{Phase, TurnDirection};
 use engine::types::player::PlayerId;
 use engine::types::sector::Sector;
@@ -1193,4 +1196,197 @@ fn sector_prompt_suppressed_after_midpass_loyalty_zero() {
     let (player, offered) = sector_prompt(&runner);
     assert_eq!(player, P1, "opponents assign first");
     assert_eq!(offered.len(), 1);
+}
+
+/// A synthetic −1 loyalty ability (draw on resolve): only its source matters
+/// here — a sculptor-source ability on the stack — not its effect.
+fn minus_loyalty_ability() -> AbilityDefinition {
+    AbilityDefinition::new(
+        AbilityKind::Activated,
+        Effect::Draw {
+            count: QuantityExpr::Fixed { value: 1 },
+            target: TargetFilter::Controller,
+        },
+    )
+    .cost(AbilityCost::Loyalty { amount: -1 })
+    .sorcery_speed()
+}
+
+const RAISE_THE_ALARM: &str = "Create two 1/1 white Soldier creature tokens.";
+
+/// {1}{B}{B} (Downfall) plus {1}{W} (Alarm) for P1, all in one pool.
+fn removal_and_tokens_mana(scenario: &mut GameScenario, player: PlayerId) {
+    scenario.with_mana_pool(
+        player,
+        vec![
+            ManaType::Black,
+            ManaType::Black,
+            ManaType::White,
+            ManaType::Colorless,
+            ManaType::Colorless,
+        ]
+        .into_iter()
+        .map(|color| ManaUnit::new(color, ObjectId(0), false, vec![]))
+        .collect(),
+    );
+}
+
+// F1: a sculptor-source ability on the stack retains existing designations
+// (CR 702.158b) but assigns no new ones (CR 704.5u needs a battlefield
+// permanent). Public path throughout: activate a loyalty ability, destroy
+// Space Beleren in response, then resolve Raise the Alarm before the loyalty
+// ability resolves. Pre-fix the token entry parks a SectorAssignment prompt
+// that sectors (and would feed) the new Soldiers.
+#[test]
+fn sector_assignment_needs_battlefield_sculptor_despite_stack_ability() {
+    let database = db();
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let beleren = scenario
+        .add_creature(P0, "Space Beleren", 2, 2)
+        .with_keyword(Keyword::SpaceSculptor)
+        .as_planeswalker_with_loyalty("Beleren", 5)
+        .with_ability_definition(minus_loyalty_ability())
+        .id();
+    let bear = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let downfall = scenario.add_real_card(P1, "Hero's Downfall", Zone::Hand, database);
+    let alarm = scenario
+        .add_spell_to_hand_from_oracle(P1, "Raise the Alarm", true, RAISE_THE_ALARM)
+        .with_mana_cost(ManaCost::Cost {
+            shards: vec![ManaCostShard::White],
+            generic: 1,
+        })
+        .id();
+    removal_and_tokens_mana(&mut scenario, P1);
+    // Draw padding: the loyalty ability draws on resolution, and an empty
+    // library would end P0's game (CR 704.5b) before the settle assertions.
+    scenario.add_card_to_library_top(P0, "Padding");
+    let mut runner = scenario.build();
+
+    // Settle pre-existing designations: P0 sectors everything Alpha.
+    drive_sba(&mut runner);
+    assert_eq!(
+        drain_sector_prompts(&mut runner, Sector::Alpha),
+        vec![P0],
+        "only P0 holds creatures to sector"
+    );
+    assert_eq!(runner.state().objects[&bear].sector, Some(Sector::Alpha));
+
+    // Public loyalty activation; the ability stays on the stack below.
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: beleren,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("activate the loyalty ability");
+    assert_eq!(
+        runner
+            .state()
+            .loyalty_abilities_activated_this_turn
+            .get(&P0)
+            .copied(),
+        Some(1),
+        "reach guard: the loyalty activation happened"
+    );
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player } if player == P0
+        ),
+        "P0 retains priority after its own activation, got {}",
+        runner.waiting_for_kind()
+    );
+
+    // P1 destroys Beleren in response; the round of passes resolves Downfall.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    runner.cast(downfall).target_object(beleren).commit();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes over Downfall");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes over Downfall");
+    assert_eq!(
+        runner.state().objects[&beleren].zone,
+        Zone::Graveyard,
+        "Downfall resolved"
+    );
+    // Retention half: the bear keeps Alpha while the sculptor-source ability
+    // remains on the stack.
+    assert_eq!(
+        runner.state().objects[&bear].sector,
+        Some(Sector::Alpha),
+        "CR 702.158b: designations survive while the sculptor-source ability remains"
+    );
+    // Assignment half: no prompt without a battlefield sculptor.
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "no sector prompt without a battlefield sculptor, got {}",
+        runner.waiting_for_kind()
+    );
+
+    // P1's Alarm resolves next: P0 passes, P1 casts, then the round of
+    // passes resolves it.
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes to P1");
+    runner.cast(alarm).commit();
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P1 passes over Alarm");
+    runner
+        .act(GameAction::PassPriority)
+        .expect("P0 passes over Alarm");
+    let soldiers: Vec<ObjectId> = runner
+        .state()
+        .objects
+        .iter()
+        .filter(|(_, obj)| obj.is_token && obj.zone == Zone::Battlefield)
+        .map(|(id, _)| *id)
+        .collect();
+    assert_eq!(soldiers.len(), 2, "Raise the Alarm made two Soldiers");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "new tokens enter without sectors and no prompt parks, got {}",
+        runner.waiting_for_kind()
+    );
+    for soldier in &soldiers {
+        let token = &runner.state().objects[soldier];
+        assert_eq!(token.controller, P1, "P1 cast the Alarm");
+        assert!(
+            token.sector.is_none(),
+            "a new Soldier enters without a sector while no sculptor is on the battlefield"
+        );
+    }
+    assert_eq!(
+        runner.state().objects[&bear].sector,
+        Some(Sector::Alpha),
+        "pre-existing designations still survive"
+    );
+
+    // Settle the stack; the loyalty ability resolves without touching sectors.
+    for _ in 0..64 {
+        if runner.state().stack.is_empty()
+            && matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+        {
+            break;
+        }
+        runner
+            .act(GameAction::PassPriority)
+            .expect("settle the stack");
+    }
+    assert!(
+        runner.state().stack.is_empty(),
+        "the loyalty ability resolved, stack: {:?}",
+        runner.state().stack.len()
+    );
+    for soldier in &soldiers {
+        assert!(
+            runner.state().objects[soldier].sector.is_none(),
+            "settled: Soldiers stay sectorless"
+        );
+    }
 }

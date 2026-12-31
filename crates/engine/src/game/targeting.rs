@@ -416,6 +416,7 @@ pub fn player_is_legal_target(
 fn player_is_legal_target_from(
     state: &GameState,
     player: PlayerId,
+    source_id: ObjectId,
     controller: PlayerId,
     source: TargetingProtectionSource<'_>,
 ) -> bool {
@@ -430,8 +431,14 @@ fn player_is_legal_target_from(
         )
         // CR 801.4: a player outside the source controller's range of
         // influence can't be the target of a spell or ability they control.
+        // The source-aware snapshot carries the CR 801.18 planar exemption;
+        // the raw snapshot would wrongly limit plane abilities by range.
         // `None` snapshot ⟺ unlimited (transparent inside the helper).
-        && super::range::player_in_range_opt(state.range_snapshot.as_ref(), controller, player)
+        && super::range::player_in_range_opt(
+            super::range::snapshot_for_source(state, source_id),
+            controller,
+            player,
+        )
 }
 
 /// CR 702.16b + CR 608.2h: Player target legality with an optional source name
@@ -578,8 +585,13 @@ fn find_legal_targets_with_context(
     // targeting exclusions), exactly as the `Typed` player branch below.
     if denotes_player_predicate_target(filter) {
         for player in &state.players {
-            if !player_is_legal_target_from(state, player.id, source_controller, protection_source)
-            {
+            if !player_is_legal_target_from(
+                state,
+                player.id,
+                source_id,
+                source_controller,
+                protection_source,
+            ) {
                 continue;
             }
             // CR 115.7d + CR 603.2: a trigger-relative predicate reads the
@@ -621,11 +633,18 @@ fn find_legal_targets_with_context(
 
     // Check if filter could match players
     if matches!(filter, TargetFilter::Any | TargetFilter::Player) || is_any_other_target {
-        add_players(state, &mut targets, source_controller, protection_source);
+        add_players(
+            state,
+            &mut targets,
+            source_id,
+            source_controller,
+            protection_source,
+        );
     }
 
     if let TargetFilter::SpecificPlayer { id } = filter {
-        if player_is_legal_target_from(state, *id, source_controller, protection_source) {
+        if player_is_legal_target_from(state, *id, source_id, source_controller, protection_source)
+        {
             targets.push(TargetRef::Player(*id));
         }
         return targets;
@@ -656,6 +675,7 @@ fn find_legal_targets_with_context(
                 if !player_is_legal_target_from(
                     state,
                     player.id,
+                    source_id,
                     source_controller,
                     protection_source,
                 ) {
@@ -5698,6 +5718,7 @@ fn filter_targets_stack_abilities(filter: &TargetFilter) -> bool {
 fn add_players(
     state: &GameState,
     targets: &mut Vec<TargetRef>,
+    source_id: ObjectId,
     source_controller: PlayerId,
     protection_source: TargetingProtectionSource<'_>,
 ) {
@@ -5708,7 +5729,13 @@ fn add_players(
     // CR 702.16b protection). CR 608.2b's illegal-target fizzle still applies on
     // resolution; this is the announcement-time legal set.
     for player in &state.players {
-        if !player_is_legal_target_from(state, player.id, source_controller, protection_source) {
+        if !player_is_legal_target_from(
+            state,
+            player.id,
+            source_id,
+            source_controller,
+            protection_source,
+        ) {
             continue;
         }
         targets.push(TargetRef::Player(player.id));

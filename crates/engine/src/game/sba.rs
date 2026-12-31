@@ -2052,28 +2052,35 @@ fn source_has_space_sculptor(state: &GameState, id: ObjectId) -> bool {
     })
 }
 
+/// CR 704.5u assignment precondition: a phased-in battlefield permanent with
+/// space sculptor. Assignment needs a permanent — an ability on the stack
+/// keeps existing designations (see below) but assigns no new ones, so the
+/// assignment check reads only this half.
+fn space_sculptor_permanent_live(state: &GameState) -> bool {
+    use crate::types::keywords::Keyword;
+
+    // CR 702.26b: a phased-out permanent is treated as though it does not
+    // exist, so `battlefield_phased_in_ids` is the population.
+    state.battlefield_phased_in_ids().iter().any(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|obj| obj.has_keyword(&Keyword::SpaceSculptor))
+    })
+}
+
 /// CR 702.158b keep-condition: sector designations survive while any player
 /// controls a permanent with space sculptor OR an ability whose source has
 /// space sculptor. Evaluated per check by [`check_sector_designation_wipe`];
-/// phase 2's assignment check becomes the second consumer.
+/// the assignment check instead reads [`space_sculptor_permanent_live`].
 fn space_sculptor_is_live(
     state: &GameState,
     waiting: &[crate::game::triggers::PendingTriggerContext],
 ) -> bool {
     use crate::types::ability::KeywordAction;
     use crate::types::game_state::StackEntryKind;
-    use crate::types::keywords::Keyword;
 
-    // Permanent half: a phased-in battlefield permanent with space sculptor
-    // (CR 702.26b: a phased-out permanent is treated as though it does not
-    // exist, so `battlefield_phased_in_ids` is the population).
-    let permanent_live = state.battlefield_phased_in_ids().iter().any(|id| {
-        state
-            .objects
-            .get(id)
-            .is_some_and(|obj| obj.has_keyword(&Keyword::SpaceSculptor))
-    });
-    if permanent_live {
+    if space_sculptor_permanent_live(state) {
         return true;
     }
 
@@ -3056,11 +3063,12 @@ fn check_sector_assignment(
 ) {
     let _ = events;
     let _ = any_performed;
-    // Per-check liveness, threading the pass's waiting batch (never `&[]`):
-    // `check_zero_loyalty` runs before this check and can flip live→dead
-    // mid-pass. Mutual exclusion with the wipe: if the wipe fired, the
-    // sculptor precondition fails and there is no prompt.
-    if !space_sculptor_is_live(state, waiting) {
+    // Assignment needs a battlefield permanent (CR 704.5u): an ability on the
+    // stack keeps existing designations but assigns no new ones, so unlike
+    // the wipe this check reads the permanent half only. (`waiting` stays in
+    // the shared check signature, never `&[]` at call sites.)
+    let _ = waiting;
+    if !space_sculptor_permanent_live(state) {
         return;
     }
     // Unassigned battlefield creatures in ascending id order — the parked
