@@ -715,8 +715,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Reglas del mazo de la Horda",
     "monarch": "Monarca",
+    "monarchAnnouncement": "{{name}} es ahora el monarca.",
+    "monarchAnnouncementSelf": "Ahora eres el monarca.",
     "monarchTooltip": "El Monarca — roba una carta extra al final del turno",
     "initiative": "Iniciativa",
+    "initiativeAnnouncement": "{{name}} tiene la iniciativa.",
+    "initiativeAnnouncementSelf": "Tienes la iniciativa.",
     "initiativeTooltip": "Tiene la Iniciativa — se aventura en la Ciudad Baja al inicio del mantenimiento",
     "cityBlessing": "Bendición de la ciudad",
     "cityBlessingTooltip": "Bendición de la ciudad — controla diez o más permanentes (Ascender)",
@@ -1771,6 +1775,10 @@
       "subtitleReveal": "Elige una carta para revelar, o rechaza",
       "subtitleChoose": "Elige una carta",
       "subtitleRevealAnyNumber": "Elige cualquier cantidad de cartas para revelar",
+      "subtitleRevealCount_one": "Elige {{count}} carta para revelar",
+      "subtitleRevealCount_few": "Elige {{count}} cartas para revelar",
+      "subtitleRevealCount_many": "Elige {{count}} cartas para revelar",
+      "subtitleRevealCount_other": "Elige {{count}} cartas para revelar",
       "subtitleChooseCount": "Elige {{count}} cartas"
     },
     "search": {

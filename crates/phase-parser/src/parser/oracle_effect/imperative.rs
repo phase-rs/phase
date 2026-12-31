@@ -6435,10 +6435,13 @@ fn parse_choose_discard_rest_of_hand(text: &str, lower: &str) -> Option<Targeted
     })
 }
 
-/// CR 701.13a + CR 109.5 + CR 608.2c: "choose a[n] <type> they control and
-/// [verb]s it" — the per-actor edict where the chooser both selects and acts on
+/// CR 701.13a + CR 109.5 + CR 608.2c: "choose a[n] <type> they control [qualifier]
+/// and [verb]s it" — the per-actor edict where the chooser both selects and acts on
 /// one of their own permanents (Sothera, the Supervoid: "each opponent chooses a
-/// creature they control and exiles it"). The "each opponent" subject and its
+/// creature they control and exiles it"; Fatal Grudge: "a permanent they control
+/// that shares a card type with the sacrificed permanent and sacrifices it"). The
+/// choice is made while applying the effect (CR 608.2d), and a player can sacrifice
+/// only a permanent they control (CR 701.21a). The "each opponent" subject and its
 /// leading verb are already stripped / de-inflected to "choose" by the
 /// player-scope layer, so this operates on the post-"choose " body; the inner
 /// verb keeps its third-person "-s" inflection ("exiles it").
@@ -6452,37 +6455,66 @@ fn parse_choose_discard_rest_of_hand(text: &str, lower: &str) -> Option<Targeted
 /// `alt()`, covering the edict class (exile / sacrifice / destroy) without
 /// proliferating recognizers.
 fn try_parse_choose_and_verb_it_edict(rest_lower: &str) -> Option<ChooseImperativeAst> {
-    let they_control_and = || {
+    let they_control = || {
         (
             tag::<_, _, OracleError<'_>>(" "),
             controller_phrase_among(&[ControllerPhrase::THEY_CONTROL]),
-            tag(" and "),
         )
     };
-    let (_, (_, type_text, _, verb, _, _, _)) = (
+    let edict_tail = || {
+        terminated(
+            preceded(
+                tag::<_, _, OracleError<'_>>(" and "),
+                alt((
+                    value("exile", tag("exiles")),
+                    value("sacrifice", tag("sacrifices")),
+                    value("destroy", tag("destroys")),
+                )),
+            ),
+            (tag(" it"), opt(tag(".")), eof),
+        )
+    };
+    let (_, (_, type_text, _, qualifier, verb)) = (
         alt((tag::<_, _, OracleError<'_>>("a "), tag("an "))),
-        recognize(many_till(anychar, peek(they_control_and()))),
-        they_control_and(),
-        alt((
-            value("exile", tag::<_, _, OracleError<'_>>("exiles")),
-            value("sacrifice", tag("sacrifices")),
-            value("destroy", tag("destroys")),
-        )),
-        tag::<_, _, OracleError<'_>>(" it"),
-        opt(tag::<_, _, OracleError<'_>>(".")),
-        eof,
+        recognize(many_till(anychar, peek(they_control()))),
+        they_control(),
+        recognize(many_till(anychar, peek(edict_tail()))),
+        edict_tail(),
     )
         .parse(rest_lower)
         .ok()?;
-    // Validate the captured phrase is a real object type with no leftover text —
-    // keeps the recognizer precise so it never hijacks unrelated "choose a …"
-    // bodies whose type phrase is junk or carries a trailing predicate.
-    let (filter, filter_rem) = parse_type_phrase_folding(type_text);
+    // CR 109.5: "you" and "opponent" in the object phrase are relative to the caster,
+    // but the driver would rebind them to each chooser along with the object's own
+    // controller. Both controller-predicate leads can carry "lost life this turn",
+    // which lowers to the caster-relative `OpponentLostLife` without printing either
+    // word, so both decline whatever predicate follows.
+    let names_caster_relative_player = |input| {
+        alt((
+            tag::<_, _, OracleError<'_>>("you"),
+            tag("opponent"),
+            tag("whose controller "),
+            tag("controlled by a player who "),
+        ))
+        .parse(input)
+    };
+    if nom_primitives::scan_at_word_boundaries(rest_lower, names_caster_relative_player).is_some() {
+        return None;
+    }
+    // Validate the whole object phrase is a real type phrase with no leftover
+    // text, so a qualifier that is not part of the object (Tyrant of Discord's
+    // "at random") declines.
+    let object = format!("{type_text} you control{qualifier}");
+    let (filter, filter_rem) = parse_type_phrase_folding(&object);
     if !filter_rem.trim().is_empty() || matches!(filter, TargetFilter::Any) {
         return None;
     }
+    // `Reparse` starts from a fresh context, which would lose the antecedent of
+    // "shares a card type with it" (Martyr's Bond).
+    if super::filter_reads_earlier_object(&filter) {
+        return None;
+    }
     Some(ChooseImperativeAst::Reparse {
-        text: format!("{verb} a {type_text} you control"),
+        text: format!("{verb} a {object}"),
     })
 }
 
@@ -23465,6 +23497,61 @@ mod tests {
                 text: "exile a creature you control".to_string(),
             })
         );
+        // Fatal Grudge.
+        assert_eq!(
+            try_parse_choose_and_verb_it_edict(
+                "a permanent they control that shares a card type with the sacrificed permanent and sacrifices it."
+            ),
+            Some(ChooseImperativeAst::Reparse {
+                text: "sacrifice a permanent you control that shares a card type with the sacrificed permanent".to_string(),
+            })
+        );
+        // Tyrant of Discord: the random choice is not part of the object phrase.
+        assert_eq!(
+            try_parse_choose_and_verb_it_edict(
+                "a permanent they control at random and sacrifices it."
+            ),
+            None
+        );
+        assert!(
+            try_parse_choose_and_verb_it_edict("a permanent they control and sacrifices it.")
+                .is_some()
+        );
+        // Synthetic (nearest printed: Martyr's Bond): a reparse would lose "it".
+        assert_eq!(
+            try_parse_choose_and_verb_it_edict(
+                "a permanent they control that shares a card type with it and sacrifices it."
+            ),
+            None
+        );
+        // Synthetic (nearest printed: Fatal Grudge): "you" is the caster, not the chooser.
+        assert_eq!(
+            try_parse_choose_and_verb_it_edict(
+                "a creature they control that shares a creature type with a creature you control and sacrifices it."
+            ),
+            None
+        );
+        // Synthetic (nearest printed: Fatal Grudge): "opponent" is relative to the caster.
+        assert_eq!(
+            try_parse_choose_and_verb_it_edict(
+                "a creature they control that shares a creature type with a creature an opponent controls and sacrifices it."
+            ),
+            None
+        );
+        // Synthetic (nearest printed: Fatal Grudge): both controller-predicate leads
+        // decline, because "lost life this turn" reads opponents of the caster.
+        for predicate in [
+            "whose controller was dealt combat damage by this creature this turn",
+            "controlled by a player who lost life this turn",
+        ] {
+            assert_eq!(
+                try_parse_choose_and_verb_it_edict(&format!(
+                    "a creature they control that shares a creature type with a creature {predicate} and sacrifices it."
+                )),
+                None,
+                "{predicate:?}"
+            );
+        }
         for declined in NOT_THEY_CONTROL {
             assert_eq!(
                 try_parse_choose_and_verb_it_edict(&format!(

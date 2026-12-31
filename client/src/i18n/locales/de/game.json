@@ -715,8 +715,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Horde-Deck-Regeln",
     "monarch": "Monarch",
+    "monarchAnnouncement": "{{name}} ist jetzt der Monarch.",
+    "monarchAnnouncementSelf": "Du bist jetzt der Monarch.",
     "monarchTooltip": "Der Monarch — zieht am Zugende eine zusätzliche Karte",
     "initiative": "Initiative",
+    "initiativeAnnouncement": "{{name}} hat die Initiative.",
+    "initiativeAnnouncementSelf": "Du hast die Initiative.",
     "initiativeTooltip": "Hat die Initiative — wagt sich zu Beginn der Versorgung in die Unterstadt vor",
     "cityBlessing": "Segen der Stadt",
     "cityBlessingTooltip": "Segen der Stadt — kontrolliert zehn oder mehr bleibende Karten (Aufstieg)",
@@ -1771,6 +1775,10 @@
       "subtitleReveal": "Wähle eine Karte zum Aufdecken oder lehne ab",
       "subtitleChoose": "Wähle eine Karte",
       "subtitleRevealAnyNumber": "Wähle beliebig viele Karten zum Aufdecken",
+      "subtitleRevealCount_one": "Wähle {{count}} Karte zum Aufdecken",
+      "subtitleRevealCount_few": "Wähle {{count}} Karten zum Aufdecken",
+      "subtitleRevealCount_many": "Wähle {{count}} Karten zum Aufdecken",
+      "subtitleRevealCount_other": "Wähle {{count}} Karten zum Aufdecken",
       "subtitleChooseCount": "Wähle {{count}} Karten"
     },
     "search": {
