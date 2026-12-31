@@ -130328,6 +130328,152 @@ fn group_subject_itself_is_each_source_self_damage_on_printed_cards() {
     }
 }
 
+/// The recipient of the only `EachSourceDealsDamage` among a printed card's
+/// abilities and triggers.
+fn only_each_source_recipient(parsed: &ParsedAbilities, name: &str) -> EachDamageRecipient {
+    let mut found: Vec<_> = parsed
+        .abilities
+        .iter()
+        .chain(
+            parsed
+                .triggers
+                .iter()
+                .filter_map(|trigger| trigger.execute.as_deref()),
+        )
+        .flat_map(each_source_damage)
+        .collect();
+    assert_eq!(
+        found.len(),
+        1,
+        "{name}: one each-source damage, got {found:?}"
+    );
+    found.remove(0).2
+}
+
+/// CR 608.2c + CR 120.1: "that creature" / "that permanent" in an each-source
+/// damage instruction names the target the preceding instruction announced.
+/// Whole printed cards: a spell, a Saga chapter, and a modal spell's mode.
+#[test]
+fn each_source_damage_demonstrative_binds_the_announced_target_on_printed_cards() {
+    for (name, types, subtypes, text) in [
+        (
+            "Nissa's Judgment",
+            "Sorcery",
+            &[] as &[&str],
+            "Support 2. (Put a +1/+1 counter on each of up to two target creatures.)\nChoose up to one target creature an opponent controls. Each creature you control with a +1/+1 counter on it deals damage equal to its power to that creature.",
+        ),
+        (
+            "The Bears of Littjara",
+            "Enchantment",
+            &["Saga"][..],
+            "(As this Saga enters and after your draw step, add a lore counter. Sacrifice after III.)\nI — Create a 2/2 blue Shapeshifter creature token with changeling.\nII — Any number of target Shapeshifter creatures you control have base power and toughness 4/4.\nIII — Choose up to one target creature or planeswalker. Each creature with power 4 or greater you control deals damage equal to its power to that permanent.",
+        ),
+        (
+            "Kamahl's Will",
+            "Instant",
+            &[] as &[&str],
+            "Choose one. If you control a commander as you cast this spell, you may choose both instead.\n• Until end of turn, any number of target lands you control become 1/1 Elemental creatures with vigilance, indestructible, and haste. They're still lands.\n• Choose target creature you don't control. Each creature you control deals damage equal to its power to that creature.",
+        ),
+    ] {
+        let parsed = parse_printed(name, &[types], subtypes, text);
+        assert_eq!(
+            only_each_source_recipient(&parsed, name),
+            EachDamageRecipient::Shared(TargetFilter::ParentTarget),
+            "{name}: the recipient is the announced target"
+        );
+    }
+}
+
+/// CR 608.2c: a uniquely numbered earlier target keeps its slot (Moonlight Hunt,
+/// Case of the Gateway Express). CR 608.2k: with no earlier announced target the
+/// demonstrative names the object from the trigger condition (Sarkhan the
+/// Masterless, Judgment of Alexander).
+#[test]
+fn each_source_damage_demonstrative_keeps_numbered_slots_and_trigger_referents() {
+    let first_slot = TargetFilter::ParentTargetSlot { index: 0 };
+    for (name, types, subtypes, text, expected) in [
+        (
+            "Moonlight Hunt",
+            "Instant",
+            &[] as &[&str],
+            "Choose target creature you don't control. Each creature you control that's a Wolf or a Werewolf deals damage equal to its power to that creature.",
+            first_slot.clone(),
+        ),
+        (
+            "Case of the Gateway Express",
+            "Enchantment",
+            &["Case"][..],
+            "When this Case enters, choose target creature you don't control. Each creature you control deals 1 damage to that creature.\nTo solve — Three or more creatures attacked this turn. (If unsolved, solve at the beginning of your end step.)\nSolved — Creatures you control get +1/+0.",
+            first_slot,
+        ),
+        (
+            "Sarkhan the Masterless",
+            "Planeswalker",
+            &["Sarkhan"][..],
+            "Whenever a creature attacks you or a planeswalker you control, each Dragon you control deals 1 damage to that creature.\n[+1]: Until end of turn, each planeswalker you control becomes a 4/4 red Dragon creature and gains flying.\n[−3]: Create a 4/4 red Dragon creature token with flying.",
+            TargetFilter::TriggeringSource,
+        ),
+        (
+            "Judgment of Alexander",
+            "Instant",
+            &[] as &[&str],
+            "Prevent all damage that would be dealt to you this turn by sources your opponents control. Whenever damage from a creature is prevented this way, each commander creature you control deals damage equal to its power to that creature.",
+            TargetFilter::TriggeringSource,
+        ),
+    ] {
+        let parsed = parse_printed(name, &[types], subtypes, text);
+        assert_eq!(
+            only_each_source_recipient(&parsed, name),
+            EachDamageRecipient::Shared(expected),
+            "{name}"
+        );
+    }
+}
+
+/// CR 608.2c: of the each-source recipients, the parent-target rewrite touches
+/// only the context-free demonstrative.
+#[test]
+fn replace_target_with_parent_rewrites_only_the_each_source_demonstrative() {
+    fn rewritten(recipient: EachDamageRecipient) -> EachDamageRecipient {
+        let mut effect = Effect::EachSourceDealsDamage {
+            sources: TargetFilter::Typed(TypedFilter::creature()),
+            amount: QuantityExpr::Fixed { value: 1 },
+            recipient,
+        };
+        replace_target_with_parent(&mut effect);
+        let Effect::EachSourceDealsDamage { recipient, .. } = effect else {
+            panic!("expected EachSourceDealsDamage, got {effect:?}");
+        };
+        recipient
+    }
+
+    assert_eq!(
+        rewritten(EachDamageRecipient::Shared(TargetFilter::TriggeringSource)),
+        EachDamageRecipient::Shared(TargetFilter::ParentTarget),
+        "Nissa's Judgment: \"that creature\" is the announced target"
+    );
+    for (name, own) in [
+        (
+            "Moonlight Hunt",
+            EachDamageRecipient::Shared(TargetFilter::ParentTargetSlot { index: 0 }),
+        ),
+        (
+            "Princess Snowfall",
+            EachDamageRecipient::Shared(TargetFilter::Any),
+        ),
+        (
+            "Signature Slam",
+            EachDamageRecipient::Shared(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::Opponent),
+            )),
+        ),
+        ("Rakdos Charm", EachDamageRecipient::EachController),
+        ("Solar Blaze", EachDamageRecipient::Itself),
+    ] {
+        assert_eq!(rewritten(own.clone()), own, "{name}");
+    }
+}
+
 /// CR 715.2b: the group form printed as a Saga chapter ability. The whole card
 /// is parsed as a Saga so chapter III is the production trigger definition:
 /// each tapped creature deals damage to itself equal to its own power.

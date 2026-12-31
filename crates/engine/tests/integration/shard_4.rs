@@ -564,6 +564,7 @@ mod nicanzil_explore_revealed_card;
 mod niko_light_of_hope;
 mod ninjutsu_cluster;
 mod nissa_ascended_animist_loyalty_token_6012;
+mod nissas_judgment_each_source_damage;
 mod niv_mizzet_ghost_counsel;
 mod nix_counter_no_mana_spent;
 mod no_mana_cost_graveyard_cast;

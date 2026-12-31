@@ -13187,7 +13187,7 @@ mod tests {
         assert_eq!(
             recipient,
             EachDamageRecipient::Shared(TargetFilter::TriggeringSource),
-            "Nissa's Judgment 'that creature' recipient is TriggeringSource"
+            "standalone Nissa's Judgment fragment falls back to TriggeringSource"
         );
     }
 

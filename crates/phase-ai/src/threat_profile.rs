@@ -157,11 +157,14 @@ fn classify_effect(probs: &mut ThreatProbabilities, effect: &Effect, is_instant:
         // (removal) and, when the recipient resolves toward players, players (burn).
         Effect::EachSourceDealsDamage { recipient, .. } => {
             probs.targeted_removal = 1.0;
-            // `EachController` always resolves to a player (the controller of
-            // each source). `Shared` recipients bound to `Any`, `Player`,
-            // `Controller`, or `ParentTarget` (e.g. Missy's "that opponent",
-            // Case of the Stashed Skeleton's "that player") also resolve to a
-            // player and represent direct damage / burn threats.
+            // CR 120.1: `EachController` is a player, the controller of each source
+            // (Rakdos Charm's "Each creature deals 1 damage to its controller."), and
+            // so can be a `Shared` recipient bound to `Any`, `Player` or `Controller`:
+            // direct damage. CR 608.2c: in the ability chains this classifier walks,
+            // `Shared(ParentTarget)` is the object an earlier instruction announced
+            // (Nissa's Judgment's "that creature"), so it is removal, not burn. Missy's
+            // "that opponent" shares the binding but sits in a trigger's `ChooseOneOf`
+            // branch, which `classify_card_face` never visits.
             let is_player_bound = matches!(
                 recipient,
                 engine::types::ability::EachDamageRecipient::EachController
@@ -169,7 +172,6 @@ fn classify_effect(probs: &mut ThreatProbabilities, effect: &Effect, is_instant:
                         engine::types::ability::TargetFilter::Any
                             | engine::types::ability::TargetFilter::Player
                             | engine::types::ability::TargetFilter::Controller
-                            | engine::types::ability::TargetFilter::ParentTarget
                     )
             );
             if is_player_bound {
@@ -487,6 +489,46 @@ mod tests {
         let probs = classify_card_face(&card);
         assert_eq!(probs.targeted_removal, 1.0);
         assert_eq!(probs.direct_damage, 1.0);
+    }
+
+    /// Classifies a printed spell from its Oracle text.
+    fn classify_printed(name: &str, core_type: CoreType, text: &str) -> ThreatProbabilities {
+        let abilities = engine::parser::oracle::parse_oracle_text(
+            text,
+            name,
+            &[],
+            &[core_type.to_string()],
+            &[],
+        )
+        .abilities;
+        classify_card_face(&CardFace {
+            card_type: CardType {
+                core_types: vec![core_type],
+                ..Default::default()
+            },
+            abilities,
+            ..Default::default()
+        })
+    }
+
+    /// CR 120.1 + CR 608.2c: each-source damage to an announced creature is
+    /// removal; each-source damage to each source's controller is burn.
+    #[test]
+    fn classify_each_source_damage_by_its_recipient() {
+        let removal = classify_printed(
+            "Nissa's Judgment",
+            CoreType::Sorcery,
+            "Support 2. (Put a +1/+1 counter on each of up to two target creatures.)\nChoose up to one target creature an opponent controls. Each creature you control with a +1/+1 counter on it deals damage equal to its power to that creature.",
+        );
+        assert_eq!(removal.targeted_removal, 1.0);
+        assert_eq!(removal.direct_damage, 0.0);
+
+        let burn = classify_printed(
+            "Rakdos Charm",
+            CoreType::Instant,
+            "Choose one —\n• Exile target player's graveyard.\n• Destroy target artifact.\n• Each creature deals 1 damage to its controller.",
+        );
+        assert_eq!(burn.direct_damage, 1.0);
     }
 
     #[test]
