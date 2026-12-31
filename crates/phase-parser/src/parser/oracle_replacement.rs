@@ -54,8 +54,9 @@ use super::oracle_target::{
 };
 use super::oracle_trigger::self_recursion_trigger_zone;
 use super::oracle_util::{
-    first_sentence, merge_or_filters, normalize_card_name_refs, parse_count_expr, parse_number,
-    parse_ordinal, rewrite_quantity_expr_rounding, strip_after, strip_reminder_text, TextPair,
+    first_sentence, merge_or_filters, normalize_card_name_refs, not_controlled_by,
+    parse_count_expr, parse_number, parse_ordinal, rewrite_quantity_expr_rounding, strip_after,
+    strip_reminder_text, TextPair,
 };
 use crate::types::ability::filter_contains_filter_prop;
 use crate::types::ability::TurnWindow;
@@ -12328,14 +12329,11 @@ fn parse_damage_source_subject(subject: &str) -> Option<TargetFilter> {
     let mut props = Vec::new();
 
     let mut tail = tail.trim();
-    // CR 609.7b: controller-axis restriction on the damage source.
-    // "you don't control" and "an opponent controls" both mean the source's
-    // controller is not the shield controller — for a single-controller object
-    // these are equivalent to `ControllerRef::Opponent` (Comeuppance: "by
-    // sources you don't control"). "you control" is `ControllerRef::You`
-    // (a self-source restriction). Most specific ("don't") first.
+    // CR 609.7b: controller-axis restriction on the damage source. "you don't
+    // control" (Energy Field, Comeuppance) takes in a teammate's sources, "an
+    // opponent controls" does not (CR 102.3).
     if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("you don't control").parse(tail) {
-        filter = filter.controller(ControllerRef::Opponent);
+        props.push(not_controlled_by());
         tail = rest.trim();
     } else if let Ok((rest, _)) = tag::<_, _, OracleError<'_>>("you control").parse(tail) {
         filter = filter.controller(ControllerRef::You);
@@ -18746,9 +18744,7 @@ mod tests {
                 ..TypedFilter::default()
             }))
         };
-        let opponents_sources = DamageSourceScope::Scoped(TargetFilter::Typed(
-            TypedFilter::default().controller(ControllerRef::Opponent),
-        ));
+        let others_sources = typed(vec![], vec![not_controlled_by()]);
         for (text, expected) in [
             // Type-phrase subjects.
             (
@@ -18784,12 +18780,12 @@ mod tests {
             ),
             (
                 "prevent all damage that would be dealt to you by sources you don't control.",
-                opponents_sources.clone(),
+                others_sources.clone(),
             ),
             // A duration between the recipient and "by".
             (
                 "prevent all damage that would be dealt to you and permanents you control this turn by sources you don't control.",
-                opponents_sources,
+                others_sources,
             ),
             // An unqualified "by sources" is every source.
             (
@@ -22330,7 +22326,8 @@ mod tests {
         );
         assert!(matches!(
             damage_source_filter,
-            Some(TargetFilter::Typed(tf)) if tf.controller == Some(ControllerRef::Opponent)
+            Some(TargetFilter::Typed(tf))
+                if tf.controller.is_none() && tf.properties == [not_controlled_by()]
         ));
 
         // Rider 1 (creature source): gated on Creature, reflects to the source.
@@ -22409,7 +22406,8 @@ mod tests {
         assert!(
             matches!(
                 damage_source_filter,
-                Some(TargetFilter::Typed(tf)) if tf.controller == Some(ControllerRef::Opponent)
+                Some(TargetFilter::Typed(tf))
+                    if tf.controller.is_none() && tf.properties == [not_controlled_by()]
             ),
             "Channel Harm's \"by sources you don't control\" filter must not be dropped"
         );

@@ -7998,18 +7998,28 @@ pub(crate) fn damage_context_from_ability(
     state: &GameState,
     ability: &ResolvedAbility,
 ) -> DamageContext {
+    // CR 608.2h + CR 400.7: the pinned announcement epoch first (pre-cost,
+    // the epoch the damage source had as the ability was announced), the
+    // post-cost stack-push epoch second. Plot never stack-pushes, so a
+    // plotted grant carries only the announcement epoch.
+    //
+    // CR 400.7j: a card its own cost moved from a hidden zone to a public one
+    // (channel) left no record of the announced incarnation, and the ability finds
+    // the object it became.
+    let announced = ability.announced_source_incarnation;
+    let recorded = announced.filter(|incarnation| {
+        state
+            .objects
+            .get(&ability.source_id)
+            .is_some_and(|object| object.incarnation == *incarnation)
+            || filter::exit_lki_for_incarnation(state, ability.source_id, *incarnation).is_some()
+    });
     damage_context_for_subject(
         state,
         ability.source_id,
         ability.controller,
         ability.trigger_source.as_ref(),
-        // CR 608.2h + CR 400.7: the pinned announcement epoch first (pre-cost,
-        // the epoch the damage source had as the ability was announced), the
-        // post-cost stack-push epoch second. Plot never stack-pushes, so a
-        // plotted grant carries only the announcement epoch.
-        ability
-            .announced_source_incarnation
-            .or(ability.source_incarnation),
+        recorded.or(ability.source_incarnation).or(announced),
     )
 }
 

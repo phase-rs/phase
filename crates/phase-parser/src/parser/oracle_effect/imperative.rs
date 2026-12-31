@@ -36193,13 +36193,11 @@ mod tests {
     }
 
     /// CR 609.7b: "by sources you don't control" lowers to a
-    /// controller-axis source filter (`ControllerRef::Opponent`) via the shared
+    /// "not controlled by you" source filter (CR 102.3: a teammate's too) via the shared
     /// replacement-side source grammar — a self source (you control) is NOT
     /// matched (Comeuppance / Channel Harm).
     #[test]
     fn prevent_by_sources_you_dont_control_source_filter() {
-        use crate::types::ability::ControllerRef;
-
         let text = "Prevent all damage that would be dealt to you and planeswalkers you control \
                     this turn by sources you don't control.";
         let Effect::PreventDamage {
@@ -36212,7 +36210,11 @@ mod tests {
         let Some(TargetFilter::Typed(tf)) = damage_source_filter else {
             panic!("expected Typed source filter, got {damage_source_filter:?}");
         };
-        assert_eq!(tf.controller, Some(ControllerRef::Opponent));
+        assert_eq!(tf.controller, None);
+        assert_eq!(
+            tf.properties,
+            [crate::parser::oracle_util::not_controlled_by()]
+        );
         assert!(
             tf.type_filters.is_empty(),
             "\"sources\" carries no type restriction"
