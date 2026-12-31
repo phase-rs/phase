@@ -664,7 +664,7 @@ describe("local GameProvider resume with usable installed state", () => {
     const onNoDeck = vi.fn();
     const onResumeFailed = vi.fn();
     const app = render(<GameProvider gameId={gameId} mode="local" onNoDeck={onNoDeck} onResumeFailed={onResumeFailed}><div /></GameProvider>);
-    await waitFor(() => expect(io.get).toHaveBeenCalledWith(savedKey));
+    await waitFor(() => expect(io.get).toHaveBeenCalledWith(savedKey, expect.anything()));
     app.unmount();
     await act(async () => { rejectRead(new Error("read failed after unmount")); });
     await nextTimerTurn();

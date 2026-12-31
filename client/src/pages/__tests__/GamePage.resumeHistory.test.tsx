@@ -9,7 +9,7 @@
  * Rows covered from the save-resume history table: 1, 3, 4, 5, 6, 7, 8, 9, 11,
  * plus a non-resume `onNoDeck(reason)` on a POP entry (must still push).
  */
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -301,7 +301,8 @@ async function move(router: DataRouter, delta: number) {
 }
 
 async function expectGameScreen(gameId: string) {
-  expect(await screen.findByRole("button", { name: "Game menu" })).toBeInTheDocument();
+  // waitFor + expect: a missing screen must fail as an assertion, not a query error.
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Game menu" })).not.toBeNull());
   expect(screen.queryByTestId("setup-screen")).toBeNull();
   expect(screen.queryByTestId("home-screen")).toBeNull();
   const state = routerState();
@@ -310,7 +311,8 @@ async function expectGameScreen(gameId: string) {
 }
 
 async function expectSetupScreen(reason: string) {
-  expect(await screen.findByTestId("setup-screen")).toHaveTextContent(reason);
+  await waitFor(() => expect(screen.queryByTestId("setup-screen")).not.toBeNull());
+  expect(screen.getByTestId("setup-screen")).toHaveTextContent(reason);
   expect(screen.queryByRole("button", { name: "Game menu" })).toBeNull();
   const state = routerState();
   expect(state.pathname).toBe("/setup");
@@ -319,7 +321,7 @@ async function expectSetupScreen(reason: string) {
 }
 
 async function expectHomeScreen() {
-  expect(await screen.findByTestId("home-screen")).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByTestId("home-screen")).not.toBeNull());
   expect(screen.queryByRole("button", { name: "Game menu" })).toBeNull();
   expect(screen.queryByTestId("setup-screen")).toBeNull();
   expect(routerState().pathname).toBe("/");
