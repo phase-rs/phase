@@ -2979,7 +2979,7 @@ mod tests {
     /// How often the AI declares the Monolith loop, by the cards it has a use for the mana for.
     mod mana_loop_counts {
         use super::*;
-        use crate::reach::loop_price::{x_end, Work, MOST_WORK_BESIDE_SEARCH};
+        use crate::reach::loop_price::{x_end, Work};
         use crate::search::choose_action_with_session_diagnostic;
         use crate::test_support::shared_integration_card_db;
         use engine::ai_support::AiDecisionContract;
@@ -3750,9 +3750,13 @@ mod tests {
                 takes(4, TWO, &["Fireball"]).against(WALL),
                 // 4 kill the Shaman, but P1 can take them all.
                 takes(7, &["Mountain"], &["Blaze"]).life(9),
-                // Divided among all it can hit it needs no more mana, but P1 alone can take it.
-                takes(2, &["Mountain"], &["Fireball"])
-                    .against(&["Llanowar Elves", "Grizzly Bears", "Grizzly Bears"])
+                // The same, where the target is chosen after X.
+                takes(7, &["Mountain", "Forest"], &["Worldsoul's Rage"]).life(9),
+                // 5 kill the Shaman, but 9 the Devastator.
+                takes(2, TWO, &["Rolling Thunder"]).against(WALL).life(4),
+                // It takes three of the four, the Devastator only from 9 on.
+                takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])
+                    .against(&["Llanowar Elves", "Llanowar Elves", "Eldrazi Devastator"])
                     .life(4),
             ]);
         }
@@ -3783,14 +3787,14 @@ mod tests {
             ]);
         }
 
-        /// P0's X prompt for the spell `name`, cast from a game of no loop with as many lands as said.
-        fn at_x_prompt(name: &str, lands: usize, theirs: Cards) -> GameRunner {
+        /// P0's X prompt for the spell `name`, cast from a game of no loop with a Forest and `lands`
+        /// more of `land`.
+        fn at_x_prompt(name: &str, land: &str, lands: usize, theirs: &[&str]) -> GameRunner {
             let db = shared_integration_card_db();
             let config = create_config(AiDifficulty::Medium, Platform::Native);
             let mut scenario = GameScenario::new();
             scenario.at_phase(Phase::PreCombatMain);
-            for land in 0..lands {
-                let land = if land == 0 { "Forest" } else { "Mountain" };
+            for land in [land].repeat(lands).iter().chain(&["Forest"]) {
                 scenario.add_real_card(P0, land, Zone::Battlefield, db);
             }
             for card in theirs {
@@ -3816,14 +3820,30 @@ mod tests {
         #[test]
         fn x_outside_a_loop_stops_where_a_greater_one_does_no_more() {
             let config = create_config(AiDifficulty::Medium, Platform::Native);
-            for (name, theirs, greatest, x) in [
-                ("Blaze", WALL, 15, 9),
-                ("Torch Breath", &["Ugin, the Spirit Dragon"], 15, 7),
-                ("Goblin Negotiation", WALL, 14, 14),
-                // Its target is chosen after X, and may be P1.
-                ("Worldsoul's Rage", &["Llanowar Elves"], 14, 14),
+            const ELVES: Cards = &["Leyline of Sanctity", "Llanowar Elves"];
+            const RAFFINE: Cards = &["Raffine, Scheming Seer", "Baneslayer Angel"];
+            for (name, (land, lands), theirs, greatest, x) in [
+                ("Blaze", ("Mountain", 15), WALL, 15, 9),
+                (
+                    "Torch Breath",
+                    ("Mountain", 15),
+                    &["Ugin, the Spirit Dragon"],
+                    15,
+                    7,
+                ),
+                ("Goblin Negotiation", ("Mountain", 15), WALL, 14, 14),
+                // A target chosen after X is still open, whatever a smaller one would do.
+                (
+                    "Worldsoul's Rage",
+                    ("Mountain", 15),
+                    &["Llanowar Elves"],
+                    14,
+                    14,
+                ),
+                ("Fireball", ("Mountain", 15), ELVES, 15, 15),
+                ("Blue Sun's Twilight", ("Island", 6), RAFFINE, 5, 5),
             ] {
-                let run = at_x_prompt(name, 16, theirs);
+                let run = at_x_prompt(name, land, lands, theirs);
                 let WaitingFor::ChooseXValue { max, .. } = run.state().waiting_for else {
                     unreachable!("at the prompt");
                 };
@@ -3853,28 +3873,18 @@ mod tests {
             }
         }
 
-        /// CR 601.2c: which of them it takes is chosen after X, and a greater X may do more there.
+        // CR 601.2c + CR 603.3d: a spell's only target is chosen without a prompt, a trigger's once
+        // the spell has resolved.
         #[test]
-        fn an_x_that_leaves_one_of_several_targets_is_not_lowered() {
-            const ELVES: Cards = &["Llanowar Elves", "Grizzly Bears", "Grizzly Bears"];
-            const GIANT: Cards = &["Leyline of Sanctity", "Llanowar Elves", "Hill Giant"];
-            const DRAGON: Cards = &["Llanowar Elves", "Llanowar Elves", "Shivan Dragon"];
-            for (name, theirs, greatest) in [
-                ("Fireball", ELVES, 7),
-                // 1 kills the Elves, and 3 can kill the Giant.
-                ("Rolling Thunder", GIANT, 3),
-                // It takes two of the three, the Dragon perhaps.
-                ("Shatterskull Smashing", DRAGON, 5),
+        fn an_x_is_only_lowered_before_its_targets_are_chosen_in_a_loop() {
+            for (name, lands, theirs, greatest, x) in [
+                ("Blue Sun's Twilight", 6, "Raffine, Scheming Seer", 5, 3),
+                ("Extraordinary Journey", 5, "Grizzly Bears", 2, 1),
             ] {
-                let run = at_x_prompt(name, 8, theirs);
-                let lowered = x_end(
-                    run.state(),
-                    P0,
-                    greatest,
-                    &Work::new(MOST_WORK_BESIDE_SEARCH),
-                )
-                .ok();
-                assert_eq!(lowered, None, "{name}");
+                let run = at_x_prompt(name, "Island", lands, &[theirs]);
+                let lowered = [Work::of_an_offer(), Work::beside_search()]
+                    .map(|work| x_end(run.state(), P0, greatest, &work).ok());
+                assert_eq!(lowered, [Some(x), None], "{name}");
             }
         }
     }
