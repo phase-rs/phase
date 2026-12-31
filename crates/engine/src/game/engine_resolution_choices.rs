@@ -1981,6 +1981,12 @@ fn zone_choice_departure_refresh(
 /// resolving spell passes the choice to its controller now, in the cases
 /// [`rebind_departed_controllers_pick`] covers (Blackmail, Memory Leak).
 ///
+/// CR 800.4g + CR 800.4h + CR 608.2m: when the chooser of an object the next
+/// instruction acts on left, and the resolving object's controller is gone too (they
+/// were the chooser, or an earlier chooser's substitute was), another player makes
+/// the choice among what is left (Blackmail). An opponent named to choose who leaves
+/// a controller still in the game is not covered (Steam Augury).
+///
 /// Every other `ChooseFromZoneChoice` is left alone. A per-player iteration and an untargeted
 /// `TargetOnly` object choice have their own departure handling (see
 /// [`effects::choose_from_zone::reconcile_per_player_choice_after_departure`]
@@ -2029,16 +2035,21 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     }
     let cards = cards.clone();
     let mut player = *player;
+    let mut substitute_for = None;
     if !super::players::is_alive(state, player) {
-        let Some(live) = rebind_departed_controllers_pick(state, player) else {
-            return Ok(DepartureSettlement::NotSettled);
-        };
-        state.edit_waiting_for(|waiting| {
-            if let WaitingFor::ChooseFromZoneChoice { player, .. } = waiting {
-                *player = live;
+        if let Some(live) = rebind_departed_controllers_pick(state, player) {
+            state.edit_waiting_for(|waiting| {
+                if let WaitingFor::ChooseFromZoneChoice { player, .. } = waiting {
+                    *player = live;
+                }
+            });
+            player = live;
+        } else {
+            substitute_for = departed_controller_of_open_pick(state);
+            if substitute_for.is_none() {
+                return Ok(DepartureSettlement::NotSettled);
             }
-        });
-        player = live;
+        }
     }
     let Some(refresh) = state
         .active_ability_continuation()
@@ -2062,7 +2073,7 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
             effects::bolster::least_toughness_creatures(state, player)
         }
     };
-    if live == cards {
+    if live == cards && substitute_for.is_none() {
         return Ok(DepartureSettlement::NotSettled);
     }
     // A Bolster with one creature left gets it without a prompt, as an untied
@@ -2080,6 +2091,9 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
         }
     });
     let Some(answer) = answer else {
+        if let Some(controller) = substitute_for {
+            effects::choose_from_zone::seat_substitute_for_open_choice(state, controller);
+        }
         return Ok(DepartureSettlement::NotSettled);
     };
     if answer.is_empty() {
@@ -2128,6 +2142,15 @@ fn rebind_departed_controllers_pick(
         return None;
     }
     effects::rebind_departed_controllers_instructions(state)
+}
+
+/// CR 800.4g + CR 800.4h: the controller of the open pick's instructions, when they
+/// have left the game and the next of those instructions acts on the pick.
+fn departed_controller_of_open_pick(state: &GameState) -> Option<crate::types::player::PlayerId> {
+    let chain = &state.active_ability_continuation()?.chain;
+    (effects::choose_from_zone::acts_on_the_pick(&chain.effect)
+        && !super::players::is_alive(state, chain.controller))
+    .then_some(chain.controller)
 }
 
 /// CR 608.2c + CR 609.3: an instruction that acts on a pick nobody could make

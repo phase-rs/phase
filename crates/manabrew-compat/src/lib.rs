@@ -5029,6 +5029,7 @@ mod tests {
     use engine::game::engine::apply_as_current;
     use engine::game::game_object::BackFaceData;
     use engine::game::interaction::bind_interaction_authority;
+    use engine::game::scenario::{GameScenario, P0};
     use engine::game::zones::create_object;
     use engine::types::ability::{
         AbilityCost, CounterTriggerFilter, Effect, EffectKind, ResolvedAbility, TargetFilter,
@@ -5038,9 +5039,10 @@ mod tests {
     use engine::types::card_type::CoreType;
     use engine::types::counter::CounterType;
     use engine::types::game_state::{
-        DamageSlot, MulliganDecisionEntry, MulliganDecisionPhase, OutsideGameChoiceEntry,
-        OutsideGameChoiceSource, PayableResource, PendingCast, PendingMulliganAction, PtDirection,
-        StackEntry, TargetEffectDetail, TargetSelectionProgress, TargetSelectionSlot,
+        CastPaymentMode, DamageSlot, MulliganDecisionEntry, MulliganDecisionPhase,
+        OutsideGameChoiceEntry, OutsideGameChoiceSource, PayableResource, PendingCast,
+        PendingMulliganAction, PtDirection, StackEntry, TargetEffectDetail,
+        TargetSelectionProgress, TargetSelectionSlot,
     };
     use engine::types::identifiers::CardId;
     use engine::types::interaction::InteractionSessionId;
@@ -7700,9 +7702,6 @@ mod tests {
     /// nothing. The second board offers its two artifacts and reveals the second.
     #[test]
     fn metalworker_with_only_a_forest_in_hand_is_answered_with_no_cards() {
-        use engine::game::scenario::{GameScenario, P0};
-        use engine::types::game_state::CastPaymentMode;
-
         for artifacts in [
             &[][..],
             &[("Phyrexian Walker", 0, 3), ("Memnite", 1, 1)][..],

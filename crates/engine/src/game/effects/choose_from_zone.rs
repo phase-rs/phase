@@ -364,6 +364,58 @@ pub(crate) fn seat_living_chooser(
     None
 }
 
+/// CR 800.4g + CR 800.4h + CR 608.2m: the player making the open zone choice of
+/// `controller`'s object has left, and so has `controller`, so another player makes
+/// it. The one who does is asked to choose among exactly the objects the prompt
+/// offers now, whichever pool they were gathered from.
+pub(crate) fn seat_substitute_for_open_choice(state: &mut GameState, controller: PlayerId) {
+    let mut prompt = state.waiting_for.clone();
+    let WaitingFor::ChooseFromZoneChoice {
+        player,
+        cards,
+        count,
+        up_to,
+        constraint,
+        source_id,
+        ..
+    } = &mut prompt
+    else {
+        return;
+    };
+    let mut zones: Vec<Zone> = Vec::new();
+    for object in cards.iter().filter_map(|id| state.objects.get(id)) {
+        if !zones.contains(&object.zone) {
+            zones.push(object.zone);
+        }
+    }
+    let Some((&zone, additional_zones)) = zones.split_first() else {
+        return;
+    };
+    let choice = ResolvedAbility::new(
+        Effect::ChooseFromZone {
+            count: *count as u32,
+            zone,
+            additional_zones: additional_zones.to_vec(),
+            zone_owner: ZoneOwner::Controller,
+            filter: None,
+            chooser: ZoneChoiceChooser::Controller,
+            candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+            reciprocal_role: None,
+            gather_role: None,
+            up_to: *up_to,
+            selection: CardSelectionMode::Chosen,
+            constraint: constraint.clone(),
+        },
+        cards.iter().copied().map(TargetRef::Object).collect(),
+        *source_id,
+        controller,
+    );
+    if let Some(only) = seat_living_chooser(state, &choice, controller) {
+        *player = only;
+        state.set_waiting_for(prompt);
+    }
+}
+
 /// CR 800.4g + CR 800.4h: the election of a substitute for `original`, who has
 /// left with the single zone choice of `ability` still to make.
 pub(crate) fn substitute_zone_chooser(

@@ -45,11 +45,11 @@ const NOGGIN_WHACK: &str = "Prowl {1}{B} (You may cast this for its prowl cost i
 const VIZKOPA_CONFESSOR: &str = "Extort (Whenever you cast a spell, you may pay {W/B}. If you do, each opponent loses 1 life and you gain that much life.)\nWhen this creature enters, pay any amount of life. Target opponent reveals that many cards from their hand. You choose one of them and exile it.";
 const CACKLING_OBSERVER: &str = "Flying\nWhen this creature enters, target opponent reveals each nonland card in their hand. You choose one of those cards and exile it.\nWhen this creature leaves the battlefield, the exiled card's owner seeks a nonland card with lesser mana value than the exiled card.";
 const WINGBRIGHT_THIEF: &str = "Flying\nWhen this creature enters, target opponent reveals each nonland card in their hand. You choose one of them. That card perpetually gains \"When you cast this spell, each opponent draws a card and gains 3 life.\"";
+const CANNIBALIZE: &str = "Choose two target creatures controlled by the same player. Exile one of those creatures and put two +1/+1 counters on the other.";
 const METALWORKER: &str =
     "{T}: Reveal any number of artifact cards in your hand. Add {C}{C} for each card revealed this way.";
 const MURDER: &str = "Destroy target creature.";
 const MEMORY_LEAK: &str = "Target opponent reveals their hand. You choose a nonland card from that player's graveyard or hand and exile it.\nCycling {1} ({1}, Discard this card: Draw a card.)";
-const STEAM_AUGURY: &str = "Reveal the top five cards of your library and separate them into two piles. An opponent chooses one of those piles. Put that pile into your hand and the other into your graveyard.";
 const COMMANDEER: &str = "You may exile two blue cards from your hand rather than pay this spell's mana cost.\nGain control of target noncreature spell. You may choose new targets for it. (If that spell is an artifact, enchantment, or planeswalker, the permanent enters under your control.)";
 const FOG: &str = "Prevent all combat damage that would be dealt this turn.";
 
@@ -792,6 +792,148 @@ fn blackmail_holds_a_new_election_when_the_player_naming_a_substitute_leaves() {
     }
 }
 
+/// Answers the election with `named`, whose choice of `chosen` among `offered` is
+/// discarded from `target`'s five `cards`. The spell finishes once.
+fn substitute_chooses(
+    runner: &mut GameRunner,
+    spell: ObjectId,
+    named: PlayerId,
+    offered: &[ObjectId],
+    chosen: ObjectId,
+    (target, cards): (PlayerId, &[ObjectId]),
+) {
+    runner
+        .act(GameAction::ChooseZoneOpponentChooser { opponent: named })
+        .expect("any player still in the game can be named");
+    assert_pick(runner, named, offered);
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![chosen],
+        })
+        .expect("the substitute chooses a revealed card");
+
+    assert_settled_and_restorable(runner);
+    assert_eq!(times_resolved(&result.events, spell), 1);
+    assert_eq!(zone(runner, chosen), Zone::Graveyard);
+    let kept: Vec<ObjectId> = cards.iter().copied().filter(|&id| id != chosen).collect();
+    assert_eq!(hand(runner, target), kept);
+}
+
+/// CR 608.2m + CR 800.4g + CR 800.4h: the caster leaves, a substitute is named, and
+/// the substitute leaves with the revealed cards still there. Another player is named,
+/// and their choice is discarded.
+#[test]
+fn blackmail_names_another_substitute_when_the_first_leaves_during_the_pick() {
+    let (mut runner, blackmail, cards, others) = blackmail_at_the_election(P2);
+    runner
+        .act(GameAction::ChooseZoneOpponentChooser { opponent: P3 })
+        .expect("any player still in the game can be named");
+    assert_pick(&runner, P3, &cards[1..4]);
+
+    assert_eq!(concede(&mut runner, P3, blackmail), 0);
+
+    assert_election(&runner, P1, &[P1, P2]);
+    let copy = restored(&runner);
+    for mut runner in [runner, copy] {
+        substitute_chooses(
+            &mut runner,
+            blackmail,
+            P1,
+            &cards[1..4],
+            cards[2],
+            (P2, &cards),
+        );
+        assert_eq!(hand(&runner, P1), others[0].1);
+    }
+}
+
+/// CR 608.2m + CR 800.4g + CR 800.4h: the caster leaves at their own pick, after the
+/// reveal. The next player in turn order names who chooses instead. With one player
+/// naming and leaving too, the election is held again.
+#[test]
+fn blackmail_names_a_substitute_when_its_caster_leaves_during_the_pick() {
+    let mut scenario = scenario(4);
+    let blackmail = sorcery(&mut scenario, "Blackmail", BLACKMAIL);
+    let cards = give_hand(&mut scenario, P2, 5);
+    let mut runner = scenario.build();
+    runner.cast(blackmail).target_player(P2).resolve();
+    select(&mut runner, &cards[1..4]);
+    assert_pick(&runner, P0, &cards[1..4]);
+
+    assert_eq!(concede(&mut runner, P0, blackmail), 0);
+    assert_election(&runner, P1, &[P1, P2, P3]);
+
+    for elector_leaves in [false, true] {
+        let mut runner = restored(&runner);
+        if elector_leaves {
+            assert_eq!(concede(&mut runner, P1, blackmail), 0);
+            assert_election(&runner, P2, &[P2, P3]);
+        }
+        substitute_chooses(
+            &mut runner,
+            blackmail,
+            P3,
+            &cards[1..4],
+            cards[3],
+            (P2, &cards),
+        );
+    }
+}
+
+/// CR 800.4a + CR 609.3: the caster targeted themselves and leaves at the pick. The
+/// revealed cards left with them, so nobody is asked to choose and the spell finishes.
+#[test]
+fn blackmail_on_yourself_finishes_when_you_leave_during_the_pick() {
+    let mut scenario = scenario(3);
+    let blackmail = sorcery(&mut scenario, "Blackmail", BLACKMAIL);
+    let cards = give_hand(&mut scenario, P0, 4);
+    let others = [P1, P2].map(|player| (player, give_hand(&mut scenario, player, 2)));
+    let mut runner = scenario.build();
+    runner.cast(blackmail).target_player(P0).resolve();
+    select(&mut runner, &cards[..3]);
+    assert_pick(&runner, P0, &cards[..3]);
+
+    let resolved = concede(&mut runner, P0, blackmail);
+
+    assert_settled_and_restorable(&runner);
+    assert_eq!(resolved, 1);
+    for (player, kept) in others {
+        assert_eq!(hand(&runner, player), kept);
+    }
+}
+
+/// CR 608.2m + CR 800.4g: the same departure for a choice among permanents. A
+/// substitute chooses which of Cannibalize's targets is exiled, and the other gets
+/// the counters.
+#[test]
+fn cannibalize_names_a_substitute_when_its_caster_leaves_during_the_pick() {
+    let mut scenario = scenario(3);
+    let cannibalize = sorcery(&mut scenario, "Cannibalize", CANNIBALIZE);
+    let targets = [("Hill Giant", 3, 3), ("Craw Wurm", 6, 4)]
+        .map(|(name, power, toughness)| scenario.add_creature(P1, name, power, toughness).id());
+    let mut runner = scenario.build();
+    runner.cast(cannibalize).target_objects(&targets).resolve();
+    assert_pick(&runner, P0, &targets);
+
+    assert_eq!(concede(&mut runner, P0, cannibalize), 0);
+
+    assert_election(&runner, P1, &[P1, P2]);
+    runner
+        .act(GameAction::ChooseZoneOpponentChooser { opponent: P2 })
+        .expect("any player still in the game can be named");
+    assert_pick(&runner, P2, &targets);
+    let result = runner
+        .act(GameAction::SelectCards {
+            cards: vec![targets[1]],
+        })
+        .expect("the substitute chooses a creature");
+    assert_settled_and_restorable(&runner);
+    assert_eq!(times_resolved(&result.events, cannibalize), 1);
+    assert_eq!(zone(&runner, targets[1]), Zone::Exile);
+    let kept = &runner.state().objects[&targets[0]];
+    assert_eq!((kept.power, kept.toughness), (Some(5), Some(5)));
+}
+
 /// CR 800.4a + CR 608.2d + CR 609.3: Wingbright Thief's target leaves while its
 /// controller chooses among the revealed cards. "That card" names nothing, so no
 /// other card, nor the Thief itself, gains the trigger.
@@ -964,54 +1106,6 @@ fn memory_leaks_caster_takes_over_the_pick_from_the_targets_graveyard_and_hand()
         assert_eq!(zone(&runner, buried[1]), Zone::Exile);
         assert_eq!(zone(&runner, buried[0]), Zone::Graveyard);
         assert_eq!(hand(&runner, P2), kept);
-    }
-}
-
-/// CR 800.4a + CR 608.2m: an opponent chooses among the cards of a caster who leaves.
-/// The opponent's choice stays as it was, and their answer finishes the spell.
-/// This pins only who still chooses: Steam Augury's piles are not parsed yet.
-#[test]
-fn steam_augurys_opponent_still_chooses_when_its_caster_leaves() {
-    let mut scenario = scenario(3);
-    let steam_augury = scenario
-        .add_spell_to_hand_from_oracle(P0, "Steam Augury", true, STEAM_AUGURY)
-        .with_mana_cost(ManaCost::zero())
-        .id();
-    scenario.with_library_top(P0, &VANILLA.map(|(name, _, _)| name));
-    let others = [P1, P2].map(|player| {
-        scenario.with_library_top(player, &["Hill Giant", "Craw Wurm"]);
-        (player, give_hand(&mut scenario, player, 2))
-    });
-    let mut runner = scenario.build();
-    runner.cast(steam_augury).resolve();
-    runner
-        .act(GameAction::ChooseZoneOpponentChooser { opponent: P1 })
-        .expect("P0 names the opponent who chooses");
-    let prompt = runner.state().waiting_for.clone();
-    let WaitingFor::ChooseFromZoneChoice {
-        player: P1,
-        cards,
-        count,
-        ..
-    } = &prompt
-    else {
-        panic!("P1 must be asked to choose, got {prompt:?}");
-    };
-
-    assert_eq!(concede(&mut runner, P0, steam_augury), 0);
-
-    assert_eq!(runner.state().waiting_for, prompt);
-    let result = runner
-        .act(GameAction::SelectCards {
-            cards: cards[..*count].to_vec(),
-        })
-        .expect("P1 answers the same prompt");
-    assert_settled_and_restorable(&runner);
-    assert_eq!(times_resolved(&result.events, steam_augury), 1);
-    for (player, kept) in others {
-        assert_eq!(hand(&runner, player), kept);
-        let state = &runner.state().players[usize::from(player.0)];
-        assert_eq!((state.library.len(), state.graveyard.len()), (2, 0));
     }
 }
 

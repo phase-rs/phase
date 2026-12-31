@@ -3103,8 +3103,11 @@ fn counted_hand_reveal_continues_with_choice(before_lower: &str, remainder_trimm
 /// CR 701.20a: "<count> card(s) from their hand".
 fn parse_counted_cards_from_subject_hand(input: &str) -> OracleResult<'_, ()> {
     let after_count = match parse_count_head(input) {
+        Ok((
+            CountHead::Deferred | CountHead::VariableX(_) | CountHead::Counted(_),
+            after_count,
+        )) => after_count,
         Ok((CountHead::Absent, _)) | Err(_) => return Err(oracle_err(input)),
-        Ok((_, after_count)) => after_count,
     };
     value(
         (),
