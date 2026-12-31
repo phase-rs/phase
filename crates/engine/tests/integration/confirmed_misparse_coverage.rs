@@ -1692,6 +1692,18 @@ fn energy_damage_card_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `bramblewood_paragon_entry_types.rs`.
+#[test]
+fn enters_with_counter_lord_census_rows_are_retired() {
+    for key in [
+        "bloodspore thrinax",
+        "bramblewood paragon",
+        "oona's blackguard",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::WrongObject);
+    }
+}
+
 /// Runtime witnesses live in `energy_paid_for_each.rs`.
 #[test]
 fn die_young_census_row_is_retired() {
