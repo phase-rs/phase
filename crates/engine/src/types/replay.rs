@@ -55,9 +55,127 @@ use crate::game::deck_loading::{AcceptedLimitedRegistration, DeckList};
 /// Version 13 distinguishes face-only coin flips from called wins and losses
 /// (CR 705.2). An earlier recording is rejected when it settles a face-only flip.
 /// Version 14 lets an ability that came from another card use that card's
-/// spellbook and "To solve" condition (CR 707.2a). Older recordings replay with
-/// the lookup they were made with (see `CopiedCardData`).
-pub const REPLAY_FORMAT_VERSION: u32 = 14;
+/// spellbook and "To solve" condition (CR 707.2a), and lets a solve ability do
+/// nothing to a permanent that left and came back (CR 400.7). Older recordings
+/// replay with the rules they were made with (see `CopiedCardData`).
+/// Version 15 lets a level ability do nothing to a permanent that left and came back (CR 400.7), and keeps the own face of a card that lies face down in a merged permanent
+/// (CR 708.9 + CR 731.2f). Older recordings replay with the rules they were made with (see
+/// `CardIdentityRules`).
+/// Version 16 installs an equip from a token's own text once (CR 111.3, CR
+/// 113.2c). Recordings from format 5 on (v0.127.0, when layer 6 began comparing
+/// only granted abilities) also granted it again through the token's own
+/// static, as a later, granted instance. Formats 2–4 deduplicated against the
+/// whole list, which may have collapsed it; the reader cannot tell, so it
+/// treats them the same. Version 16 also reads "… are Equipment in addition to
+/// their other types and have … equip {N}" grants that older builds dropped or
+/// read twice, and gives Covert Sunglasses its equip. `ReplayPlayer` rejects a
+/// format 2–15 recording at an activation, or a mana ability selection, on a
+/// token, or on an object under a copy or merge effect (CR 707.2, CR 702.140e),
+/// whose copiable abilities include an equip: at or after its first equip
+/// ability, except at that equip when no ability follows it, and at every
+/// index once its own abilities were removed. It also rejects one at or after
+/// an object's first granted equip while an "are Equipment … and equip" grant is
+/// in play, or when that equip may have been gained with another permanent's
+/// activated abilities (see `EQUIP_NUMBERING_FORMAT_VERSION`). Other abilities
+/// replay as before.
+/// Version 17 flips every coin of one instruction before a player keeps any
+/// (Krark's Thumb ruling, 2019-01-25: "You will know the results of all simultaneous
+/// flips before choosing which to ignore"), so one action answers for all of them;
+/// publishes those results together, ahead of the branches; finishes the run after a
+/// branch that pauses; and creates the tokens, or puts the counters, of all won flips in
+/// one event (Mirror March ruling, 2019-01-25: "All of the tokens enter the battlefield at
+/// the same time"). Earlier formats did all four one flip at a time. `ReplayPlayer` rejects
+/// such a recording at the first step with a keep choice over several flips, a paused
+/// branch above flips or rewards still owed, a run of several flips that followed a
+/// branch, a flip-until-you-lose run that created tokens or put counters for its wins,
+/// a concession that leaves the game going while a run is parked, or an action that made
+/// several flips, or finished a parked run, and also passed into a new turn. Version 17
+/// also finishes a surviving player's draws when another player leaves the game at a choice inside
+/// a substitute for one of them (Notion Thief, then Abundance; CR 800.4a), where earlier
+/// formats dropped them; an older recording is rejected at such a departure unless it ends
+/// the game. Every other recording replays: within a turn, a single flip, several flips
+/// with no branch to follow, and any other flip-until-you-lose run are unchanged.
+/// Version 18 reads "that many" after a lone "choose a number" as the chosen number
+/// (CR 608.2c), and counts the flips of a finished run for the instructions after it
+/// (Yusri, Fortune's Flame). Earlier formats read another amount; `ReplayPlayer` rejects
+/// such a recording at the answer to that number choice.
+/// Version 19 removes an old object's effects from the stored face as well as from the face
+/// that is up when a permanent leaves the battlefield, and the can't-untap lock also when
+/// control of its source is lost (CR 400.7, CR 611.2b). The engine restores the
+/// destination-zone characteristics before it sweeps the departing object's effects. That can
+/// move the old battlefield face into storage before the sweep, so an effect put on it, such as
+/// the can't-untap lock or the exile clause, came back when the next object turned that face
+/// over. CR 712.6a and CR 710.4 describe the card after departure. Earlier formats kept it; they replay with the rules they were made with
+/// (see `StoredFaceCleanupRules`).
+/// Version 20 keeps a player whose loss is due in the game until the resolving spell or
+/// ability is done (CR 704.3, CR 704.4), so they make the rest of its choices (Torment of
+/// Hailfire). Earlier formats removed a player at 0 or less life as soon as a resolution
+/// asked them for a choice; `ReplayPlayer` rejects such a recording at that choice.
+/// Version 21 gives a spell the target player its leading "if target player has exactly N life"
+/// names, and checks that life total as the spell resolves (CR 601.2c, CR 608.2c; Hidetsugu's
+/// Second Rite). Earlier formats cast such a spell without a target, and it dealt its damage to
+/// its caster at any life total. `ReplayPlayer` rejects such a recording at the step that casts
+/// the spell, or stops at a prompt while it is being cast. While no player is a legal target
+/// the spell can no longer be cast. A step in which an older recording cast it (Sunforger), was
+/// offered it, or stopped for a player who could cast it is rejected too. Version 21 also
+/// creates the copy of an exiled card that the next instruction casts ("you may copy the exiled
+/// card. If you do, you may cast the copy", Spellbinder, Isochron Scepter), and those of "copy
+/// each card exiled with …" (Arcane Bombardment), in exile (CR 707.12). Earlier formats put
+/// that copy onto the stack first, and left it there if it wasn't cast. `ReplayPlayer` rejects
+/// such a recording at the step that makes the copy, or in which Arcane Bombardment has no card
+/// to copy; one that declines the copy, or never gets there, replays. Version 21 also finishes
+/// a resolution before anyone gets priority when a spell cast during it divides its effect
+/// (CR 608.2g, CR 601.2d), and `ReplayPlayer` rejects an older recording at that division,
+/// unless the cast goes back to the offer it came from (Invoke Calamity). Version 21 also ends
+/// the casting of copies for a player who has left the game (CR 800.4b, CR 800.4d);
+/// `ReplayPlayer` rejects an older recording at such a concession, or at the step that offered
+/// them a copy later (Wildfire Devils).
+/// Version 22 lets a Case's "Solved" triggered ability trigger only while the Case is solved
+/// (CR 702.169c; Case of the Crimson Pulse). Earlier formats let it trigger from the moment the
+/// Case entered; they replay with the rules they were made with (see `SolvedTriggerRules`).
+/// Version 23 applies stack-exit exile through replacement ordering and
+/// treats Hinder's unsupported redirect as a parse gap. `ReplayPlayer` rejects
+/// earlier recordings at new stack-exit choices and affected moves, and
+/// conservatively rejects casts from another player's graveyard or library.
+pub const REPLAY_FORMAT_VERSION: u32 = STACK_EXIT_EXILE_FORMAT_VERSION;
+
+/// First format version with stack-exit exile handled by replacement ordering.
+pub const STACK_EXIT_EXILE_FORMAT_VERSION: u32 = 23;
+
+/// First format version in which a "Solved" triggered ability needs its Case to be solved.
+pub const SOLVED_TRIGGER_FORMAT_VERSION: u32 = 22;
+
+/// First format version in which "if target player has exactly N life" targets that player.
+pub const TARGET_LIFE_CHECK_FORMAT_VERSION: u32 = 21;
+
+/// First format version in which the copy of an exiled card is made in exile, not on the stack,
+/// and a division during a resolution no longer gives priority. All changes of version 21 share
+/// the number.
+pub const EXILE_CARD_COPY_FORMAT_VERSION: u32 = TARGET_LIFE_CHECK_FORMAT_VERSION;
+
+/// First format version in which a player whose loss is due still makes the choices of the
+/// spell or ability that is resolving.
+pub const RESOLUTION_LOSS_TIMING_FORMAT_VERSION: u32 = 20;
+
+/// First format version whose departure clean-up also removes an effect from the stored face
+/// of a permanent that leaves the battlefield.
+pub const STORED_FACE_CLEANUP_FORMAT_VERSION: u32 = 19;
+
+/// First format version in which "that many" after a lone number choice is that number.
+pub const CHOSEN_NUMBER_COUNT_FORMAT_VERSION: u32 = 18;
+
+/// First format version whose multi-coin instructions flip every coin at once.
+pub const SIMULTANEOUS_FLIP_FORMAT_VERSION: u32 = 17;
+
+/// First format version whose equip abilities are numbered as this engine
+/// numbers them: a token's equip from its own text is one ability instance,
+/// and an "are Equipment … and have … equip {N}" grant installs each equip once
+/// (CR 111.3, CR 113.2c, CR 702.6a).
+pub const EQUIP_NUMBERING_FORMAT_VERSION: u32 = 16;
+
+/// First format version in which a returned permanent is a new object to a level ability,
+/// and a face-down component keeps its own face.
+pub const CARD_IDENTITY_FORMAT_VERSION: u32 = 15;
 
 /// First format version in which a copied or granted ability brings its card's
 /// spellbook and "To solve" condition.
@@ -156,7 +274,7 @@ pub enum RecordedActionKind {
         semantic_owner: PlayerId,
     },
     /// An interaction slot or AI proposal named this seat. Playback re-enters
-    /// `apply_interaction` with that owner (CR 723.5 + CR 805.5b).
+    /// `apply_interaction` with that owner (CR 724.5 + CR 805.5b).
     OwnedPriorityPass {
         semantic_owner: PlayerId,
     },

@@ -1,15 +1,18 @@
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::game::combat::AttackTarget;
+use crate::game::game_object::{DisplaySource, GameObject};
 use crate::game::match_flow::game_on_board;
 use crate::game::planechase::PlanarDieFace;
-use crate::types::ability::{AbilityTag, KeywordAction, TargetRef};
+use crate::types::ability::{AbilityTag, EffectKind, KeywordAction, TargetRef};
+use crate::types::card::TokenImageRef;
 use crate::types::contest::{ContestKind, ContestOutcome, ContestResult};
 use crate::types::events::{
     ConjuredCardAudience, ConjuredCardName, GameEvent, PlayerActionKind, StackResolutionOutcome,
 };
 use crate::types::game_state::{
-    GameState, StackEntryKind, StackObjectClass, StackReportDebt, ZoneChangeRecord,
+    FaceState, GameState, StackEntryKind, StackObjectClass, StackReportDebt, ZoneChangeRecord,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::log::{
@@ -94,6 +97,7 @@ pub fn resolve_log_entries(
                 // cloaked) clears the name, so the public row cannot tie the card
                 // to the face-down permanent it became.
                 name_at_event_time(&mut segments, event, &batch, index + 1);
+                let token_image_ref = first_named_token_image(&segments, &batch, index + 1, after);
                 (!segments.is_empty()).then(|| GameLogEntry {
                     seq: 0, // Assigned by frontend
                     game_number,
@@ -102,6 +106,7 @@ pub fn resolve_log_entries(
                     category: categorize(event),
                     segments,
                     presentation: presentation(event),
+                    token_image_ref,
                 })
             })?
         })
@@ -194,6 +199,12 @@ fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
                     true
                 })
         }
+        // The resolver emits the grant immediately before its completion.
+        // A continuous-effect carrier emits only the completion.
+        Some(GameEvent::EffectResolved {
+            kind: EffectKind::CreateEmblem,
+            ..
+        }) => index > 0 && matches!(events[index - 1], GameEvent::EmblemCreated { .. }),
         Some(GameEvent::AbilityActivated {
             player_id,
             source_id,
@@ -213,24 +224,34 @@ fn is_redundant_log_event(events: &[GameEvent], index: usize) -> bool {
 /// A batch `ZoneChanged` as (position, origin, record).
 type BatchMove<'a> = (usize, Option<Zone>, &'a ZoneChangeRecord);
 
-/// Batch look-ups gathered once, so no per-event check rescans the batch or the journal.
+/// Batch look-ups gathered once, so no per-event check rescans the batch, the journal or the turn's
+/// moves.
 struct BatchIndex<'a> {
     /// Each object's moves, ascending by position.
     moves: HashMap<ObjectId, Vec<BatchMove<'a>>>,
+    /// Each time an object was turned over, as (position, the state it was turned to), ascending
+    /// by position.
+    turnings: HashMap<ObjectId, Vec<(usize, FaceState)>>,
     turn_starts: Vec<usize>,
     eliminations: Vec<(usize, PlayerId)>,
     redundant_losses: Vec<usize>,
     journal: &'a ResolvedRulesJournal,
+    turn_moves: &'a im::Vector<ZoneChangeRecord>,
+    /// Each object's last move of the turn, gathered from `turn_moves` when a row first needs it.
+    last_turn_moves: OnceCell<HashMap<ObjectId, &'a ZoneChangeRecord>>,
 }
 
 impl<'a> BatchIndex<'a> {
     fn new(events: &'a [GameEvent], state: &'a GameState) -> Self {
         let mut batch = Self {
             moves: HashMap::new(),
+            turnings: HashMap::new(),
             turn_starts: Vec::new(),
             eliminations: Vec::new(),
             redundant_losses: Vec::new(),
             journal: &state.resolved_rules_journal,
+            turn_moves: &state.zone_changes_this_turn,
+            last_turn_moves: OnceCell::new(),
         };
         let mut losses = HashSet::new();
         let mut lost_sides = BTreeSet::new();
@@ -246,6 +267,16 @@ impl<'a> BatchIndex<'a> {
                     *from,
                     record.as_ref(),
                 )),
+                GameEvent::TurnedFaceUp { object_id, .. } => batch
+                    .turnings
+                    .entry(*object_id)
+                    .or_default()
+                    .push((position, FaceState::FaceUp)),
+                GameEvent::TurnedFaceDown { object_id } => batch
+                    .turnings
+                    .entry(*object_id)
+                    .or_default()
+                    .push((position, FaceState::FaceDown)),
                 GameEvent::TurnStarted { .. } => batch.turn_starts.push(position),
                 GameEvent::PlayerLost { player_id, .. } => {
                     losses.insert(*player_id);
@@ -270,6 +301,51 @@ impl<'a> BatchIndex<'a> {
     fn next_move(&self, object_id: ObjectId, from_index: usize) -> Option<&BatchMove<'a>> {
         let moves = self.moves.get(&object_id)?;
         moves.get(moves.partition_point(|&(position, ..)| position < from_index))
+    }
+
+    /// Whether the object's next turning from `from_index` on turns it face up. Only a face-down
+    /// object is turned face up, so it was face down until then.
+    fn is_turned_face_up_next(&self, object_id: ObjectId, from_index: usize) -> bool {
+        self.turnings.get(&object_id).is_some_and(|turnings| {
+            let next = turnings.partition_point(|&(position, _)| position < from_index);
+            matches!(turnings.get(next), Some((_, FaceState::FaceUp)))
+        })
+    }
+
+    /// The record of the object's last move from the battlefield in this batch.
+    fn last_battlefield_departure(&self, object_id: ObjectId) -> Option<&'a ZoneChangeRecord> {
+        self.moves
+            .get(&object_id)?
+            .iter()
+            .rev()
+            .find_map(|&(_, from, record)| (from == Some(Zone::Battlefield)).then_some(record))
+    }
+
+    /// What `game_state::terminal_battlefield_departure_row` answers, without a scan per object:
+    /// the object's last move of the turn, if that move left the battlefield.
+    fn terminal_turn_departure(&self, object_id: ObjectId) -> Option<&'a ZoneChangeRecord> {
+        self.last_turn_moves
+            .get_or_init(|| {
+                self.turn_moves
+                    .iter()
+                    .map(|record| (record.object_id, record))
+                    .collect()
+            })
+            .get(&object_id)
+            .copied()
+            .filter(|record| record.from_zone == Some(Zone::Battlefield))
+    }
+
+    /// CR 614.6: the record of the object's creation in this batch, if a replacement put it into
+    /// another public zone instead of the battlefield (Hallowed Moonlight).
+    fn creation_off_battlefield(&self, object_id: ObjectId) -> Option<&'a ZoneChangeRecord> {
+        self.moves
+            .get(&object_id)?
+            .iter()
+            .find_map(|&(_, from, record)| {
+                let to = record.to_zone;
+                (from.is_none() && to != Zone::Battlefield && to.is_public()).then_some(record)
+            })
     }
 }
 
@@ -365,7 +441,7 @@ fn is_player_leave_move(events: &[GameEvent], index: usize, batch: &BatchIndex) 
 /// batch takes that move's recorded name, if the move left a public zone face up (CR 400.2); a
 /// card that left one face down had no name (CR 406.3a).
 ///
-/// CR 608.2b + CR 715.3b: a row about a spell or ability that didn't resolve already has the name
+/// CR 608.2b + CR 716.3b: a row about a spell or ability that didn't resolve already has the name
 /// that fits the failure (`stack_failure_subject`), so a later move of the card (Stomp, then
 /// Bonecrusher Giant) must not rename it.
 ///
@@ -395,6 +471,77 @@ fn name_at_event_time(
             }
         }
     }
+}
+
+/// The picture the board shows for the token `segments` names first. A later card's picture
+/// would sit beside the wrong name, so only the first card counts.
+///
+/// CR 708.2 + CR 707.2: a face-down permanent has no name of its own, so a face-up copy of one
+/// gets none from it. The object may still hold the hidden token's picture, so a blank name gets
+/// none.
+///
+/// A row can take the name its token has after the batch, when a later event has turned it face up
+/// (CR 708.8). So a token that was still face down at `from_index`, the position after the row's
+/// event, gets none either.
+fn first_named_token_image(
+    segments: &[LogSegment],
+    batch: &BatchIndex,
+    from_index: usize,
+    after: &GameState,
+) -> Option<TokenImageRef> {
+    let (name, object_id) = segments.iter().find_map(|segment| match segment {
+        LogSegment::CardName { name, object_id } => Some((name.as_str(), *object_id)),
+        _ => None,
+    })?;
+    if name.is_empty() || batch.is_turned_face_up_next(object_id, from_index) {
+        return None;
+    }
+    let live = after.objects.get(&object_id);
+    // CR 708.2 + CR 612.8: an effect can name a face-down permanent, so its name alone
+    // doesn't make it public.
+    if live.is_some_and(|object| !object.is_token || object.face_down) {
+        return None;
+    }
+    let batch_departure = batch.last_battlefield_departure(object_id);
+    // The batch's own record comes before the turn's: a turn that starts later in the batch
+    // clears the turn's records.
+    let turn_departure = || batch.terminal_turn_departure(object_id);
+    let record = match live {
+        Some(object) if object.zone == Zone::Battlefield => return live_token_image(object, name),
+        // CR 400.2: a token in a hidden zone (a hand, a Horde library) shows only the picture it
+        // publicly left the battlefield with in this batch.
+        Some(object) if !object.zone.is_public() => batch_departure,
+        // CR 704.5d: a token that left the battlefield stays in `objects` until state-based
+        // actions remove it, already turned face up and with its own name back. So its departure
+        // record, if there is one, decides instead of the object.
+        Some(object) => match batch_departure.or_else(turn_departure) {
+            None => return live_token_image(object, name),
+            record => record,
+        },
+        None => batch_departure
+            .or_else(|| batch.creation_off_battlefield(object_id))
+            .or_else(turn_departure),
+    };
+    recorded_token_image(record?, name)
+}
+
+/// The picture the board shows for a live face-up token, if `name` names it.
+fn live_token_image(object: &GameObject, name: &str) -> Option<TokenImageRef> {
+    let shown = object.display_source == DisplaySource::Token && object.name == name;
+    shown.then(|| object.token_image_ref.clone()).flatten()
+}
+
+/// The picture of a token as it was when `record` was made: as it left the battlefield, or as it
+/// was created in another zone. `name` must name it.
+/// CR 708.2 + CR 612.8: one that left face down gets none, even if an effect had named it.
+fn recorded_token_image(record: &ZoneChangeRecord, name: &str) -> Option<TokenImageRef> {
+    let context = record.trigger_source_context()?;
+    // The board draws the card, not a token picture, for a token with a printed identity.
+    let shown = context.is_token
+        && context.printed_ref.is_none()
+        && !departed_face_down(record)
+        && context.lki.name == name;
+    shown.then(|| context.lki.token_image_ref.clone()).flatten()
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -488,6 +635,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::DayNightChanged { .. }
         | GameEvent::CrimeCommitted { .. }
         | GameEvent::CascadeMissed { .. }
+        | GameEvent::EmblemCreated { .. }
         | GameEvent::MonarchChanged { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::DieRolled { result: Some(_), .. }
@@ -549,7 +697,7 @@ fn importance(event: &GameEvent) -> LogImportance {
         | GameEvent::StackResolved { .. }
         // A cast cancellation has no narrated log entry.
         | GameEvent::SpellCastCancelled { .. }
-        // CR 714.2: bookkeeping the engine publishes so meta-triggers can
+        // CR 715.2: bookkeeping the engine publishes so meta-triggers can
         // observe a chapter ability finishing; the chapter's own effects carry
         // the player-visible signal.
         | GameEvent::SagaChapterAbilityResolved { .. }
@@ -631,6 +779,7 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::CardCopyCreated { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::EnduringStoryGained { .. }
+        | GameEvent::EmblemCreated { .. }
         | GameEvent::MonarchChanged { .. }
         | GameEvent::InitiativeTaken { .. } => LogTone::Positive,
         GameEvent::DamageDealt { .. }
@@ -715,9 +864,9 @@ fn tone(event: &GameEvent) -> LogTone {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
-        // CR 733.1: undoing a cast is neutral bookkeeping, not damage or loss.
+        // CR 734.1: undoing a cast is neutral bookkeeping, not damage or loss.
         | GameEvent::SpellCastCancelled { .. }
-        // CR 714.2: neither good nor bad news on its own — the drain or token
+        // CR 715.2: neither good nor bad news on its own — the drain or token
         // the observing trigger produces is what carries tone.
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::Discarded { .. }
@@ -842,7 +991,7 @@ fn should_exclude_event(event: &GameEvent) -> bool {
             action: crate::types::events::PlayerActionKind::Draw,
             ..
         } => true,
-        // CR 601.2i / CR 602.2b + CR 733.1: the choice-time `FaceDilemma` ledger
+        // CR 601.2i / CR 602.2b + CR 734.1: the choice-time `FaceDilemma` ledger
         // event drives triggers but is not narrated; `FaceDilemmaPlaced` narrates
         // the dilemma once at stack placement, so a cancelled announcement logs
         // nothing.
@@ -854,12 +1003,12 @@ fn should_exclude_event(event: &GameEvent) -> bool {
         // own consequences, and countering is already narrated by SpellCountered.
         GameEvent::StackResolved { outcome, .. } => !narrate_stack_failure(*outcome),
         GameEvent::StackPushed { .. } | GameEvent::AbilityTriggered { .. } => true,
-        // CR 733.1: a cancelled cast is not narrated; its undo has no log line.
+        // CR 734.1: a cancelled cast is not narrated; its undo has no log line.
         GameEvent::SpellCastCancelled { .. } => true,
         // ReplacementApplied is engine bookkeeping. The resulting life,
         // counter, zone, or damage event carries the player-facing outcome.
         GameEvent::ReplacementApplied { .. } => true,
-        // CR 714.2: the chapter-resolution notification exists so meta-triggers
+        // CR 715.2: the chapter-resolution notification exists so meta-triggers
         // can observe it; the player already saw the chapter ability itself
         // resolve. Same low-signal bookkeeping class as StackResolved.
         GameEvent::SagaChapterAbilityResolved { .. } => true,
@@ -1213,7 +1362,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::LibraryPileDisclosed(_)
         | GameEvent::HiddenSearchViewed { .. }
         | GameEvent::GameOver { .. }
-        // CR 732.2: a halted runaway resolution is game-flow control, grouped
+        // CR 733.2: a halted runaway resolution is game-flow control, grouped
         // with GameOver under `Game` rather than object-state `State`.
         | GameEvent::ResolutionHalted { .. }
         | GameEvent::ShortcutRepetition { .. }
@@ -1239,7 +1388,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::StackPushed { .. }
         | GameEvent::AbilityTriggered { .. }
         | GameEvent::StackResolved { .. }
-        // CR 714.2: a chapter ability finishing resolution is a stack event.
+        // CR 715.2: a chapter ability finishing resolution is a stack event.
         | GameEvent::SagaChapterAbilityResolved { .. }
         | GameEvent::SpellCastCancelled { .. }
         | GameEvent::SpellCountered { .. } => LogCategory::Stack,
@@ -1315,7 +1464,7 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::VehicleCrewed { .. }
         | GameEvent::Stationed { .. }
         | GameEvent::Saddled { .. }
-        // CR 702.140c + CR 730.2: a mutating creature spell merged with a permanent.
+        // CR 702.140c + CR 731.2: a mutating creature spell merged with a permanent.
         | GameEvent::Mutated { .. }
         // Unstable Host/Augment: a card with augment combined with a Host creature.
         | GameEvent::Augmented { .. }
@@ -1348,7 +1497,8 @@ fn categorize(event: &GameEvent) -> LogCategory {
         | GameEvent::DebugPermissionGranted { .. }
         | GameEvent::DebugPermissionRevoked { .. } => LogCategory::Debug,
 
-        GameEvent::MonarchChanged { .. }
+        GameEvent::EmblemCreated { .. }
+        | GameEvent::MonarchChanged { .. }
         | GameEvent::CityBlessingGained { .. }
         | GameEvent::EnduringStoryGained { .. }
         | GameEvent::DieRolled { .. }
@@ -1685,7 +1835,7 @@ fn format_segments_inner(
             }
         }
 
-        // CR 714.2: filtered out by `should_exclude_event` above — the chapter
+        // CR 715.2: filtered out by `should_exclude_event` above — the chapter
         // ability's own resolution line already told the player what happened.
         GameEvent::SagaChapterAbilityResolved { .. } => vec![],
 
@@ -1720,6 +1870,7 @@ fn format_segments_inner(
         GameEvent::Unattached {
             attachment_id,
             old_target,
+            ..
         } => {
             let mut segments = vec![
                 card_seg(state, *attachment_id),
@@ -1940,9 +2091,12 @@ fn format_segments_inner(
         }
 
         GameEvent::DamagePrevented {
+            damage_batch_id: _,
             source_id,
             target,
             amount,
+            hits: _,
+            is_combat: _,
         } => {
             let target_seg = match target {
                 TargetRef::Player(pid) => player_seg(state, *pid),
@@ -2202,7 +2356,7 @@ fn format_segments_inner(
             ]
         }
 
-        // CR 702.140c + CR 730.2: a mutating creature spell merged with a permanent.
+        // CR 702.140c + CR 731.2: a mutating creature spell merged with a permanent.
         GameEvent::Mutated {
             merged_id,
             merging_id,
@@ -2267,7 +2421,7 @@ fn format_segments_inner(
             num(*level as i32),
         ],
 
-        // CR 731.1: day and night are game designations.
+        // CR 732.1: day and night are game designations.
         GameEvent::DayNightChanged { new_state, .. } => {
             vec![
                 text("It becomes "),
@@ -2431,13 +2585,13 @@ fn format_segments_inner(
             None => vec![text("Game over — Draw")],
         },
 
-        // CR 732.2: engine-authored game-flow message — raw text, not t()-wrapped
+        // CR 733.2: engine-authored game-flow message — raw text, not t()-wrapped
         // (the i18n boundary keeps engine/log pass-through strings raw).
         GameEvent::ResolutionHalted { .. } => {
             vec![text("Resolution halted — possible mandatory loop")]
         }
 
-        // CR 732.2a: engine-authored raw text, like `ResolutionHalted` above.
+        // CR 733.2a: engine-authored raw text, like `ResolutionHalted` above.
         GameEvent::ShortcutRepetition {
             controller,
             repetition,
@@ -2447,6 +2601,9 @@ fn format_segments_inner(
             num(crate::game::arithmetic::u32_to_i32_saturating(*repetition)),
         ],
 
+        GameEvent::EmblemCreated { player_id, .. } => {
+            vec![player_seg(state, *player_id), text(" gets an emblem")]
+        }
         GameEvent::MonarchChanged { player_id } => {
             vec![player_seg(state, *player_id), text(" is the monarch")]
         }
@@ -2921,6 +3078,7 @@ mod tests {
     };
     use crate::game::zones::create_object;
     use crate::types::actions::GameAction;
+    use crate::types::game_state::terminal_battlefield_departure_row;
     use crate::types::game_state::StackEntryKind;
     use crate::types::game_state::WaitingFor;
     use crate::types::identifiers::CardId;
@@ -3150,9 +3308,12 @@ mod tests {
             countered_by_controller: PlayerId(1),
         };
         let prevented = GameEvent::DamagePrevented {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(7),
             target: TargetRef::Player(PlayerId(1)),
             amount: 3,
+            hits: Default::default(),
+            is_combat: Default::default(),
         };
 
         assert_eq!(importance(&countered), LogImportance::Context);
@@ -3346,7 +3507,7 @@ mod tests {
         );
     }
 
-    /// CR 601.2i / CR 602.2b + CR 733.1:
+    /// CR 601.2i / CR 602.2b + CR 734.1:
     /// a faced dilemma is public information narrated once, at stack placement,
     /// through `FaceDilemmaPlaced`. The choice-time `PlayerPerformedAction
     /// { FaceDilemma }` ledger event is not narrated (a cancelled announcement
@@ -3538,6 +3699,7 @@ mod tests {
     #[test]
     fn damage_dealt_non_combat_is_life_category() {
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -3552,6 +3714,7 @@ mod tests {
     #[test]
     fn damage_dealt_combat_is_combat_category() {
         let event = GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: ObjectId(1),
             target: TargetRef::Player(PlayerId(0)),
             amount: 3,
@@ -3807,6 +3970,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let segs = format_segments(
             &GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: 3,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -3824,6 +3988,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let segs = format_segments(
             &GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(0),
                 amount: -3,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -3843,6 +4008,7 @@ mod tests {
         let entries = resolve_log_entries(
             &[
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -3858,6 +4024,7 @@ mod tests {
                     delta: 1,
                 },
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: ObjectId(7),
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 5,
@@ -3899,6 +4066,7 @@ mod tests {
     fn an_earlier_identical_damage_row_does_not_hide_an_incomplete_later_summary() {
         let events = [
             GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(7),
                 target: TargetRef::Player(PlayerId(1)),
                 amount: 5,
@@ -3933,6 +4101,7 @@ mod tests {
         let state = GameState::new_two_player(42);
         let entries = resolve_log_entries(
             &[GameEvent::LifeChanged {
+                position: Default::default(),
                 player_id: PlayerId(1),
                 amount: -5,
                 new_total: crate::types::events::LifeTotalReading::default(),
@@ -3955,6 +4124,7 @@ mod tests {
         let entries = resolve_log_entries(
             &[
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -3966,12 +4136,14 @@ mod tests {
                     subject: None,
                 },
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -5,
                     new_total: crate::types::events::LifeTotalReading::default(),
                     damage_source: Default::default(),
                 },
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: ObjectId(7),
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 5,
@@ -4167,12 +4339,14 @@ mod tests {
         let entries = resolve_log_entries(
             &[
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(0),
                     amount: 3,
                     new_total: crate::types::events::LifeTotalReading::default(),
                     damage_source: Default::default(),
                 },
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -3,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4212,6 +4386,7 @@ mod tests {
             ),
             (
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(0),
                     amount: 1,
                     new_total: crate::types::events::LifeTotalReading::default(),
@@ -4222,6 +4397,7 @@ mod tests {
             ),
             (
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: ObjectId(1),
                     target: TargetRef::Player(PlayerId(1)),
                     amount: 2,
@@ -4421,8 +4597,14 @@ mod tests {
                 },
             ],
             presentation: Default::default(),
+            token_image_ref: Some(goblin_picture()),
         };
-        assert_eq!(serde_json::to_value(&entry).unwrap()["game_number"], 2);
+        let value = serde_json::to_value(&entry).unwrap();
+        assert_eq!(value["game_number"], 2);
+        assert_eq!(
+            value["token_image_ref"]["scryfall_id"],
+            goblin_picture().scryfall_id
+        );
         let json = serde_json::to_string(&entry).unwrap();
         let deserialized: GameLogEntry = serde_json::from_str(&json).unwrap();
         assert_eq!(entry, deserialized);
@@ -4434,7 +4616,12 @@ mod tests {
         let entry: GameLogEntry = serde_json::from_str(json).unwrap();
         assert_eq!(entry.presentation, LogPresentation::default());
         assert_eq!(entry.game_number, 1);
+        assert_eq!(entry.token_image_ref, None);
         let serialized = serde_json::to_value(&entry).unwrap();
+        assert!(
+            serialized.get("token_image_ref").is_none(),
+            "an entry without a token picture serializes as it did before the field"
+        );
         assert!(
             serialized.get("game_number").is_none(),
             "a first-game entry serializes as it did before the field"
@@ -4584,6 +4771,7 @@ mod tests {
             id,
             Vec::new(),
             super::super::zones::ExitLkiScope::Latest,
+            None,
         );
         let object = before.objects.get_mut(&id).unwrap();
         object.name = "Bonecrusher Giant".into();
@@ -4848,8 +5036,10 @@ mod tests {
 
         let tapped = || GameEvent::PermanentTapped {
             object_id: card,
+            player: None,
             caused_by: None,
             incarnation: None,
+            origin: None,
         };
         let rename = |later: &[GameEvent]| rename_for(tapped(), later);
 
@@ -5336,6 +5526,368 @@ mod tests {
         };
         assert_eq!(lines(&[mana]), 0);
     }
+
+    fn goblin_picture() -> TokenImageRef {
+        TokenImageRef {
+            scryfall_id: "goblin-picture".to_string(),
+            scryfall_oracle_id: None,
+            face_name: None,
+            preset_id: "goblin-preset".to_string(),
+        }
+    }
+
+    fn goblin_token(state: &mut GameState) -> ObjectId {
+        let id = create_object(
+            state,
+            CardId(1),
+            PlayerId(0),
+            "Goblin".to_string(),
+            Zone::Battlefield,
+        );
+        let token = state.objects.get_mut(&id).unwrap();
+        token.is_token = true;
+        token.display_source = DisplaySource::Token;
+        token.token_image_ref = Some(goblin_picture());
+        id
+    }
+
+    fn card(object_id: ObjectId, name: &str) -> LogSegment {
+        LogSegment::CardName {
+            name: name.to_string(),
+            object_id,
+        }
+    }
+
+    /// The picture of a row with these segments, in a batch without moves.
+    fn row_picture(state: &GameState, segments: &[LogSegment]) -> Option<TokenImageRef> {
+        first_named_token_image(segments, &BatchIndex::new(&[], state), 0, state)
+    }
+
+    #[test]
+    fn only_the_first_named_card_gives_a_row_its_picture() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        let bears = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let goblin = || card(token, "Goblin");
+
+        let bears_first = [card(bears, "Grizzly Bears"), text(" and "), goblin()];
+        assert_eq!(row_picture(&state, &bears_first), None);
+        let blank_first = [card(bears, ""), text(" and "), goblin()];
+        assert_eq!(row_picture(&state, &blank_first), None);
+
+        let goblin_first = [text("The "), goblin(), card(bears, "Grizzly Bears")];
+        assert_eq!(row_picture(&state, &goblin_first), Some(goblin_picture()));
+    }
+
+    /// CR 708.2 + CR 707.2: Mirrorweave ("Each other creature becomes a copy of target nonlegendary
+    /// creature until end of turn.") on a face-down token leaves another token face up and nameless,
+    /// so the blank segment name equals the object's own name.
+    #[test]
+    fn a_nameless_face_up_token_gives_no_picture() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        state.objects.get_mut(&token).unwrap().name.clear();
+        assert!(!state.objects[&token].face_down);
+        assert_eq!(row_picture(&state, &[card(token, "")]), None);
+
+        state.objects.get_mut(&token).unwrap().name = "Goblin".to_string();
+        assert_eq!(
+            row_picture(&state, &[card(token, "Goblin")]),
+            Some(goblin_picture())
+        );
+    }
+
+    #[test]
+    fn a_live_token_gives_only_the_picture_the_board_shows() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        let row = [card(token, "Goblin")];
+        assert_eq!(row_picture(&state, &row), Some(goblin_picture()));
+
+        let mut without_reference = state.clone();
+        without_reference
+            .objects
+            .get_mut(&token)
+            .unwrap()
+            .token_image_ref = None;
+        assert_eq!(row_picture(&without_reference, &row), None);
+
+        let mut shown_as_card = state.clone();
+        shown_as_card
+            .objects
+            .get_mut(&token)
+            .unwrap()
+            .display_source = DisplaySource::Card;
+        assert_eq!(row_picture(&shown_as_card, &row), None);
+
+        assert_eq!(row_picture(&state, &[card(token, "Soldier")]), None);
+
+        // CR 708.2 + CR 612.8: Witness Protection names a face-down permanent.
+        let named_row = [card(token, "Legitimate Businessperson")];
+        state.objects.get_mut(&token).unwrap().name = "Legitimate Businessperson".to_string();
+        assert_eq!(row_picture(&state, &named_row), Some(goblin_picture()));
+        set_face_down(&mut state, token, true);
+        assert_eq!(row_picture(&state, &named_row), None);
+    }
+
+    /// CR 400.2: a Horde library is a hidden zone, but its tokens keep their names there.
+    #[test]
+    fn a_token_in_a_hidden_zone_gives_no_picture() {
+        let mut state = GameState::new_two_player(42);
+        let body = crate::types::proposed_event::TokenCharacteristics {
+            display_name: "Goblin".to_string(),
+            power: Some(1),
+            toughness: Some(1),
+            loyalty: None,
+            core_types: vec![crate::types::card_type::CoreType::Creature],
+            subtypes: vec!["Goblin".to_string()],
+            supertypes: vec![],
+            colors: vec![ManaColor::Red],
+            keywords: vec![],
+        };
+        let token = crate::game::deck_loading::create_horde_library_token(
+            &mut state,
+            &body,
+            Some(goblin_picture()),
+            PlayerId(0),
+        );
+        let row = [card(token, "Goblin")];
+        assert_eq!(state.objects[&token].zone, Zone::Library);
+        assert_eq!(row_picture(&state, &row), None);
+
+        // A milled Horde token stays in the graveyard and was never on the battlefield.
+        state.objects.get_mut(&token).unwrap().zone = Zone::Graveyard;
+        assert_eq!(row_picture(&state, &row), Some(goblin_picture()));
+
+        state.objects.get_mut(&token).unwrap().zone = Zone::Battlefield;
+        assert_eq!(row_picture(&state, &row), Some(goblin_picture()));
+    }
+
+    /// CR 400.2: a token in a hidden zone shows the picture it left the battlefield with in this
+    /// batch, and nothing from a departure earlier in the turn.
+    #[test]
+    fn a_token_in_a_hidden_zone_shows_only_this_batchs_departure() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        let record = state.objects[&token].snapshot_for_zone_change(
+            token,
+            Some(Zone::Battlefield),
+            Zone::Hand,
+        );
+        state.objects.get_mut(&token).unwrap().zone = Zone::Hand;
+        state.zone_changes_this_turn.push_back(record.clone());
+        assert!(terminal_battlefield_departure_row(&state, token).is_some());
+        let row = [card(token, "Goblin")];
+        assert_eq!(row_picture(&state, &row), None);
+
+        let events = [GameEvent::ZoneChanged {
+            object_id: token,
+            from: Some(Zone::Battlefield),
+            to: Zone::Hand,
+            record: Box::new(record),
+        }];
+        let batch = BatchIndex::new(&events, &state);
+        assert_eq!(
+            first_named_token_image(&row, &batch, 1, &state),
+            Some(goblin_picture())
+        );
+    }
+
+    /// CR 708.9 + CR 704.5d: a token that left the battlefield in an earlier batch can still be in
+    /// `objects`, turned face up. The turn's record of its departure still decides its picture.
+    #[test]
+    fn a_departed_token_still_in_a_public_zone_follows_the_turns_record() {
+        for (face_down, expected) in [(false, Some(goblin_picture())), (true, None)] {
+            let mut state = GameState::new_two_player(42);
+            let token = goblin_token(&mut state);
+            set_face_down(&mut state, token, face_down);
+            let record = state.objects[&token].snapshot_for_zone_change(
+                token,
+                Some(Zone::Battlefield),
+                Zone::Graveyard,
+            );
+            set_face_down(&mut state, token, false);
+            state.objects.get_mut(&token).unwrap().zone = Zone::Graveyard;
+            state.zone_changes_this_turn.push_back(record);
+            assert_eq!(
+                row_picture(&state, &[card(token, "Goblin")]),
+                expected,
+                "left face down: {face_down}"
+            );
+        }
+    }
+
+    #[test]
+    fn terminal_turn_departure_answers_like_the_shared_lookup() {
+        let [departed, moved_again, never_departed, departed_twice, unmoved] =
+            [1, 2, 3, 4, 5].map(ObjectId);
+        let mut state = GameState::new_two_player(42);
+        for (object_id, from, to) in [
+            (departed_twice, Zone::Battlefield, Zone::Hand),
+            (moved_again, Zone::Battlefield, Zone::Graveyard),
+            (departed, Zone::Battlefield, Zone::Graveyard),
+            (departed_twice, Zone::Hand, Zone::Battlefield),
+            (never_departed, Zone::Library, Zone::Graveyard),
+            (moved_again, Zone::Graveyard, Zone::Exile),
+            (departed_twice, Zone::Battlefield, Zone::Exile),
+        ] {
+            state
+                .zone_changes_this_turn
+                .push_back(ZoneChangeRecord::test_minimal(object_id, Some(from), to));
+        }
+
+        let batch = BatchIndex::new(&[], &state);
+        for (object_id, expected_row) in [
+            (departed, Some(2)),
+            (moved_again, None),
+            (never_departed, None),
+            (departed_twice, Some(6)),
+            (unmoved, None),
+        ] {
+            let expected = expected_row.map(|row| &state.zone_changes_this_turn[row]);
+            let indexed = batch.terminal_turn_departure(object_id);
+            let shared = terminal_battlefield_departure_row(&state, object_id);
+            assert_eq!(indexed, expected, "{object_id:?}");
+            assert_eq!(shared, expected, "{object_id:?}");
+        }
+    }
+
+    #[test]
+    fn pictures_of_tokens_gone_in_an_earlier_batch_scale_near_linearly() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        let departure = state.objects[&token].snapshot_for_zone_change(
+            token,
+            Some(Zone::Battlefield),
+            Zone::Graveyard,
+        );
+        let gone = || (100_000..140_000u64).map(ObjectId);
+        for object_id in gone() {
+            let mut record = departure.clone();
+            record.object_id = object_id;
+            state.zone_changes_this_turn.push_back(record);
+        }
+        let events: Vec<GameEvent> = gone()
+            .map(|object_id| GameEvent::TokenCreated {
+                object_id,
+                name: "Goblin".to_string(),
+                source_id: token,
+            })
+            .collect();
+
+        let started = std::time::Instant::now();
+        let entries = resolve_log_entries(&events, &state, &state);
+        let elapsed = started.elapsed();
+
+        assert_eq!(entries.len(), events.len());
+        let picture = Some(goblin_picture());
+        assert!(entries.iter().all(|entry| entry.token_image_ref == picture));
+        // A scan of the turn's moves for each row would visit more than a billion records.
+        assert!(
+            elapsed < std::time::Duration::from_secs(8),
+            "40k rows took {elapsed:?}, limit 8s"
+        );
+    }
+
+    /// CR 708.8: a row carries the final name, so only the batch's own turnings tell that its token
+    /// was still face down. That holds for a token that lives and for one that then dies face up.
+    #[test]
+    fn a_row_before_a_token_is_turned_face_up_gives_no_picture() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        let row = [card(token, "Goblin")];
+        let record = state.objects[&token].snapshot_for_zone_change(
+            token,
+            Some(Zone::Battlefield),
+            Zone::Graveyard,
+        );
+        let events = [
+            GameEvent::TurnedFaceDown { object_id: token },
+            GameEvent::TurnedFaceUp {
+                object_id: token,
+                incarnation: None,
+                zone: Some(Zone::Battlefield),
+            },
+            GameEvent::ZoneChanged {
+                object_id: token,
+                from: Some(Zone::Battlefield),
+                to: Zone::Graveyard,
+                record: Box::new(record),
+            },
+        ];
+        let mut dead = state.clone();
+        dead.objects.remove(&token);
+        for (events, after) in [(&events[..2], &state), (&events[..], &dead)] {
+            let batch = BatchIndex::new(events, after);
+            let picture = |from_index| first_named_token_image(&row, &batch, from_index, after);
+            assert_eq!(picture(0), Some(goblin_picture()));
+            assert_eq!(picture(1), None);
+            assert_eq!(picture(2), Some(goblin_picture()));
+        }
+    }
+
+    /// CR 614.6 + CR 400.2: a token created in another zone than the battlefield is gone when its
+    /// rows are built. Its creation shows its picture only if that zone is public.
+    #[test]
+    fn a_token_created_off_the_battlefield_shows_its_picture_only_in_a_public_zone() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        let object = state.objects.remove(&token).unwrap();
+        let picture = |to| {
+            let events = [GameEvent::ZoneChanged {
+                object_id: token,
+                from: None,
+                to,
+                record: Box::new(object.snapshot_for_zone_change(token, None, to)),
+            }];
+            let batch = BatchIndex::new(&events, &state);
+            first_named_token_image(&[card(token, "Goblin")], &batch, 1, &state)
+        };
+        assert_eq!(picture(Zone::Exile), Some(goblin_picture()));
+        assert_eq!(picture(Zone::Hand), None);
+        assert_eq!(picture(Zone::Library), None);
+        // One created on the battlefield can change before it is gone, so only the record of its
+        // departure could speak for it.
+        assert_eq!(picture(Zone::Battlefield), None);
+    }
+
+    #[test]
+    fn a_departed_token_gives_only_the_picture_the_board_showed() {
+        let mut state = GameState::new_two_player(42);
+        let token = goblin_token(&mut state);
+        let departed = |object: &crate::game::game_object::GameObject| {
+            let record =
+                object.snapshot_for_zone_change(token, Some(Zone::Battlefield), Zone::Graveyard);
+            recorded_token_image(&record, "Goblin")
+        };
+        let goblin = state.objects[&token].clone();
+        assert_eq!(departed(&goblin), Some(goblin_picture()));
+
+        let mut nontoken = goblin.clone();
+        nontoken.is_token = false;
+        assert_eq!(departed(&nontoken), None);
+
+        let mut copy_of_a_card = goblin.clone();
+        copy_of_a_card.printed_ref = Some(crate::types::card::PrintedCardRef {
+            oracle_id: "goblin-oracle".to_string(),
+            face_name: "Goblin".to_string(),
+        });
+        assert_eq!(departed(&copy_of_a_card), None);
+
+        let mut face_down = goblin.clone();
+        face_down.face_down = true;
+        assert_eq!(departed(&face_down), None);
+
+        let mut renamed = goblin;
+        renamed.name = "Soldier".to_string();
+        assert_eq!(departed(&renamed), None);
+    }
 }
 
 #[cfg(test)]
@@ -5403,6 +5955,7 @@ mod counter_count_log_tests {
             counter_type: charge(),
             count,
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         let segments = format_segments(&removed(1 << 31), &state);
@@ -5425,6 +5978,7 @@ mod counter_count_log_tests {
             count: u32::MAX,
             actor: PlayerId(0),
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         let segments = format_segments(&added, &state);
@@ -5449,6 +6003,7 @@ mod counter_count_log_tests {
         let mut state = GameState::new_two_player(7);
         let source = relic(&mut state);
         let dealt = |target: TargetRef, amount: u32| GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target,
             amount,
@@ -5458,9 +6013,12 @@ mod counter_count_log_tests {
             target_incarnation: None,
         };
         let prevented = |amount: u32| GameEvent::DamagePrevented {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Player(PlayerId(1)),
             amount,
+            hits: Default::default(),
+            is_combat: Default::default(),
         };
         let combat_total = |total_damage: u32| GameEvent::CombatDamageDealtToPlayer {
             player_id: PlayerId(1),
@@ -5537,6 +6095,7 @@ mod counter_count_log_tests {
             counter_type: charge(),
             count: 3,
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         let segments = format_segments(&three, &state);
@@ -5547,6 +6106,7 @@ mod counter_count_log_tests {
             counter_type: charge(),
             count: 1,
             instruction_lead: None,
+            zone: None,
             battlefield_incarnation: Default::default(),
         };
         assert_eq!(
@@ -5566,12 +6126,14 @@ mod counter_count_log_tests {
         let pair = |amount: i32| {
             [
                 GameEvent::LifeChanged {
+                    position: Default::default(),
                     player_id: PlayerId(1),
                     amount: -amount,
                     new_total: crate::types::events::LifeTotalReading::default(),
                     damage_source: Default::default(),
                 },
                 GameEvent::DamageDealt {
+                    damage_batch_id: Default::default(),
                     source_id: source,
                     target: TargetRef::Player(PlayerId(1)),
                     amount: amount.unsigned_abs(),

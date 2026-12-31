@@ -1,5 +1,6 @@
 import type { GameAction, ObjectIncarnationRef } from "../adapter/types.ts";
 import { measureSurface } from "../components/animation/cardVfx/cardAnchors.ts";
+import { permanentOf } from "../components/board/permanentOf.ts";
 import { carryOwnTouch, carryPictures, isPressCancel, onConsumedEnd, picturedData, seatReplayOf, touchOrigin } from "../components/board/seatActivation.ts";
 import { dispatchActionWithOutcome, reportActionError } from "./dispatch.ts";
 
@@ -30,8 +31,15 @@ export const ATTACHMENT_CONTROL_ATTRIBUTE = "data-attachment-control";
  */
 export const KEYWORD_BADGE_ATTRIBUTE = "data-keyword-badge";
 
-/** Carried by every rendered permanent, touchable or not. */
-const PERMANENT_CARD_ATTRIBUTE = "data-permanent-card";
+/** Carried by marker details panels, which do not interrupt touches on the board. */
+export const MARKER_LIST_ATTRIBUTE = "data-marker-list";
+const MARKER_LIST_SELECTOR = `[${MARKER_LIST_ATTRIBUTE}]`;
+
+/**
+ * Carried by the status-pill trigger on the card's bottom edge. Its inboard
+ * portion is part of the card face; anything beyond the edge is not.
+ */
+export const STATUS_BADGE_ATTRIBUTE = "data-status-badge";
 
 /** The touchable object each pointer is currently over, if any. */
 const overByPointer = new Map<number, ObjectIncarnationRef | null>();
@@ -102,10 +110,19 @@ function isOnPicture(element: Element | null | undefined): boolean {
   return pictureOf(element) !== null;
 }
 
+/** `element`, or what a marker list there lies over: the list does not interrupt touches on the board. */
+function behindMarkerList(element: Element | null, clientX: number, clientY: number): Element | null {
+  if (!element?.closest(MARKER_LIST_SELECTOR)) return element;
+  return document.elementsFromPoint?.(clientX, clientY).find((hit) => !hit.closest(MARKER_LIST_SELECTOR)) ?? null;
+}
+
 /** The element under the pointer at this event. */
 function elementAt(event: PointerEvent): Element | null {
-  const hit = document.elementFromPoint?.(event.clientX, event.clientY);
-  if (hit) return hit;
+  const hit = document.elementFromPoint?.(event.clientX, event.clientY) ?? targetOf(event);
+  return behindMarkerList(hit, event.clientX, event.clientY);
+}
+
+function targetOf(event: PointerEvent): Element | null {
   return event.target instanceof Element ? event.target : null;
 }
 
@@ -266,6 +283,7 @@ export function cardFaceContainsPoint(
  * strip straddles the card's top-left edge; its overhanging portion is outside
  * the card face and must not register as a touch on the host, but its inboard
  * portion IS part of the card face.
+ * A count belongs to the face `permanentOf` names; a fan count to none.
  */
 function touchableAt(
   element: Element | null | undefined,
@@ -273,13 +291,13 @@ function touchableAt(
   clientY?: number,
 ): ObjectIncarnationRef | null {
   if (element?.closest(`[${ATTACHMENT_CONTROL_ATTRIBUTE}]`)) return null;
-  const card = element?.closest(`[${PERMANENT_CARD_ATTRIBUTE}]`);
+  const card = permanentOf(element);
   if (!card) return null;
   if (clientX !== undefined && clientY !== undefined) {
     if (card instanceof HTMLElement && !cardFaceContainsPoint(card, clientX, clientY)) {
       return null;
     }
-  } else if (element?.closest(`[${KEYWORD_BADGE_ATTRIBUTE}]`)) {
+  } else if (element?.closest(`[${KEYWORD_BADGE_ATTRIBUTE}], [${STATUS_BADGE_ATTRIBUTE}]`)) {
     return null;
   }
   return markedObject((name) => card.getAttribute(name));
@@ -303,17 +321,21 @@ function markedObject(attribute: (name: string) => string | null | undefined): O
  */
 function touchableShown(element: Element, clientX: number, clientY: number): ObjectIncarnationRef | null | undefined {
   if (!picturedData(element)) return undefined;
-  let node: Element | null = element;
-  while (node) {
-    const data = picturedData(node);
-    if (!data || data.has(ATTACHMENT_CONTROL_ATTRIBUTE)) return null;
-    if (data.has(PERMANENT_CARD_ATTRIBUTE)) {
-      if (node instanceof HTMLElement && !cardFaceContainsPoint(node, clientX, clientY)) return null;
-      return markedObject((name) => data.get(name));
-    }
-    node = node.parentElement;
+  const card = permanentOf(element, (node, name) => picturedData(node)?.get(name));
+  if (!card || !cardFaceContainsPoint(card, clientX, clientY)) return null;
+  for (let node: Element | null = element; node && node !== card; node = node.parentElement) {
+    if (picturedData(node)?.has(ATTACHMENT_CONTROL_ATTRIBUTE)) return null;
   }
-  return null;
+  return markedObject((name) => picturedData(card)?.get(name));
+}
+
+/** Whether the picture shows a control there that is part of no card: a fan's count or an attachment control. */
+function showsControlOfNoCard(element: Element): boolean {
+  for (let node: Element | null = element; node; node = node.parentElement) {
+    const data = picturedData(node);
+    if (data?.has(ATTACHMENT_CONTROL_ATTRIBUTE) || data?.get("data-permanent-count") === "fan") return true;
+  }
+  return false;
 }
 
 /** The touchable object at `element`, in the seat itself or in its still picture. */
@@ -339,7 +361,7 @@ function pointerOverHit(
     if (shown === undefined) return;
     const contact = contactOn(pointerId, element);
     const reached = contact?.reached;
-    if (shown === null && reached && cardFaceContainsPoint(reached, clientX, clientY)) return;
+    if (shown === null && reached && !showsControlOfNoCard(element) && cardFaceContainsPoint(reached, clientX, clientY)) return;
     if (!isSameObject(overByPointer.get(pointerId), shown)) overByPointer.set(pointerId, null);
     if (!isSameObject(contact?.shown, shown)) leavePictureContact(pointerId);
     return;
@@ -379,7 +401,8 @@ function endSlidContact(event: PointerEvent, element: Element | null): void {
   const hasSlid = slidOff.delete(pointerId);
   if (!entry || !last || (!hasSlid && !last.onPicture && !isOnPicture(element))) return;
   if (element && isOnPicture(element) && contactOn(pointerId, element)) return;
-  const there = document.elementFromPoint?.(last.clientX, last.clientY) ?? element;
+  const hit = document.elementFromPoint?.(last.clientX, last.clientY);
+  const there = hit ? behindMarkerList(hit, last.clientX, last.clientY) : element;
   const seen = touchableSeen(there, last.clientX, last.clientY);
   if (seen !== undefined && !isSameObject(seen, entry)) overByPointer.set(pointerId, null);
 }
@@ -393,7 +416,7 @@ function endSlidContact(event: PointerEvent, element: Element | null): void {
  * proves no motion either: it does nothing and is not remembered.
  */
 function onPointerOver(event: PointerEvent): void {
-  const element = event.pointerType === "mouse" ? elementAt(event) : event.target as Element | null;
+  const element = event.pointerType === "mouse" ? elementAt(event) : behindMarkerList(targetOf(event), event.clientX, event.clientY);
   if (event.pointerType === "mouse") {
     if (!positionByPointer.has(event.pointerId)) return;
     if (isSamePoint(event) && !calloutUncovered(event)) return noteStillMouse(event, element);
@@ -434,11 +457,12 @@ function onPointerMove(event: PointerEvent): void {
  */
 function onPointerDown(event: PointerEvent): void {
   const { pointerId } = event;
-  const element = event.target instanceof Element ? event.target : null;
+  const element = targetOf(event);
   if (event.pointerType === "mouse") {
-    if (!isOnPicture(element)) slidOff.delete(pointerId);
-    rememberPosition(event, element);
-    pointerOverHit(pointerId, element, event.clientX, event.clientY);
+    const pressed = behindMarkerList(element, event.clientX, event.clientY);
+    if (!isOnPicture(pressed)) slidOff.delete(pointerId);
+    rememberPosition(event, pressed);
+    pointerOverHit(pointerId, pressed, event.clientX, event.clientY);
   }
   const picture = pictureOf(element);
   if (!element || !picture) return;
@@ -459,12 +483,12 @@ function onPointerDown(event: PointerEvent): void {
  */
 function onReplayedPress(event: PointerEvent, original: Event): void {
   const contact = contactOfPress.get(original);
-  const target = touchableAt(event.target instanceof Element ? event.target : null, event.clientX, event.clientY);
+  const target = touchableAt(targetOf(event), event.clientX, event.clientY);
   if (!contact || contact.counted || target === null) return;
   contact.counted = true;
   if (!contact.left) {
     contact.shown = target;
-    contact.reached = (event.target as Element).closest<HTMLElement>(`[${PERMANENT_CARD_ATTRIBUTE}]`);
+    contact.reached = permanentOf(targetOf(event));
     overByPointer.set(event.pointerId, target);
   }
   sendTouch(event.pointerId, target);

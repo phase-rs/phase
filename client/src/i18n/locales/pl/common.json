@@ -349,6 +349,8 @@
     "title": "{{action}} nie powiodła się",
     "skipTarget": "Pomiń cel",
     "genericAction": "Akcja",
+    "stopUnconfirmed": "Nie udało się potwierdzić „Nie pasuj”",
+    "stopAgain": "Jeśli po ponownym połączeniu automatyczne pasowanie jest nadal aktywne, naciśnij ponownie „Nie pasuj”.",
     "unknownEngineError": "Nieznany błąd silnika"
   },
   "troubleshooting": {

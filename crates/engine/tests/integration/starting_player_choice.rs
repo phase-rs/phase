@@ -641,6 +641,8 @@ fn departure_during_the_real_prompt_passes_the_choice_on() {
 
     concede(&mut state, chooser);
 
+    let record = state.game_record.get().as_ref().expect("recorded");
+    assert_eq!(record.departures[0].turn, None, "no turn has begun");
     assert!(
         state.seat_order.contains(&chooser),
         "the departed seat stays in seat order"

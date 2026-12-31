@@ -463,7 +463,7 @@ fn assert_shielded_once(runner: &GameRunner, champion: ObjectId) {
     assert_eq!(plus_counters(runner, champion), 0);
 }
 
-/// CR 604.2 + CR 725.1: Jared Carthalion, True Heir: "If damage would be dealt to Jared Carthalion
+/// CR 604.2 + CR 726.1: Jared Carthalion, True Heir: "If damage would be dealt to Jared Carthalion
 /// while you're the monarch, prevent that damage and put that many +1/+1 counters on it." With no
 /// monarch, or another player the monarch, Shock deals its 2 and Jared gains nothing.
 #[test]
@@ -2691,7 +2691,26 @@ fn a_different_dealers_clause_reads_the_guard_live() {
     assert_settled(&runner);
     assert_eq!(damage_dealt_to(&events, other), vec![3]);
     assert_eq!(prevented(&events), 2);
-    assert_eq!(damage_dealt_to(&events, champion), vec![2]);
+    assert_eq!(damage_dealt_to(&events, champion), vec![2, 2]);
+    let mut champion_damage_sources: Vec<ObjectId> = events
+        .iter()
+        .filter_map(|e| match e {
+            GameEvent::DamageDealt {
+                source_id,
+                target: TargetRef::Object(id),
+                amount: 2,
+                ..
+            } if *id == champion => Some(*source_id),
+            _ => None,
+        })
+        .collect();
+    champion_damage_sources.sort();
+    let mut expected_sources = vec![bear, other];
+    expected_sources.sort();
+    assert_eq!(
+        champion_damage_sources, expected_sources,
+        "CR 120.1 + CR 608.2c: both Bear and Other Bear deal 2 damage to Champion as their own sources"
+    );
     assert_eq!(runner.state().objects[&champion].zone, Zone::Graveyard);
 }
 
@@ -3463,6 +3482,18 @@ fn a_wither_fight_leg_paused_on_its_counters_completes_once() {
                     vec![11],
                     "{label}"
                 );
+                let batch_id = |index| match &events[index] {
+                    GameEvent::DamageDealt {
+                        damage_batch_id, ..
+                    } => *damage_batch_id.get(),
+                    _ => unreachable!("damage event index"),
+                };
+                let ripper_batch = batch_id(ripper_leg[0].0);
+                assert!(
+                    ripper_batch.is_some(),
+                    "{label}: the resumed hit has a batch"
+                );
+                assert_eq!(ripper_batch, batch_id(colossus_leg[0].0), "{label}");
                 if colossus_side == P0 {
                     assert!(
                         ripper_leg[0].0 < colossus_leg[0].0,
@@ -4431,6 +4462,7 @@ fn counters_added_to(events: &[GameEvent], id: ObjectId) -> Vec<(u32, PlayerId)>
                 count,
                 actor,
                 instruction_lead: _,
+                zone: _,
                 battlefield_incarnation: _,
             } if *object_id == id => Some((*count, *actor)),
             _ => None,

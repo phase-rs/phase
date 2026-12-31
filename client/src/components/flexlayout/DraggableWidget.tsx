@@ -30,7 +30,7 @@ interface DraggableWidgetProps {
   offsetMode?: "saved" | "home";
   /** Optional board-relative translation bounds; saved preferences stay intact. */
   offsetBounds?: WidgetOffsetBounds;
-  /** Optional sideways limits for where a drag lands and for a saved offset. */
+  /** Optional limits for where a drag lands and for a saved offset. */
   releaseLimits?: WidgetReleaseLimits;
   children: React.ReactNode;
 }

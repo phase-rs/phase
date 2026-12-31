@@ -2,7 +2,7 @@ use crate::support::shared_card_db;
 use engine::game::casting::activated_ability_definitions;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::resolve_effect;
-use engine::game::game_object::AttachTarget;
+use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -15,7 +15,7 @@ use engine::types::ability_visit::{visit_ability_def, visit_trigger};
 use engine::types::actions::GameAction;
 use engine::types::game_state::CounterRemovalResponse;
 use engine::types::game_state::WaitingFor;
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
@@ -1062,7 +1062,12 @@ Saddle 3 (Tap any number of other creatures you control with total power 3 or mo
                 .core_types
                 .contains(&CoreType::Creature));
         } else {
-            assert_eq!(branch.state().objects[&mount].saddled_by, [pilot]);
+            assert_eq!(
+                branch.state().objects[&mount].saddled_by,
+                [ObjectIncarnationRef::from_object(
+                    &branch.state().objects[&pilot]
+                )]
+            );
         }
     }
 }
@@ -1462,7 +1467,7 @@ fn stilt_man_prohibits_the_public_sacrifice_payment_for_both_controllers() {
 #[test]
 fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     use engine::game::combat::validate_blockers_for_player;
-    use engine::game::derived_views::derive_views;
+    use engine::game::derived_views::{derive_views, PermanentStatusView};
 
     let db = shared_card_db().expect("fixture database");
     let mut scenario = GameScenario::new();
@@ -1499,7 +1504,7 @@ fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     assert_priority(&paid, P0);
     assert_eq!(paid.state().objects[&payment].zone, Zone::Graveyard);
     assert!(!derive_views(paid.state(), None)
-        .temporary_cant_be_blocked
+        .battlefield_statuses
         .contains_key(&source));
     assert!(validate_blockers_for_player(paid.state(), P1, &[(blocker, source)]).is_ok());
 
@@ -1510,10 +1515,9 @@ fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     assert_priority(&runner, P0);
     assert_eq!(runner.state().objects[&payment].zone, Zone::Battlefield);
     assert_eq!(
-        derive_views(runner.state(), None)
-            .temporary_cant_be_blocked
-            .get(&source),
-        Some(&Some(source))
+        derive_views(runner.state(), None).battlefield_statuses[&source],
+        [PermanentStatusView::CantBeBlocked { source_name: None }],
+        "the declined payment grants unblockability without a self-source label"
     );
     assert!(validate_blockers_for_player(runner.state(), P1, &[(blocker, source)]).is_err());
     reach_blocks(&mut runner, P1);
@@ -1522,7 +1526,7 @@ fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     runner.advance_to_phase(Phase::PreCombatMain);
     assert_priority(&runner, P1);
     assert!(!derive_views(runner.state(), None)
-        .temporary_cant_be_blocked
+        .battlefield_statuses
         .contains_key(&source));
 }
 
@@ -1836,9 +1840,14 @@ Whenever this creature attacks, defending player reveals the top card of their l
     assert_eq!(runner.state().objects[&carnage].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&returned].zone, Zone::Battlefield);
     assert_priority(&runner, P0);
-    // CR 611.2a gives unstated durations until the end of the game. Lifetime support is
-    // deferred. See the KNOWN DEVIATION in crates/engine/src/game/effects/effect.rs.
-    assert_resolved_quote(&runner, returned, returned, StaticMode::MustAttack, None);
+    // CR 611.2a: the grant states no duration, so it lasts until the game ends.
+    assert_resolved_quote(
+        &runner,
+        returned,
+        returned,
+        StaticMode::MustAttack,
+        Some(Duration::Permanent),
+    );
     assert!(runner
         .state()
         .transient_continuous_effects
@@ -3205,7 +3214,7 @@ fn will_cost_reduction_survives_humility() {
     assert_priority(&nonmatching, P0);
 }
 
-fn war_cadence_under_humility() -> (GameRunner, ObjectId) {
+fn war_cadence_under_humility() -> (GameRunner, ObjectId, ObjectId) {
     use engine::types::card_type::CoreType;
     use engine::types::mana::{parse_mtgjson_mana_cost, ManaType};
 
@@ -3219,6 +3228,8 @@ fn war_cadence_under_humility() -> (GameRunner, ObjectId) {
         .id();
     let opalescence = scenario.add_real_card(P1, "Opalescence", Zone::Hand, db);
     let humility = scenario.add_real_card(P1, "Humility", Zone::Hand, db);
+    let attacker = scenario.add_vanilla(P1, 2, 2);
+    let blocker = scenario.add_vanilla(P0, 2, 2);
     let mut runner = scenario.build();
     advance_to_player_main(&mut runner, P1);
     float_mana(
@@ -3230,14 +3241,6 @@ fn war_cadence_under_humility() -> (GameRunner, ObjectId) {
     runner.activate(cadence, ability).x(2).resolve();
     assert_priority(&runner, P1);
     assert_eq!(runner.state().players[1].mana_pool.total(), 0);
-    assert!(
-        live_statics(&runner, cadence, StaticMode::CantBlock).any(|definition| {
-            matches!(
-                definition.condition,
-                Some(engine::types::ability::StaticCondition::UnlessPay { .. })
-            )
-        })
-    );
     float_mana(&mut runner, P1, &[ManaType::White; 8]);
     runner
         .cast(opalescence)
@@ -3257,26 +3260,22 @@ fn war_cadence_under_humility() -> (GameRunner, ObjectId) {
     // CR 613.1f: The animated source lost the ability that created this tax.
     assert!(activated_ability_definitions(runner.state(), cadence).is_empty());
 
-    (runner, cadence)
+    (runner, attacker, blocker)
 }
 
-/// The block-tax payment itself never prompts at base (a pre-existing gap tracked
-/// separately), so this row checks the retained grant at layer level only.
 #[test]
-fn war_cadence_block_tax_grant_survives_humility() {
-    use engine::types::ability::{DefinitionOrigin, StaticCondition};
+fn war_cadence_block_tax_survives_humility() {
+    use engine::types::game_state::CombatTaxContext;
 
-    let (runner, cadence) = war_cadence_under_humility();
+    let (mut runner, attacker, blocker) = war_cadence_under_humility();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P0))])
+        .unwrap();
+    runner.pass_both_players();
     // CR 611.2 + CR 613.1f: Humility leaves the resolution-created block tax.
-    assert!(
-        live_statics(&runner, cadence, StaticMode::CantBlock).any(|definition| {
-            definition.origin == DefinitionOrigin::Resolution
-                && matches!(
-                    definition.condition,
-                    Some(StaticCondition::UnlessPay { .. })
-                )
-        })
-    );
+    runner.declare_blockers(&[(blocker, attacker)]).unwrap();
+    assert_tax(&runner, P0, CombatTaxContext::Blocking, &[blocker]);
 }
 
 #[test]
@@ -3308,7 +3307,7 @@ fn legend_of_arena_wizard_keeps_cost_reduction_under_humility_until_cleanup() {
         .resolve()
         .assert_zone(&[saga], Zone::Battlefield);
     assert_priority(&runner, P0);
-    // CR 714.3a: The first lore counter triggered chapter I and created its Wizard.
+    // CR 715.3a: The first lore counter triggered chapter I and created its Wizard.
     let wizard = runner
         .state()
         .battlefield
@@ -3345,7 +3344,7 @@ fn legend_of_arena_wizard_keeps_cost_reduction_under_humility_until_cleanup() {
     runner.state_mut().players[0].mana_pool.clear();
     let mut expired = GameRunner::from_state(runner.state().clone());
     float_mana(&mut runner, P0, &[Blue, Blue]);
-    // CR 601.2f: The Wizard still reduces Think Twice from {1}{U} to {U}.
+    // CR 611.2c + CR 601.2f: the reduction is P0's, not the Wizard's; Think Twice costs {U}.
     let outcome = runner.cast(probe).resolve();
     outcome.assert_zone(&[probe], Zone::Graveyard);
     outcome.assert_hand_drawn(P0, 1);

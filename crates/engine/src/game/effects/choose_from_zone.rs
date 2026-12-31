@@ -8,8 +8,9 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::players;
 use crate::game::topology;
 use crate::types::ability::{
-    CardSelectionMode, ChoiceRepetition, ChooseFromZoneConstraint, Effect, EffectError, EffectKind,
-    ForEachCategoryAction, InstructionResultDeclaration, ParentTargetMissingReason, PerPlayerScope,
+    effect_refs_parent_target, keyed_target_pin_is_current, CardSelectionMode, ChoiceRepetition,
+    ChooseFromZoneConstraint, Effect, EffectError, EffectKind, ForEachCategoryAction,
+    InstructionResultDeclaration, ParentTargetMissingReason, PerPlayerScope,
     ReciprocalZoneChoiceRole, ResolvedAbility, TargetFilter, TargetRef, TurnOrderAnchor,
     TypedFilter, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
@@ -305,6 +306,8 @@ pub fn resolve(
                 candidates,
                 ability: Box::new(ability.clone()),
                 purpose: crate::types::game_state::ZoneOpponentChooserPurpose::Ordinary,
+                outside_game_subset: None,
+                suspended_vote: None,
             });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::ChooseFromZone,
@@ -315,6 +318,9 @@ pub fn resolve(
         }
     }
     let choosing_player = resolve_chooser(state, ability, chooser)?;
+    let Some(choosing_player) = seat_living_chooser(state, ability, choosing_player) else {
+        return Ok(());
+    };
     present_zone_choice(
         state,
         ability,
@@ -326,6 +332,230 @@ pub fn resolve(
         reciprocal_role,
         events,
     )
+}
+
+/// CR 800.4g + CR 800.4h: who makes a single zone choice that belongs to
+/// `chooser`. A player still in the game makes their own. For one who has left,
+/// the controller of `ability`'s object — or, when the controller has left too,
+/// the next player in turn order after them — elects another player: the only
+/// one there is, or, with several, whoever the election raised here names
+/// (`None`). Its answer re-enters [`resolve_with_choosing_player`].
+pub(crate) fn seat_living_chooser(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    chooser: PlayerId,
+) -> Option<PlayerId> {
+    if players::is_alive(state, chooser) {
+        return Some(chooser);
+    }
+    let election = substitute_zone_chooser(state, ability, chooser);
+    if let [only] = election.candidates[..] {
+        return Some(only);
+    }
+    state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_choices: Default::default(),
+        player: election.elector,
+        candidates: election.candidates,
+        ability: Box::new(ability.clone()),
+        purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+        outside_game_subset: None,
+        suspended_vote: None,
+    });
+    None
+}
+
+/// CR 800.4g + CR 800.4h + CR 608.2m: the player making the open zone choice of
+/// `controller`'s object has left, and so has `controller`, so another player makes
+/// it. The one who does is asked to choose among exactly the objects the prompt
+/// offers now, whichever pool they were gathered from.
+pub(crate) fn seat_substitute_for_open_choice(state: &mut GameState, controller: PlayerId) {
+    let mut prompt = state.waiting_for.clone();
+    let WaitingFor::ChooseFromZoneChoice {
+        player,
+        cards,
+        count,
+        up_to,
+        constraint,
+        source_id,
+        ..
+    } = &mut prompt
+    else {
+        return;
+    };
+    let mut zones: Vec<Zone> = Vec::new();
+    for object in cards.iter().filter_map(|id| state.objects.get(id)) {
+        if !zones.contains(&object.zone) {
+            zones.push(object.zone);
+        }
+    }
+    let Some((&zone, additional_zones)) = zones.split_first() else {
+        return;
+    };
+    let choice = ResolvedAbility::new(
+        Effect::ChooseFromZone {
+            count: *count as u32,
+            zone,
+            additional_zones: additional_zones.to_vec(),
+            zone_owner: ZoneOwner::Controller,
+            filter: None,
+            chooser: ZoneChoiceChooser::Controller,
+            candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+            reciprocal_role: None,
+            gather_role: None,
+            up_to: *up_to,
+            selection: CardSelectionMode::Chosen,
+            constraint: constraint.clone(),
+        },
+        cards.iter().copied().map(TargetRef::Object).collect(),
+        *source_id,
+        controller,
+    );
+    if let Some(only) = seat_living_chooser(state, &choice, controller) {
+        *player = only;
+        state.set_waiting_for(prompt);
+    }
+}
+
+/// CR 800.4g + CR 800.4h: the election of a substitute for `original`, who has
+/// left with the single zone choice of `ability` still to make.
+pub(crate) fn substitute_zone_chooser(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    original: PlayerId,
+) -> players::SubstituteChooserElection {
+    let controller = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| entry.source_id == ability.source_id)
+        .map_or(ability.controller, |entry| {
+            crate::game::stack::resolving_object_controller(state, entry)
+        });
+    players::substitute_chooser_election_for_controller(
+        state,
+        controller,
+        players::SubstituteChooserPreference::PreserveOpponentRelation { original },
+        players::is_alive,
+    )
+}
+
+/// CR 608.2c: whether `effect` chooses from a batch of objects handed to it as
+/// `targets` (an earlier instruction's objects or a trigger event's).
+pub(crate) fn chooses_from_parent_targets(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChooseFromZone {
+            candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+            ..
+        }
+    )
+}
+
+/// CR 608.2c: whether `effect` moves the object(s) the preceding choice picked
+/// ("exile it", "that player discards that card").
+pub(crate) fn moves_the_pick(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZone {
+            target: TargetFilter::ParentTarget,
+            ..
+        } | Effect::Bounce {
+            target: TargetFilter::ParentTarget,
+            ..
+        } | Effect::DiscardCard {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    )
+}
+
+/// CR 608.2c + CR 609.3: whether the preceding choice's pick is the one object
+/// `effect` acts on, so an empty pick does nothing: a move of the pick
+/// ([`moves_the_pick`]) or a perpetual change to it (Wingbright Thief's "that
+/// card perpetually gains").
+pub(crate) fn acts_on_the_pick(effect: &Effect) -> bool {
+    moves_the_pick(effect)
+        || matches!(
+            effect,
+            Effect::ApplyPerpetual {
+                target: TargetFilter::ParentTarget,
+                ..
+            }
+        )
+}
+
+/// CR 608.2d: the one object a mandatory "one of them" pick has left,
+/// with the move it feeds, so that the controller is not asked a question with
+/// one answer. `None` when the choice is real, or when what follows is not a
+/// plain move of the pick: an instruction after the move that reads the parent
+/// target means the unchosen objects ("the other", Cannibalize) and takes the
+/// prompt path, which supplies them.
+pub(crate) fn forced_parent_target_move<'a>(
+    state: &GameState,
+    ability: &'a ResolvedAbility,
+) -> Option<(ObjectId, &'a ResolvedAbility)> {
+    let Effect::ChooseFromZone {
+        count: 1,
+        chooser: ZoneChoiceChooser::Controller,
+        candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+        reciprocal_role: None,
+        up_to: false,
+        selection: CardSelectionMode::Chosen,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    let mover = ability
+        .sub_ability
+        .as_deref()
+        .filter(|sub| moves_the_pick(&sub.effect))?;
+    let later = std::iter::successors(mover.sub_ability.as_deref(), |node| {
+        node.sub_ability.as_deref()
+    });
+    if later
+        .into_iter()
+        .any(|node| effect_refs_parent_target(&node.effect))
+    {
+        return None;
+    }
+    match zone_choice_candidates(state, ability).as_slice() {
+        [only] => Some((*only, mover)),
+        _ => None,
+    }
+}
+
+/// CR 608.2d: whether the single zone choice of `ability` has anything left to
+/// choose from.
+pub(crate) fn zone_choice_has_candidates(state: &GameState, ability: &ResolvedAbility) -> bool {
+    !zone_choice_candidates(state, ability).is_empty()
+}
+
+/// CR 608.2d: the objects the single zone choice of `ability` offers now.
+pub(crate) fn zone_choice_candidates(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Vec<ObjectId> {
+    let Effect::ChooseFromZone {
+        zone,
+        additional_zones,
+        zone_owner,
+        filter,
+        candidate_source,
+        ..
+    } = &ability.effect
+    else {
+        return Vec::new();
+    };
+    resolve_candidate_cards(
+        state,
+        ability,
+        *zone,
+        additional_zones,
+        *zone_owner,
+        filter.as_ref(),
+        *candidate_source,
+    )
+    .unwrap_or_default()
 }
 
 /// CR 608.2d: Re-entry point for the `ChooseFromZoneOpponentChooser` handler —
@@ -1577,6 +1807,8 @@ fn advance_per_player_iteration(
                         candidates,
                         ability: Box::new(ability.clone()),
                         purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
+                        outside_game_subset: None,
+                        suspended_vote: None,
                     });
                     state.push_per_player_zone_choice(
                         PerPlayerCursor {
@@ -1681,6 +1913,8 @@ fn advance_per_player_iteration(
                 candidates: election.candidates,
                 ability: Box::new(ability.clone()),
                 purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+                outside_game_subset: None,
+                suspended_vote: None,
             });
         }
     }
@@ -1763,7 +1997,8 @@ fn take_frame_for_prompt(
         }
         ZoneOpponentChooserPurpose::Ordinary
         | ZoneOpponentChooserPurpose::BindReciprocalConsume
-        | ZoneOpponentChooserPurpose::SubstituteArranger => false,
+        | ZoneOpponentChooserPurpose::SubstituteArranger
+        | ZoneOpponentChooserPurpose::OutsideGameSubset => false,
     };
     if !frame_awaits_prompt || frame.ability.source_id != prompt_ability.source_id {
         return Err(EffectError::InvalidParam(
@@ -2235,7 +2470,8 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         } if *source_id == frame.ability.source_id => cards.clone(),
         _ => return Ok(()),
     };
-    const UNESTABLISHED: &str = "legacy per-player pool owner cannot be established";
+    const UNESTABLISHED: &str =
+        "RESTORE_INCOMPATIBLE_POOL_OWNER: legacy per-player pool owner cannot be established";
     let scope = match &frame.ability.effect {
         Effect::ChooseFromZone {
             zone_owner: ZoneOwner::Each(scope),
@@ -2272,7 +2508,7 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         })
         .all(|id| pool.contains(id));
     if !consistent {
-        return Err("legacy per-player pool prompt is inconsistent with its owner".to_string());
+        return Err("RESTORE_INCOMPATIBLE_POOL_OWNER: legacy per-player pool prompt is inconsistent with its owner".to_string());
     }
     let mut frame = state
         .resolution_stack
@@ -2495,8 +2731,10 @@ fn source_bound_candidates(
                 state, ability, candidates, filter,
             ))
         }
-        // CR 608.2c + CR 608.2d: the batch the preceding instruction handed
-        // over, still in the requested zone(s).
+        // CR 608.2c + CR 608.2d: the batch the preceding instruction or the
+        // trigger event handed over, still in the requested zone(s). CR 400.7: an
+        // object that left and came back is a new object, not one of them.
+        // CR 702.26b: a phased-out permanent can't be chosen.
         ZoneChoiceCandidateSource::ParentTargets => {
             let mut zones = Vec::with_capacity(1 + additional_zones.len());
             zones.push(zone);
@@ -2507,10 +2745,11 @@ fn source_bound_candidates(
                     continue;
                 };
                 if !candidates.contains(id)
-                    && state
-                        .objects
-                        .get(id)
-                        .is_some_and(|object| zones.contains(&object.zone))
+                    && keyed_target_pin_is_current(&ability.target_incarnations, *id, state)
+                    && state.objects.get(id).is_some_and(|object| {
+                        zones.contains(&object.zone)
+                            && (object.zone != Zone::Battlefield || object.is_phased_in())
+                    })
                 {
                     candidates.push(*id);
                 }
@@ -2548,7 +2787,7 @@ fn retain_matching_candidates(
         .collect()
 }
 
-/// CR 608.2c + CR 730.3c: the chain set's population for a chain-pool chooser:
+/// CR 608.2c + CR 731.3c: the chain set's population for a chain-pool chooser:
 /// the members, then the components this reader finds (D2, D7). `None` when
 /// there is no chain set.
 fn chain_tracked_set_cards(state: &GameState, ability: &ResolvedAbility) -> Option<Vec<ObjectId>> {
@@ -2840,8 +3079,8 @@ fn resolve_zone_owner(
         // correct home in `ZoneOwner::ScopedPlayer`, which resolves the same
         // binding the fan-out sets. Two cards will want it once their parses are
         // repaired — Every Hope Shall Vanish ("a nonland card from each of those
-        // hands") and Tariff ("the creature they control") — both of which
-        // currently misparse to `zone: Exile` and so observe nothing here.
+        // hands"), whose choice is a parser gap, and Tariff ("the creature they
+        // control"), which misparses to `zone: Exile` and so observes nothing here.
         ZoneOwner::Controller => Ok(ability.original_controller.unwrap_or(ability.controller)),
         ZoneOwner::TargetedPlayer => ability
             .targets
@@ -2890,7 +3129,7 @@ fn object_ids_in_player_zone(state: &GameState, player: PlayerId, zone: Zone) ->
             .copied()
             .collect(),
         // CR 108.2 + CR 109.1: the choice is among the cards the player owns
-        // in exile; the CR 722.3c retained prepare copy is not a card.
+        // in exile; the CR 723.3c retained prepare copy is not a card.
         Zone::Exile => state
             .exile
             .iter()
@@ -3058,6 +3297,11 @@ pub(crate) fn selection_satisfies_constraint_with_mv_reading(
 ) -> bool {
     match constraint {
         None => true,
+        Some(ChooseFromZoneConstraint::MatchEachFilter { filters }) => {
+            crate::game::effects::search_library::selection_matches_each_filter(
+                state, chosen, filters,
+            )
+        }
         Some(ChooseFromZoneConstraint::DistinctCardTypes { categories }) => {
             selected_cards_cover_distinct_card_types(state, chosen, categories)
         }
@@ -3094,7 +3338,7 @@ pub(crate) fn selection_satisfies_constraint_with_mv_reading(
                     total.is_some_and(|total| comparator.evaluate(total, *value))
                 }
                 TotalManaValueReading::CastSpellFace => {
-                    // CR 202.3d + CR 709.3a + CR 709.3c + CR 715.2b + CR 715.3a:
+                    // CR 202.3d + CR 709.3a + CR 709.3c + CR 716.2b + CR 716.3a:
                     // for spell copies cast onto the stack, each card
                     // contributes the mana value of one of its castable spell
                     // faces, never the combined off-stack split-card total.
@@ -3118,7 +3362,7 @@ pub(crate) fn selection_satisfies_constraint_with_mv_reading(
     }
 }
 
-/// CR 202.3d + CR 709.3a + CR 709.3c + CR 715.3a + CR 720.3a: Single arithmetic
+/// CR 202.3d + CR 709.3a + CR 709.3c + CR 716.3a + CR 721.3a: Single arithmetic
 /// authority deciding whether there exists a choice of one castable spell face
 /// per selected card whose summed mana value satisfies `comparator` against
 /// `value`. Shared by live submission validation
@@ -3240,7 +3484,8 @@ impl<'a> PreparedChooseFromZoneConstraint<'a> {
                 TotalManaValueReading::OffStackCard,
             )
             | (ChooseFromZoneConstraint::DistinctCardTypes { .. }, _)
-            | (ChooseFromZoneConstraint::SharesQualities { .. }, _) => {
+            | (ChooseFromZoneConstraint::SharesQualities { .. }, _)
+            | (ChooseFromZoneConstraint::MatchEachFilter { .. }, _) => {
                 selection_satisfies_constraint_with_mv_reading(
                     state,
                     chosen,
@@ -3675,6 +3920,101 @@ mod tests {
         );
     }
 
+    /// CR 608.2d + CR 205.2b: each chosen card claims its own slot.
+    #[test]
+    fn match_each_filter_assigns_one_card_per_slot() {
+        let mut state = GameState::new_two_player(42);
+        let mut make = |name: &str, types: &[CoreType]| {
+            let card_id = CardId(state.next_object_id);
+            let id = create_object(
+                &mut state,
+                card_id,
+                PlayerId(0),
+                name.to_string(),
+                Zone::Library,
+            );
+            state.objects.get_mut(&id).unwrap().card_types.core_types = types.to_vec();
+            id
+        };
+        let creature = make("Creature", &[CoreType::Creature]);
+        let creature2 = make("Creature B", &[CoreType::Creature]);
+        let land = make("Land", &[CoreType::Land]);
+        let land2 = make("Land B", &[CoreType::Land]);
+        let dual = make("Creature Land", &[CoreType::Land, CoreType::Creature]);
+        let dual2 = make("Creature Land B", &[CoreType::Land, CoreType::Creature]);
+
+        let slot = |filter: TypedFilter| TargetFilter::Typed(filter);
+        let slots = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![slot(TypedFilter::creature()), slot(TypedFilter::land())],
+        };
+        let legal = |chosen: &[ObjectId], constraint: &ChooseFromZoneConstraint| {
+            selection_satisfies_constraint(&state, chosen, Some(constraint))
+        };
+        for chosen in [
+            vec![],
+            vec![creature],
+            vec![land],
+            vec![creature, land],
+            vec![dual, land],
+            vec![land, dual],
+            vec![dual, creature],
+            vec![creature, dual],
+            vec![dual, dual2],
+        ] {
+            assert!(legal(&chosen, &slots), "{chosen:?}");
+        }
+        for chosen in [
+            vec![creature, creature2],
+            vec![land, land2],
+            vec![dual, creature, land],
+        ] {
+            assert!(!legal(&chosen, &slots), "{chosen:?}");
+        }
+
+        // A repeated slot takes two, and `[creature or land, land]` needs
+        // backtracking when the land is submitted first.
+        let lands = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![slot(TypedFilter::land()), slot(TypedFilter::land())],
+        };
+        assert!(legal(&[land, land2], &lands));
+        let either = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![
+                TargetFilter::Or {
+                    filters: vec![slot(TypedFilter::creature()), slot(TypedFilter::land())],
+                },
+                slot(TypedFilter::land()),
+            ],
+        };
+        assert!(legal(&[land, creature], &either));
+        assert!(!legal(&[creature, creature2], &either));
+    }
+
+    /// Older saved constraints still load, the new tag round-trips, and an
+    /// unknown tag is an error.
+    #[test]
+    fn match_each_filter_serde_is_additive() {
+        let old = serde_json::json!({ "type": "DistinctCardTypes", "categories": ["Land"] });
+        assert_eq!(
+            serde_json::from_value::<ChooseFromZoneConstraint>(old).unwrap(),
+            ChooseFromZoneConstraint::DistinctCardTypes {
+                categories: vec![CoreType::Land],
+            }
+        );
+        let slots = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![TargetFilter::Typed(TypedFilter::land())],
+        };
+        let value = serde_json::to_value(&slots).unwrap();
+        assert_eq!(value["type"], "MatchEachFilter");
+        assert_eq!(
+            serde_json::from_value::<ChooseFromZoneConstraint>(value).unwrap(),
+            slots
+        );
+        assert!(serde_json::from_value::<ChooseFromZoneConstraint>(
+            serde_json::json!({ "type": "NoSuchConstraint" })
+        )
+        .is_err());
+    }
+
     /// Regression: `ChooseFromZoneConstraint` must serialize internally tagged
     /// (`{ "type": "DistinctCardTypes", ... }`) so the frontend `CardChoiceModal`
     /// confirm gate — which discriminates on `constraint.type` — can recognize the
@@ -3736,7 +4076,7 @@ mod tests {
             );
             let obj = state.objects.get_mut(&suspended).unwrap();
             let suspend_kw = Keyword::Suspend {
-                count: time_counters,
+                count: crate::types::keywords::SuspendCount::Fixed(time_counters),
                 cost: ManaCost::generic(2),
             };
             // CR 702.62b: off-battlefield keyword queries read `base_keywords`
@@ -3753,6 +4093,7 @@ mod tests {
             // `DamageDealt` event (CR 510.2), not the aggregate
             // `CombatDamageDealtToPlayer` (which is for non-SelfRef observers).
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: amy,
                 target: TargetRef::Player(PlayerId(1)),
                 amount: combat_damage,
@@ -3877,9 +4218,9 @@ mod tests {
         );
     }
 
-    /// CR 108.2 + CR 109.1 + CR 722.3c: choosing among the cards the
+    /// CR 108.2 + CR 109.1 + CR 723.3c: choosing among the cards the
     /// controller owns in exile offers the real cards only. A non-card copy of
-    /// a card (the CR 722.3c retained prepare copy's shape: `is_copy`, not a
+    /// a card (the CR 723.3c retained prepare copy's shape: `is_copy`, not a
     /// token, an Instant owned by P0) in the same exile is not offered.
     #[test]
     fn exile_card_population_choose_from_owned_exile_offers_only_cards() {
@@ -7745,7 +8086,11 @@ mod tests {
             .unwrap();
         frame.current = None;
         missing.push_per_player_zone_choice(frame);
-        assert!(migrate_legacy_per_player_frame_on_restore(&mut missing).is_err());
+        let refusal = migrate_legacy_per_player_frame_on_restore(&mut missing).unwrap_err();
+        assert!(
+            crate::types::game_state::is_incompatible_save_refusal(&refusal),
+            "{refusal}"
+        );
         for mutation in 0..10 {
             let mut invalid = valid.clone();
             let Effect::ChooseFromZone {
@@ -8231,7 +8576,7 @@ mod tests {
         );
     }
 
-    /// R8. CR 730.3c + CR 608.2c: a chain-pool "choose from among" reader offers
+    /// R8. CR 731.3c + CR 608.2c: a chain-pool "choose from among" reader offers
     /// every object the chain set finds, the components of a merged member
     /// included; a membership-only set offers its members only.
     ///

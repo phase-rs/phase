@@ -21,6 +21,8 @@
 //!     annotation may announce 0.
 //!   * `thieving_skydiver_unkicked_announces_no_x` — CR 702.33d: an unkicked
 //!     Skydiver announces no X, so the floor never blocks the cast.
+//!   * `mind_grind_is_offered_only_when_x_one_can_be_paid` — CR 118.3: the castability
+//!     offer prices the lowest legal X, not X = 0.
 //!   * `mind_grind_keeps_its_spell_floor` — the spell ability's own floor still
 //!     reaches the announcement through the new authority.
 //!   * `thieving_skydiver_two_islands_casts_unkicked_without_a_kicker_offer` —
@@ -72,6 +74,7 @@
 //!     control change still happens but the Equipment stays on the Bears.
 
 use engine::database::CardDatabase;
+use engine::game::casting::can_cast_object_now;
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::AttachTarget;
 use engine::game::object_reads::Reader;
@@ -295,6 +298,33 @@ fn thieving_skydiver_unkicked_announces_no_x() {
         runner.state().waiting_for
     );
     assert_eq!(runner.state().objects[&skydiver].zone, Zone::Battlefield);
+}
+
+/// CR 118.3 + CR 107.3a: a spell whose X can't be 0 is castable only if the cost at X = 1
+/// can be paid. Mind Grind is {X}{U}{B}, so an Island and a Swamp aren't enough.
+#[test]
+fn mind_grind_is_offered_only_when_x_one_can_be_paid() {
+    for (islands, castable) in [(1, false), (2, true)] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mind_grind = scenario
+            .add_spell_to_hand_from_oracle(P0, "Mind Grind", false, MIND_GRIND)
+            .with_mana_cost(ManaCost::Cost {
+                generic: 0,
+                shards: vec![ManaCostShard::X, ManaCostShard::Blue, ManaCostShard::Black],
+            })
+            .id();
+        scenario.add_basic_land(P0, ManaColor::Black);
+        for _ in 0..islands {
+            scenario.add_basic_land(P0, ManaColor::Blue);
+        }
+        let runner = scenario.build();
+        assert_eq!(
+            can_cast_object_now(runner.state(), P0, mind_grind),
+            castable,
+            "{islands} Islands"
+        );
+    }
 }
 
 /// CR 601.2b + CR 107.3a: Mind Grind's floor is its spell ability's own

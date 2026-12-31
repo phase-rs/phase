@@ -1,8 +1,8 @@
-use crate::game::printed_cards::apply_back_face_to_object;
+use crate::game::printed_cards::restore_face_down_stash;
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility, TargetFilter};
 use crate::types::card_type::CoreType;
 use crate::types::events::GameEvent;
-use crate::types::game_state::GameState;
+use crate::types::game_state::{CardIdentityRules, GameState};
 use crate::types::identifiers::ObjectId;
 use crate::types::zones::Zone;
 
@@ -66,6 +66,7 @@ pub fn resolve(
 
     let object_ids = crate::game::effects::resolved_battlefield_object_ids(state, ability, &target);
 
+    let rules = state.card_identity_rules;
     let mut restored_any = false;
     let mut turned_ids = Vec::new();
     let mut revealed_nonpermanents = Vec::new();
@@ -77,7 +78,7 @@ pub fn resolve(
         // represented by an instant or sorcery card is revealed and left face
         // down instead of being turned face up (no TurnedFaceUp event, so
         // turn-face-up triggers do not fire). Merged permanents are not covered
-        // by this guard (CR 730.2f/g remain outside this PR's claim). The exile
+        // by this guard (CR 731.2f/g remain outside this PR's claim). The exile
         // path below for Imprint flip cards (Clone Shell class) is unchanged.
         let represented_by_instant_or_sorcery = state.objects.get(&id).is_some_and(|obj| {
             obj.zone == Zone::Battlefield
@@ -93,9 +94,13 @@ pub fn resolve(
             continue;
         }
         if let Some(obj) = state.objects.get_mut(&id) {
+            obj.clear_face_down_marks_record();
             obj.face_down = false;
-            if let Some(back) = obj.back_face.take() {
-                apply_back_face_to_object(obj, back);
+            // The existing pile turn-up path does not turn individual components up.
+            if obj.component_face_down != Some(true) || rules == CardIdentityRules::Lost {
+                if let Some(back) = obj.back_face.take() {
+                    restore_face_down_stash(obj, back);
+                }
             }
             let incarnation = Some(obj.incarnation);
             let zone = Some(obj.zone);

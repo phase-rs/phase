@@ -188,7 +188,7 @@ fn chain_root_targets_survive_a_real_die_keep_choice_suspension() {
 /// resume.
 ///
 /// Krark's Thumb replaces the single flip with two-flip-keep-one, which parks a
-/// `PendingCoinFlip` in the `CoinFlipOutcome::Suspended` arm of
+/// `PendingCoinFlip` beneath the keep prompt of
 /// `flip_coin::resolve`. Both branches carry the same counter-gated body, so the
 /// assertion holds for either kept face and the row needs no RNG pinning.
 ///

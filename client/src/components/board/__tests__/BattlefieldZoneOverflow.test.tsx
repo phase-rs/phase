@@ -1,12 +1,14 @@
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
+import { forgetPassPresses } from "../../../game/passPressState.ts";
 import type { GameAction, GameObject, GameState, WaitingFor } from "../../../adapter/types.ts";
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
 import { GameCardPreview } from "../../card/GameCardPreview.tsx";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
+import { usePileLossStore } from "../../../stores/pileLossStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildGameObjectWithCoreTypes, buildObjectMap } from "../../../test/factories/gameObjectFactory.ts";
@@ -14,6 +16,7 @@ import {
   buildGameState, buildPlayers, buildPriorityWaitingFor, buildPendingCast,
   buildTargetSelectionProgress, buildTargetSelectionSlot, buildTargetSelectionWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
+import { buildKeywordViews } from "../../../test/factories/keywordViews.ts";
 import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
 import { passTurnEnvelopes } from "../../../test/factories/passTurnEnvelopes.ts";
 import type { GroupedPermanent as GroupedPermanentType } from "../../../viewmodel/battlefieldProps.ts";
@@ -111,7 +114,7 @@ function renderOverflow(options: {
   const state = makeState(objects);
   const waitingFor = options.waitingFor ?? state.waiting_for;
   useGameStore.setState({ gameState: { ...state, waiting_for: waitingFor }, waitingFor });
-  return render(
+  const view = (nextGroups: GroupedPermanentType[] = groups) => (
     <BoardInteractionContext.Provider
       value={{
         activatableObjectIds: options.activatableObjectIds ?? new Set(),
@@ -130,7 +133,7 @@ function renderOverflow(options: {
       }}
     >
       <BattlefieldZoneOverflow
-        groups={groups}
+        groups={nextGroups}
         zone={options.zone ?? "lands"}
         side="left"
         multiplayerOpponent={options.multiplayerOpponent}
@@ -138,8 +141,14 @@ function renderOverflow(options: {
         splitOverview={options.splitOverview}
       />
       {options.includePreview ? <GameCardPreview /> : null}
-    </BoardInteractionContext.Provider>,
+    </BoardInteractionContext.Provider>
   );
+  const rendered = render(view());
+  return {
+    ...rendered,
+    regroup: (nextGroups: GroupedPermanentType[]) =>
+      rendered.rerender(view(nextGroups)),
+  };
 }
 
 describe("BattlefieldZoneOverflow", () => {
@@ -192,6 +201,7 @@ describe("BattlefieldZoneOverflow", () => {
   });
 
   afterEach(() => {
+    forgetPassPresses();
     vi.useRealTimers();
     cleanup();
     restoreEnvironment();
@@ -233,6 +243,30 @@ describe("BattlefieldZoneOverflow", () => {
     expect(screen.getByRole("button", { name: /open lands drawer/i })).toBeInTheDocument();
   });
 
+  it("holds a collapsed row collapsed across small group-count jitter near the threshold", () => {
+    // Group counts jitter ±1 as cards tap/untap or take damage; without
+    // hysteresis a crowded row flips between inline cards and the summary
+    // tile on every such regroup. Collapse at 9 (over the desktop threshold
+    // of 8), then merge one stack away: the row must stay collapsed. Only a
+    // real clear-out re-expands it.
+    usePreferencesStore.setState({ collapseLands: "auto" });
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 1400 });
+    const view = renderOverflow({ groups: makeGroups(9) });
+    expect(screen.getByRole("button", { name: /open lands drawer/i })).toBeInTheDocument();
+
+    view.regroup(makeGroups(8));
+    expect(
+      screen.getByRole("button", { name: /open lands drawer/i }),
+      "one merged stack must not flip a collapsed row back inline",
+    ).toBeInTheDocument();
+
+    view.regroup(makeGroups(6));
+    expect(
+      screen.queryByRole("button", { name: /open lands drawer/i }),
+      "a real clear-out re-expands the row",
+    ).toBeNull();
+  });
+
   it("summarizes available land mana with counted pips", () => {
     renderOverflow();
 
@@ -245,9 +279,13 @@ describe("BattlefieldZoneOverflow", () => {
 
   it("opens and closes the drawer from the summary tile", () => {
     renderOverflow();
+    act(() => usePileLossStore.setState({ departedIds: new Set([9]) }));
+    onTestFinished(() => usePileLossStore.setState({ departedIds: new Set() }));
+    const tile = screen.getByRole("button", { name: /open lands drawer/i });
+    expect(tile).toHaveAccessibleName(/\(8 lands\)/);
 
-    fireEvent.click(screen.getByRole("button", { name: /open lands drawer/i }));
-    expect(screen.getByRole("dialog", { name: /lands/i })).toBeInTheDocument();
+    fireEvent.click(tile);
+    expect(screen.getByRole("dialog", { name: "Lands (8)" })).toBeInTheDocument();
 
     fireEvent.click(screen.getAllByRole("button", { name: "Close" })[1]);
     expect(screen.queryByRole("dialog", { name: /lands/i })).not.toBeInTheDocument();
@@ -481,6 +519,10 @@ describe("BattlefieldZoneOverflow", () => {
       lane = new DOMRect(0, 0, 120, 90);
       act(() => resize.forEach(callback => callback([], {} as ResizeObserver)));
       expect(screen.getByRole("button", { name: /open creatures drawer/i })).toHaveTextContent("Creatures · 13");
+      act(() => usePileLossStore.setState({ departedIds: new Set([12, 13]) }));
+      expect(screen.getByRole("button", { name: /open creatures drawer/i })).toHaveTextContent("Creatures · 11");
+      expect(screen.getByRole("button", { name: /open creatures drawer/i })).toHaveAccessibleName(/\(11 creatures\)/);
+      act(() => usePileLossStore.setState({ departedIds: new Set() }));
       expect(screen.getByRole("button", { name: /open creatures drawer/i })).toHaveAttribute("data-creature-pile-launcher");
       expect(container.querySelectorAll("[data-object-id]")).toHaveLength(1);
       expect(container.querySelector('[data-object-id="1"]')).not.toBeNull();
@@ -510,8 +552,19 @@ describe("BattlefieldZoneOverflow", () => {
       expect(Array.from(scroll.querySelectorAll("[data-object-id]"), element => Number(element.getAttribute("data-object-id"))))
         .toEqual([12, 13, ...Array.from({ length: 11 }, (_, i) => i + 1)]);
       expect(container.querySelector("[data-creature-pile-launcher]")).toBeNull();
-      fireEvent.click(screen.getByRole("button", { name: /open creatures drawer/i }));
-      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      // Two of them have been seen leaving: every number for these cards says so.
+      act(() => usePileLossStore.setState({ departedIds: new Set([1, 2]) }));
+      onTestFinished(() => usePileLossStore.setState({ departedIds: new Set() }));
+      const overview = within(container.querySelector<HTMLElement>("[data-creature-overview]")!);
+      expect(overview.getByText("11")).toBeInTheDocument();
+      expect(overview.getByText("22/22")).toBeInTheDocument();
+      const open = screen.getByRole("button", { name: /open creatures drawer/i });
+      expect(open).toHaveAccessibleName(/\(11 creatures\)/);
+      fireEvent.click(open);
+      const drawer = screen.getByRole("dialog");
+      expect(drawer).toHaveAccessibleName("Creatures (11)");
+      expect(within(drawer).getByRole("heading", { name: "Creatures (11)" })).toBeInTheDocument();
+      expect(within(drawer).getByText("22/22")).toBeInTheDocument();
     });
 
     it.each(["selected", "committed", "blocker", "committedBlocker", "incoming"] as const)(
@@ -588,7 +641,9 @@ describe("BattlefieldZoneOverflow", () => {
         expect(container.querySelectorAll("[data-object-id]")).toHaveLength(1);
         expect(face.getAttribute("data-grouped-ids")?.split(" ")).toEqual(["12", "14", "15", "16", "17"]);
         const shell = face.closest("[data-group-shell]")!;
-        expect(shell).toHaveTextContent("×5");
+        expect(container.querySelectorAll("[data-permanent-count]")).toHaveLength(1);
+        expect(face.nextElementSibling).toHaveAttribute("data-permanent-count");
+        expect(face.nextElementSibling).toHaveTextContent(/^×17$/);
         if (kind !== "incoming") {
           expect(shell.querySelector("[data-pile-ring]")).toHaveClass(
             kind === "blocker" || kind === "committedBlocker" ? "ring-sky-400" : "ring-orange-400",
@@ -614,6 +669,65 @@ describe("BattlefieldZoneOverflow", () => {
       expect(drawer).toHaveTextContent("26/39");
       fireEvent.keyDown(window, { key: "Escape" });
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+
+    it("keeps a keyboard-opened marker list in the drawer and restores focus on dismissal", async () => {
+      const user = userEvent.setup();
+      const groups = makeGroups(13);
+      const serra = { ...makeCreature(1, 4, 4), name: "Serra Angel" };
+      groups[0] = { ...groups[0], name: serra.name };
+      const objects = buildObjectMap(serra, ...groups.slice(1).map(group => makeCreature(group.ids[0])));
+      renderOverflow({ groups, objects, zone: "creatures", opponentCards: true });
+      act(() => useGameStore.setState(state => ({
+        gameState: { ...state.gameState!, derived: buildKeywordViews({
+          1: [{ keyword: "Flying", origin: { kind: "printed" } }, { keyword: "Vigilance", origin: { kind: "printed" } }],
+        }) },
+      })));
+      await user.click(screen.getByRole("button", { name: /open creatures drawer/i }));
+      const drawer = screen.getByRole("dialog", { name: "Creatures (13)" });
+      expect(drawer).toHaveAttribute("aria-modal", "true");
+      const markerName = "Keywords of Serra Angel";
+      const marker = within(drawer).getByRole("button", { name: markerName });
+      act(() => marker.focus());
+      const tooltip = screen.getByRole("tooltip", { name: markerName });
+      await user.keyboard("{Enter}");
+      const list = within(drawer).getByRole("dialog", { name: markerName });
+      expect(list).toBe(tooltip);
+      expect(list).toHaveFocus();
+
+      const flying = within(within(list).getByRole("list")).getByText("Flying", { exact: true });
+      fireEvent.pointerDown(flying);
+      expect(list).toBeVisible();
+      expect(drawer).toBeVisible();
+
+      // Simulate a containing block off the viewport origin, with borders.
+      const { left, top } = list.style;
+      vi.spyOn(drawer, "getBoundingClientRect").mockReturnValue(new DOMRect(80, 20, 352, 800));
+      vi.spyOn(drawer, "clientLeft", "get").mockReturnValue(1);
+      vi.spyOn(drawer, "clientTop", "get").mockReturnValue(2);
+      fireEvent(window, new Event("resize"));
+      expect(within(drawer).getByRole("dialog", { name: markerName })).toBe(list);
+      expect(list).toHaveFocus();
+      expect(parseFloat(list.style.left)).toBe(parseFloat(left) - 81);
+      expect(parseFloat(list.style.top)).toBe(parseFloat(top) - 22);
+
+      await user.keyboard("{Escape}");
+      expect(list).not.toBeInTheDocument();
+      expect(drawer).toBeVisible();
+      expect(marker).toHaveFocus();
+
+      await user.keyboard("{Enter}");
+      const reopened = within(drawer).getByRole("dialog", { name: markerName });
+      const close = within(reopened).getByRole("button", { name: "Close" });
+      await user.tab();
+      expect(close).toHaveFocus();
+      await user.keyboard("{Enter}");
+      expect(reopened).not.toBeInTheDocument();
+      expect(drawer).toBeVisible();
+      expect(marker).toHaveFocus();
+
+      await user.keyboard("{Escape}");
+      expect(drawer).not.toBeInTheDocument();
     });
 
     it.each(["mouse", "touch"])("keeps concrete targeting available through the pile by %s", (pointerType) => {

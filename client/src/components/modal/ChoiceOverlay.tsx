@@ -1,15 +1,18 @@
-import { Fragment, useCallback, useEffect, useId, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ReactElement, RefObject } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import type { MotionProps } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
+import { useInspectHoverProps } from "../../hooks/useInspectHoverProps.ts";
+import { hoverOwner, useUiStore } from "../../stores/uiStore.ts";
+import { FOCUS_INSPECT_ATTRIBUTE } from "../../utils/cardHoverProbe.ts";
 import { menuButtonClass } from "../menu/buttonStyles.ts";
 import { useChoiceCardLayout } from "../../hooks/useChoiceCardLayout.ts";
 import { useHorizontalScroll } from "../../hooks/useHorizontalScroll.ts";
 import { useOptionalDialogPeek } from "./dialogPeekContext.ts";
 import { PeekButton } from "./DialogShell.tsx";
-import type { ObjectId } from "../../adapter/types.ts";
+import type { ChoiceSourceView, ObjectId } from "../../adapter/types.ts";
 
 type ScrollEdges = {
   canScrollUp: boolean;
@@ -78,7 +81,77 @@ function ScrollEdgeFades({ canScrollUp, canScrollDown }: ScrollEdges) {
   );
 }
 
+/**
+ * Keeps focus in the dialog when the prompt itself takes the focused control
+ * away; focus that falls to the page makes the next Enter a game shortcut. A
+ * change of screen height moves the confirm between header and footer, which
+ * replaces the button; and a control switched off cannot hold focus. A press
+ * anywhere else forgets it: where focus goes then is the player's choice.
+ * Returns the dialog's ref and focus handler.
+ */
+function useFocusKeptInDialog() {
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const lastFocused = useRef<{ element: Element; confirm: number } | null>(null);
+  // A control waiting to be switched on again; a confirm also by its place, as it may move meanwhile.
+  const switchedOff = useRef<{ element: Element; confirm: number } | null>(null);
+  const confirms = useCallback(() => Array.from(dialogRef.current?.querySelectorAll<HTMLElement>("[data-choice-confirm]") ?? []), []);
+  const waitingControl = useCallback(() => {
+    const waiting = switchedOff.current;
+    return waiting && (waiting.element.isConnected ? (waiting.element as HTMLElement) : confirms()[waiting.confirm]);
+  }, [confirms]);
+  const onFocus = (event: { target: Element }) => {
+    // Focus moved elsewhere in the dialog is the player's; the dialog itself is where a switched-off confirm waits.
+    if (event.target !== dialogRef.current) switchedOff.current = null;
+    lastFocused.current = { element: event.target, confirm: confirms().indexOf(event.target as HTMLElement) };
+  };
+  useEffect(() => {
+    const forget = (event: Event) => {
+      // A press on the focused control moves focus nowhere (dragged off, say, and not clicked). While the dialog
+      // holds focus, that control is the one it waits for: the dialog contains every press in the prompt.
+      const active = document.activeElement;
+      const control = active === dialogRef.current ? waitingControl() : active;
+      if (control !== document.body && control?.contains(event.target as Node)) return;
+      lastFocused.current = null;
+      switchedOff.current = null;
+    };
+    document.addEventListener("pointerdown", forget, true);
+    return () => document.removeEventListener("pointerdown", forget, true);
+  }, [waitingControl]);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    const active = document.activeElement;
+    if (active === dialog) {
+      const target = waitingControl();
+      if (target && !target.matches(":disabled")) {
+        switchedOff.current = null;
+        target.focus({ preventScroll: true });
+        return;
+      }
+    }
+    const last = lastFocused.current;
+    if (!last || !dialog) return;
+    const { element } = last;
+    if (element.isConnected) {
+      if (element.matches(":disabled") && (active === element || active === document.body)) {
+        switchedOff.current = last;
+        dialog.focus({ preventScroll: true });
+      }
+      return;
+    }
+    lastFocused.current = null;
+    if (active && active !== document.body) return;
+    // The same confirm in its new place; anything else leaves the dialog itself focused, also
+    // a confirm that was switched off as it moved.
+    const moved = confirms()[last.confirm];
+    const off = moved?.matches(":disabled");
+    if (off) switchedOff.current = { element: moved, confirm: last.confirm };
+    (off ? dialog : moved ?? dialog).focus({ preventScroll: true });
+  });
+  return { dialogRef, onFocus };
+}
+
 type ChoiceOverlayProps = {
+  source?: ChoiceSourceView;
   title: string;
   children: React.ReactNode;
   widthClassName?: string;
@@ -105,7 +178,40 @@ type ChoiceOverlayProps = {
     }
 );
 
+// Owns the previews it opens and closes them, shown or still delayed, when it goes away.
+// Keyed by object ID, so a changed source also cancels a pending touch hold.
+function PreviewableSourceName({ objectId, ...label }: {
+  objectId: ObjectId;
+  id: string;
+  className: string;
+  tabIndex: number;
+  children: string;
+}) {
+  const surface = `choice-source:${useId()}`;
+  const owner = hoverOwner(surface);
+  const hoverProps = useInspectHoverProps(undefined, "pointerHover");
+  useEffect(() => () => {
+    useUiStore.getState().closePreviewOf(owner);
+  }, [owner]);
+
+  return (
+    <bdi
+      {...label}
+      {...hoverProps(objectId, surface, owner)}
+      {...{ [FOCUS_INSPECT_ATTRIBUTE]: objectId }}
+      onFocus={() => useUiStore.getState().inspectObject(objectId, undefined, "immediate", "side", "pointerHover", owner)}
+      onBlur={() => {
+        const ui = useUiStore.getState();
+        // Alt pins the shown preview for reading, as on the stack.
+        if (ui.altHeld && ui.cardReturnPreviewOwners.size === 0 && ui.previewOwner === owner && ui.inspectedObjectId !== null) return;
+        ui.closePreviewOf(owner);
+      }}
+    />
+  );
+}
+
 export function ChoiceOverlay({
+  source,
   title,
   subtitle,
   headerActions,
@@ -116,9 +222,68 @@ export function ChoiceOverlay({
 }: ChoiceOverlayProps) {
   const { t } = useTranslation("game");
   const titleId = useId();
-  const contentRef = useRef<HTMLDivElement>(null);
+  const sourceId = useId();
+  const subtitleId = useId();
   const peek = useOptionalDialogPeek();
+  const labelProps = {
+    id: sourceId,
+    className: `order-first block min-w-0 truncate text-sm font-semibold text-slate-300 ${headerActions === undefined ? "" : "max-w-[35%]"}`,
+  };
+  const label = source && (source.object_id == null ? (
+    <bdi {...labelProps}>{source.name}</bdi>
+  ) : (
+    <PreviewableSourceName
+      key={source.object_id}
+      objectId={source.object_id}
+      // Peeked, the name is off screen and must not open a preview over the board.
+      tabIndex={peek?.peeked ? -1 : 0}
+      {...labelProps}
+    >
+      {source.name}
+    </PreviewableSourceName>
+  ));
+  const contentRef = useRef<HTMLDivElement>(null);
   const scrollEdges = useScrollEdges(contentRef, children);
+  const { dialogRef, onFocus } = useFocusKeptInDialog();
+
+  // The dialog announces the source and instruction together. Put the preview
+  // after the controls in tab order while keeping the header visually first.
+  const header = (
+    <div className="modal-header-compact order-first relative shrink-0 border-b border-white/10">
+      {headerActions !== undefined ? (
+        // The actions sit in the screen's top corner, which a landscape
+        // phone's rounded corner cuts into under `viewport-fit=cover`, so
+        // the line keeps clear of the safe-area insets (0 elsewhere).
+        <div className="flex items-center gap-3 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
+          <h2 id={titleId} className={`min-w-0 font-semibold text-white ${label ? "flex-auto [overflow-wrap:anywhere]" : "flex-1"}`}>
+            {title}
+          </h2>
+          <div className="flex shrink-0 items-center gap-2">
+            {headerActions}
+          </div>
+          {label}
+        </div>
+      ) : (
+        <>
+          {label ?? (
+            <div className="modal-eyebrow uppercase tracking-[0.24em] text-slate-500 lg:absolute lg:right-4 lg:top-3">
+              {t("choiceOverlay.eyebrow")}
+            </div>
+          )}
+          <div className="lg:flex lg:items-baseline lg:gap-3">
+            <h2 id={titleId} className="shrink-0 font-semibold text-white">
+              {title}
+            </h2>
+            {subtitle !== undefined && (
+              <p id={subtitleId} className="modal-subtitle text-slate-400 lg:mt-0">
+                {subtitle}
+              </p>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  );
 
   return (
     <div
@@ -132,8 +297,12 @@ export function ChoiceOverlay({
           peeked the board behind it stays live. */}
       <div
         role="dialog"
-        aria-labelledby={titleId}
-        className={`relative flex h-full flex-col lg:h-auto lg:max-h-[calc(100vh_-_3rem)] ${widthClassName} ${maxWidthClassName}`}
+        aria-labelledby={source ? `${sourceId} ${titleId}` : titleId}
+        aria-describedby={source && subtitle !== undefined ? subtitleId : undefined}
+        ref={dialogRef}
+        tabIndex={-1}
+        onFocus={onFocus}
+        className={`relative flex h-full flex-col outline-none lg:h-auto lg:max-h-[calc(100vh_-_3rem)] ${widthClassName} ${maxWidthClassName}`}
       >
         <motion.div
           className="card-scale-reset relative flex h-full min-h-0 flex-col overflow-hidden border-white/10 bg-[#0b1020] shadow-[0_18px_48px_rgba(0,0,0,0.48)] lg:h-auto lg:rounded-[12px] lg:border"
@@ -141,37 +310,7 @@ export function ChoiceOverlay({
           animate={{ opacity: 1, y: 0, scale: 1 }}
           transition={{ duration: 0.24, ease: "easeOut" }}
         >
-          <div className="modal-header-compact relative shrink-0 border-b border-white/10">
-            {headerActions !== undefined ? (
-              // The actions sit in the screen's top corner, which a landscape
-              // phone's rounded corner cuts into under `viewport-fit=cover`, so
-              // the line keeps clear of the safe-area insets (0 elsewhere).
-              <div className="flex items-center gap-3 pl-[env(safe-area-inset-left)] pr-[env(safe-area-inset-right)]">
-                <h2 id={titleId} className="min-w-0 flex-1 font-semibold text-white">
-                  {title}
-                </h2>
-                <div className="flex shrink-0 items-center gap-2">
-                  {headerActions}
-                </div>
-              </div>
-            ) : (
-              <>
-                <div className="modal-eyebrow uppercase tracking-[0.24em] text-slate-500 lg:absolute lg:right-4 lg:top-3">
-                  {t("choiceOverlay.eyebrow")}
-                </div>
-                <div className="lg:flex lg:items-baseline lg:gap-3">
-                  <h2 id={titleId} className="shrink-0 font-semibold text-white">
-                    {title}
-                  </h2>
-                  {subtitle !== undefined && (
-                    <p className="modal-subtitle text-slate-400 lg:mt-0">
-                      {subtitle}
-                    </p>
-                  )}
-                </div>
-              </>
-            )}
-          </div>
+          {!source && header}
           {/* When the peek tab is mounted it covers the card's right edge: 24px
               from `lg` up, where it hangs 12px into the gutter; below it, 36px
               less the 12px it hangs into any gutter, and the 8px its touch box
@@ -206,6 +345,7 @@ export function ChoiceOverlay({
               {footer}
             </div>
           )}
+          {source && header}
         </motion.div>
         {peek ? <PeekButton onClick={peek.togglePeek} placement="choice" /> : null}
       </div>
@@ -448,6 +588,7 @@ export function ConfirmButton({
         transition={{ delay: 0.5, duration: 0.3 }}
       >
         <button
+          data-choice-confirm=""
           onClick={onClick}
           disabled={disabled}
           className={menuButtonClass({
@@ -484,6 +625,7 @@ export function ChoiceHeaderConfirm({
   return (
     <button
       type="button"
+      data-choice-confirm=""
       onClick={onClick}
       disabled={disabled}
       className={menuButtonClass({ tone: "cyan", size: "sm", disabled })}

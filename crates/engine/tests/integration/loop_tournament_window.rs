@@ -1,4 +1,4 @@
-//! CR 732.2a: under `LoopDetectionMode::Tournament` the detector records play only while a seat
+//! CR 733.2a: under `LoopDetectionMode::Tournament` the detector records play only while a seat
 //! holds its loop-recording key, and names and offers a seat only the spans of its own window.
 
 use engine::ai_support::{legal_actions, legal_actions_full};
@@ -219,7 +219,7 @@ fn a_press_drops_the_seats_earlier_evidence() {
     assert_eq!(offer.axes, [ResourceAxis::Life(P0), ResourceAxis::Casts]);
 }
 
-/// CR 732.2a: a seat's plays recorded inside another seat's window are never named or
+/// CR 733.2a: a seat's plays recorded inside another seat's window are never named or
 /// offered to it.
 #[test]
 fn a_seat_is_offered_only_inside_its_own_window() {
@@ -273,7 +273,7 @@ fn no_open_window_leaves_no_trace() {
     assert!(play_trace_view(runner.state()).is_none());
 }
 
-/// CR 732.2a: a standing offer outlives the release of the key, and a take performs it.
+/// CR 733.2a: a standing offer outlives the release of the key, and a take performs it.
 #[test]
 fn a_standing_offer_outlives_a_release() {
     let Some(db) = shared_card_db() else { return };
@@ -330,7 +330,7 @@ fn terminal(state: &GameState) -> Option<Terminal> {
     }
 }
 
-/// CR 104.4b + CR 732.4: Worldgorger Dragon returned by Animate Dead is a mandatory loop,
+/// CR 104.4b + CR 733.4: Worldgorger Dragon returned by Animate Dead is a mandatory loop,
 /// drawn inside an open window and run on outside every window.
 #[test]
 fn a_mandatory_trigger_loop_draws_only_inside_a_window() {
@@ -562,7 +562,7 @@ fn traced_actions(state: &GameState) -> Vec<GameAction> {
     })
 }
 
-/// CR 733.1: a cancelled cast is reversed and leaves only the mana ability activated while it was
+/// CR 734.1: a cancelled cast is reversed and leaves only the mana ability activated while it was
 /// made, even when a key edge rebuilt the trace during its payment.
 #[test]
 fn a_cancel_after_a_key_edge_mid_payment_reverses_the_cast() {
@@ -622,7 +622,7 @@ fn a_cancel_after_a_key_edge_mid_payment_reverses_the_cast() {
     }
 }
 
-/// CR 102.1 + CR 500.7 + CR 732.2a: a hold scoped to its seat's own turns opens at the boundary
+/// CR 102.1 + CR 500.7 + CR 733.2a: a hold scoped to its seat's own turns opens at the boundary
 /// into that seat's turn with no message from it, so a span the seat began outside its window does
 /// not carry into it; a hold on every turn keeps the span.
 #[test]

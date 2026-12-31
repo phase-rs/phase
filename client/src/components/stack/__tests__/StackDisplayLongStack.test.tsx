@@ -269,8 +269,8 @@ function expectScrolledToEnd() {
 
 /** Where the drawn target arc starts. */
 function arcStart() {
-  const [, x, y] = (document.querySelector("path[marker-end]")?.getAttribute("d") ?? "").split(" ");
-  return { x: Number(x), y: Number(y) };
+  const [x, y] = document.querySelector("[data-arrow-line]")?.getAttribute("d")?.match(/-?[\d.]+/g)?.map(Number) ?? [];
+  return { x, y };
 }
 
 describe("StackDisplay with a stack taller than its room", () => {

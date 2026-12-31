@@ -10,10 +10,10 @@ use crate::game::functioning_abilities::{game_active_statics, static_kind_presen
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::types::ability::{
     AbilityCost, AbilityDefinition, CastingPermission, ChoiceType, ChosenAttribute, CoinFlipRun,
-    ContinuousModification, ControllerRef, CopyTargetPurpose, DamageInstructionResult,
-    DamageModification, DamagePortionGate, DamageRedirectTarget, DamageTargetFilter,
-    DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect, EffectScope,
-    EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
+    ContinuousModification, ControllerRef, CopyTargetPurpose, DamageBatchSplit,
+    DamageInstructionResult, DamageModification, DamagePortionGate, DamageRedirectTarget,
+    DamageTargetFilter, DamageTargetPlayerScope, DrawReplacementScope, Duration, Effect,
+    EffectScope, EntryAttackDestination, LibraryPosition, LibraryShuffleMode, ManaSpendPermission,
     PermissionGrantee, PlayerFilter, PostReplacementContinuation, PreventionAmount,
     PreventionApplicationScope, PreventionFormula, QuantityExpr, QuantityModification, QuantityRef,
     RedirectionLifetime, ReplacementChoiceAuthority, ReplacementCondition, ReplacementDefinition,
@@ -31,20 +31,22 @@ use super::effects::deal_damage::{
 use super::filter::{
     matches_target_filter, matches_target_filter_on_battlefield_entry,
     matches_target_filter_on_damage_record_source, matches_target_filter_on_event_snapshot,
-    FilterContext,
+    EntryScan, FilterContext,
 };
 use crate::types::ability::{
     DamageConsult, DamageDecision, DamageOccurrence, DamageOperation, DeferredDamageChoice,
     EffectError, JoinedDamageRunIdentity,
 };
 use crate::types::ability::{DamageGuardReading, SettledDamageGuard};
-use crate::types::events::GameEvent;
+use crate::types::display_only::DisplayOnly;
+use crate::types::events::{GameEvent, PreventedHit};
+use crate::types::game_state::add_prevented_share;
 use crate::types::game_state::{
     CastingVariant, CombatPreventionTally, DrainStatus, GameState, HeldBatchRider, LiminalEntry,
     LiminalEntryKind, NamedChoiceSource, NamedChoiceSourceBinding, ParentTargetOccurrences,
     PayableResource, PendingCombatDamageEntry, PendingCombatLegChoice, PendingCombatLegProgress,
     PendingCostMoveResume, PendingReplacement, PendingTokenSubstitute, PostReplacementDrain,
-    PostReplacementDrainStack, PreventedDamage, ReplacementAutoChoiceId,
+    PostReplacementDrainStack, PreventedDamage, PreventedShares, ReplacementAutoChoiceId,
     ReplacementAutoChoiceIdentity, ReplacementAutoChoiceKey, ReplacementAutoChoiceRecord,
     ReplacementAutoChoiceTail, ReplacementCandidateSummary, ReplacementChoiceKind,
     ReplacementIndexEntry, ResidentDrainPolicy, ResolutionPaymentOrigin, RiderTiming,
@@ -69,6 +71,7 @@ use crate::types::proposed_event::{
     SearchFoundDisposition, TokenAttackRequest, TokenBatch, TokenBlockingChoice, TokenSpec,
 };
 use crate::types::replacements::ReplacementEvent;
+use crate::types::token_spec::RequiredTokenAttack;
 use crate::types::zones::Zone;
 
 use super::ability_utils::{build_resolved_from_def, build_resolved_from_def_with_targets};
@@ -163,6 +166,9 @@ const GRANTED_DREDGE_INDEX: u64 = u64::MAX - 9;
 /// the latched rider in `GameObject::cast_permission_enter_tapped` until it
 /// leaves the stack.
 const CAST_PERMISSION_ENTER_TAPPED_INDEX: u64 = u64::MAX - 11;
+/// CR 616.1: candidate id for [`super::stack::stack_exit_exile_applies`], keyed on
+/// the spell leaving the stack.
+const STACK_EXIT_EXILE_INDEX: u64 = u64::MAX - 12;
 
 /// CR 109.4 + CR 108.4a: Cards outside the battlefield/stack have no
 /// controller; if an effect asks for a card's controller, use its owner
@@ -353,6 +359,49 @@ fn is_finality_counter_replacement(rid: ReplacementId) -> bool {
     rid.index == FINALITY_COUNTER_INDEX
 }
 
+fn stack_exit_exile_replacement_id(object_id: ObjectId) -> ReplacementId {
+    ReplacementId {
+        source: object_id,
+        index: STACK_EXIT_EXILE_INDEX,
+    }
+}
+
+pub(super) fn is_stack_exit_exile_replacement(rid: ReplacementId) -> bool {
+    rid.index == STACK_EXIT_EXILE_INDEX
+}
+
+pub(super) fn pending_has_stack_exit_replacement(state: &GameState) -> bool {
+    let has_stack_exit_replacement = |pending: &PendingReplacement| {
+        pending
+            .candidates
+            .iter()
+            .copied()
+            .any(is_stack_exit_exile_replacement)
+    };
+    matches!(
+        state.waiting_for,
+        WaitingFor::ReplacementChoice { .. } | WaitingFor::ReplacementDecisionOrder { .. }
+    ) && (state
+        .pending_replacement
+        .as_ref()
+        .is_some_and(has_stack_exit_replacement)
+        || state
+            .active_batch_delivery()
+            .or_else(|| {
+                state
+                    .resolution_stack
+                    .batch_delivery_below_ready_post_replacement()
+            })
+            .and_then(|owner| owner.staged.as_ref())
+            .is_some_and(|staged| {
+                staged
+                    .members
+                    .iter()
+                    .filter_map(|member| member.held_decision.as_deref())
+                    .any(|decision| has_stack_exit_replacement(&decision.pending))
+            }))
+}
+
 fn commander_hand_or_library_return_replacement_id(object_id: ObjectId) -> ReplacementId {
     ReplacementId {
         source: object_id,
@@ -426,6 +475,8 @@ enum GrantedEtbKeyword {
 }
 
 impl GrantedEtbKeyword {
+    const ALL: [Self; 2] = [Self::Sunburst, Self::Bloodthirst];
+
     fn from_index(index: u64) -> Option<Self> {
         match index {
             GRANTED_SUNBURST_INDEX => Some(Self::Sunburst),
@@ -1070,6 +1121,8 @@ pub(crate) enum DamageRiderDrain {
 /// (`replaced_event_amount`; "that many", `PostReplacementDrain::event_amount`).
 struct ReplacedEventContext {
     source: Option<ObjectId>,
+    /// CR 400.7: the incarnation of `source` that would have dealt the damage.
+    source_incarnation: Option<u64>,
     target: Option<TargetRef>,
     amount: Option<u32>,
     damage_offered: Option<u32>,
@@ -1241,6 +1294,7 @@ fn mandatory_post_drain(
 ) -> PostReplacementDrain {
     let ReplacedEventContext {
         source: event_source,
+        source_incarnation: event_source_incarnation,
         target: event_target,
         amount: event_amount,
         damage_offered,
@@ -1250,6 +1304,7 @@ fn mandatory_post_drain(
         source: Some(source),
         applied,
         event_source,
+        event_source_incarnation,
         event_target,
         // CR 614.6 + CR 615.5: the amount this replacement replaced or prevented, latched as it
         // applied (`replaced_event_amount`).
@@ -1269,6 +1324,7 @@ fn mandatory_post_drain(
         controller,
         enclosing_discard_receipt: None,
         parked_entrants: Vec::new(),
+        interrupted_draw: None,
     }
 }
 
@@ -1508,6 +1564,56 @@ pub(crate) fn abandon_departed_substitute_continuation(
     leaving: &std::collections::HashSet<PlayerId>,
 ) {
     state.abandon_active_replacement_tails_of(leaving);
+}
+
+/// CR 800.4a + CR 614.6: whether a choice the leaving players are asked sits inside a
+/// substitute in work that goes on without them: a parked draw unless payment, a resolution
+/// whose controller stays, or a surviving player's turn-based draw. Notion Thief makes one
+/// card of P0's "draw two cards" P1's, and P1's Abundance asks. Only the leaver's part then
+/// goes ([`abandon_departed_substitute_continuation`]); the survivor's other draws and
+/// instructions are still owed.
+///
+/// The substitute is found by a surviving player's draw still in flight beneath it, or,
+/// once that draw has finished, by the leaver's own replacement continuation.
+///
+/// A token copy's as-enters choice (CR 614.12a) is no such substitute, though its
+/// continuation is the token controller's: Saw in Half asks the creature's controller
+/// inside its caster's resolution. That token and its copy batch go as a whole
+/// (`stack::abandon_active_resolution_carrier`).
+///
+/// Read it before the departure takes the leavers' objects off the stack: an ability a
+/// leaver controls ceases to exist, with everything it still owed. A staged payment
+/// re-materializes its own draws (`payment_transaction::settle_after_outside_action`).
+pub(crate) fn departed_choice_sits_in_surviving_work(
+    state: &GameState,
+    leaving: &std::collections::HashSet<PlayerId>,
+) -> bool {
+    if super::engine_payment_choices::draw_payment_is_parked(state) {
+        return true;
+    }
+    if state.payment_transaction.is_some() || state.payment_transaction_replay {
+        return false;
+    }
+    let surviving_draw = state
+        .active_multi_draw_frame()
+        .or_else(|| state.resolution_stack.interrupted_draw())
+        .is_some_and(|frame| frame.draw_sequences.has_sequence_outside(leaving));
+    match &state.resolving_stack_entry {
+        // CR 109.4 + CR 112.2: a stolen spell is its new controller's, and its caster's
+        // again once the thief has left.
+        Some(entry)
+            if leaving.contains(&super::stack::stack_object_controller(state, entry))
+                && leaving.contains(&entry.controller) =>
+        {
+            false
+        }
+        Some(_) => {
+            surviving_draw
+                || (state.active_replacement_tail_belongs_to(leaving)
+                    && !state.active_replacement_tail_is_a_copy_token_entry())
+        }
+        None => surviving_draw,
+    }
 }
 
 pub type ReplacementMatcher = fn(&ProposedEvent, ObjectId, &GameState) -> bool;
@@ -2439,7 +2545,7 @@ fn replacement_choice_label_for_rid(state: &GameState, rid: ReplacementId) -> St
             GrantedEtbKeyword::Bloodthirst => "Bloodthirst: enter with +1/+1 counters".to_string(),
         };
     }
-    if is_finality_counter_replacement(rid) {
+    if is_finality_counter_replacement(rid) || is_stack_exit_exile_replacement(rid) {
         return "Exile it instead".to_string();
     }
     // CR 614.1d: the cast-this-way rider ("that artifact enters tapped").
@@ -2802,6 +2908,64 @@ fn entry_branch(state: &GameState, rid: ReplacementId, index: usize) -> EntryBra
     EntryBranch::Proven(event)
 }
 
+/// CR 614.12a: structural recognition shared by pending payments and public face reads.
+fn plain_entry_cost(
+    definition: &ReplacementDefinition,
+) -> Option<(&AbilityCost, &AbilityDefinition)> {
+    use crate::types::ability::AbilityKind;
+    let ReplacementMode::MayCost {
+        cost,
+        decline: Some(decline),
+    } = &definition.mode
+    else {
+        return None;
+    };
+    let mut plain = ReplacementDefinition::new(ReplacementEvent::Moved)
+        .valid_card(TargetFilter::SelfRef)
+        .destination_zone(Zone::Battlefield);
+    plain.description.clone_from(&definition.description);
+    let mut branch = AbilityDefinition::new(AbilityKind::Spell, decline.effect.as_ref().clone());
+    branch.description.clone_from(&decline.description);
+    plain.mode = ReplacementMode::MayCost {
+        cost: cost.clone(),
+        decline: Some(Box::new(branch)),
+    };
+    if *definition != plain {
+        return None;
+    }
+
+    Some((cost, decline))
+}
+
+fn life_to_avoid_tap(cost: &AbilityCost, decline: &AbilityDefinition) -> Option<i32> {
+    let AbilityCost::PayLife {
+        amount: QuantityExpr::Fixed { value },
+    } = cost
+    else {
+        return None;
+    };
+    (*value > 0
+        && matches!(
+            enter_tapped_commute_class(&decline.effect),
+            Some(CommuteClass::EnterTapped)
+        ))
+    .then_some(*value)
+}
+
+/// CR 614.12 + CR 707.5: record a fixed life option only on an unambiguous entry.
+pub(crate) fn fixed_untapped_entry_life(definitions: &[ReplacementDefinition]) -> Option<i32> {
+    let mut life = None;
+    for definition in definitions {
+        if has_entry_copy(std::slice::from_ref(definition)) {
+            return None;
+        }
+        if let Some((cost, decline)) = plain_entry_cost(definition) {
+            life = life.or_else(|| life_to_avoid_tap(cost, decline));
+        }
+    }
+    life
+}
+
 /// CR 614.12a: classify only the unpaid self-entry decision. Compare against
 /// the plain definitions so additional costs, conditions, riders and future
 /// executable fields cannot silently inherit these labels.
@@ -2811,8 +2975,8 @@ pub(super) fn entry_payment(
     player: PlayerId,
 ) -> Option<EntryPayment> {
     use crate::types::ability::{
-        AbilityKind, CardSelectionMode, DiscardSelfScope, LibraryInstructionActor,
-        LibraryShuffleMode, TypedFilter,
+        CardSelectionMode, DiscardSelfScope, LibraryInstructionActor, LibraryShuffleMode,
+        TypedFilter,
     };
     let WaitingFor::ReplacementChoice {
         player: actor,
@@ -2872,27 +3036,8 @@ pub(super) fn entry_payment(
     }
     let payer = pending_replacement_cost_payer(state, pending)?;
     let definition = replacement_definition_for_id(state, *rid)?;
-    let ReplacementMode::MayCost {
-        cost,
-        decline: Some(decline),
-    } = &definition.mode
-    else {
-        return None;
-    };
+    let (cost, decline) = plain_entry_cost(definition)?;
     if payer != player || !cost.is_payable_for_replacement(state, payer, source) {
-        return None;
-    }
-    let mut plain = ReplacementDefinition::new(ReplacementEvent::Moved)
-        .valid_card(TargetFilter::SelfRef)
-        .destination_zone(Zone::Battlefield);
-    plain.description.clone_from(&definition.description);
-    let mut branch = AbilityDefinition::new(AbilityKind::Spell, decline.effect.as_ref().clone());
-    branch.description.clone_from(&decline.description);
-    plain.mode = ReplacementMode::MayCost {
-        cost: cost.clone(),
-        decline: Some(Box::new(branch)),
-    };
-    if *definition != plain {
         return None;
     }
 
@@ -2920,14 +3065,8 @@ pub(super) fn entry_payment(
         }
     };
     match cost {
-        AbilityCost::PayLife {
-            amount: QuantityExpr::Fixed { value },
-        } if *value > 0
-            && matches!(
-                enter_tapped_commute_class(&decline.effect),
-                Some(CommuteClass::EnterTapped)
-            ) =>
-        {
+        AbilityCost::PayLife { .. } => {
+            let value = life_to_avoid_tap(cost, decline)?;
             let tap = |index| {
                 let EntryBranch::Proven(
                     event @ ProposedEvent::ZoneChange {
@@ -2946,8 +3085,8 @@ pub(super) fn entry_payment(
                 })
             };
             Some(EntryPayment::Life {
-                amount: *value,
-                totals: entry_life_totals(state, payer, *value),
+                amount: value,
+                totals: entry_life_totals(state, payer, value),
                 paid: tap(0),
                 declined: tap(1),
             })
@@ -3011,6 +3150,110 @@ pub(super) fn entry_payment(
         }
         _ => None,
     }
+}
+
+/// CR 614.12: estimate another hand land's entry on the current board.
+/// Assume this board persists to the next land drop. Other sources, ordering
+/// dependencies and changes of face make the estimate unavailable.
+pub(crate) fn self_entry_tap_outlook(
+    state: &GameState,
+    land: ObjectId,
+    actor: PlayerId,
+) -> Option<EtbTapState> {
+    let obj = state.objects.get(&land)?;
+    if obj.face_down
+        || obj.is_copy
+        || obj.layer1_copy_effect.is_some()
+        || obj.base_name_origin.is_some()
+        || obj.copied_from_zone.is_some()
+        || obj
+            .back_face
+            .as_ref()
+            .is_some_and(|b| b.layout_kind == Some(crate::types::card::LayoutKind::Modal))
+    {
+        return None;
+    }
+    let self_moved = |d: &ReplacementDefinition| {
+        d.event == ReplacementEvent::Moved && matches!(d.valid_card, Some(TargetFilter::SelfRef))
+    };
+    let taps = |a: &AbilityDefinition| {
+        a.sub_ability.is_none()
+            && a.condition.is_none()
+            && matches!(
+                enter_tapped_commute_class(&a.effect),
+                Some(CommuteClass::EnterTapped)
+            )
+    };
+    // CR 614.12: applicability can change by the next entry. Inspect even
+    // inactive definitions before consulting the current event.
+    let defs = obj.base_replacement_definitions.as_slice();
+    if has_entry_copy(defs)
+        || defs.iter().any(|d| {
+            self_moved(d)
+                && (!matches!(
+                    d.condition,
+                    None | Some(
+                        ReplacementCondition::IfControlsMatching { .. }
+                            | ReplacementCondition::UnlessControlsSubtype { .. }
+                            | ReplacementCondition::UnlessControlsOtherLeq { .. }
+                            | ReplacementCondition::UnlessControlsCountMatching { .. }
+                            | ReplacementCondition::UnlessControlsMatching { .. }
+                            | ReplacementCondition::UnlessMultipleOpponents
+                    )
+                ) || matches!(d.mode, ReplacementMode::MayCost { .. }))
+        })
+    {
+        return None;
+    }
+    if defs.iter().any(|d| as_enters_choice_type(d).is_some())
+        && defs.iter().any(|d| {
+            self_moved(d) && d.condition.is_some() && d.execute.as_deref().is_some_and(taps)
+        })
+    {
+        return None;
+    }
+    let event = ProposedEvent::zone_change(land, Zone::Hand, Zone::Battlefield, None);
+    // CR 110.5b: permanents enter untapped by default.
+    let mut result = EtbTapState::Untapped;
+    for rid in find_applicable_replacements(state, &event, replacement_registry()) {
+        let def = replacement_definition_for_id(state, rid)?;
+        if rid.source != land || !self_moved(def) {
+            return None;
+        }
+        if as_enters_choice_type(def).is_some() {
+            continue;
+        }
+        match (&def.mode, def.execute.as_deref()) {
+            (ReplacementMode::Mandatory, Some(a)) if taps(a) => result = EtbTapState::Tapped,
+            (ReplacementMode::Mandatory, Some(a))
+                if a.sub_ability.is_none() && a.condition.is_none() =>
+            {
+                let Effect::RevealFromHand {
+                    filter,
+                    on_decline: Some(decline),
+                } = &*a.effect
+                else {
+                    return None;
+                };
+                if !taps(decline) {
+                    return None;
+                }
+                let ability = super::ability_utils::build_resolved_from_def(a, land, actor);
+                if super::effects::reveal_from_hand::eligible_cards(state, &ability, filter)
+                    .is_empty()
+                {
+                    result = EtbTapState::Tapped;
+                }
+            }
+            (
+                ReplacementMode::Mandatory
+                | ReplacementMode::Optional { .. }
+                | ReplacementMode::MayCost { .. },
+                _,
+            ) => return None,
+        }
+    }
+    Some(result)
 }
 
 pub(crate) fn pending_replacement_cost_payer(
@@ -3711,11 +3954,7 @@ fn shield_has_inline_runtime_rider(
 /// CR 615.5 + CR 120.1: True when a prevention `runtime_execute` rider reflects
 /// against the PER-EVENT prevented damage source — a `PostReplacementDamageSource`
 /// reflection target or a `PostReplacementDamageSourceMatchesFilter` source-type
-/// gate (Comeuppance). Such riders cannot ride the aggregate combat-batch path
-/// (which only pins a single chosen source), so this excludes them from
-/// `batched_combat_shield` and routes them through the per-event stash where
-/// each prevented event supplies its own damage source. Walks the whole rider
-/// chain.
+/// gate (Comeuppance). Walks the whole rider chain.
 fn rider_reflects_per_event_damage_source(rider: &ResolvedAbility) -> bool {
     if matches!(
         &rider.condition,
@@ -3741,13 +3980,22 @@ fn rider_reflects_per_event_damage_source(rider: &ResolvedAbility) -> bool {
         .is_some_and(rider_reflects_per_event_damage_source)
 }
 
-/// CR 615.5 + CR 120.1: True when the shield identified by `rid` carries a
-/// per-event-source-reflecting `runtime_execute` rider (Comeuppance). Such a
-/// rider cannot ride the aggregate batch path (which pins a single chosen
-/// source) — it keeps its per-event stash + inline drain so each reflection
-/// binds its own damage source and prevented amount. The shield's PUBLIC
-/// prevented amount still aggregates into the combat batch tally (CR 615.13);
-/// `fire_batch_prevention_riders` emits the aggregate event but does not
+/// CR 615.5 + CR 609.7a: a rider that reads its damage source cannot ride the aggregate
+/// batch path while the shield can meet several sources (Comeuppance). Against one chosen
+/// source the batch has one dealer, so the aggregate path owns the rider and it happens
+/// once for the whole prevented instance (Shadowbane).
+fn shield_needs_per_event_rider(state: &GameState, def: &ReplacementDefinition) -> bool {
+    def.chosen_damage_source.is_none()
+        && state
+            .replacement_rider(def)
+            .is_some_and(rider_reflects_per_event_damage_source)
+}
+
+/// CR 615.5 + CR 120.1: True when the shield identified by `rid` keeps its
+/// `runtime_execute` rider per event (`shield_needs_per_event_rider`) — its per-event
+/// stash + inline drain binds each reflection's own damage source and prevented amount.
+/// The shield's PUBLIC prevented amount still aggregates into the combat batch tally
+/// (CR 615.13); `fire_batch_prevention_riders` emits the aggregate event but does not
 /// re-fire the rider.
 pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: ReplacementId) -> bool {
     let repl = if rid.source == ObjectId(0) {
@@ -3759,8 +4007,7 @@ pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: Replacemen
             .get(&rid.source)
             .and_then(|obj| obj.replacement_definitions.get_by_rid(rid))
     };
-    repl.and_then(|r| state.replacement_rider(r))
-        .is_some_and(rider_reflects_per_event_damage_source)
+    repl.is_some_and(|r| shield_needs_per_event_rider(state, r))
 }
 
 /// CR 510.2 + CR 615.13 + CR 120.3: accumulate one prevention application
@@ -3769,6 +4016,8 @@ pub(crate) fn shield_rider_reflects_per_event(state: &GameState, rid: Replacemen
 /// predicate that can match several recipients in a single CR 510.2 batch —
 /// the post-batch aggregate must name each of them rather than re-derive one
 /// from the filter.
+///
+/// `rest` is what the hit still has after this debit; only the display shares read it.
 ///
 /// Returns whether the amount was accumulated (tally active and nonzero).
 /// Callers store that in `accumulated_in_batch` so the shared emit block
@@ -3786,6 +4035,8 @@ pub(crate) fn accumulate_batch_prevention(
     source: ObjectId,
     recipient: &TargetRef,
     prevented_amount: u32,
+    rest: u32,
+    is_combat: bool,
 ) -> bool {
     if prevented_amount == 0 {
         return false;
@@ -3793,15 +4044,27 @@ pub(crate) fn accumulate_batch_prevention(
     let Some(tally) = state.combat_prevention_tally.as_mut() else {
         return false;
     };
+    // Clamped like `amount` below, so the two always agree.
+    let mut hits = PreventedShares::new();
+    add_prevented_share(
+        &mut hits,
+        PreventedHit::of(source, prevented_amount, rest, is_combat),
+    );
     let prevented = PreventedDamage {
         amount: u32_to_i32_saturating(prevented_amount),
         damage_source: Some(source),
         runtime_execute: None,
+        hits: DisplayOnly::new(hits),
+        is_combat: DisplayOnly::new(Some(is_combat)),
     };
-    tally
-        .entry((applied_key, recipient.clone()))
-        .and_modify(|previous| previous.merge(prevented))
-        .or_insert(prevented);
+    match tally.entry((applied_key, recipient.clone())) {
+        std::collections::hash_map::Entry::Occupied(mut previous) => {
+            previous.get_mut().merge(prevented)
+        }
+        std::collections::hash_map::Entry::Vacant(slot) => {
+            slot.insert(prevented);
+        }
+    }
     true
 }
 
@@ -3846,6 +4109,7 @@ fn prevention_rider_is_held(
 
 /// CR 615.7 + CR 615.13: whole hits and individual points spend the same
 /// shield and contribute to the same simultaneous prevention application.
+#[allow(clippy::too_many_arguments)]
 fn debit_next_prevention(
     state: &mut GameState,
     key: AppliedReplacementKey,
@@ -3854,6 +4118,8 @@ fn debit_next_prevention(
     target: &TargetRef,
     capacity: u32,
     prevented: u32,
+    rest: u32,
+    is_combat: bool,
 ) -> bool {
     let remaining = capacity
         .checked_sub(prevented)
@@ -3863,7 +4129,7 @@ fn debit_next_prevention(
         key.as_replacement_id(),
         (remaining > 0).then_some(PreventionAmount::Next(remaining)),
     );
-    if !accumulate_batch_prevention(state, key, source, target, prevented) {
+    if !accumulate_batch_prevention(state, key, source, target, prevented, rest, is_combat) {
         return false;
     }
     if let Some(handle) = rider {
@@ -4167,29 +4433,12 @@ fn redirect_damage_event(
             // redirected damage, as in the candidate legality check.
             if consume_after_redirect && redirected {
                 consume_prevention_shield(state, rid, None);
-                // CR 608.2f + CR 700.1 + CR 614.9: an ordinary instruction
-                // can span several affected players, just like a joined run.
-                // Pin its first successful whole redirect to the batch so each
-                // seat can order its own replacements, including after a pause.
-                if let (false, Some(incarnation), Some(ledger)) = (
-                    is_combat,
-                    source_incarnation.filter(|&id| {
-                        id != crate::types::identifiers::LEGACY_INCARNATION
-                            && source_id != ObjectId(0)
-                    }),
-                    state.damage_batch_ledger.as_mut(),
-                ) {
-                    ledger.joined_damage_run.get_or_insert_with(|| {
-                        Box::new(JoinedDamageRunIdentity {
-                            source: ObjectIncarnationRef::of(source_id, incarnation),
-                            applications: Vec::new(),
-                        })
-                    });
-                }
                 record_damage_batch_application(
                     state,
                     AppliedReplacementKey::for_event(&event, rid),
                     source_id,
+                    source_incarnation,
+                    is_combat,
                 );
             }
 
@@ -4229,6 +4478,13 @@ fn redirect_damage_event(
             let share = damage_amount.min(n);
             let child = split_redirect(&mut original, destination, share);
             debit_redirect(state, rid, recipient, lifetime, n, share);
+            // CR 614.9: moving the whole hit changes only its recipient.
+            // Record a residual now, even if a later shield prevents it.
+            if share < damage_amount {
+                if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+                    ledger.damage_partition = DamageBatchSplit::Split;
+                }
+            }
             if let Some(portions) = state
                 .damage_batch_ledger
                 .as_mut()
@@ -4401,7 +4657,13 @@ fn damage_done_applier(
             ) {
                 consume_prevention_shield(state, rid, None);
                 if amount > 0 && new_amount != amount {
-                    record_damage_batch_application(state, applied_key, source_id);
+                    record_damage_batch_application(
+                        state,
+                        applied_key,
+                        source_id,
+                        source_incarnation,
+                        is_combat,
+                    );
                 }
             }
             // CR 615.1a + CR 702.64b + CR 510.2: `PreventionMinus` is the typed
@@ -4442,6 +4704,8 @@ fn damage_done_applier(
                             source_id,
                             &target,
                             prevented,
+                            new_amount,
+                            is_combat,
                         );
                     }
                     let per_event_execute_followup =
@@ -4449,9 +4713,14 @@ fn damage_done_applier(
                     if !accumulated_in_batch || per_event_execute_followup {
                         if !accumulated_in_batch {
                             events.push(GameEvent::DamagePrevented {
+                                damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                                 source_id,
                                 target: target.clone(),
                                 amount: prevented,
+                                hits: PreventedHit::alone(
+                                    source_id, prevented, new_amount, is_combat,
+                                ),
+                                is_combat: DisplayOnly::new(Some(is_combat)),
                             });
                         }
                         // CR 615.5: the prevented-amount handoff for follow-up
@@ -4531,9 +4800,8 @@ fn damage_done_applier(
     };
 
     let applied_key = AppliedReplacementKey::for_event(&event, rid);
-    // CR 615.5 + CR 120.1 (merge #5, upstream #10215): the one-shot arm
-    // below needs this independently of the Prevention{All} flow -- a
-    // per-source-reflecting one-shot keeps its rider-only path.
+    // CR 615.5 + CR 120.1: the one-shot arm below stamps the amount of each
+    // portion for a rider that runs per portion.
     let reflects_per_event = shield_rider_reflects_per_event(state, rid);
     // CR 615.5 + CR 615.13 + CR 120.1: A per-source-reflecting shield
     // (Comeuppance) aggregates its PUBLIC prevented amount into the combat
@@ -4658,6 +4926,8 @@ fn damage_done_applier(
                         source_id,
                         &target,
                         prevented_amount,
+                        0,
+                        is_combat,
                     ) {
                         accumulated_in_batch = true;
                     }
@@ -4690,6 +4960,8 @@ fn damage_done_applier(
                         source_id,
                         &target,
                         prevented_amount,
+                        dmg - prevented_amount,
+                        is_combat,
                     ) {
                         accumulated_in_batch = true;
                     }
@@ -4703,6 +4975,8 @@ fn damage_done_applier(
                         &target,
                         n,
                         prevented_amount,
+                        dmg - prevented_amount,
+                        is_combat,
                     );
                     result = if dmg <= n {
                         ApplyResult::Prevented
@@ -4759,9 +5033,17 @@ fn damage_done_applier(
             if prevented_amount > 0 && (!accumulated_in_batch || per_event_execute_followup) {
                 if !accumulated_in_batch {
                     events.push(GameEvent::DamagePrevented {
+                        damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                         source_id,
                         target,
                         amount: prevented_amount,
+                        hits: PreventedHit::alone(
+                            source_id,
+                            prevented_amount,
+                            dmg - prevented_amount,
+                            is_combat,
+                        ),
+                        is_combat: DisplayOnly::new(Some(is_combat)),
                     });
                 }
                 // CR 615.5: Stash the prevented amount as the chain's last effect
@@ -4783,8 +5065,8 @@ fn damage_done_applier(
     // entire next instance, including every simultaneous combat recipient.
     // The generic `consume_on_apply` arms consume immediately; the batch ledger
     // keeps only this source's remaining portions eligible. CR 615.5: Aggregate
-    // the runtime rider's amount, while template/source-reflecting riders retain
-    // their existing per-event continuation path.
+    // the runtime rider's amount, while template riders, and source-reading riders
+    // of a shield with no chosen source, keep their per-event continuation path.
     //
     // CR 120.8: A 0-damage event is not damage at all — it has no event to
     // replace. The shield must not "prevent" it (no DamagePrevented, no
@@ -4823,11 +5105,17 @@ fn damage_done_applier(
             // Merge #5: route through the shared per-(shield,recipient)
             // accumulator (tuple key + parked-record write-back), not the
             // bare-key inline tally upstream's fork uses.
-            let accumulated_in_batch = if !reflects_per_event {
-                accumulate_batch_prevention(state, applied_key, source_id, &target, dmg)
-            } else {
-                false
-            };
+            // CR 615.13: a per-source-reflecting shield aggregates its public
+            // amount too, as in the `Prevention` arms; only its rider is per event.
+            let accumulated_in_batch = accumulate_batch_prevention(
+                state,
+                applied_key,
+                source_id,
+                &target,
+                dmg,
+                0,
+                is_combat,
+            );
             // CR 615.13 (Matt R15): inside a batch, the aggregate publisher
             // owns the public event — one per (shield, recipient) — so a
             // per-portion emit here would fragment the application into one
@@ -4835,16 +5123,21 @@ fn damage_done_applier(
             // (no aggregate publisher runs there), exactly like Branch 2.
             if !accumulated_in_batch {
                 events.push(GameEvent::DamagePrevented {
+                    damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                     source_id,
                     target: target.clone(),
                     amount: dmg,
+                    hits: PreventedHit::alone(source_id, dmg, 0, is_combat),
+                    is_combat: DisplayOnly::new(Some(is_combat)),
                 });
             }
-            // CR 615.13 + CR 615.5: only the runtime rider's amount is
-            // aggregated; the aggregate publisher derives rider provenance
-            // from the shield's resolved source filter, without emitting a
-            // second, sentinel-source prevention event at the rider boundary.
-            if !accumulated_in_batch || shield_has_per_event_execute_followup(state, rid) {
+            // CR 615.13 + CR 615.5: the aggregate publisher stamps the amount
+            // for the riders it fires; a rider that runs per portion reads
+            // this portion's own amount.
+            if !accumulated_in_batch
+                || reflects_per_event
+                || shield_has_per_event_execute_followup(state, rid)
+            {
                 state.last_effect_count = Some(u32_to_i32_saturating(dmg));
             }
             return ApplyResult::Prevented;
@@ -4973,16 +5266,75 @@ pub(crate) fn with_damage_batch<T>(
     ability: &ResolvedAbility,
     body: impl FnOnce(&mut GameState) -> T,
 ) -> T {
+    with_resumed_damage_batch(state, ability, *ability.context.damage_batch_id.get(), body)
+}
+
+pub(crate) fn with_resumed_damage_batch<T>(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    display_id: Option<u32>,
+    body: impl FnOnce(&mut GameState) -> T,
+) -> T {
+    let display_id = display_id.unwrap_or_else(|| state.allocate_damage_batch_id());
+    with_damage_batch_context(state, ability, Some(display_id), body)
+}
+
+pub(super) fn with_damage_batch_context<T>(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    display_id: Option<u32>,
+    body: impl FnOnce(&mut GameState) -> T,
+) -> T {
     let settled_guards = match ability.context.settled_damage_guards.as_slice() {
         [] => read_damage_guards(state),
         guards => guards.to_vec(),
     };
     let joined_damage_run = ability.context.joined_damage_run.clone();
-    with_settled_damage_guards(state, settled_guards, |state| {
+    with_settled_damage_guards(state, settled_guards, display_id, |state| {
         if let Some(ledger) = state.damage_batch_ledger.as_mut() {
             ledger.joined_damage_run = joined_damage_run;
         }
         body(state)
+    })
+}
+
+/// Restore presentation identity around delivery of a single parked result.
+pub(super) fn with_damage_result_batch<T>(
+    state: &mut GameState,
+    display_id: Option<u32>,
+    body: impl FnOnce(&mut GameState) -> T,
+) -> T {
+    let Some(display_id) = display_id else {
+        return body(state);
+    };
+    if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+        let previous = ledger.display_id.replace(display_id);
+        let output = body(state);
+        if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+            ledger.display_id = previous;
+        }
+        output
+    } else {
+        let previous = state
+            .resolution_stack
+            .damage_result_batch_id
+            .get_mut()
+            .replace(display_id);
+        let output = body(state);
+        *state.resolution_stack.damage_result_batch_id.get_mut() = previous;
+        output
+    }
+}
+
+fn damage_replacement_batch_id(
+    state: &GameState,
+    proposed: &ProposedEvent,
+) -> DisplayOnly<Option<u32>> {
+    DisplayOnly::new(match proposed {
+        ProposedEvent::Damage {
+            is_combat: false, ..
+        } => state.current_damage_batch_id(),
+        _ => None,
     })
 }
 
@@ -4991,11 +5343,13 @@ pub(crate) fn with_damage_batch<T>(
 fn with_settled_damage_guards<T>(
     state: &mut GameState,
     settled_guards: Vec<SettledDamageGuard>,
+    display_id: Option<u32>,
     body: impl FnOnce(&mut GameState) -> T,
 ) -> T {
     let restore = state
         .damage_batch_ledger
         .replace(Box::new(DamageBatchLedger {
+            display_id,
             consult: None,
             applications: Vec::new(),
             settled_guards,
@@ -5005,6 +5359,7 @@ fn with_settled_damage_guards<T>(
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
     let result = body(state);
@@ -5250,6 +5605,8 @@ fn record_damage_batch_application(
     state: &mut GameState,
     key: AppliedReplacementKey,
     damage_source: ObjectId,
+    source_incarnation: Option<u64>,
+    is_combat: bool,
 ) {
     if matches!(
         shield_kind_for_rid(state, key.as_replacement_id()),
@@ -5260,6 +5617,23 @@ fn record_damage_batch_application(
         return;
     }
     if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+        // CR 608.2f + CR 700.1: an ordinary instruction can damage several
+        // players and objects at once, just like a joined run. Pin its first
+        // successful one-shot to the batch so it covers the other recipients,
+        // including those replaced after a pause.
+        if let (false, Some(incarnation)) = (
+            is_combat,
+            source_incarnation.filter(|&id| {
+                id != crate::types::identifiers::LEGACY_INCARNATION && damage_source != ObjectId(0)
+            }),
+        ) {
+            ledger.joined_damage_run.get_or_insert_with(|| {
+                Box::new(JoinedDamageRunIdentity {
+                    source: ObjectIncarnationRef::of(damage_source, incarnation),
+                    applications: Vec::new(),
+                })
+            });
+        }
         let application = (key, damage_source);
         if !ledger.applications.contains(&application) {
             ledger.applications.push(application);
@@ -5506,6 +5880,8 @@ fn apply_shield_counter_replacement(
                             amount: 0,
                             damage_source: None,
                             runtime_execute: None,
+                            hits: DisplayOnly::default(),
+                            is_combat: DisplayOnly::new(Some(is_combat)),
                         });
                 } else {
                     consume_shield_counter(state, rid.source, events);
@@ -5521,15 +5897,26 @@ fn apply_shield_counter_replacement(
             // it parked, so the resumed entry joins the SAME aggregate
             // application (one counter at drain) instead of burning a counter
             // immediately plus a second at drain.
-            if accumulate_batch_prevention(state, applied_key, source_id, &target, amount) {
+            if accumulate_batch_prevention(
+                state,
+                applied_key,
+                source_id,
+                &target,
+                amount,
+                0,
+                is_combat,
+            ) {
                 return Err(ApplyResult::Prevented);
             }
 
             if consume_shield_counter(state, rid.source, events) {
                 events.push(GameEvent::DamagePrevented {
+                    damage_batch_id: DisplayOnly::new(state.current_damage_batch_id()),
                     source_id,
                     target,
                     amount,
+                    hits: PreventedHit::alone(source_id, amount, 0, is_combat),
+                    is_combat: DisplayOnly::new(Some(is_combat)),
                 });
                 Err(ApplyResult::Prevented)
             } else {
@@ -5585,7 +5972,7 @@ fn apply_protection_replacement(
                 });
             }
             crate::game::effects::deal_damage::emit_or_accumulate_protection_prevention(
-                state, source_id, &target, amount, quality, events,
+                state, source_id, &target, amount, is_combat, quality, events,
             );
             Err(ApplyResult::Prevented)
         }
@@ -5628,6 +6015,39 @@ fn apply_finality_counter_replacement(
                         .get(&CounterType::Finality)
                         .is_some_and(|count| *count > 0)
             })
+        {
+            *to = Zone::Exile;
+            *library_placement = None;
+            applied.insert(AppliedReplacementKey::object(rid.source, rid.index));
+            events.push(GameEvent::ReplacementApplied {
+                source_id: rid.source,
+                event_type: ReplacementEvent::Moved.to_string(),
+            });
+        }
+    }
+    Ok(event)
+}
+
+/// CR 614.5 + CR 614.6: deliver the modified move once. CR 701.24c: a
+/// library shuffle still happens when the card moves elsewhere.
+#[allow(clippy::result_large_err)]
+fn apply_stack_exit_exile_replacement(
+    state: &GameState,
+    mut event: ProposedEvent,
+    rid: ReplacementId,
+    events: &mut Vec<GameEvent>,
+) -> Result<ProposedEvent, ApplyResult> {
+    if let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to,
+        library_placement,
+        applied,
+        ..
+    } = &mut event
+    {
+        if *object_id == rid.source
+            && super::stack::stack_exit_exile_applies(state, *object_id, *to)
         {
             *to = Zone::Exile;
             *library_placement = None;
@@ -7044,6 +7464,28 @@ fn lose_life_applier(
 
 // --- 7. AddCounter ---
 
+/// Who puts the counters of a placement, and the object or player receiving them.
+/// CR 122.5: moving a counter puts it onto a second object, so the add stage of
+/// a move is a placement on that object by the mover.
+fn counter_placement_parties(
+    event: &ProposedEvent,
+) -> Option<(PlayerId, Option<ObjectId>, Option<PlayerId>)> {
+    match event {
+        ProposedEvent::AddCounter { placement, .. } => Some((
+            placement.actor(),
+            placement.object_id(),
+            placement.player_id(),
+        )),
+        ProposedEvent::MoveCounter {
+            actor,
+            destination_id,
+            stage: CounterMoveStage::Add,
+            ..
+        } => Some((*actor, Some(*destination_id), None)),
+        _ => None,
+    }
+}
+
 fn add_counter_matcher(event: &ProposedEvent, _source: ObjectId, _state: &GameState) -> bool {
     matches!(
         event,
@@ -7358,7 +7800,7 @@ impl AppendedTokenBlocking {
 
 /// CR 614.1a + CR 614.6 + CR 509.4: split a token-appending replacement's
 /// resolved total across the admitted batch views of one owner. Only the
-/// canonical proportional form (`EventContextAmount`, Chatterfang/Bilbo) is
+/// canonical proportional form (`EventContextAmount`, Chatterfang) is
 /// split: each admitted batch gets its own count `c_i`, so each appended batch
 /// inherits its originating batch's creating-instruction riders
 /// (`blocking_attacker`, `tapped`, `enters_attacking`). Every other count
@@ -7406,7 +7848,23 @@ fn create_token_applier(
     apply_create_token_replacement(event, rid, state, None)
 }
 
+pub(super) fn batch_required_attack<'a>(
+    spec: &'a TokenSpec,
+    copy: Option<&'a CopyTokenSpec>,
+) -> Option<&'a RequiredTokenAttack> {
+    copy.and_then(|c| c.required_attack.as_ref())
+        .or(spec.required_attack.as_ref())
+}
+
+fn view_required_attack(view: &ProposedEvent) -> Option<&RequiredTokenAttack> {
+    let ProposedEvent::CreateToken { spec, copy, .. } = view else {
+        return None;
+    };
+    batch_required_attack(spec, copy.as_deref())
+}
+
 struct CompoundTokenAdjustment {
+    appended_attack: Option<RequiredTokenAttack>,
     append_count: Option<u32>,
     reduced_count: Option<u32>,
     appended_blocking: Option<AppendedTokenBlocking>,
@@ -7551,49 +8009,17 @@ fn apply_create_token_replacement(
             if let Some((mut substitute_spec, _, _, _)) =
                 crate::game::effects::token::resolve_token_spec(state, &ability)
             {
-                // CR 614.6 + the Divine Visitation ruling ("Anything else
-                // specified in the effect creating the token (such as tapped
-                // …) still applies"): the substitute keeps the creating
-                // instruction's tapped entry, so a batch appended after this
-                // substitution inherits it too.
-                substitute_spec.tapped |= spec.tapped;
-                // CR 614.6 + the same ruling: "tapped and attacking" and a
-                // delayed disposal ("sacrifice it at end of combat") are
-                // specified by the creating instruction, not by the replaced
-                // token, so they apply to the substitute. A copy batch carries
-                // its own attack destination and disposal; its probe spec only
-                // seeds `enters_attacking`.
-                substitute_spec.enters_attacking |= spec.enters_attacking;
-                // CR 614.6 + the Divine Visitation ruling ("Anything else
-                // specified in the effect creating the token ... still
-                // applies"): the creating instruction's blocking rider (CR
-                // 509.4) applies to the substitute. The id resolved once at
-                // propose time against the pinned incarnation (CR 400.7 +
-                // CR 608.2k) travels verbatim — no re-resolution. Mirrors
-                // the `sacrifice_at` rider rule in
-                // `keep_creating_instruction_entry`.
-                match spec.blocking_choice {
-                    TokenBlockingChoice::ControllerChooses => {
-                        substitute_spec.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
-                    }
-                    TokenBlockingChoice::Pinned => {
-                        if let Some(pin) = spec.blocking_attacker_ref() {
-                            substitute_spec.set_blocking_attacker_ref(Some(pin));
-                        }
-                    }
-                }
-                match copy.as_deref() {
-                    Some(batch_copy) => {
-                        substitute_spec.attack_request = batch_copy.attack_request.clone();
-                        substitute_spec.sacrifice_at = batch_copy.sacrifice_at.clone();
-                    }
-                    None => {
-                        substitute_spec.attack_request = spec.attack_request.clone();
-                        substitute_spec.sacrifice_at = spec.sacrifice_at.clone();
-                    }
-                }
+                let substitute_blocking =
+                    AdmittedBlocking::of_spec(spec.as_ref(), copy.as_deref()).into_request();
+                keep_creating_instruction_entry(
+                    &spec,
+                    copy.as_deref(),
+                    substitute_blocking,
+                    ReplacedTokenBatchRole::Primary,
+                    &mut substitute_spec,
+                );
                 spec = Box::new(substitute_spec);
-                // CR 614.1a + CR 707.9b: the substitute's characteristics are
+                // CR 614.1a + CR 707.9: the substitute's characteristics are
                 // the created token's (Divine Visitation: "that many 4/4 white
                 // Angel creature tokens ... are created instead"); the replaced
                 // copy's body — and the exception that made it a creature —
@@ -7642,6 +8068,10 @@ fn apply_create_token_replacement(
             // rulings) — and a later ETB-tap replacement that matches it still
             // applies to it as part of the event.
             extra.tapped |= spec.tapped;
+            extra.required_attack = compound_adjustment.as_ref().map_or_else(
+                || batch_required_attack(&spec, copy.as_deref()).cloned(),
+                |adjustment| adjustment.appended_attack.clone(),
+            );
             // CR 614.6 + CR 508.4: the creating instruction still governs
             // whether it enters attacking and any destination named for the
             // whole batch. Per-entrant destinations only seat the original tokens.
@@ -7675,49 +8105,72 @@ fn apply_create_token_replacement(
             }
         }
 
-        // CR 614.1a + CR 616.1f: Manufactor's "instead create one of each" — add
-        // a batch to this event for every listed spec whose subtype is *not*
-        // already the event's own batch's subtype. The own batch keeps its
-        // count (Doubling Season etc. composes via `quantity_modification`
-        // above), and each added batch is sized at `new_count` so a multiplier
-        // ordered earlier (CR 616.1) reaches the added subtypes; one ordered
-        // later applies to every batch of the event.
-        if let Some(specs) = ensure_specs {
-            let source_controller = state
-                .objects
-                .get(&rid.source)
-                .map(|o| o.controller)
-                .unwrap_or(owner);
-            let appended_blocking = compound_adjustment
-                .as_ref()
-                .and_then(|adjustment| adjustment.appended_blocking)
-                .or(whole_event_appended_blocking)
-                .unwrap_or(AppendedTokenBlocking::Unspecified);
-            for mut extra in specs {
-                if token_specs_share_subtype(&extra, &spec) {
-                    continue;
-                }
-                extra.source_id = rid.source;
-                extra.controller = source_controller;
-                // CR 614.1c + CR 614.6: as for an added batch above — its own
-                // entry state, carrying the creating instruction's `tapped`.
-                extra.tapped |= spec.tapped;
-                // CR 614.6 + CR 509.4: each added token carries the blocking
-                // instruction of the batch this replacement expands.
-                appended_blocking.apply_to(&mut extra);
-                push_appended_token_batch(
-                    &mut appended,
-                    &applied,
-                    TokenBatch {
-                        owner,
-                        spec: Box::new(extra),
-                        copy: None,
-                        enter_tapped: EtbTapState::Unspecified,
-                        count: new_count,
-                        redirected_to: None,
-                        applied: HashSet::new(),
-                    },
+        // CR 614.1a + CR 614.6 + CR 111.10 + CR 616.1f + CR 707.2 + CR 707.9:
+        // Full multi-token substitution (Academy Manufactor — "instead create
+        // one of each"; Bilbo, Fellow Conspirator — "instead create a Food
+        // token and a Treasure token"). CR 614.6: the original token creation
+        // event never happens, so the original token's characteristics (e.g.,
+        // Vraska's 1/1 Sculpture Treasure creature type/P/T/vigilance) and any
+        // copy body (`copy = None`, e.g., Esix or Mirror Match copying Tough
+        // Cookie / Parcel Myr) are entirely replaced by the predefined specs in
+        // `ensure_specs`. Creating-instruction entry riders still apply to every
+        // resulting batch (CR 614.6 + CR 122.6a + CR 506.3a + CR 508.4 +
+        // CR 509.4 + CR 603.7).
+        if let Some(mut specs) = ensure_specs {
+            if !specs.is_empty() {
+                let appended_blocking = compound_adjustment
+                    .as_ref()
+                    .and_then(|adjustment| adjustment.appended_blocking)
+                    .or(whole_event_appended_blocking)
+                    .unwrap_or(AppendedTokenBlocking::Unspecified);
+                // Place a spec whose subtype matches the replaced token in the
+                // primary slot for subtype-slot continuity (e.g., Strike It Rich's
+                // Treasure -> [Treasure, Clue, Food]), while still replacing all
+                // characteristics with the canonical spec. A multi-subtype token
+                // (e.g., Clue + Treasure) removes at most one slot and emits all
+                // remaining specs, yielding one of each rather than dropping any.
+                let primary_idx = specs
+                    .iter()
+                    .position(|candidate| token_specs_share_subtype(candidate, &spec))
+                    .unwrap_or(0);
+                let mut primary_spec = specs.remove(primary_idx);
+                primary_spec.source_id = rid.source;
+                primary_spec.controller = owner;
+                keep_creating_instruction_entry(
+                    &spec,
+                    copy.as_deref(),
+                    appended_blocking,
+                    ReplacedTokenBatchRole::Primary,
+                    &mut primary_spec,
                 );
+
+                for mut extra in specs {
+                    extra.source_id = rid.source;
+                    extra.controller = owner;
+                    keep_creating_instruction_entry(
+                        &spec,
+                        copy.as_deref(),
+                        appended_blocking,
+                        ReplacedTokenBatchRole::Additional,
+                        &mut extra,
+                    );
+                    push_appended_token_batch(
+                        &mut appended,
+                        &applied,
+                        TokenBatch {
+                            owner,
+                            spec: Box::new(extra),
+                            copy: None,
+                            enter_tapped: EtbTapState::Unspecified,
+                            count: new_count,
+                            redirected_to: None,
+                            applied: HashSet::new(),
+                        },
+                    );
+                }
+
+                spec = Box::new(primary_spec);
+                copy = None;
             }
         }
 
@@ -7800,6 +8253,7 @@ fn create_entry_copy_spec_for_replacement(
         )
     };
     Some(CopyTokenSpec {
+        required_attack: None,
         blocking_attacker: None,
         blocking_choice: Default::default(),
         values: Box::new(values),
@@ -7834,7 +8288,7 @@ pub(super) fn retarget_intrinsic_entry_counters_to_copy(
             CounterType::Loyalty | CounterType::Defense | CounterType::Lore
         )
     });
-    // CR 306.5b + CR 310.4b + CR 714.3a + CR 613.1f + CR 611.2e: the copied intrinsic
+    // CR 306.5b + CR 310.4b + CR 715.3a + CR 613.1f + CR 611.2e: the copied intrinsic
     // loyalty/defense/lore abilities are abilities of the entrant. An ability-removing effect
     // of the resolution that puts it there applies with the entry, after the layer-1 copy, so
     // they never add counters.
@@ -8136,6 +8590,37 @@ fn chosen_source_matches(
     };
     let current = ObjectIncarnationRef::of(source, incarnation);
     current == chosen || is_permanent_spell_successor(state, chosen, current)
+}
+
+/// CR 609.7a + CR 400.7: a shield whose source was chosen applies only to damage
+/// from that object. One without a recorded choice is left to its source filter.
+fn chosen_damage_source_admits(
+    state: &GameState,
+    def: &ReplacementDefinition,
+    event: &ProposedEvent,
+) -> bool {
+    match (def.chosen_damage_source, event) {
+        (
+            Some(chosen),
+            ProposedEvent::Damage {
+                source_id,
+                source_incarnation,
+                ..
+            },
+        ) => chosen_source_matches(state, chosen, *source_id, *source_incarnation),
+        _ => true,
+    }
+}
+
+/// CR 400.7c + CR 609.7a: the incarnation a chosen source deals its damage as: the chosen
+/// one, or the permanent a chosen permanent spell became.
+pub(crate) fn chosen_source_incarnation(state: &GameState, chosen: ObjectIncarnationRef) -> u64 {
+    let became = ObjectIncarnationRef::of(chosen.object_id, chosen.incarnation + 1);
+    if is_permanent_spell_successor(state, chosen, became) {
+        became.incarnation
+    } else {
+        chosen.incarnation
+    }
 }
 
 fn is_permanent_spell_successor(
@@ -9397,8 +9882,17 @@ fn commit_prevention_point(
         .definition
         .as_ref()
         .and_then(|def| def.runtime_execute);
-    let accumulated =
-        debit_next_prevention(state, key, rider, leg.source, &leg.target, capacity, 1);
+    let accumulated = debit_next_prevention(
+        state,
+        key,
+        rider,
+        leg.source,
+        &leg.target,
+        capacity,
+        1,
+        remaining,
+        leg.is_combat,
+    );
     debug_assert!(accumulated);
     dirty_replacement_index(state);
     let leg = &mut legs[member.index];
@@ -9582,8 +10076,17 @@ fn commit_damage_amount(
             if substitute {
                 return apply(event, rid, state, events);
             }
-            for &share in prevention.iter().flatten() {
-                accumulate_batch_prevention(state, key, anchor.source, &anchor.target, share);
+            // One share per member, in member order (`prevention_shares`).
+            for (member, &share) in offer.members.iter().zip(prevention.iter().flatten()) {
+                accumulate_batch_prevention(
+                    state,
+                    key,
+                    anchor.source,
+                    &anchor.target,
+                    share,
+                    member.leg.amount - share,
+                    anchor.is_combat,
+                );
             }
             if prevented > 0
                 && (shield_has_per_event_execute_followup(state, rid)
@@ -9927,6 +10430,12 @@ fn commit_redirect_with_credit(
     for (index, share, applied, depth) in residuals {
         let residual = &mut legs[index];
         residual.amount -= share;
+        // CR 614.9: a single whole transfer keeps one unambiguous origin.
+        if residual.amount > 0 || lineage.len() > 1 {
+            if let Some(ledger) = state.damage_batch_ledger.as_mut() {
+                ledger.damage_partition = DamageBatchSplit::Split;
+            }
+        }
         residual.applied = applied;
         residual.depth = depth;
         residual.candidates.clear();
@@ -9942,6 +10451,25 @@ fn has_damage_definition(state: &GameState, matches: fn(&ReplacementDefinition) 
     state.pending_damage_replacements.iter().any(matches)
         || super::functioning_abilities::active_replacements(state)
             .any(|(_, _, definition)| matches(definition))
+}
+
+/// CR 615.8 + CR 614.5: an unspent "the next time ..." shield that prevents or
+/// modifies noncombat damage covers its source's whole instance, so that instance
+/// must run as one batch even when a recipient's CR 616.1 choice interrupts it.
+/// `Next(n)` shields are spent by amount (CR 615.7), not by instance.
+pub(crate) fn damage_may_have_one_shot_shield(state: &GameState) -> bool {
+    has_damage_definition(state, |def| {
+        def.event == ReplacementEvent::DamageDone
+            && !def.is_consumed
+            && matches!(
+                def.shield_kind,
+                ShieldKind::PreventionOneShot | ShieldKind::DamageReplacementOneShot
+            )
+            && def
+                .combat_scope
+                .as_ref()
+                .is_none_or(|scope| scope.matches(false))
+    })
 }
 
 pub(crate) fn damage_may_split(state: &GameState) -> bool {
@@ -10005,6 +10533,28 @@ pub(crate) fn damage_may_require_allocation(state: &GameState) -> bool {
 /// type, and the per-production lookup can be skipped.
 pub(crate) fn produced_mana_may_be_replaced(state: &GameState) -> bool {
     any_production_watching_replacement(state, |_| true)
+}
+
+/// CR 614.1a + CR 106.12b: whether some replacement applies when an ability of
+/// `source` adds mana of one of `types` for `player`, `tapped_for_mana` when its
+/// activation cost has {T} (CR 106.12).
+pub(crate) fn mana_from_source_may_be_replaced(
+    state: &GameState,
+    source: ObjectId,
+    player: PlayerId,
+    types: &[ManaType],
+    tapped_for_mana: bool,
+) -> bool {
+    produced_mana_may_be_replaced(state)
+        && types.iter().any(|&mana_type| {
+            let production = ProposedEvent::produce_mana_with_context(
+                source,
+                player,
+                mana_type,
+                tapped_for_mana,
+            );
+            !find_applicable_replacements(state, &production, replacement_registry()).is_empty()
+        })
 }
 
 /// Whether a definition in the stores [`produced_mana_may_be_replaced`]
@@ -11838,6 +12388,7 @@ fn hold_unpreventable_counter_removal(
 ) {
     let ProposedEvent::Damage {
         source_id,
+        source_incarnation,
         target,
         amount,
         ..
@@ -11862,6 +12413,7 @@ fn hold_unpreventable_counter_removal(
         });
     let replaced = ReplacedEventContext {
         source: Some(*source_id),
+        source_incarnation: *source_incarnation,
         target: Some(target.clone()),
         amount: Some(if legacy_amount { *amount } else { 0 }),
         damage_offered: Some(*amount),
@@ -12005,6 +12557,7 @@ fn queue_unpreventable_prevention_rider(
 ) {
     let ProposedEvent::Damage {
         source_id,
+        source_incarnation,
         target,
         amount,
         ..
@@ -12027,6 +12580,7 @@ fn queue_unpreventable_prevention_rider(
         event.applied_set().clone(),
         ReplacedEventContext {
             source: Some(*source_id),
+            source_incarnation: *source_incarnation,
             target: Some(target.clone()),
             amount: Some(0),
             damage_offered: Some(*amount),
@@ -12072,7 +12626,10 @@ fn queue_batch_prevention_rider(
     // key only when the printed application is source-led.
     let prevention_application = application.map(|(key, scope)| {
         match scope {
-            PreventionApplicationScope::PerRecipient => drain.event_source = None,
+            PreventionApplicationScope::PerRecipient => {
+                drain.event_source = None;
+                drain.event_source_incarnation = None;
+            }
             PreventionApplicationScope::PerSource => {}
         }
         key
@@ -12350,7 +12907,13 @@ fn entry_effects_deferred_to_entrant(def: &ReplacementDefinition, event: &Propos
 pub(crate) fn copy_entrant_has_own_entry_copy(
     values: &crate::types::ability::CopiableValues,
 ) -> bool {
-    values.replacement_definitions.iter().any(|def| {
+    has_entry_copy(&values.replacement_definitions)
+}
+
+/// CR 707.5: copy effects change the entrant itself. Inspect the definitions
+/// even when there is currently no legal object to copy.
+pub(crate) fn has_entry_copy(definitions: &[ReplacementDefinition]) -> bool {
+    definitions.iter().any(|def| {
         def.event == ReplacementEvent::Moved
             && def.destination_zone == Some(Zone::Battlefield)
             && def.execute.as_deref().is_some_and(ability_becomes_copy)
@@ -12373,12 +12936,12 @@ pub(crate) fn copy_entrant_has_own_entry_roll(
 /// entry-snapshot paths.
 fn replacement_valid_card_matches(
     repl_def: &ReplacementDefinition,
-    event: &ProposedEvent,
-    state: &GameState,
+    scan: &EntryScan<'_>,
     filter: &TargetFilter,
     source_id: ObjectId,
     controller: Option<PlayerId>,
 ) -> bool {
+    let (state, event) = (scan.state(), scan.event());
     // CR 400.7 + CR 614.1c: a cast-triggered rider modifies only its pinned
     // spell's entry. Check the pre-move object, not a future incarnation or a
     // stack entry that resolution may already have removed. Never refresh a
@@ -12439,10 +13002,17 @@ fn replacement_valid_card_matches(
         return if own_entry {
             matches_target_filter_on_battlefield_entry(state, event, filter, ctx)
         } else {
-            super::filter::matches_target_filter_on_projected_battlefield_entry(
-                state, event, filter, ctx,
-            )
+            super::filter::matches_target_filter_on_projected_battlefield_entry(scan, filter, ctx)
         };
+    }
+    // CR 614.1a: a counter replacement can name a player among its recipients
+    // ("on a creature or planeswalker you control or on yourself", Lae'zel).
+    if let ProposedEvent::AddCounter { placement, .. } = event {
+        if let Some(player) = placement.player_id() {
+            return super::filter::player_matches_target_filter_in_context(
+                state, filter, player, ctx,
+            );
+        }
     }
     // CR 109.2 + CR 110.1: a counter replacement whose `valid_card` describes
     // the object by a card type or subtype without naming a zone — "a creature
@@ -12485,17 +13055,18 @@ fn replacement_condition_affected_object_id(event: &ProposedEvent) -> Option<Obj
     }
 }
 
-/// CR 102.1: Whether the replacement source controller's relative turn role
-/// (`You` / `Opponent`) matches the current active player. Undefined scopes fail
-/// closed at replacement-check time (no resolution context).
+/// CR 102.1 + CR 805.4a: Whether the replacement source controller's relative turn
+/// role (`You` / `Opponent`), read for the controller's team, matches the current
+/// turn. Undefined scopes fail closed at replacement-check time (no resolution
+/// context).
 fn replacement_active_player_matches(
     active_player_req: Option<ControllerRef>,
     state: &GameState,
     controller: PlayerId,
 ) -> bool {
     match active_player_req {
-        Some(ControllerRef::You) => state.active_player == controller,
-        Some(ControllerRef::Opponent) => state.active_player != controller,
+        Some(ControllerRef::You) => super::players::is_turn_player(state, controller),
+        Some(ControllerRef::Opponent) => super::players::is_opponents_turn(state, controller),
         Some(ControllerRef::ScopedPlayer) => false,
         Some(
             ControllerRef::TargetPlayer
@@ -12818,8 +13389,9 @@ fn evaluate_replacement_condition_on(
                 .count();
             matching_count < *minimum as usize
         }
-        // CR 614.1d + CR 500: "unless it's your turn" — suppressed on controller's turn.
-        ReplacementCondition::UnlessYourTurn => state.active_player != controller,
+        // CR 614.1d + CR 500 + CR 805.4a: "unless it's your turn" — suppressed on the
+        // controller's (team's) turn.
+        ReplacementCondition::UnlessYourTurn => !super::players::is_turn_player(state, controller),
         // CR 614.1d: General quantity comparison — suppressed when comparison is true.
         ReplacementCondition::UnlessQuantity {
             lhs,
@@ -12829,43 +13401,8 @@ fn evaluate_replacement_condition_on(
         } => {
             // Optional active-player gate: "it's your Nth turn" requires controller's turn;
             // "it's an opponent's Nth turn" requires opponent's turn; None = no gate.
-            let turn_ok = match active_player_req {
-                Some(ControllerRef::You) => state.active_player == controller,
-                Some(ControllerRef::Opponent) => state.active_player != controller,
-                // CR 109.4: TargetPlayer / TargetOpponent active-player gate is
-                // nonsensical at replacement-check time (no ability context). Fail closed.
-                Some(ControllerRef::ScopedPlayer) => false,
-                Some(
-                    ControllerRef::TargetPlayer
-                    | ControllerRef::TargetOpponent
-                    | ControllerRef::DeclaredPlayer { .. },
-                ) => false,
-                Some(ControllerRef::ParentTargetController) => false,
-                // CR 120.1 + CR 109.4: the damage recipient's controller.
-                Some(ControllerRef::EventTargetController) => false,
-                Some(ControllerRef::ParentTargetOwner) => false,
-                Some(ControllerRef::DefendingPlayer { .. }) => false,
-                // CR 613.1: "the chosen player" is undefined at replacement-check
-                // time here. Fail closed.
-                Some(ControllerRef::SourceChosenPlayer) => false,
-                // CR 109.4: Chosen-player scope is undefined at replacement-check
-                // time (no resolution context). Fail closed.
-                Some(ControllerRef::ChosenPlayer { .. }) => false,
-                // CR 603.2 + CR 109.4: Triggering-player scope is undefined at
-                // replacement-check time (no event context). Fail closed.
-                Some(ControllerRef::TriggeringPlayer) => false,
-                // CR 303.4b: Enchanted-player scope is undefined at replacement-check time. Fail closed.
-                Some(ControllerRef::EnchantedPlayer) => false,
-                // CR 102.1: the `active_player_req` gate expects a
-                // controller-relative role (You/Opponent); `ActivePlayer` is not
-                // one, and the parser does not emit it here. Fail closed.
-                Some(ControllerRef::ActivePlayer) => false,
-                // CR 109.4 + CR 611.2: the turn gate expects a controller-relative
-                // role (You/Opponent); a snapshot id is not one, and the parser
-                // never emits it here. Fail closed (mirrors ActivePlayer).
-                Some(ControllerRef::SpecificPlayer { .. }) => false,
-                None => true,
-            };
+            let turn_ok =
+                replacement_active_player_matches(active_player_req.clone(), state, controller);
             if !turn_ok {
                 return true; // Turn requirement not met → replacement applies
             }
@@ -12890,43 +13427,8 @@ fn evaluate_replacement_condition_on(
             rhs,
             active_player_req,
         } => {
-            let turn_ok = match active_player_req {
-                Some(ControllerRef::You) => state.active_player == controller,
-                Some(ControllerRef::Opponent) => state.active_player != controller,
-                // CR 109.4: TargetPlayer / TargetOpponent active-player gate is
-                // nonsensical at replacement-check time (no ability context). Fail closed.
-                Some(ControllerRef::ScopedPlayer) => false,
-                Some(
-                    ControllerRef::TargetPlayer
-                    | ControllerRef::TargetOpponent
-                    | ControllerRef::DeclaredPlayer { .. },
-                ) => false,
-                Some(ControllerRef::ParentTargetController) => false,
-                // CR 120.1 + CR 109.4: the damage recipient's controller.
-                Some(ControllerRef::EventTargetController) => false,
-                Some(ControllerRef::ParentTargetOwner) => false,
-                Some(ControllerRef::DefendingPlayer { .. }) => false,
-                // CR 613.1: "the chosen player" is undefined at replacement-check
-                // time here. Fail closed.
-                Some(ControllerRef::SourceChosenPlayer) => false,
-                // CR 109.4: Chosen-player scope is undefined at replacement-check
-                // time (no resolution context). Fail closed.
-                Some(ControllerRef::ChosenPlayer { .. }) => false,
-                // CR 603.2 + CR 109.4: Triggering-player scope is undefined at
-                // replacement-check time (no event context). Fail closed.
-                Some(ControllerRef::TriggeringPlayer) => false,
-                // CR 303.4b: Enchanted-player scope is undefined at replacement-check time. Fail closed.
-                Some(ControllerRef::EnchantedPlayer) => false,
-                // CR 102.1: the `active_player_req` gate expects a
-                // controller-relative role (You/Opponent); `ActivePlayer` is not
-                // one, and the parser does not emit it here. Fail closed.
-                Some(ControllerRef::ActivePlayer) => false,
-                // CR 109.4 + CR 611.2: the turn gate expects a controller-relative
-                // role (You/Opponent); a snapshot id is not one, and the parser
-                // never emits it here. Fail closed (mirrors ActivePlayer).
-                Some(ControllerRef::SpecificPlayer { .. }) => false,
-                None => true,
-            };
+            let turn_ok =
+                replacement_active_player_matches(active_player_req.clone(), state, controller);
             if !turn_ok {
                 return false;
             }
@@ -13264,7 +13766,7 @@ fn evaluate_replacement_condition_on(
         }
         // CR 504.1 + CR 614.1a: draw-step gate. The turn-based draw (CR 504.1)
         // occurs during the active player's draw step; "during your draw step"
-        // scopes to `active_player == controller`.
+        // scopes to the controller's team's turn (CR 805.4a).
         ReplacementCondition::DuringDrawStep { active_player_req } => {
             state.phase == crate::types::phase::Phase::Draw
                 && replacement_active_player_matches(active_player_req.clone(), state, controller)
@@ -13291,14 +13793,14 @@ fn evaluate_replacement_condition_on(
                 .count();
             matching_count >= *minimum as usize
         }
-        // CR 611.3b + CR 716.2a + CR 614.1: A Class-level static replacement applies
+        // CR 611.3b + CR 717.2a + CR 614.1: A Class-level static replacement applies
         // only while the source Class enchantment is on the battlefield and at the gated
         // level or higher. Unlike the shared `eval_class_level_ge` (used by
         // StaticCondition/TriggerCondition, where the functioning-abilities path already
         // constrains source availability), replacement effects can persist in lookup
         // tables beyond a source's zone change — so the battlefield zone guard here is
         // load-bearing and must NOT be factored out into the shared helper. The level
-        // itself still comes from the shared CR 716.2d accessor (`GameObject::level`):
+        // itself still comes from the shared CR 717.2d accessor (`GameObject::level`):
         // reading `class_level` raw made an absent level sort BELOW `Some(1)`, which
         // silenced every level gate on a Class copy.
         ReplacementCondition::ClassLevelGE { level } => state
@@ -13357,21 +13859,15 @@ fn evaluate_replacement_condition_on(
 /// controller-relative filters/conditions. Returns `true` when all gates pass.
 fn apply_state_level_gates(
     repl_def: &ReplacementDefinition,
-    event: &ProposedEvent,
+    scan: &EntryScan<'_>,
     source: ObjectId,
     source_controller: PlayerId,
-    state: &GameState,
 ) -> bool {
+    let (state, event) = (scan.state(), scan.event());
     // CR 614.1: valid_card filter — the event's affected object must match.
     if let Some(ref filter) = repl_def.valid_card {
-        let matches = replacement_valid_card_matches(
-            repl_def,
-            event,
-            state,
-            filter,
-            source,
-            Some(source_controller),
-        );
+        let matches =
+            replacement_valid_card_matches(repl_def, scan, filter, source, Some(source_controller));
         if !matches {
             return false;
         }
@@ -13598,6 +14094,55 @@ pub(crate) fn draw_instruction_may_be_replaced(state: &GameState) -> bool {
             .any(admits_instruction)
 }
 
+/// CR 614.12: entry filters depend on prospective characteristics. Without
+/// projecting the entrant, rule out every watcher of the move before filtering.
+/// An effect on a permanent's own entry affects only that permanent, so those
+/// count only on the entrant.
+pub(crate) fn graveyard_return_may_be_replaced(
+    state: &GameState,
+    proposal: &ProposedEvent,
+) -> bool {
+    let ProposedEvent::ZoneChange {
+        object_id,
+        to: Zone::Battlefield,
+        ..
+    } = proposal
+    else {
+        return !find_applicable_replacements(state, proposal, replacement_registry()).is_empty();
+    };
+    let watches_entry = |def: &ReplacementDefinition| {
+        matches!(
+            def.event,
+            ReplacementEvent::ChangeZone | ReplacementEvent::Moved
+        ) && def
+            .destination_zone
+            .is_none_or(|zone| zone == Zone::Battlefield)
+    };
+    if super::functioning_abilities::active_replacements(state).any(|(_, source, def)| {
+        watches_entry(def)
+            && def.valid_card != Some(TargetFilter::SelfRef)
+            && super::functioning_abilities::replacement_functions_in_zone(source, def)
+    }) || state.pending_damage_replacements.iter().any(watches_entry)
+        || super::zone_pipeline::entry_counter_statics(state)
+            .next()
+            .is_some()
+        || state.objects.get(object_id).is_some_and(|entrant| {
+            entrant
+                .replacement_definitions
+                .iter_all()
+                .chain(entrant.base_replacement_definitions.iter())
+                .any(watches_entry)
+        })
+    {
+        return true;
+    }
+    // Granted keywords add entry replacements that no definition records.
+    let live = super::off_zone_characteristics::effective_off_zone_keywords(state, *object_id);
+    GrantedEtbKeyword::ALL
+        .into_iter()
+        .any(|kw| !granted_etb_replacement_definitions(state, *object_id, kw, &live).is_empty())
+}
+
 /// CR 614.1c + CR 614.12: whether `def` is an object's own "As [this] enters,
 /// roll …" replacement: an entry replacement of the object itself whose
 /// instructions roll dice (Neverwinter Hydra, Hydradoodle, Hammer Jammer, Jumbo
@@ -13657,7 +14202,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
     rid: ReplacementId,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> bool {
@@ -13821,7 +14366,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     // abilities applies simultaneously with that entry (Xu-Ifit, Osteoharmonist and
     // Bronzehide Lion rulings), so the entrant's own entry abilities (CR 614.1c /
     // CR 603.6d: enters tapped, enters with counters, "as enters" choices, devour
-    // CR 702.82a, enter as a copy, a Saga's CR 714.3a lore counter) never apply. A
+    // CR 702.82a, enter as a copy, a Saga's CR 715.3a lore counter) never apply. A
     // definition functioning from the entrant's current zone keeps applying.
     // CR 613.1f + CR 611.2c: a resolution-installed replacement is not one of its
     // abilities — the layer-6 arm's own predicate.
@@ -13847,12 +14392,12 @@ fn object_replacement_candidate_applies_on_entry_board(
     {
         return false;
     }
-    // CR 614.12: off-battlefield entering/discarded objects only apply their
-    // own self-replacement effects.
-    if is_entering
-        && !in_scanned_zone
-        && repl_def.valid_card != Some(crate::types::ability::TargetFilter::SelfRef)
-    {
+    // CR 614.12: an effect of the entering object itself applies to its entry only if it
+    // affects only that object, "as opposed to a general subset of permanents that includes
+    // it", even when the ability functions in the zone the object is leaving (Dearly Departed
+    // returned from the graveyard as a Human). Off-battlefield discarded objects likewise
+    // only apply their own self-replacement effects.
+    if is_entering && repl_def.valid_card != Some(crate::types::ability::TargetFilter::SelfRef) {
         return false;
     }
     if is_being_discarded
@@ -13933,8 +14478,7 @@ fn object_replacement_candidate_applies_on_entry_board(
     if let Some(ref filter) = repl_def.valid_card {
         let matches = replacement_valid_card_matches(
             repl_def,
-            event,
-            state,
+            scan,
             filter,
             obj.id,
             Some(replacement_player),
@@ -13994,6 +14538,9 @@ fn object_replacement_candidate_applies_on_entry_board(
                 return false;
             }
         }
+    }
+    if !chosen_damage_source_admits(state, repl_def, event) {
+        return false;
     }
     if let Some(ref scope) = repl_def.combat_scope {
         // CR 614.1a: damage replacements can be restricted to combat or noncombat damage.
@@ -14163,12 +14710,11 @@ fn object_replacement_candidate_applies_on_entry_board(
     if !draw_scope_matches_event_stage(repl_def, event) {
         return false;
     }
-    if let ProposedEvent::AddCounter { placement, .. } = event {
+    if let Some((actor, object_id, player_id)) = counter_placement_parties(event) {
         // CR 109.2 + CR 110.1 (issue #8795): a counter replacement that carries
         // no `valid_card` describes its object as a permanent — "on a permanent
-        // or player" (Vorinclex, Halving Season, Innkeeper's Talent), "a
-        // permanent you control" (Doc Samson), "a permanent your team controls"
-        // (Pir), "on ~" (Mowu); MEASURED over `card-data.json`, every corpus
+        // or player" (Vorinclex, Halving Season, Innkeeper's Talent);
+        // MEASURED over `card-data.json`, every corpus
         // `AddCounter` replacement without a `valid_card` that names an object
         // reads so (Solemnity's "Players can't get counters" names none). Like the
         // typed-`valid_card` gate in `replacement_valid_card_matches`, it does
@@ -14177,8 +14723,7 @@ fn object_replacement_candidate_applies_on_entry_board(
         // six (or one under the counter's controller's). A placement on a
         // player has no object and is untouched.
         if repl_def.valid_card.is_none()
-            && placement
-                .object_id()
+            && object_id
                 .and_then(|id| state.objects.get(&id))
                 .is_some_and(|affected| affected.zone != Zone::Battlefield)
         {
@@ -14187,24 +14732,23 @@ fn object_replacement_candidate_applies_on_entry_board(
         // CR 614.1a: `valid_player` is a *relative* scope; the subject axis selects
         // whom it is relative to. Actor-scoped replacements (Vorinclex/Halving
         // Season — "If you/an opponent would put …") compare against
-        // `CounterPlacement::actor` (who puts the counters), per the official
+        // the actor (who puts the counters), per the official
         // Vorinclex ruling. Recipient-scoped replacements (the default) compare
         // against the affected player / affected permanent's controller.
         use crate::types::ability::CounterReplacementSubject;
-        if placement.player_id().is_some() {
+        if let Some(player_id) = player_id {
             // CR 614.1a: player-counter replacements require an explicit player scope.
             let Some(valid_player) = &repl_def.valid_player else {
                 return false;
             };
             let scope_player = match repl_def.counter_replacement_subject {
-                CounterReplacementSubject::Actor => placement.actor(),
-                CounterReplacementSubject::Recipient => placement
-                    .player_id()
-                    .expect("CounterPlacement::player_id is Some for player counter events"),
+                CounterReplacementSubject::Actor => actor,
+                CounterReplacementSubject::Recipient => player_id,
             };
             let player_ok = match valid_player {
+                // CR 102.3: a teammate is not an opponent.
                 crate::types::ability::ReplacementPlayerScope::Opponent => {
-                    scope_player != obj.controller
+                    crate::game::players::is_opponent(state, obj.controller, scope_player)
                 }
                 crate::types::ability::ReplacementPlayerScope::You => {
                     scope_player == obj.controller
@@ -14232,11 +14776,11 @@ fn object_replacement_candidate_applies_on_entry_board(
             ) {
                 return false;
             }
-            let Some(object_id) = placement.object_id() else {
+            let Some(object_id) = object_id else {
                 return false;
             };
             let scope_player = match repl_def.counter_replacement_subject {
-                CounterReplacementSubject::Actor => placement.actor(),
+                CounterReplacementSubject::Actor => actor,
                 CounterReplacementSubject::Recipient => {
                     match state.objects.get(&object_id).map(|o| o.controller) {
                         Some(c) => c,
@@ -14245,8 +14789,9 @@ fn object_replacement_candidate_applies_on_entry_board(
                 }
             };
             let player_ok = match valid_player {
+                // CR 102.3: a teammate is not an opponent.
                 crate::types::ability::ReplacementPlayerScope::Opponent => {
-                    scope_player != obj.controller
+                    crate::game::players::is_opponent(state, obj.controller, scope_player)
                 }
                 crate::types::ability::ReplacementPlayerScope::You => {
                     scope_player == obj.controller
@@ -14299,7 +14844,7 @@ fn object_replacement_candidate_applies_on_entry_board(
                         replacement_player,
                         None,
                         event_co_entrants,
-                        entry_board,
+                        scan.entry_board(),
                     )
                     .is_empty()
                 {
@@ -14381,7 +14926,7 @@ fn object_replacement_candidate_applies_on_entry_board(
             state,
             event,
             repl_def,
-            entry_board,
+            scan.entry_board(),
         )
     {
         return false;
@@ -14447,7 +14992,7 @@ fn liminal_entry_ref(event: &ProposedEvent) -> Option<ObjectId> {
     }
 }
 
-/// CR 614.12 + CR 712.8c + CR 712.11a + CR 712.13 + CR 712.14a: the object whose battlefield
+/// CR 614.12 + CR 712.6b + CR 712.8a + CR 712.10 + CR 712.11a: the object whose battlefield
 /// entry puts it back face up while it is still front face up now.
 fn transformed_entry_entrant(state: &GameState, event: &ProposedEvent) -> Option<ObjectId> {
     let ProposedEvent::ZoneChange {
@@ -14489,7 +15034,7 @@ fn stored_entrant_superseded_by_projection(
     liminal_entry_ref(event) == Some(source) && state.liminal_entries.contains_key(&source)
 }
 
-/// CR 614.12 + CR 712.14a: the entrant of a transformed battlefield entry as it
+/// CR 614.12 + CR 712.11a: the entrant of a transformed battlefield entry as it
 /// would exist on the battlefield — back face up, transformed, in
 /// `Zone::Battlefield`, under the controller the entry installs. `None` unless
 /// `event` is a transformed entry of a stored object that is front face up now
@@ -14513,7 +15058,7 @@ pub(crate) fn transformed_entry_view(
     };
 
     let mut projected = state.objects.get(&entrant)?.clone();
-    // CR 712.8c + CR 712.14a (#7565): give the projection its back face's
+    // CR 712.6b + CR 712.11a (#7565): give the projection its back face's
     // characteristics through the single symmetric face-swap authority,
     // which also preserves the stored slot's `layout_kind` — the same call
     // `stack.rs`, `zones.rs` and `casting.rs` make on live objects.
@@ -14535,7 +15080,7 @@ pub(crate) fn transformed_entry_view(
     Some(projected)
 }
 
-/// CR 614.12 + CR 712.8c + CR 712.11a + CR 712.13 + CR 712.14a: stage the
+/// CR 614.12 + CR 712.6b + CR 712.8a + CR 712.10 + CR 712.11a: stage the
 /// back-face projection for a transformed battlefield entry so the
 /// replacement pipeline consults the face the permanent will have on the
 /// battlefield, not the face it is leaving. Returns `Some(entrant)` whenever
@@ -14585,6 +15130,7 @@ fn stage_transformed_entry_projection(
     state.liminal_entries.insert(
         entrant,
         LiminalEntry {
+            required_attack: None,
             blocking_attacker: None,
             copy_settlement: None,
             object: crate::types::game_state::LiminalEntrant::Card(projected),
@@ -14695,7 +15241,14 @@ fn legacy_object_replacement_candidates(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
 ) -> Vec<ReplacementId> {
-    legacy_object_replacement_candidates_on_entry_board(state, event, registry, None, &[], None)
+    legacy_object_replacement_candidates_on_entry_board(
+        state,
+        event,
+        registry,
+        &EntryScan::new(state, event, None),
+        &[],
+        None,
+    )
 }
 
 /// CR 614.5 + CR 707.5: a staged copy that exposes its acquired replacements keeps the
@@ -14754,7 +15307,7 @@ fn liminal_entry_replacement_candidates<'a>(
     state: &'a GameState,
     event: &'a ProposedEvent,
     registry: &'a IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&'a GameState>,
+    scan: &'a EntryScan<'a>,
     spent_by_event: &'a [ReplacementId],
     damage_statics: Option<&'a [DamageStatic<'a>]>,
 ) -> impl Iterator<Item = ReplacementId> + 'a {
@@ -14778,7 +15331,7 @@ fn liminal_entry_replacement_candidates<'a>(
                 event,
                 registry,
                 rid,
-                entry_board,
+                scan,
                 spent_by_event,
                 damage_statics,
             )
@@ -14789,7 +15342,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
@@ -14810,7 +15363,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
                 event,
                 registry,
                 rid,
-                entry_board,
+                scan,
                 spent_by_event,
                 damage_statics,
             )
@@ -14821,7 +15374,7 @@ fn legacy_object_replacement_candidates_on_entry_board(
         state,
         event,
         registry,
-        entry_board,
+        scan,
         spent_by_event,
         damage_statics,
     ));
@@ -14844,7 +15397,7 @@ fn indexed_object_replacement_candidates_from_index(
         state,
         event,
         registry,
-        None,
+        &EntryScan::new(state, event, None),
         &[],
         None,
     )
@@ -14854,7 +15407,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
@@ -14880,7 +15433,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
                 event,
                 registry,
                 entry.id,
-                entry_board,
+                scan,
                 spent_by_event,
                 damage_statics,
             )
@@ -14892,7 +15445,7 @@ fn indexed_object_replacement_candidates_from_index_on_entry_board(
         state,
         event,
         registry,
-        entry_board,
+        scan,
         spent_by_event,
         damage_statics,
     ));
@@ -14906,14 +15459,21 @@ fn indexed_object_replacement_candidates(
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
 ) -> Vec<ReplacementId> {
-    indexed_object_replacement_candidates_on_entry_board(state, event, registry, None, &[], None)
+    indexed_object_replacement_candidates_on_entry_board(
+        state,
+        event,
+        registry,
+        &EntryScan::new(state, event, None),
+        &[],
+        None,
+    )
 }
 
 fn indexed_object_replacement_candidates_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
@@ -14926,7 +15486,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
         state,
         event,
         registry,
-        entry_board,
+        scan,
         spent_by_event,
         damage_statics,
     );
@@ -14937,7 +15497,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
-            entry_board,
+            scan,
             spent_by_event,
             damage_statics,
         );
@@ -14951,7 +15511,7 @@ fn indexed_object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
-            entry_board,
+            scan,
             spent_by_event,
             damage_statics,
         );
@@ -14968,7 +15528,7 @@ fn object_replacement_candidates_on_entry_board(
     state: &GameState,
     event: &ProposedEvent,
     registry: &IndexMap<ReplacementEvent, ReplacementHandlerEntry>,
-    entry_board: Option<&GameState>,
+    scan: &EntryScan<'_>,
     spent_by_event: &[ReplacementId],
     damage_statics: Option<&[DamageStatic<'_>]>,
 ) -> Vec<ReplacementId> {
@@ -14980,7 +15540,7 @@ fn object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
-            entry_board,
+            scan,
             spent_by_event,
             damage_statics,
         )
@@ -14992,7 +15552,7 @@ fn object_replacement_candidates_on_entry_board(
             state,
             event,
             registry,
-            entry_board,
+            scan,
             spent_by_event,
             damage_statics,
         )
@@ -15153,7 +15713,7 @@ fn protection_quality_label_tail(quality: MatchedProtectionQuality) -> String {
     }
 }
 
-/// CR 614.1 + CR 616.1 + CR 730.3: conservative pause predicate using the
+/// CR 614.1 + CR 616.1 + CR 731.3: conservative pause predicate using the
 /// execution applicability authority, component delivery and queued tail work.
 pub(crate) fn zone_move_may_pause(state: &GameState, object_id: ObjectId, to: Zone) -> bool {
     let Some(object) = state.objects.get(&object_id) else {
@@ -15429,6 +15989,21 @@ fn find_applicable_replacements_for_batch(
         }
     }
 
+    if let ProposedEvent::ZoneChange {
+        object_id,
+        from: Zone::Stack,
+        to,
+        ..
+    } = event
+    {
+        let rid = stack_exit_exile_replacement_id(*object_id);
+        if !event.already_applied(&rid)
+            && super::stack::stack_exit_exile_applies(state, *object_id, *to)
+        {
+            candidates.push(rid);
+        }
+    }
+
     // CR 614.1d + CR 607.1c + CR 616.1: a spell cast through a graveyard
     // permission with an enters-tapped rider (Edgar, Master Machinist) carries
     // that rider until it leaves the stack. As it resolves onto the battlefield,
@@ -15508,7 +16083,7 @@ fn find_applicable_replacements_for_batch(
             // computed at most ONCE (lazily, so an all-applied event pays nothing),
             // then shared by every family instead of being re-swept per family.
             let mut live_keywords: Option<Vec<crate::types::keywords::Keyword>> = None;
-            for kw in [GrantedEtbKeyword::Sunburst, GrantedEtbKeyword::Bloodthirst] {
+            for kw in GrantedEtbKeyword::ALL {
                 let rid = granted_etb_keyword_replacement_id(*object_id, kw);
                 if event.already_applied(&rid) {
                     continue;
@@ -15746,11 +16321,12 @@ fn find_applicable_replacements_for_batch(
         }
     }
 
+    let scan = EntryScan::new(state, event, entry_board);
     candidates.extend(object_replacement_candidates_on_entry_board(
         state,
         event,
         registry,
-        entry_board,
+        &scan,
         spent_by_event,
         damage_statics,
     ));
@@ -15823,6 +16399,9 @@ fn find_applicable_replacements_for_batch(
                             }
                         }
                     }
+                    if !chosen_damage_source_admits(state, repl_def, event) {
+                        continue;
+                    }
                     if let Some(ref scope) = repl_def.combat_scope {
                         if let ProposedEvent::Damage { is_combat, .. } = event {
                             if !scope.matches(*is_combat) {
@@ -15878,8 +16457,7 @@ fn find_applicable_replacements_for_batch(
                     if let Some(ref vc) = repl_def.valid_card {
                         if !replacement_valid_card_matches(
                             repl_def,
-                            event,
-                            state,
+                            &scan,
                             vc,
                             source_host,
                             repl_def.source_controller,
@@ -15964,13 +16542,7 @@ fn find_applicable_replacements_for_batch(
                             continue;
                         }
                     }
-                    if !apply_state_level_gates(
-                        repl_def,
-                        event,
-                        source_host,
-                        source_controller,
-                        state,
-                    ) {
+                    if !apply_state_level_gates(repl_def, &scan, source_host, source_controller) {
                         continue;
                     }
                 }
@@ -16406,7 +16978,7 @@ fn plain_life_gain_draw(
             .is_some_and(|source| source.controller == player_id)
 }
 
-/// CR 732.2a: does this proposed event's applier write a board axis the
+/// CR 733.2a: does this proposed event's applier write a board axis the
 /// completeness witness can observe — life, poison, counters, battlefield
 /// cardinality, the CR 121.1 draw ledger or the CR 120.3a damage ledger?
 ///
@@ -16478,7 +17050,7 @@ pub(crate) fn event_is_accounted(event: &ProposedEvent) -> bool {
 /// Replacement-pipeline work counted by [`measure_replacement_work`]: one
 /// `pipeline_entries` per entry into the replacement loop (a fresh event or an
 /// answered decision continuing it), one `index_rebuilds` per full rebuild
-/// of the active replacement index, which scans every object, and one
+/// of the active replacement index, and one
 /// `blocking_refreshes` per pass of a staged population over its members to
 /// recompute blocking, and one `destroy_stagings` per admitted destruction owner.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -16599,17 +17171,26 @@ fn record_proposed_event(event: &ProposedEvent) {
 /// make the untap impossible and is not reported. Like
 /// [`begin_turn_would_be_prevented`], this never calls `replace_event`.
 pub(crate) fn untap_would_be_prevented(state: &GameState, object_id: ObjectId) -> bool {
-    let proposed = ProposedEvent::Untap {
-        object_id,
-        applied: HashSet::new(),
-    };
-    find_applicable_replacements(state, &proposed, replacement_registry())
+    applicable_untap_replacements(state, object_id)
         .into_iter()
         .any(|rid| {
             replacement_definition_for_id(state, rid).is_some_and(|def| {
                 def.execute.is_none() && !replacement_mode_is_optional(&def.mode)
             })
         })
+}
+
+/// CR 614.6: A replacement substitutes a modified event for the original.
+/// Include optional substitutions even when the player could decline them.
+pub(crate) fn applicable_untap_replacements(
+    state: &GameState,
+    object_id: ObjectId,
+) -> Vec<ReplacementId> {
+    let proposed = ProposedEvent::Untap {
+        object_id,
+        applied: HashSet::new(),
+    };
+    find_applicable_replacements(state, &proposed, replacement_registry())
 }
 
 /// CR 614.1b + CR 614.10: Read-only probe for whether a turn-start skip
@@ -17394,6 +17975,23 @@ pub(super) fn current_self_enter_replacement_choice(
         .cloned()
 }
 
+/// CR 614.12a + CR 707.6: [`current_self_enter_replacement_choice`], only when it
+/// is "as this enters, choose a color".
+pub(super) fn current_self_enter_color_choice(
+    state: &GameState,
+    source_id: ObjectId,
+) -> Option<AbilityDefinition> {
+    current_self_enter_replacement_choice(state, source_id).filter(|choice| {
+        matches!(
+            &*choice.effect,
+            Effect::Choose {
+                choice_type: ChoiceType::Color { .. },
+                ..
+            }
+        )
+    })
+}
+
 /// CR 614.1c + CR 607.2d: the linked-path choice, without the counter tail the
 /// copy-entry counter plan folds in, so ordinary chain resolution does not place
 /// it a second time. A choice offered after counters keeps its whole chain.
@@ -17815,6 +18413,13 @@ fn rule_derived_candidate_executes(
             pending_combat_phase_skip_position(rid) < state.pending_combat_phase_skips.len(),
         );
     }
+    if is_stack_exit_exile_replacement(rid) {
+        return Some(matches!(
+            proposed,
+            ProposedEvent::ZoneChange { object_id, from: Zone::Stack, to, .. }
+                if *object_id == rid.source && super::stack::stack_exit_exile_applies(state, *object_id, *to)
+        ));
+    }
     // CR 614.1d: a parked rider still executes while its spell is on the
     // stack carrying it (the spell hasn't moved; the event is only parked).
     if is_cast_permission_enter_tapped_replacement(rid) {
@@ -17953,6 +18558,10 @@ fn apply_replacement_with(
 
     if is_finality_counter_replacement(rid) {
         return apply_finality_counter_replacement(state, proposed, rid, events);
+    }
+
+    if is_stack_exit_exile_replacement(rid) {
+        return apply_stack_exit_exile_replacement(state, proposed, rid, events);
     }
 
     if is_umbra_armor_replacement(rid) {
@@ -18126,9 +18735,7 @@ fn apply_replacement_with(
                 let batched_combat_shield = !unpreventable_prevention
                     && state.combat_prevention_tally.is_some()
                     && repl_def.runtime_execute.is_some()
-                    && !state
-                        .replacement_rider(repl_def)
-                        .is_some_and(rider_reflects_per_event_damage_source)
+                    && !shield_needs_per_event_rider(state, repl_def)
                     && (matches!(
                         repl_def.shield_kind,
                         ShieldKind::Prevention {
@@ -18560,6 +19167,14 @@ fn apply_replacement_with(
         ProposedEvent::Damage { source_id, .. } => Some(*source_id),
         _ => None,
     };
+    // CR 400.7 + CR 608.2h: the incarnation of that source, for riders that read it
+    // after it has left.
+    let proposed_damage_source_incarnation = match &proposed {
+        ProposedEvent::Damage {
+            source_incarnation, ..
+        } => *source_incarnation,
+        _ => None,
+    };
     let proposed_event_target = match &proposed {
         ProposedEvent::Damage { target, .. } => Some(target.clone()),
         ProposedEvent::LifeGain { player_id, .. } => Some(TargetRef::Player(*player_id)),
@@ -18587,11 +19202,17 @@ fn apply_replacement_with(
             .as_ref()
             .and_then(|_| match &proposed {
                 ProposedEvent::Damage {
-                    source_id, amount, ..
+                    source_id,
+                    amount,
+                    source_incarnation,
+                    is_combat,
+                    ..
                 } if *amount > 0 => Some((
                     AppliedReplacementKey::for_event(&proposed, rid),
                     *source_id,
                     *amount,
+                    *source_incarnation,
+                    *is_combat,
                 )),
                 _ => None,
             });
@@ -18604,7 +19225,7 @@ fn apply_replacement_with(
                 ledger.combat_may_coalesce_prevention_riders || ledger.held_riders.is_some()
             })
         })
-        .and_then(|(key, _, _)| {
+        .and_then(|(key, ..)| {
             let def = stored_replacement_definition(state, rid)?;
             (matches!(def.mode, ReplacementMode::Mandatory)
                 && is_coalescible_prevention_rider(state, def)
@@ -18801,10 +19422,10 @@ fn apply_replacement_with(
                         _ => {}
                     }
                 }
-                if let (Some(copy_spec), ProposedEvent::CreateToken { copy, .. }) =
+                if let (Some(copy_spec), ProposedEvent::CreateToken { spec, copy, .. }) =
                     (entry_copy.clone(), &mut new_event)
                 {
-                    *copy = Some(Box::new(copy_spec));
+                    enter_token_batch_as_copy(spec, copy, copy_spec);
                 }
                 if let (
                     Some(copy_spec),
@@ -18911,7 +19532,9 @@ fn apply_replacement_with(
                     || (pre_applier_event.is_none() && consume_on_apply)
                 {
                     mark_replacement_consumed(state, rid);
-                    if let Some((key, damage_source, damage_amount)) = damage_batch_application {
+                    if let Some((key, damage_source, damage_amount, incarnation, is_combat)) =
+                        damage_batch_application
+                    {
                         let changed = match &new_event {
                             ProposedEvent::Damage {
                                 source_id,
@@ -18926,7 +19549,13 @@ fn apply_replacement_with(
                             _ => true,
                         };
                         if changed {
-                            record_damage_batch_application(state, key, damage_source);
+                            record_damage_batch_application(
+                                state,
+                                key,
+                                damage_source,
+                                incarnation,
+                                is_combat,
+                            );
                         }
                     }
                 }
@@ -18986,6 +19615,11 @@ fn apply_replacement_with(
                             } else {
                                 None
                             },
+                            source_incarnation: if grouped_prevention {
+                                proposed_damage_source_incarnation
+                            } else {
+                                None
+                            },
                             // CR 614.6 + CR 608.2d: carry the replaced Draw's
                             // affected player (the drawing player) so an "any
                             // other player may" execute (Zur's Weirding) can
@@ -19031,8 +19665,16 @@ fn apply_replacement_with(
             ApplyResult::Prevented => {
                 if consume_on_apply {
                     mark_replacement_consumed(state, rid);
-                    if let Some((key, damage_source, _)) = damage_batch_application {
-                        record_damage_batch_application(state, key, damage_source);
+                    if let Some((key, damage_source, _, incarnation, is_combat)) =
+                        damage_batch_application
+                    {
+                        record_damage_batch_application(
+                            state,
+                            key,
+                            damage_source,
+                            incarnation,
+                            is_combat,
+                        );
                     }
                 }
                 // CR 615.5: A prevention effect's additional effect (e.g.
@@ -19069,6 +19711,7 @@ fn apply_replacement_with(
                         replacement_applied.clone(),
                         ReplacedEventContext {
                             source: proposed_damage_source,
+                            source_incarnation: proposed_damage_source_incarnation,
                             target: proposed_event_target.clone(),
                             damage_offered: prevention_offered_amount(
                                 state,
@@ -19409,7 +20052,7 @@ fn same_token_kind<'a>(
 ///
 /// A token-appending replacement's total is resolved once over every admitted
 /// batch, then dispatched on the typed count: the canonical proportional form
-/// (`EventContextAmount`, Chatterfang/Bilbo) is split per admitted batch so
+/// (`EventContextAmount`, Chatterfang) is split per admitted batch so
 /// each appended batch inherits its originating batch's creating-instruction
 /// riders; any other count gives the whole total to the first admitted batch.
 ///
@@ -19463,6 +20106,7 @@ fn apply_replacement_to_token_batches(
     // admitted batch its own share so each appended batch inherits its
     // originating batch's creating-instruction riders; every other count gives
     // the whole total to the first admitted batch as before.
+    let mut append_attack = vec![None; views.len()];
     let mut append_blocking: Vec<Option<AppendedTokenBlocking>> = vec![None; views.len()];
     let append_counts = token_append_definition(state, rid).map(|(definition, controller)| {
         let admitted_counts: Vec<Option<u32>> = views
@@ -19496,15 +20140,25 @@ fn apply_replacement_to_token_batches(
             .collect();
         if proportional {
             for (slot, &(view_index, _)) in admitted_blocking.iter().enumerate() {
+                append_attack[view_index] = view_required_attack(&views[view_index]).cloned();
                 append_blocking[view_index] = Some(AppendedTokenBlocking::for_appended_token(
                     &requests,
                     Some(slot),
                 ));
             }
         } else {
+            // CR 614.6: a fixed addition belongs to the entire modified event.
+            // Its batches can name several players and no rule says which one the
+            // added token gets, so its controller chooses among them.
+            let inherited = RequiredTokenAttack::for_added_token(
+                admitted_blocking
+                    .iter()
+                    .filter_map(|(index, _)| view_required_attack(&views[*index])),
+            );
             let whole = AppendedTokenBlocking::for_appended_token(&requests, None);
             for (index, admitted) in admits.iter().enumerate() {
                 if *admitted {
+                    append_attack[index] = inherited.clone();
                     append_blocking[index] = Some(whole);
                 }
             }
@@ -19527,6 +20181,7 @@ fn apply_replacement_to_token_batches(
         let appended_blocking = append_blocking.get(index).copied().flatten();
         let adjustment = (append_count.is_some() || reduced_count.is_some()).then_some(
             CompoundTokenAdjustment {
+                appended_attack: append_attack[index].take(),
                 append_count,
                 reduced_count,
                 appended_blocking,
@@ -19635,10 +20290,23 @@ pub(crate) enum TokenSubstitute {
     Nothing,
 }
 
+/// CR 614.6 + CR 508.4: whether a substitute spec occupies the replaced
+/// batch's primary slot or an additional batch produced by a multi-token
+/// substitution (`ensure_token_specs`). Primary keeps the full
+/// `TokenAttackRequest`; Additional projects per-entrant attack assignments
+/// through `TokenAttackRequest::for_added_token` so extra tokens do not
+/// double-seat per-entrant destinations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplacedTokenBatchRole {
+    Primary,
+    Additional,
+}
+
 /// The entry-state fields of a substitute spec. [`TokenSpec`] and
-/// [`CopyTokenSpec`] carry the same four fields; this trait lets the one
-/// entry-state rule below write both.
+/// [`CopyTokenSpec`] share the same creating-instruction entry-rider contract;
+/// this trait lets the single CR 614.6 rule below write both.
 trait SubstituteEntryTarget {
+    fn core_types(&self) -> &[CoreType];
     fn tapped(&self) -> bool;
     fn set_tapped(&mut self, tapped: bool);
     fn enters_attacking(&self) -> bool;
@@ -19646,10 +20314,15 @@ trait SubstituteEntryTarget {
     fn set_attack_request(&mut self, request: TokenAttackRequest);
     fn set_blocking_attacker(&mut self, attacker: ObjectIncarnationRef);
     fn set_blocking_choice(&mut self, choice: TokenBlockingChoice);
+    fn set_required_attack(&mut self, requirement: RequiredTokenAttack);
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>);
+    fn extend_enter_with_counters(&mut self, counters: &[(CounterType, u32)]);
 }
 
 impl SubstituteEntryTarget for TokenSpec {
+    fn core_types(&self) -> &[CoreType] {
+        &self.characteristics.core_types
+    }
     fn tapped(&self) -> bool {
         self.tapped
     }
@@ -19676,12 +20349,23 @@ impl SubstituteEntryTarget for TokenSpec {
         }
     }
 
+    fn set_required_attack(&mut self, requirement: RequiredTokenAttack) {
+        self.required_attack = Some(requirement);
+    }
+
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
         self.sacrifice_at = sacrifice_at;
+    }
+
+    fn extend_enter_with_counters(&mut self, counters: &[(CounterType, u32)]) {
+        self.enter_with_counters.extend_from_slice(counters);
     }
 }
 
 impl SubstituteEntryTarget for CopyTokenSpec {
+    fn core_types(&self) -> &[CoreType] {
+        &self.values.card_types.core_types
+    }
     fn tapped(&self) -> bool {
         self.tapped
     }
@@ -19707,35 +20391,143 @@ impl SubstituteEntryTarget for CopyTokenSpec {
         }
     }
 
+    fn set_required_attack(&mut self, requirement: RequiredTokenAttack) {
+        self.required_attack = Some(requirement);
+    }
+
     fn set_sacrifice_at(&mut self, sacrifice_at: Option<Duration>) {
         self.sacrifice_at = sacrifice_at;
     }
+
+    fn extend_enter_with_counters(&mut self, _counters: &[(CounterType, u32)]) {
+        // CopyTokenSpec has no enter_with_counters field; `substitute_token_batch`
+        // carries `orig.enter_with_counters` on the wrapper `TokenSpec` that
+        // `apply_create_token_batch` reads.
+    }
 }
 
-/// CR 614.6 + the Jinnie Fay ruling ("Anything else specified in the effect
-/// creating the tokens ... still applies"): the one entry-state rule. The
-/// creating instruction's tapped and attacking merge onto the substitute, and
-/// its named attack destination and token-spec rider (`sacrifice_at`, CR 603.7a)
-/// replace the substitute's own when the instruction names one.
-fn keep_creating_instruction_entry(orig: &TokenSpec, sub: &mut impl SubstituteEntryTarget) {
-    sub.set_tapped(sub.tapped() | orig.tapped);
-    sub.set_enters_attacking(sub.enters_attacking() | orig.enters_attacking);
-    if !orig.attack_request.is_unspecified() {
-        sub.set_attack_request(orig.attack_request.clone());
+/// CR 614.6 + CR 109.3 + CR 122.6a: entry counters carried by the
+/// creating instruction and by the copy's own exceptions ("except it enters
+/// with an additional +1/+1 counter on it", Littjara Mirrorlake). The counter
+/// is a creating-instruction rider, not a copied characteristic (CR 109.3), so
+/// it survives full token substitution even after the copy payload is dropped
+/// (CR 614.6). An `if_type` exception is evaluated against the
+/// token actually created by the substitute, matching the copy-apply path's
+/// gate (`token_copy::apply_token_modifications`).
+fn creating_instruction_entry_counters(
+    orig_spec: &TokenSpec,
+    orig_copy: Option<&CopyTokenSpec>,
+    core_types: &[CoreType],
+) -> Vec<(CounterType, u32)> {
+    let mut counters = orig_spec.enter_with_counters.clone();
+    if let Some(copy) = orig_copy {
+        counters.extend(
+            copy_token_entry_counters(Some(copy)).filter_map(|modification| {
+                let ContinuousModification::AddCounterOnEnter {
+                    counter_type,
+                    count,
+                    if_type,
+                } = modification
+                else {
+                    return None;
+                };
+                // The copy-exception grammar emits a concrete count; a non-fixed
+                // quantity has no resolution context on the proposed event.
+                let QuantityExpr::Fixed { value } = count else {
+                    return None;
+                };
+                let count = u32::try_from(*value).ok().filter(|count| *count > 0)?;
+                if_type
+                    .is_none_or(|core_type| core_types.contains(&core_type))
+                    .then(|| (counter_type.clone(), count))
+            }),
+        );
     }
-    match orig.blocking_choice {
-        TokenBlockingChoice::ControllerChooses => {
+    counters
+}
+
+/// CR 614.6 + CR 109.3 + CR 122.1 + CR 122.6a + CR 506.3a + CR 508.4 +
+/// CR 509.4 + CR 603.7 + CR 707.9 (Divine Visitation / Jinnie Fay rulings:
+/// "Anything else specified in the effect creating the tokens ... still
+/// applies"): single CR 614.6 creating-instruction entry-rider authority
+/// shared by all three token-substitution paths (`substitute`, `ensure_specs`,
+/// and `substitute_token_batch`) and by the entry-copy rewrite
+/// (`enter_token_batch_as_copy`).
+fn keep_creating_instruction_entry(
+    orig_spec: &TokenSpec,
+    orig_copy: Option<&CopyTokenSpec>,
+    blocking: AppendedTokenBlocking,
+    role: ReplacedTokenBatchRole,
+    sub: &mut impl SubstituteEntryTarget,
+) {
+    let tapped = orig_spec.tapped || orig_copy.is_some_and(|c| c.tapped);
+    let enters_attacking =
+        orig_spec.enters_attacking || orig_copy.is_some_and(|c| c.enters_attacking);
+    let attack_request = orig_copy
+        .map(|c| &c.attack_request)
+        .filter(|req| !req.is_unspecified())
+        .unwrap_or(&orig_spec.attack_request);
+    let sacrifice_at = orig_copy
+        .and_then(|c| c.sacrifice_at.as_ref())
+        .or(orig_spec.sacrifice_at.as_ref());
+
+    if let Some(requirement) = batch_required_attack(orig_spec, orig_copy) {
+        sub.set_required_attack(requirement.clone());
+    }
+    sub.set_tapped(sub.tapped() | tapped);
+    sub.set_enters_attacking(sub.enters_attacking() | enters_attacking);
+    if !attack_request.is_unspecified() {
+        let resolved = match role {
+            ReplacedTokenBatchRole::Primary => attack_request.clone(),
+            ReplacedTokenBatchRole::Additional => attack_request.for_added_token(),
+        };
+        sub.set_attack_request(resolved);
+    }
+    match blocking {
+        AppendedTokenBlocking::Unspecified => {}
+        AppendedTokenBlocking::Named(attacker) => sub.set_blocking_attacker(attacker),
+        AppendedTokenBlocking::ControllerChooses => {
             sub.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
         }
-        TokenBlockingChoice::Pinned => {
-            if let Some(attacker) = orig.blocking_attacker_ref() {
-                sub.set_blocking_attacker(attacker);
-            }
-        }
     }
-    if orig.sacrifice_at.is_some() {
-        sub.set_sacrifice_at(orig.sacrifice_at.clone());
+    if let Some(duration) = sacrifice_at {
+        sub.set_sacrifice_at(Some(duration.clone()));
     }
+    let entry_counters = {
+        let core_types = sub.core_types();
+        creating_instruction_entry_counters(orig_spec, orig_copy, core_types)
+    };
+    if !entry_counters.is_empty() {
+        sub.extend_enter_with_counters(&entry_counters);
+    }
+}
+
+/// CR 614.6 + CR 614.12 + CR 509.4 + CR 508.4: an "enter as a copy" replacement
+/// (Mystic Reflection) changes what this batch's tokens enter as. Everything else
+/// the creating instruction specified still governs the entry: who blocks or
+/// attacks whom, tapped, entry counters, and whose effect it is, so a choice left
+/// to the entrant's controller is not asked of the replacement's controller.
+fn enter_token_batch_as_copy(
+    spec: &mut TokenSpec,
+    copy: &mut Option<Box<CopyTokenSpec>>,
+    mut entry_copy: CopyTokenSpec,
+) {
+    entry_copy.source_id = spec.source_id;
+    entry_copy.controller = spec.controller;
+    keep_creating_instruction_entry(
+        spec,
+        copy.as_deref(),
+        AdmittedBlocking::of_spec(spec, copy.as_deref()).into_request(),
+        ReplacedTokenBatchRole::Primary,
+        &mut entry_copy,
+    );
+    // CR 122.6a: a copy batch's entry counters ride the wrapper spec; the replaced
+    // copy's own ("except it enters with an additional +1/+1 counter on it", Littjara
+    // Mirrorlake) move there. CR 707.9e drops such an exception only when a replacement
+    // effect generated the copy; here the creating instruction did.
+    spec.enter_with_counters =
+        creating_instruction_entry_counters(spec, copy.as_deref(), entry_copy.core_types());
+    *copy = Some(Box::new(entry_copy));
 }
 
 /// CR 614.6: rewrite one covered `CreateToken` view of the event with an
@@ -19750,12 +20542,12 @@ fn substitute_token_batch(
     let ProposedEvent::CreateToken {
         owner,
         spec: orig,
+        copy: orig_copy,
         enter_tapped,
         count,
         appended,
         redirected_to,
         applied,
-        ..
     } = view
     else {
         debug_assert!(
@@ -19764,10 +20556,17 @@ fn substitute_token_batch(
         );
         return Ok(view);
     };
+    let blocking = AdmittedBlocking::of_spec(&orig, orig_copy.as_deref()).into_request();
     match sub {
         TokenSubstitute::Token(new) => {
             let mut spec = new.as_ref().clone();
-            keep_creating_instruction_entry(&orig, &mut spec);
+            keep_creating_instruction_entry(
+                &orig,
+                orig_copy.as_deref(),
+                blocking,
+                ReplacedTokenBatchRole::Primary,
+                &mut spec,
+            );
             Ok(ProposedEvent::CreateToken {
                 owner,
                 spec: Box::new(spec),
@@ -19781,17 +20580,34 @@ fn substitute_token_batch(
         }
         TokenSubstitute::Copy(new) => {
             let mut copy = new.as_ref().clone();
-            keep_creating_instruction_entry(&orig, &mut copy);
+            keep_creating_instruction_entry(
+                &orig,
+                orig_copy.as_deref(),
+                blocking,
+                ReplacedTokenBatchRole::Primary,
+                &mut copy,
+            );
             let mut spec = crate::game::effects::token::copy_probe_spec_for(
                 copy.source_id,
                 copy.controller,
                 copy.sacrifice_at.clone(),
                 &copy.values,
             );
+            spec.required_attack = copy.required_attack.clone();
             spec.tapped = copy.tapped;
             spec.enters_attacking = copy.enters_attacking;
             spec.attack_request = copy.attack_request.clone();
             spec.set_blocking_intent(copy.blocking_choice, copy.blocking_attacker);
+            // CR 614.6 + CR 122.6a + CR 707.9: `apply_create_token_batch` reads
+            // `spec.enter_with_counters` for copy batches, so carry the
+            // creating instruction's counters and the replaced copy's
+            // entry-counter exceptions on the wrapper `TokenSpec` once.
+            spec.enter_with_counters
+                .extend(creating_instruction_entry_counters(
+                    &orig,
+                    orig_copy.as_deref(),
+                    &spec.characteristics.core_types,
+                ));
             Ok(ProposedEvent::CreateToken {
                 owner,
                 spec: Box::new(spec),
@@ -20509,6 +21325,9 @@ fn token_batch_outcomes_equal(
                 || batch.spec.enters_attacking != other.spec.enters_attacking
                 || batch.spec.attack_request != other.spec.attack_request
                 || batch.spec.attach_to != other.spec.attach_to
+                || batch.spec.required_attack != other.spec.required_attack
+                || batch.copy.as_ref().and_then(|c| c.required_attack.as_ref())
+                    != other.copy.as_ref().and_then(|c| c.required_attack.as_ref())
                 || batch.spec.sacrifice_at != other.spec.sacrifice_at
                 || !same_token_kind(
                     state,
@@ -20531,6 +21350,28 @@ fn token_batch_outcomes_equal(
     right.iter().all(|batch| batch.count == 0)
 }
 
+fn is_bare_exile_redirect(state: &GameState, rid: ReplacementId) -> bool {
+    replacement_definition_for_id(state, rid).is_some_and(|definition| {
+        definition.mode == ReplacementMode::Mandatory
+            && definition.runtime_execute.is_none()
+            && definition.shield_kind == ShieldKind::None
+            && definition.execute.as_deref().is_some_and(|execute| {
+                execute.sub_ability.is_none()
+                    && matches!(
+                        execute.effect.as_ref(),
+                        Effect::ChangeZone {
+                            destination: Zone::Exile,
+                            enter_with_counters,
+                            conditional_enter_with_counters,
+                            face_down_profile: None,
+                            ..
+                        } if enter_with_counters.is_empty() && conditional_enter_with_counters.is_empty()
+                    )
+            })
+            && !super::exile_links::source_is_linked_exile_consumer(state, rid.source)
+    })
+}
+
 pub(crate) fn replacement_ordering_is_material(
     state: &GameState,
     candidates: &[ReplacementId],
@@ -20548,6 +21389,19 @@ pub(crate) fn replacement_ordering_is_material(
             let owner = view.affected_player(state);
             token_replacement_ordering_is_material(state, candidates, proposed, owner, registry, 0)
         });
+    }
+    // Skip displaying a choice when the stack-exit rule and every other
+    // redirect deliver the same exile move.
+    if candidates
+        .iter()
+        .copied()
+        .any(is_stack_exit_exile_replacement)
+        && candidates
+            .iter()
+            .copied()
+            .all(|rid| is_stack_exit_exile_replacement(rid) || is_bare_exile_redirect(state, rid))
+    {
+        return false;
     }
     let mut seen_writes: Vec<(EventField, CommuteClass)> = Vec::new();
     for rid in candidates {
@@ -20687,9 +21541,8 @@ fn mana_commute_class(modification: &crate::types::ability::ManaModification) ->
 /// non-positive product lands on 0 in either order and 0 × anything stays 0.
 ///
 /// The coin-flip population of this class is assumed to mean "ignore all but
-/// one": `flip_coin.rs` fixes `CoinFlipKeepChoice { keep_count: 1 }` for every
-/// multi-flip run, so a count-scaling coin-flip replacement's whole effect is
-/// that count.
+/// one": `CoinFlipKeepChoice` keeps one coin of each flip's set, so a
+/// count-scaling coin-flip replacement's whole effect is that count.
 fn event_count_multiplier_commute_class(expr: &QuantityExpr) -> Option<CommuteClass> {
     match expr {
         // The shape the parser emits for "proliferate twice instead" (Tekuthal)
@@ -20880,7 +21733,7 @@ fn candidate_materiality(
     // unconditional zone-redirect shape, exactly like the shield-counter destroy,
     // umbra armor, and stored ChangeZone (Rest in Peace) redirects. Two co-firing
     // zone redirects on one event force the CR 616.1e player ordering choice.
-    if is_finality_counter_replacement(rid) {
+    if is_finality_counter_replacement(rid) || is_stack_exit_exile_replacement(rid) {
         return CandidateMateriality::Unconditional;
     }
 
@@ -21299,7 +22152,7 @@ impl CounterPlacementProhibitions {
                         &event,
                         replacement_registry(),
                         *rid,
-                        None,
+                        &EntryScan::new(state, &event, None),
                         &[],
                         None,
                     )
@@ -21467,8 +22320,9 @@ fn park_entry_controller_choice(
     candidates: Vec<PlayerId>,
 ) -> ReplacementResult {
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -21661,8 +22515,9 @@ fn park_as_enters_named_choice(
 ) -> ReplacementResult {
     let object_id = rid.source;
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -21878,8 +22733,9 @@ fn park_as_enters_copy_choice(
     choice: AsEntersCopyChoice,
 ) -> ReplacementResult {
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -22227,8 +23083,9 @@ fn park_as_enters_pay_choice(
     events: &mut Vec<GameEvent>,
 ) -> ReplacementResult {
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -22744,7 +23601,7 @@ pub(crate) fn replacement_auto_choice_key(state: &GameState) -> Option<Replaceme
         return None;
     }
     let player = pending_replacement_chooser(state, pending);
-    // CR 723.5b: saved preferences are not decisions called for by the rules
+    // CR 724.5b: saved preferences are not decisions called for by the rules
     // or an object, so another player's controller cannot set or replay them.
     if super::turn_control::authorized_submitter_for_player(state, player) != player {
         return None;
@@ -22939,7 +23796,7 @@ fn replay_pending_replacement(
     // CR 118.3 + CR 614.12a: when a MayCost replacement is unpayable, only
     // declining remains legal, so apply its decline branch without prompting.
     // No decision is made here, so a forced decline is not recorded as a remembered
-    // answer (it never counts toward the optional-decision tally, CR 732.4).
+    // answer (it never counts toward the optional-decision tally, CR 733.4).
     let forced_decline = if saved_answer.is_none() {
         (|| {
             let pending = state.pending_replacement.as_ref()?;
@@ -23052,6 +23909,7 @@ fn park_replacement_order(
     let search_found_candidates = snapshot_search_found_candidates(state, &proposed, &candidates);
     let recorded_chooser = proposed.has_appended_token_batches().then_some(actor);
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: damage_replacement_batch_id(state, &proposed),
         damage_delivery_owner: matches!(
             proposed,
             ProposedEvent::Damage {
@@ -23061,7 +23919,7 @@ fn park_replacement_order(
         )
         .then(super::effects::current_damage_delivery_owner)
         .flatten(),
-        settled_damage_guards: settled_damage_guards(state),
+        settled_damage_guards: settled_damage_guards(state).into(),
         proposed,
         sacrifice_provenance: None,
         destroy_provenance: None,
@@ -23248,6 +24106,7 @@ fn pipeline_loop(
                 let search_found_candidates =
                     snapshot_search_found_candidates(state, &proposed, &candidates);
                 state.pending_replacement = Some(PendingReplacement {
+                    damage_batch_id: damage_replacement_batch_id(state, &proposed),
                     damage_delivery_owner: matches!(
                         proposed,
                         ProposedEvent::Damage {
@@ -23257,7 +24116,7 @@ fn pipeline_loop(
                     )
                     .then(super::effects::current_damage_delivery_owner)
                     .flatten(),
-                    settled_damage_guards: settled_damage_guards(state),
+                    settled_damage_guards: settled_damage_guards(state).into(),
                     proposed,
                     sacrifice_provenance: None,
                     destroy_provenance: None,
@@ -23766,6 +24625,7 @@ fn run_combat_damage_pass(
     let restore_ledger = state
         .damage_batch_ledger
         .replace(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: pass.redirect.as_ref().map(|_| DamageIntercept::Collect),
             applications: std::mem::take(&mut pass.one_shot_applications),
             settled_guards: std::mem::take(&mut pass.settled_guards),
@@ -23777,6 +24637,7 @@ fn run_combat_damage_pass(
             combat_may_coalesce_prevention_riders,
             damage_instruction_result: None,
             split_portions: Some(Vec::new()),
+            damage_partition: pass.split,
             joined_damage_run: None,
         }));
     // AppliedReplacementKey is registry-index based, exactly as combat_prevention_tally's keys are.
@@ -24227,6 +25088,7 @@ fn run_combat_damage_pass(
     pass.tally = state.combat_prevention_tally.take().unwrap_or_default();
     state.combat_prevention_tally = restore_tally;
     if let Some(ledger) = state.damage_batch_ledger.take() {
+        pass.split = ledger.damage_partition;
         pass.one_shot_applications = ledger.applications;
         pass.settled_guards = ledger.settled_guards;
         pass.unpreventable_damage_riders = ledger.unpreventable_combat_riders.unwrap_or_default();
@@ -24364,9 +25226,9 @@ pub(crate) fn abandon_survivorless_token_park(state: &mut GameState, leaving: &H
     // abandoned choice of the leaving player; left behind it would go stale.
     state.pending_single_discard = None;
     state.replacement_may_cost_paused = false;
-    // CR 121.6b: under a surviving parked draw payment only the leaver's part
-    // of the draw authority goes with the abandoned choice.
-    if super::engine_payment_choices::draw_payment_is_parked(state) {
+    // CR 121.6b: inside a surviving player's work only the leaver's part of the
+    // substitute goes with the abandoned choice.
+    if departed_choice_sits_in_surviving_work(state, leaving) {
         abandon_departed_substitute_continuation(state, leaving);
     } else {
         abandon_post_replacement_continuation(state);
@@ -24786,6 +25648,8 @@ fn repropose_combat_damage_leg(
 #[derive(Debug, Default)]
 pub(crate) struct CombatDamageReplacementPass {
     pub(crate) redirect: Option<Box<DamageConsult>>,
+    /// Delivery can't name individual portions from an allocation.
+    pub(crate) split: DamageBatchSplit,
     pub(crate) entries: Vec<crate::types::game_state::PendingCombatDamageEntry>,
     pub(crate) resolved: Vec<PendingCombatLegProgress>,
     pub(crate) tally: CombatPreventionTally,
@@ -24837,6 +25701,7 @@ pub(super) fn inspect_combat_decision<T>(
     let ledger = state
         .damage_batch_ledger
         .replace(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: Some(DamageIntercept::Collect),
             applications: parked.one_shot_applications.clone(),
             settled_guards: parked.settled_guards.clone(),
@@ -25984,8 +26849,9 @@ fn continue_replacement_impl(
                 // `may_cost_remaining`. The carried `Execute` payload is inert — the
                 // flag short-circuits the caller before it is read.
                 let outer_replacement = crate::types::game_state::PendingReplacement {
+                    damage_batch_id: Default::default(),
                     damage_delivery_owner: None,
-                    settled_damage_guards: Vec::new(),
+                    settled_damage_guards: Default::default(),
                     proposed: proposed.clone(),
                     sacrifice_provenance: reparked_sacrifice_provenance,
                     destroy_provenance: reparked_destroy_provenance,
@@ -26211,10 +27077,14 @@ fn continue_replacement_impl(
             (
                 ReplacementBranch::Execute,
                 ProposedEvent::Damage {
-                    source_id, target, ..
+                    source_id,
+                    source_incarnation,
+                    target,
+                    ..
                 },
             ) => ReplacedEventContext {
                 source: Some(*source_id),
+                source_incarnation: *source_incarnation,
                 target: Some(target.clone()),
                 damage_offered: prevention_offered_amount(state, rid, event_quantity(&proposed)),
                 amount: replaced_event_amount(
@@ -26226,6 +27096,7 @@ fn continue_replacement_impl(
             },
             _ => ReplacedEventContext {
                 source: None,
+                source_incarnation: None,
                 target: None,
                 amount: None,
                 damage_offered: None,
@@ -26263,6 +27134,7 @@ fn continue_replacement_impl(
                     source: Some(rid.source),
                     applied: applied_after,
                     event_source: replaced.source,
+                    event_source_incarnation: replaced.source_incarnation,
                     event_target: replaced.target,
                     event_amount: replaced.amount,
                     damage_offered: replaced.damage_offered,
@@ -26272,6 +27144,7 @@ fn continue_replacement_impl(
                     controller: branch_controller,
                     enclosing_discard_receipt: None,
                     parked_entrants: Vec::new(),
+                    interrupted_draw: None,
                 };
                 // CR 616.1: a damage batch settling its original choices holds the branch's
                 // action as it holds a mandatory one (`hold_damage_rider`).
@@ -26808,15 +27681,23 @@ fn resume_pending_replacement(
         .map(|pending| pending.unrepresentable_life_change);
     // CR 608.2f + CR 700.1: the answer re-scans the parked portion under the guards its
     // batch read. An open combat batch (CR 510.2) already holds them.
-    let parked_guards = state
+    let (parked_guards, display_id) = state
         .pending_replacement
         .as_ref()
         .filter(|_| state.damage_batch_ledger.is_none())
-        .map(|pending| pending.settled_damage_guards.clone())
-        .filter(|guards| !guards.is_empty());
-    let result = match parked_guards {
-        Some(guards) => with_settled_damage_guards(state, guards, |state| operation(state, events)),
-        None => operation(state, events),
+        .map(|pending| {
+            (
+                pending.settled_damage_guards.as_slice().to_vec(),
+                *pending.damage_batch_id.get(),
+            )
+        })
+        .unwrap_or_default();
+    let result = if parked_guards.is_empty() {
+        with_damage_result_batch(state, display_id, |state| operation(state, events))
+    } else {
+        with_settled_damage_guards(state, parked_guards, display_id, |state| {
+            operation(state, events)
+        })
     };
     // CR 616.1f: backstop for the stamp — a record re-parked while a stamped
     // record is answered stays stamped (a fresh park already reads the open
@@ -26837,7 +27718,7 @@ fn resume_pending_replacement(
 mod tests {
     use crate::types::ability::CombatDamageScope;
 
-    /// CR 614.12 + CR 712.14a: Radiant Grace // Radiant Restraints. Front
+    /// CR 614.12 + CR 712.11a: Radiant Grace // Radiant Restraints. Front
     /// (Enchantment - Aura): "Enchant creature / Enchanted creature gets +1/+0
     /// and has vigilance. / When enchanted creature dies, return this card to
     /// the battlefield transformed under your control attached to target
@@ -26902,7 +27783,7 @@ mod tests {
             vec![TargetFilter::Player],
             "the view carries the back face's Enchant filter"
         );
-        assert!(view.transformed, "CR 712.14a: it enters transformed");
+        assert!(view.transformed, "CR 712.11a: it enters transformed");
         assert_eq!(view.zone, Zone::Battlefield);
         assert_eq!(
             view.controller, P1,
@@ -27002,6 +27883,7 @@ mod tests {
                 HashSet::new(),
                 ReplacedEventContext {
                     source: Some(source),
+                    source_incarnation: None,
                     target: Some(TargetRef::Player(recipient)),
                     amount: Some(prevented),
                     damage_offered: Some(offered),
@@ -27031,6 +27913,7 @@ mod tests {
     fn an_optional_replacement_candidate_is_resolved_through_the_authority() {
         let state = GameState::new_two_player(7);
         let mut pending = PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             proposed: ProposedEvent::Draw {
                 player_id: PlayerId(0),
@@ -27056,7 +27939,7 @@ mod tests {
             delivery_boundary: None,
             unrepresentable_life_change: state.ingress_life_policy(),
             source_incarnation: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             token_substitute: None,
         };
         assert_eq!(pending_replacement_option_count(&state, &pending), 2);
@@ -27091,7 +27974,7 @@ mod tests {
     use crate::types::actions::GameAction;
     use crate::types::card_type::CoreType;
     use crate::types::game_state::{
-        DamageRecord, GameState, LiminalEntry, ManaSpentSourceSnapshot,
+        prevented_hits, DamageKind, DamageRecord, GameState, LiminalEntry, ManaSpentSourceSnapshot,
     };
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::keywords::Keyword;
@@ -27125,6 +28008,7 @@ mod tests {
         walker.base_card_types.core_types = vec![CoreType::Planeswalker];
         walker.base_loyalty = Some(3);
         let spec = CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(crate::game::printed_cards::intrinsic_copiable_values(
@@ -27298,9 +28182,12 @@ mod tests {
                 },
             ),
         ];
-        let CombatDamageBatch::Complete(events) =
-            apply_combat_damage(&mut state, &assignments, CombatDamageSubStep::Regular)
-        else {
+        let CombatDamageBatch::Complete(events) = apply_combat_damage(
+            &mut state,
+            &assignments,
+            CombatDamageSubStep::Regular,
+            crate::game::game_record::DamageAttribution::Unnamed,
+        ) else {
             panic!("the simultaneous damage batch must complete");
         };
         assert_eq!(state.objects[&shielded].damage_marked(Reader::Outside), 0);
@@ -28583,6 +29470,7 @@ mod tests {
         state.liminal_entries.insert(
             entry_ref,
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 copy_settlement: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
@@ -30405,8 +31293,9 @@ mod tests {
         // single optional replacement produces): candidate 0 is the real Riot
         // replacement, decline is synthetic. This isolates the label builder.
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::zone_change(ObjectId(20), Zone::Hand, Zone::Battlefield, None),
             sacrifice_provenance: None,
             destroy_provenance: None,
@@ -30473,8 +31362,9 @@ mod tests {
         ] {
             let mut state = test_state_with_object(commander, Zone::Battlefield, vec![]);
             state.pending_replacement = Some(PendingReplacement {
+                damage_batch_id: Default::default(),
                 damage_delivery_owner: None,
-                settled_damage_guards: Vec::new(),
+                settled_damage_guards: Default::default(),
                 proposed: ProposedEvent::zone_change(
                     commander,
                     Zone::Battlefield,
@@ -30560,8 +31450,9 @@ mod tests {
                 description: "Retain green mana".to_string(),
             }];
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::EmptyManaPool {
                 player_id: PlayerId(0),
                 units: vec![],
@@ -31837,6 +32728,7 @@ mod tests {
             state.last_effect_count = Some(ambient);
             state.last_effect_amount = Some(ambient);
             state.current_trigger_event = Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: ObjectId(11),
                 target: TargetRef::Player(PlayerId(1)),
                 amount: ambient as u32,
@@ -31900,6 +32792,7 @@ mod tests {
             }]
         );
         state.damage_batch_ledger = Some(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: None,
             applications: Vec::new(),
             settled_guards: guards,
@@ -31909,6 +32802,7 @@ mod tests {
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
 
@@ -31971,6 +32865,7 @@ mod tests {
             applied: HashSet::new(),
         };
         state.damage_batch_ledger = Some(Box::new(DamageBatchLedger {
+            display_id: None,
             consult: None,
             applications: vec![(
                 AppliedReplacementKey::for_event(&combat_portion, rid),
@@ -31983,6 +32878,7 @@ mod tests {
             combat_may_coalesce_prevention_riders: false,
             damage_instruction_result: None,
             split_portions: None,
+            damage_partition: DamageBatchSplit::Intact,
             joined_damage_run: None,
         }));
         assert!(consumed_replacement_applies_in_combat_batch(
@@ -32800,6 +33696,7 @@ mod tests {
             state.command_zone.push_back(host);
 
             let spec = TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -33743,12 +34640,14 @@ mod tests {
                     source: None,
                     applied: HashSet::new(),
                     event_source: None,
+                    event_source_incarnation: None,
                     event_target: Some(TargetRef::Player(PlayerId(0))),
                     event_amount: None,
                     damage_offered: None,
                     controller: Some(PlayerId(0)),
                     enclosing_discard_receipt: None,
                     parked_entrants: Vec::new(),
+                    interrupted_draw: None,
                 },
                 ResidentDrainPolicy::KeepResident,
             );
@@ -34310,6 +35209,7 @@ mod tests {
             MatchedProtectionQuality::Color(ManaColor::Red),
         ];
         let pending = PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
             proposed: ProposedEvent::Damage {
                 source_id: ObjectId(9),
@@ -34339,7 +35239,7 @@ mod tests {
             may_cost_remaining: None,
             delivery_boundary: None,
             unrepresentable_life_change: Default::default(),
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
         };
         let json = serde_json::to_string(&pending).expect("pending choice serializes");
         assert!(
@@ -34983,6 +35883,7 @@ mod tests {
     ) -> TokenSpec {
         use crate::types::proposed_event::TokenCharacteristics;
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -35347,7 +36248,12 @@ mod tests {
 
         let first_pass = ReplacementDefinition::new(ReplacementEvent::Connive);
         assert!(
-            apply_state_level_gates(&first_pass, &event, ObjectId(0), PlayerId(0), &state),
+            apply_state_level_gates(
+                &first_pass,
+                &EntryScan::new(&state, &event, None),
+                ObjectId(0),
+                PlayerId(0)
+            ),
             "reach guard: the first Connive replacement pass applies"
         );
 
@@ -35365,7 +36271,12 @@ mod tests {
             TypedFilter::creature().controller(ControllerRef::You),
         ));
         assert!(
-            apply_state_level_gates(&second_pass, &event, ObjectId(0), PlayerId(0), &state),
+            apply_state_level_gates(
+                &second_pass,
+                &EntryScan::new(&state, &event, None),
+                ObjectId(0),
+                PlayerId(0)
+            ),
             "the second pass reads the original P0 creature snapshot, not the P1 same-id return"
         );
     }
@@ -37692,6 +38603,7 @@ mod tests {
         liminal_state.liminal_entries.insert(
             entry_ref,
             LiminalEntry {
+                required_attack: None,
                 blocking_attacker: None,
                 object: crate::types::game_state::LiminalEntrant::Token(
                     crate::types::game_state::TokenProjection::materialize(liminal),
@@ -38105,9 +39017,10 @@ mod tests {
             other => panic!("Expected Modified Damage, got {other:?}"),
         }
         assert!(
-            events
-                .iter()
-                .any(|e| matches!(e, GameEvent::DamagePrevented { amount: 2, .. })),
+            events.iter().any(|e| matches!(e,
+                GameEvent::DamagePrevented { amount: 2, hits, is_combat, .. }
+                    if hits.get().iter().copied().eq([PreventedHit::of(ObjectId(50), 2, 3, false)])
+                        && *is_combat.get() == Some(false))),
             "prevention provenance must emit DamagePrevented for the prevented 2"
         );
         assert_eq!(
@@ -38409,6 +39322,16 @@ mod tests {
             .any(|event| matches!(event, GameEvent::DamagePrevented { amount: 3, .. })));
     }
 
+    /// Source, amount, kind and ended portions of one share.
+    type ShownHit = (u64, u32, Option<DamageKind>, Option<u32>);
+
+    fn shown_hits(shares: &PreventedShares) -> Vec<ShownHit> {
+        prevented_hits(shares)
+            .iter()
+            .map(|hit| (hit.source_id.0, hit.amount, hit.kind, hit.ended))
+            .collect()
+    }
+
     /// CR 510.2 + CR 615.13: inside a combat-damage batch, `PreventionMinus`
     /// must defer BOTH the `DamagePrevented` emission and the
     /// `last_effect_count` stamp to the post-batch aggregate — it accumulates
@@ -38462,11 +39385,20 @@ mod tests {
                     amount: 2,
                     damage_source: Some(ObjectId(50)),
                     runtime_execute: None,
+                    hits: DisplayOnly::default(),
+                    is_combat: DisplayOnly::new(Some(false)),
                 },
             )],
             "the prevented amount must accumulate into the batch tally keyed by \
              (shield, recipient), carrying the recipient the damage was headed at"
         );
+        // Display-only values always compare equal, so read them.
+        let shown = tally.values().next().unwrap();
+        assert_eq!(
+            shown_hits(shown.hits.get()),
+            [(50, 2, Some(DamageKind::Noncombat), Some(0))]
+        );
+        assert_eq!(*shown.is_combat.get(), Some(false));
     }
 
     /// T18: huge damage/prevention amounts must saturate — not wrap — when
@@ -38482,7 +39414,9 @@ mod tests {
             key,
             ObjectId(1),
             &TargetRef::Player(PlayerId(1)),
-            u32::MAX
+            u32::MAX,
+            0,
+            true,
         ));
         assert_eq!(
             state
@@ -38502,7 +39436,9 @@ mod tests {
             key,
             ObjectId(1),
             &TargetRef::Player(PlayerId(1)),
-            3
+            3,
+            0,
+            true,
         ));
         assert_eq!(
             state
@@ -39135,8 +40071,9 @@ mod tests {
         // ReplacementChoice — covering the non-None branch of the guard.
         let mut state = GameState::new_two_player(42);
         state.pending_replacement = Some(PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed: ProposedEvent::zone_change(ObjectId(20), Zone::Hand, Zone::Battlefield, None),
             sacrifice_provenance: None,
             destroy_provenance: None,
@@ -40436,6 +41373,7 @@ mod tests {
         use crate::types::proposed_event::TokenCharacteristics;
         let chatterfang = ObjectId(500);
         let squirrel_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -40472,6 +41410,7 @@ mod tests {
         let mut events = Vec::new();
 
         let plant_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -40541,17 +41480,18 @@ mod tests {
             .all(|o| o.owner == PlayerId(0)));
     }
 
-    /// CR 614.1a + CR 111.1: Manufactor's "ensure one of each" — when the
-    /// proposed event creates a Treasure, the applier adds Clue and Food batches
-    /// to the same event, but does NOT re-add Treasure (already present in the
-    /// primary spec). Idempotence: the added batches share the event's applied
-    /// set, which holds the Manufactor `ReplacementId`, so it does not re-fire
-    /// on its own output (CR 614.5).
+    /// CR 614.1a + CR 614.6 + CR 111.10: Manufactor's full multi-token
+    /// substitution — when the proposed event creates a Treasure, the applier
+    /// replaces the primary batch with the canonical Treasure spec and emits
+    /// Clue and Food batches on the same event. Idempotence: all resulting
+    /// batches share the event's applied set, which holds the Manufactor
+    /// `ReplacementId`, so it does not re-fire on its own output (CR 614.5).
     #[test]
     fn create_token_applier_ensure_specs_emits_only_missing_subtypes_cr_614_1a() {
         fn artifact_spec(name: &str) -> TokenSpec {
             use crate::types::proposed_event::TokenCharacteristics;
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -40644,10 +41584,314 @@ mod tests {
         );
     }
 
+    /// CR 614.1a + CR 614.6 + CR 111.10 + CR 122.6a + CR 508.4 + CR 509.4 +
+    /// CR 603.7 + CR 707.2: `ensure_token_specs` fully replaces the primary
+    /// token's characteristics (e.g., Vraska's 1/1 Sculpture Treasure creature)
+    /// and clears any copy payload (`copy = None`) while transferring all
+    /// creating-instruction entry riders (`tapped`, `enters_attacking`,
+    /// `attack_request`, `blocking`, `sacrifice_at`, `enter_with_counters`)
+    /// onto every resulting batch.
+    #[test]
+    fn create_token_applier_ensure_specs_replaces_primary_characteristics_and_copy_cr_614_6() {
+        use crate::game::game_object::{DisplayIdentity, DisplaySource};
+        use crate::types::keywords::Keyword;
+        use crate::types::proposed_event::TokenCharacteristics;
+
+        fn canonical_spec(name: &str) -> TokenSpec {
+            TokenSpec {
+                required_attack: None,
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
+                characteristics: TokenCharacteristics {
+                    display_name: name.to_string(),
+                    power: None,
+                    toughness: None,
+                    loyalty: None,
+                    core_types: vec![CoreType::Artifact],
+                    subtypes: vec![name.to_string()],
+                    supertypes: Vec::new(),
+                    colors: Vec::new(),
+                    keywords: Vec::new(),
+                },
+                script_name: name.to_string(),
+                static_abilities: Vec::new(),
+                enter_with_counters: Vec::new(),
+                tapped: false,
+                enters_attacking: false,
+                attack_request: TokenAttackRequest::Unspecified,
+                sacrifice_at: None,
+                source_id: ObjectId(0),
+                controller: PlayerId(0),
+                attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
+            }
+        }
+
+        let manufactor = ObjectId(701);
+        let repl = ReplacementDefinition::new(ReplacementEvent::CreateToken)
+            .condition(ReplacementCondition::TokenSubtypeMatches {
+                subtypes: vec![
+                    "Clue".to_string(),
+                    "Food".to_string(),
+                    "Treasure".to_string(),
+                ],
+            })
+            .ensure_token_specs(vec![
+                canonical_spec("Clue"),
+                canonical_spec("Food"),
+                canonical_spec("Treasure"),
+            ]);
+        let mut state = test_state_with_object(manufactor, Zone::Battlefield, vec![repl]);
+        let donor = ObjectId(702);
+        let attacker_pin = ObjectIncarnationRef::of(ObjectId(703), 1);
+        state.objects.insert(
+            donor,
+            GameObject::new(
+                donor,
+                CardId(2),
+                PlayerId(0),
+                "Sculpture Donor".to_string(),
+                Zone::Battlefield,
+            ),
+        );
+        state.battlefield.push_back(donor);
+
+        let mut sculpture_treasure = canonical_spec("Sculpture Treasure");
+        sculpture_treasure.characteristics.power = Some(1);
+        sculpture_treasure.characteristics.toughness = Some(1);
+        sculpture_treasure.characteristics.core_types =
+            vec![CoreType::Artifact, CoreType::Creature];
+        sculpture_treasure.characteristics.subtypes =
+            vec!["Sculpture".to_string(), "Treasure".to_string()];
+        sculpture_treasure.characteristics.keywords = vec![Keyword::Vigilance];
+        sculpture_treasure.enter_with_counters = vec![(CounterType::Plus1Plus1, 2)];
+        sculpture_treasure.tapped = false;
+        sculpture_treasure.enters_attacking = false;
+        sculpture_treasure.set_blocking_attacker_ref(Some(attacker_pin));
+        sculpture_treasure.source_id = donor;
+
+        let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
+        let copy_payload = CopyTokenSpec {
+            required_attack: None,
+            blocking_attacker: Some(attacker_pin),
+            blocking_choice: TokenBlockingChoice::Pinned,
+            values: Box::new(values),
+            display: DisplayIdentity {
+                display_source: DisplaySource::Token,
+                ..Default::default()
+            },
+            extra_keywords: Vec::new(),
+            additional_modifications: Vec::new(),
+            tapped: true,
+            enters_attacking: true,
+            attack_request: TokenAttackRequest::PerEntrant {
+                first: PlayerId(1),
+                rest: vec![PlayerId(1)],
+            },
+            sacrifice_at: Some(Duration::UntilEndOfCombat),
+            source_id: donor,
+            controller: PlayerId(0),
+            donor: None,
+            double_faced: None,
+        };
+
+        let proposed = ProposedEvent::CreateToken {
+            redirected_to: None,
+            owner: PlayerId(0),
+            spec: Box::new(sculpture_treasure),
+            copy: Some(Box::new(copy_payload)),
+            enter_tapped: EtbTapState::Unspecified,
+            count: 1,
+            appended: Vec::new(),
+            applied: HashSet::new(),
+        };
+
+        let mut events = Vec::new();
+        let ReplacementResult::Execute(ProposedEvent::CreateToken {
+            spec,
+            copy,
+            appended,
+            ..
+        }) = replace_event(&mut state, proposed, &mut events)
+        else {
+            panic!("expected Execute(CreateToken)");
+        };
+
+        assert!(
+            copy.is_none(),
+            "CR 614.6 + CR 707.2: ensure_token_specs must clear the replaced copy payload"
+        );
+        assert_eq!(spec.characteristics.display_name, "Treasure");
+        assert_eq!(spec.characteristics.core_types, vec![CoreType::Artifact]);
+        assert_eq!(spec.characteristics.subtypes, vec!["Treasure".to_string()]);
+        assert_eq!(spec.characteristics.power, None);
+        assert_eq!(spec.characteristics.toughness, None);
+        assert!(spec.characteristics.keywords.is_empty());
+        assert!(spec.tapped, "primary inherits copy.tapped");
+        assert!(
+            spec.enters_attacking,
+            "primary inherits copy.enters_attacking"
+        );
+        assert_eq!(
+            spec.attack_request,
+            TokenAttackRequest::PerEntrant {
+                first: PlayerId(1),
+                rest: vec![PlayerId(1)],
+            },
+            "primary keeps full PerEntrant attack_request"
+        );
+        assert_eq!(spec.blocking_attacker_ref(), Some(attacker_pin));
+        assert_eq!(spec.sacrifice_at, Some(Duration::UntilEndOfCombat));
+        assert_eq!(spec.enter_with_counters, vec![(CounterType::Plus1Plus1, 2)]);
+
+        assert_eq!(appended.len(), 2, "Clue and Food emitted as extra batches");
+        let extra_names: Vec<&str> = appended
+            .iter()
+            .map(|b| b.spec.characteristics.display_name.as_str())
+            .collect();
+        assert_eq!(extra_names, vec!["Clue", "Food"]);
+        for batch in &appended {
+            assert!(batch.copy.is_none());
+            assert_eq!(
+                batch.spec.characteristics.core_types,
+                vec![CoreType::Artifact]
+            );
+            assert_eq!(batch.spec.characteristics.power, None);
+            assert_eq!(batch.spec.characteristics.toughness, None);
+            assert!(batch.spec.tapped, "additional batch inherits copy.tapped");
+            assert!(
+                batch.spec.enters_attacking,
+                "additional batch inherits copy.enters_attacking"
+            );
+            assert_eq!(
+                batch.spec.attack_request,
+                TokenAttackRequest::ChooseDefender,
+                "additional batch projects PerEntrant through for_added_token"
+            );
+            assert_eq!(batch.spec.blocking_attacker_ref(), Some(attacker_pin));
+            assert_eq!(batch.spec.sacrifice_at, Some(Duration::UntilEndOfCombat));
+            assert_eq!(
+                batch.spec.enter_with_counters,
+                vec![(CounterType::Plus1Plus1, 2)]
+            );
+        }
+    }
+
+    /// CR 614.1a + CR 614.6 + CR 111.10: replacing a single token carrying two
+    /// or all three matching subtypes (e.g., Clue + Treasure, or Clue + Food +
+    /// Treasure) still produces exactly one Clue, one Food, and one Treasure
+    /// (total 3, never 2 or 1). Synthetic token — no printed card creates a
+    /// single Clue Treasure token (nearest printed card: Vraska's Sculpture
+    /// Treasure).
+    #[test]
+    fn create_token_applier_ensure_specs_multi_subtype_token_emits_one_of_each_cr_614_6() {
+        use crate::types::proposed_event::TokenCharacteristics;
+
+        fn canonical_spec(name: &str) -> TokenSpec {
+            TokenSpec {
+                required_attack: None,
+                blocking_attacker: None,
+                blocking_attacker_incarnation: None,
+                blocking_choice: Default::default(),
+                characteristics: TokenCharacteristics {
+                    display_name: name.to_string(),
+                    power: None,
+                    toughness: None,
+                    loyalty: None,
+                    core_types: vec![CoreType::Artifact],
+                    subtypes: vec![name.to_string()],
+                    supertypes: Vec::new(),
+                    colors: Vec::new(),
+                    keywords: Vec::new(),
+                },
+                script_name: name.to_string(),
+                static_abilities: Vec::new(),
+                enter_with_counters: Vec::new(),
+                tapped: false,
+                enters_attacking: false,
+                attack_request: TokenAttackRequest::Unspecified,
+                sacrifice_at: None,
+                source_id: ObjectId(0),
+                controller: PlayerId(0),
+                attach_to: crate::types::proposed_event::TokenHostRequest::NotRequested,
+                copied_face: None,
+            }
+        }
+
+        for multi_subtypes in [
+            vec!["Clue".to_string(), "Treasure".to_string()],
+            vec![
+                "Clue".to_string(),
+                "Food".to_string(),
+                "Treasure".to_string(),
+            ],
+        ] {
+            let manufactor = ObjectId(710);
+            let repl = ReplacementDefinition::new(ReplacementEvent::CreateToken)
+                .condition(ReplacementCondition::TokenSubtypeMatches {
+                    subtypes: vec![
+                        "Clue".to_string(),
+                        "Food".to_string(),
+                        "Treasure".to_string(),
+                    ],
+                })
+                .ensure_token_specs(vec![
+                    canonical_spec("Clue"),
+                    canonical_spec("Food"),
+                    canonical_spec("Treasure"),
+                ]);
+            let mut state = test_state_with_object(manufactor, Zone::Battlefield, vec![repl]);
+
+            let mut hybrid = canonical_spec("Hybrid");
+            hybrid.characteristics.subtypes = multi_subtypes.clone();
+            let proposed = ProposedEvent::CreateToken {
+                redirected_to: None,
+                owner: PlayerId(0),
+                spec: Box::new(hybrid),
+                copy: None,
+                enter_tapped: EtbTapState::Unspecified,
+                count: 1,
+                appended: Vec::new(),
+                applied: HashSet::new(),
+            };
+
+            let mut events = Vec::new();
+            let ReplacementResult::Execute(primary) =
+                replace_event(&mut state, proposed, &mut events)
+            else {
+                panic!("expected Execute for {multi_subtypes:?}");
+            };
+            crate::game::effects::token::apply_create_token_after_replacement(
+                &mut state,
+                primary,
+                &mut events,
+            );
+
+            let tokens: Vec<_> = state.objects.values().filter(|o| o.is_token).collect();
+            assert_eq!(
+                tokens.len(),
+                3,
+                "multi-subtype {multi_subtypes:?} must yield exactly 3 tokens"
+            );
+            for expected in ["Clue", "Food", "Treasure"] {
+                let count = tokens
+                    .iter()
+                    .filter(|o| o.card_types.subtypes == vec![expected.to_string()])
+                    .count();
+                assert_eq!(
+                    count, 1,
+                    "multi-subtype {multi_subtypes:?} must yield 1 canonical {expected}"
+                );
+            }
+        }
+    }
+
     fn compound_test_token_spec(name: &str, core: CoreType, source_id: ObjectId) -> TokenSpec {
         use crate::types::proposed_event::TokenCharacteristics;
         let creature = core == CoreType::Creature;
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -40883,6 +42127,7 @@ mod tests {
         state.battlefield.push_back(primal_vigor);
 
         let food_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -41102,6 +42347,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: name.to_string(),
                     power: PtValue::Fixed(power),
@@ -41236,7 +42482,7 @@ mod tests {
         let marker = AppliedReplacementKey::object(donor, 3);
 
         // The creating instruction's spec: tapped, attacking a named
-        // destination, with an end-of-combat sacrifice rider.
+        // destination, with an end-of-combat sacrifice rider and entry counters.
         let mut orig = test_token_spec(PlayerId(0), CoreType::Artifact);
         orig.tapped = true;
         orig.enters_attacking = true;
@@ -41245,6 +42491,7 @@ mod tests {
             rest: Vec::new(),
         };
         orig.sacrifice_at = Some(Duration::UntilEndOfCombat);
+        orig.enter_with_counters = vec![(CounterType::Plus1Plus1, 2)];
 
         let view = || ProposedEvent::CreateToken {
             owner: PlayerId(0),
@@ -41302,10 +42549,16 @@ mod tests {
             Some(Duration::UntilEndOfCombat),
             "the instruction's sacrifice rider is carried"
         );
+        assert_eq!(
+            spec.enter_with_counters,
+            vec![(CounterType::Plus1Plus1, 2)],
+            "CR 122.6a + CR 614.6: the instruction's entry counters are carried once"
+        );
 
         // Copy arm: carried onto the copy payload and the probe spec alike.
         let values = crate::game::printed_cards::intrinsic_copiable_values(&state.objects[&donor]);
         let copy = CopyTokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_choice: Default::default(),
             values: Box::new(values),
@@ -41355,6 +42608,11 @@ mod tests {
         assert!(spec.enters_attacking);
         assert_eq!(spec.attack_request, copy.attack_request);
         assert_eq!(spec.sacrifice_at, copy.sacrifice_at);
+        assert_eq!(
+            spec.enter_with_counters,
+            vec![(CounterType::Plus1Plus1, 2)],
+            "CR 122.6a + CR 614.6: copy substitute wrapper spec carries entry counters once without doubling"
+        );
 
         // Nothing arm: the covered view is dropped.
         assert!(
@@ -41420,6 +42678,7 @@ mod tests {
             .execute(AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Beast".to_string(),
                     power: PtValue::Fixed(3),
@@ -41493,6 +42752,7 @@ mod tests {
     fn token_spec_of(name: &str, core: CoreType, subtype: &str) -> TokenSpec {
         use crate::types::proposed_event::TokenCharacteristics;
         TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -41754,6 +43014,7 @@ mod tests {
         state.battlefield.push_back(halving_season);
 
         let soldier_spec = TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -42303,6 +43564,7 @@ mod tests {
 
         fn artifact_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -42429,6 +43691,7 @@ mod tests {
 
         fn artifact_spec(name: &str) -> TokenSpec {
             TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -42618,6 +43881,7 @@ mod tests {
             redirected_to: None,
             owner: PlayerId(0),
             spec: Box::new(TokenSpec {
+                required_attack: None,
                 blocking_attacker: None,
                 blocking_attacker_incarnation: None,
                 blocking_choice: Default::default(),
@@ -43512,6 +44776,7 @@ mod tests {
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: name.to_string(),
                     power: PtValue::Fixed(2),
@@ -45533,6 +46798,7 @@ mod auto_choice_identity_tests {
                 scope: PreventionScope::AllDamage,
                 damage_source_filter: None,
                 prevention_duration: None,
+                lifetime: crate::types::ability::RedirectionLifetime::Continuous,
             },
             vec![TargetRef::Object(bear)],
             src,
@@ -46243,5 +47509,159 @@ mod departed_token_park_tests {
             pending_candidates_are_current(runner.state(), &pending),
             "the substitute park reads current"
         );
+    }
+}
+
+#[cfg(test)]
+mod land_development {
+    use super::*;
+    use crate::game::scenario::{GameScenario, P0, P1};
+    use crate::game::scenario_db::GameScenarioDbExt;
+    use crate::types::proposed_event::EntryOwnershipActor;
+    #[test]
+    fn outlook_matches_populated_candidates() {
+        let db = crate::test_support::shared_card_db();
+        for (name, board, opponent, witness, seats, expected, tapped) in [
+            (
+                "Clifftop Retreat",
+                vec![],
+                Some("Mountain"),
+                None,
+                4,
+                1,
+                true,
+            ),
+            (
+                "Clifftop Retreat",
+                vec!["Radiant Summit"],
+                None,
+                None,
+                4,
+                0,
+                false,
+            ),
+            ("Castle Vantress", vec!["Island"], None, None, 4, 0, false),
+            ("Castle Vantress", vec![], None, None, 4, 1, true),
+            (
+                "Seachrome Coast",
+                vec!["Forest"; 2],
+                None,
+                None,
+                4,
+                0,
+                false,
+            ),
+            (
+                "Razorverge Thicket",
+                vec!["Forest"; 3],
+                None,
+                None,
+                4,
+                1,
+                true,
+            ),
+            (
+                "Prairie Stream",
+                vec!["Island", "Radiant Summit"],
+                None,
+                None,
+                4,
+                1,
+                true,
+            ),
+            (
+                "Prairie Stream",
+                vec!["Island", "Forest"],
+                None,
+                None,
+                4,
+                0,
+                false,
+            ),
+            ("Sea of Clouds", vec![], None, None, 2, 1, true),
+            ("Spire Garden", vec![], None, None, 3, 0, false),
+            ("Undergrowth Stadium", vec![], None, None, 4, 0, false),
+            ("Thriving Bluff", vec![], None, None, 4, 2, true),
+            ("Thriving Grove", vec![], None, None, 4, 2, true),
+            ("Thran Portal", vec!["Island"; 2], None, None, 4, 1, false),
+            ("Thran Portal", vec!["Island"; 3], None, None, 4, 2, true),
+            ("Forest", vec![], Some("Root Maze"), None, 4, 1, true),
+            ("Blood Crypt", vec![], None, None, 4, 1, true),
+            (
+                "Foreboding Ruins",
+                vec![],
+                None,
+                Some("Blood Crypt"),
+                4,
+                1,
+                false,
+            ),
+            (
+                "Port Town",
+                vec![],
+                None,
+                Some("Prairie Stream"),
+                4,
+                1,
+                false,
+            ),
+            ("Unclaimed Territory", vec![], None, None, 4, 1, false),
+            ("Forest", vec![], None, None, 4, 0, false),
+            ("Port Town", vec![], None, Some("Blood Crypt"), 4, 1, true),
+        ] {
+            let mut s = GameScenario::new_n_player(seats, 42);
+            s.at_phase(crate::types::phase::Phase::PreCombatMain)
+                .with_life(P0, 40);
+            for card in board {
+                s.add_real_card(P0, card, Zone::Battlefield, db);
+            }
+            if let Some(card) = opponent {
+                s.add_real_card(P1, card, Zone::Battlefield, db);
+            }
+            let id = s.add_real_card(P0, name, Zone::Hand, db);
+            let _other = witness.map(|card| s.add_real_card(P0, card, Zone::Hand, db));
+            let r = s.build();
+            let mut event = ProposedEvent::zone_change(id, Zone::Hand, Zone::Battlefield, None);
+            let bare = find_applicable_replacements(r.state(), &event, replacement_registry());
+            if let ProposedEvent::ZoneChange {
+                controller_override,
+                performed_by,
+                ownership_actor,
+                ..
+            } = &mut event
+            {
+                *controller_override = Some(P0);
+                *performed_by = Some(P0);
+                *ownership_actor = EntryOwnershipActor::Player(P0);
+            }
+            let full = find_applicable_replacements(r.state(), &event, replacement_registry());
+
+            assert_eq!(bare, full);
+            assert_eq!(full.len(), expected);
+            let forecast = super::self_entry_tap_outlook(r.state(), id, P0);
+            let expect = if matches!(name, "Thran Portal" | "Blood Crypt")
+                || opponent == Some("Root Maze")
+            {
+                None
+            } else if tapped {
+                Some(EtbTapState::Tapped)
+            } else {
+                Some(EtbTapState::Untapped)
+            };
+            assert_eq!(forecast, expect, "{name}");
+        }
+    }
+
+    #[test]
+    fn modal_faces_have_no_outlook() {
+        let db = crate::test_support::shared_card_db();
+        for name in ["Tangled Florahedron", "Branchloft Pathway"] {
+            let mut scenario = GameScenario::new_n_player(4, 42);
+            scenario.at_phase(crate::types::phase::Phase::PreCombatMain);
+            let id = scenario.add_real_card(P0, name, Zone::Hand, db);
+            let runner = scenario.build();
+            assert!(runner.state().objects[&id].back_face.is_some());
+            assert_eq!(self_entry_tap_outlook(runner.state(), id, P0), None);
+        }
     }
 }

@@ -1136,12 +1136,12 @@ fn sakashima_commander_copy_of_navigator_declines_to_library_bottom() {
 }
 
 // ---------------------------------------------------------------------------
-// CR 730.3a: a merged permanent's library move splits into its components and
+// CR 731.3a: a merged permanent's library move splits into its components and
 // asks the owner for their order. The parked activation must resume when that
 // component delivery finishes, not stay parked behind the priority boundary.
 // ---------------------------------------------------------------------------
 
-/// CR 730.3a + CR 602.2 + CR 601.2h: mutate a Sea-Dasher Octopus under Timestream
+/// CR 731.3a + CR 602.2 + CR 601.2h: mutate a Sea-Dasher Octopus under Timestream
 /// Navigator, activate the merged permanent, and answer the component-order
 /// prompt. The activation is still paid once and grants one extra turn; the
 /// chosen order decides which component is the bottom card.
@@ -1280,7 +1280,7 @@ fn merged_navigator_resumes_after_the_component_order_prompt() {
     } = &activation.waiting_for
     else {
         panic!(
-            "CR 730.3a: the split permanent offers the component order; got {:?}",
+            "CR 731.3a: the split permanent offers the component order; got {:?}",
             activation.waiting_for
         );
     };

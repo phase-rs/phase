@@ -460,7 +460,7 @@ fn worldsouls_rage_keeps_damage_target_and_resolution_land_choice_separate() {
     }
 }
 
-// CR 730.3c + CR 400.7e: a fresh choice among exiled cards is not a reference to
+// CR 731.3c + CR 400.7e: a fresh choice among exiled cards is not a reference to
 // "the object a merged permanent became". Choosing one co-exiled card must move
 // only that card; its split sibling stays in exile.
 #[test]

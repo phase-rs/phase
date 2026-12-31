@@ -95,6 +95,9 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         tapped: _,
         face_down: _,
         face_down_cause: _,
+        face_down_marks_public: _,
+        class_level_public: _,
+        case_solved_public: _,
         flipped: _,
         transformed: _,
         transformation_count: _,
@@ -107,6 +110,9 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         paired_with: _,
         pair_controller: _,
         intensity: _,
+        // Perpetual keyword provenance has no executable AST.
+        // Its private field is covered by `..` below.
+        keyword_origins: _,
         // Printed characteristics, layer caches, colors, costs, display refs and
         // token catalog metadata are inert values.
         name: _,
@@ -213,6 +219,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         layer1_name_origin: _,
         granted_abilities_from: _,
         layer1_copy_effect: _,
+        linked_color: _,
         base_name_origin: _,
         class_level: _,
         cast_from_zone: _,
@@ -231,6 +238,7 @@ fn game_object_reads_last_turn_damage(obj: &GameObject) -> bool {
         phase_status: _,
         is_horde_deck_token: _,
         horde_library_rarity: _,
+        perpetual_pt_bases: _,
         // ---- AST-bearing surfaces ----
         perpetual_mods,
         keywords,
@@ -781,6 +789,7 @@ mod tests {
             },
             power: None,
             toughness: None,
+            perpetual_base_pt: None,
             loyalty: None,
             printed_loyalty: None,
             keywords: vec![],

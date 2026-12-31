@@ -440,6 +440,9 @@ describe("Set draft to real bot match", () => {
         mutationQueue: Promise<void>;
       };
       priv.adapter = adapter;
+      // Installing a host loads the engine's pick clock setting; without it no
+      // pick timer starts.
+      await host.prepareProcedure();
       priv.draftStarted = true;
       priv.activePodSize = 2;
       priv.guestSessions.set(1, { send: vi.fn(async () => {}), close: vi.fn() });

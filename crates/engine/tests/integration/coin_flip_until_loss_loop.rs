@@ -61,10 +61,12 @@ use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::replay::ReplayLog;
-use engine::types::resolution::ResolutionStateWire;
+use engine::types::resolution::{PendingCoinFlipKind, ResolutionStateWire};
 use engine::types::triggers::TriggerMode;
 use engine::types::zones::Zone;
 use rand::Rng;
+
+use crate::support::{coin_sets, only_coin_set};
 
 const ZNDRSPLT: &str = "Partner with Okaun, Eye of Chaos (When this creature enters, target player may put Okaun into their hand from their library, then shuffle.)\nAt the beginning of combat on your turn, flip a coin until you lose a flip.\nWhenever a player wins a coin flip, draw a card.";
 const OKAUN: &str = "Partner with Zndrsplt, Eye of Wisdom (When this creature enters, target player may put Zndrsplt into their hand from their library, then shuffle.)\nAt the beginning of combat on your turn, flip a coin until you lose a flip.\nWhenever a player wins a coin flip, double Okaun's power and toughness until end of turn.";
@@ -284,50 +286,75 @@ fn open_thumb_choice(runner: &mut GameRunner, ral: ObjectId) {
         // CR 614.6: Neither option is a completed coin flip.
         assert!(coin_readings(&result.events).is_empty());
     }
-    assert!(matches!(
-        runner.state().waiting_for,
-        WaitingFor::CoinFlipKeepChoice {
-            player: P0,
-            keep_count: 1,
-            ..
-        }
-    ));
 }
 
-fn thumb_trace(
-    runner: &mut GameRunner,
-    call: Option<CoinFlipCall>,
-) -> Vec<(bool, Option<CoinFlipReading>, usize)> {
-    let trace = [0, 1, 1, 1, 1]
-        .into_iter()
-        .map(|index| {
-            let WaitingFor::CoinFlipKeepChoice {
-                player: P0,
-                results,
-                keep_count: 1,
-                call: offered,
-            } = &runner.state().waiting_for
-            else {
-                panic!("expected one Thumb keep choice per original flip");
-            };
-            assert_eq!(*offered, call);
-            assert_eq!(results.len(), 2);
-            assert_ne!(results[0], results[1]);
-            let kept = results[index];
-            let result = runner
-                .act(GameAction::SelectCoinFlips {
-                    keep_indices: vec![index],
-                })
-                .expect("keep the selected coin");
-            let readings = coin_readings(&result.events);
-            assert_eq!(
-                flips(&result.events),
-                [(P0, kept)],
-                "only the kept coin happened"
-            );
-            (kept, readings[0], runner.state().extra_turns.len())
-        })
-        .collect();
+/// The offered coins (true = heads) of the open Thumb prompt, one set per flip.
+fn thumb_sets(runner: &GameRunner, call: Option<CoinFlipCall>) -> Vec<Vec<bool>> {
+    let WaitingFor::CoinFlipKeepChoice {
+        player: P0,
+        sets,
+        call: offered,
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected a Thumb keep choice");
+    };
+    assert_eq!(*offered, call);
+    coin_sets(sets)
+}
+
+/// What answering every Thumb prompt of Ral's five flips did.
+#[derive(Debug, PartialEq)]
+struct ThumbTrace {
+    /// The number of flips each prompt offered.
+    prompts: Vec<usize>,
+    /// Each flip that happened: the kept coin and what it says about winning.
+    kept: Vec<(bool, Option<CoinFlipReading>)>,
+    extra_turns: usize,
+}
+
+/// Five flips that keep [`FACE_RUN`], read by `reading`, over prompts of `prompts` flips.
+fn face_run_trace(
+    prompts: &[usize],
+    reading: impl Fn(bool) -> Option<CoinFlipReading>,
+    extra_turns: usize,
+) -> ThumbTrace {
+    ThumbTrace {
+        prompts: prompts.to_vec(),
+        kept: FACE_RUN.map(|heads| (heads, reading(heads))).to_vec(),
+        extra_turns,
+    }
+}
+
+fn thumb_trace(runner: &mut GameRunner, call: Option<CoinFlipCall>) -> ThumbTrace {
+    let mut trace = ThumbTrace {
+        prompts: Vec::new(),
+        kept: Vec::new(),
+        extra_turns: 0,
+    };
+    let mut picks = [0, 1, 1, 1, 1].into_iter();
+    while picks.len() > 0 {
+        let sets = thumb_sets(runner, call);
+        let mut keep_indices = Vec::new();
+        let mut kept = Vec::new();
+        for coins in &sets {
+            assert_eq!(coins.len(), 2);
+            assert_ne!(coins[0], coins[1]);
+            let index = picks.next().expect("Ral flips five coins");
+            keep_indices.push(index);
+            kept.push((P0, coins[index]));
+        }
+        let result = runner
+            .act(GameAction::SelectCoinFlips { keep_indices })
+            .expect("keep the selected coins");
+        assert_eq!(flips(&result.events), kept, "only the kept coins happened");
+        trace.prompts.push(sets.len());
+        trace.kept.extend(
+            kept.iter()
+                .map(|&(_, heads)| heads)
+                .zip(coin_readings(&result.events)),
+        );
+    }
+    trace.extra_turns = runner.state().extra_turns.len();
     runner.advance_until_stack_empty();
     assert!(matches!(
         runner.state().waiting_for,
@@ -381,16 +408,7 @@ fn face_only_coin_keep_trace_survives_restore() {
         &engine::database::CardDatabase::default(),
     );
     let trace = thumb_trace(&mut live, Some(CoinFlipCall::FaceOnly));
-    assert_eq!(
-        trace,
-        vec![
-            (W, face_reading(W), 1),
-            (W, face_reading(W), 2),
-            (L, face_reading(L), 2),
-            (W, face_reading(W), 3),
-            (L, face_reading(L), 3),
-        ]
-    );
+    assert_eq!(trace, face_run_trace(&[5], face_reading, 3));
     assert_eq!(
         thumb_trace(&mut restored, Some(CoinFlipCall::FaceOnly)),
         trace
@@ -487,25 +505,27 @@ fn legacy_thumb_coin_choice_keeps_no_call_until_a_new_activation() {
     scenario.add_artifact_from_oracle(P0, "Krark's Thumb", KRARK);
     let mut runner = scenario.build();
     open_thumb_choice(&mut runner, ral);
+    assert_eq!(
+        thumb_sets(&runner, Some(CoinFlipCall::Called))[0],
+        [W, L],
+        "the old card data calls the flips"
+    );
+    // That writer had flipped only the first pair and kept no call with it.
+    runner
+        .state_mut()
+        .active_coin_flip_frame_mut()
+        .expect("the run is parked")
+        .kind = PendingCoinFlipKind::Exactly { remaining: 4 };
+    pin(&mut runner, &[L, W, W, L, L, W, W, L]);
     let mut wire = coin_wire(&mut runner);
     wire["resolution_state_version"] = 27.into();
-    assert_eq!(
-        wire["waiting_for"]["data"]
-            .as_object_mut()
-            .unwrap()
-            .remove("call"),
-        Some(serde_json::json!("Called"))
-    );
+    wire["waiting_for"]["data"] =
+        serde_json::json!({ "player": 0, "results": [true, false], "keep_count": 1 });
     let mut runner = restore_coin_game(wire, &updated);
+    // The first flip was offered alone; the four it still owed are flipped together.
     assert_eq!(
         thumb_trace(&mut runner, None),
-        vec![
-            (W, None, 1),
-            (W, None, 2),
-            (L, None, 2),
-            (W, None, 3),
-            (L, None, 3),
-        ]
+        face_run_trace(&[1, 4], |_| None, 3)
     );
     runner.advance_to_phase(Phase::End);
     runner.advance_to_phase(Phase::PreCombatMain);
@@ -517,13 +537,7 @@ fn legacy_thumb_coin_choice_keeps_no_call_until_a_new_activation() {
     open_thumb_choice(&mut runner, ral);
     assert_eq!(
         thumb_trace(&mut runner, Some(CoinFlipCall::FaceOnly)),
-        vec![
-            (W, face_reading(W), 3),
-            (W, face_reading(W), 4),
-            (L, face_reading(L), 4),
-            (W, face_reading(W), 5),
-            (L, face_reading(L), 5),
-        ]
+        face_run_trace(&[5], face_reading, 5)
     );
 }
 
@@ -581,15 +595,10 @@ fn main_v27_save_resumes_a_legacy_thumb_coin_choice() {
     .expect("decode main's save");
     let db = crate::support::shared_card_db().expect("card fixture");
     let mut runner = restore_persisted_coin_game(saved, db);
+    // The first flip was offered alone; the four it still owed are flipped together.
     assert_eq!(
         thumb_trace(&mut runner, None),
-        vec![
-            (W, None, 1),
-            (W, None, 2),
-            (L, None, 2),
-            (W, None, 3),
-            (L, None, 3),
-        ]
+        face_run_trace(&[1, 4], |_| None, 3)
     );
     assert!(runner.state().stack.is_empty());
 }
@@ -1259,17 +1268,12 @@ fn thumb_copy_magecraft(retarget: bool) {
 }
 
 fn keep_mixed_coin(runner: &mut GameRunner, want: bool) -> Vec<GameEvent> {
-    let WaitingFor::CoinFlipKeepChoice {
-        player,
-        results,
-        keep_count,
-        ..
-    } = runner.state().waiting_for.clone()
+    let WaitingFor::CoinFlipKeepChoice { player, sets, .. } = runner.state().waiting_for.clone()
     else {
         panic!("required Thumb prompt: {:?}", runner.state().waiting_for);
     };
     assert_eq!(player, P0);
-    assert_eq!(keep_count, 1);
+    let results = only_coin_set(&sets);
     assert_eq!(results.len(), 2);
     assert_ne!(results[0], results[1], "reach guard: mixed pair");
     let events = runner

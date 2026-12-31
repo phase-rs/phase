@@ -21,6 +21,7 @@ const wasm = vi.hoisted(() => ({
   submit_deck_for_seat: vi.fn(),
   suggest_lands_for_seat: vi.fn(),
   draft_procedure: vi.fn(),
+  draft_lobby_metadata: vi.fn(),
   check_restorable_draft_session: vi.fn(),
   load_card_database: vi.fn(),
   start_sealed_draft: vi.fn(),
@@ -236,9 +237,23 @@ describe("DraftAdapter engine coordinator", () => {
     const onInvalidatedA = vi.fn();
     const boundA = new DraftAdapter({ onInvalidated: onInvalidatedA });
     wasm.draft_procedure.mockReturnValue({ pod_size: 8 });
+    const lobbyMeta = {
+      source: { type: "Set", data: { layout: { UniformByRound: { codes: ["TST"] } } } },
+      pack_count: 3,
+      pack_set_codes: ["TST", "TST", "TST"],
+      pick_clock: "Timed",
+    };
+    wasm.draft_lobby_metadata.mockReturnValue(lobbyMeta);
     wasm.check_restorable_draft_session.mockReturnValue({ type: "Admitted" });
     wasm.load_card_database.mockReturnValue(42);
     await expect(boundA.draftProcedure("Premier", "Swiss")).resolves.toEqual({ pod_size: 8 });
+    await expect(
+      boundA.draftLobbyMetadata(
+        { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } },
+        "Premier",
+        "Competitive",
+      ),
+    ).resolves.toEqual(lobbyMeta);
     await expect(boundA.checkRestorableSession("{}")).resolves.toEqual({ type: "Admitted" });
     await expect(boundA.loadCardDatabase(new Uint8Array([1]))).resolves.toBe(42);
     await expect(boundA.getViewForSeat(0)).rejects.toThrow("Stale draft engine binding");

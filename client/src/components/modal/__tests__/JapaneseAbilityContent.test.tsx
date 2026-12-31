@@ -4,6 +4,7 @@ import i18n from "i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { useKeyboardShortcuts } from "../../../hooks/useKeyboardShortcuts.ts";
+import { forgetPassPresses } from "../../../game/passPressState.ts";
 import { ensureCardLocale, type LocalizedFace } from "../../../services/engineRuntime.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -280,6 +281,7 @@ describe("global activation boundary", () => {
   }
 
   beforeEach(() => {
+    forgetPassPresses();
     dispatchActionMock.mockReset().mockResolvedValue(undefined);
   });
 
@@ -349,7 +351,7 @@ it("keeps the English clause and safe focus while the source translation loads",
   vi.mocked(ensureCardLocale).mockReturnValue(new Promise((resolve) => { finish = resolve; }));
   const text = "あなたのライブラリーの一番上から３枚のカードを見る。その後、それらを望む順番で戻す。 あなたはあなたのライブラリーを切り直してもよい。\nカードを１枚引く。";
   render(<OptionalEffectModalContent
-    waitingFor={optionalEffectChoiceWaitingForFactory.withData({ source_id: 1, decision_subject_id: 2 }).build()}
+    waitingFor={optionalEffectChoiceWaitingForFactory.withData({ source_id: 1, source_display_name: "Ponder", decision_subject_id: 2 }).build()}
     presentation={{
       source: { object_id: 1, name: "Ponder" },
       trigger_events: [],

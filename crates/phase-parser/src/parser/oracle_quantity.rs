@@ -49,10 +49,10 @@ use crate::parser::oracle_util::{merge_or_filters, parse_count_multiplier};
 use crate::types::ability::TurnWindow;
 use crate::types::ability::{
     AggregateFunction, AttackSubject, CardTypeSetSource, CombatHistoryScope, Comparator,
-    ControllerRef, CountScope, DamageChannel, DamageKindFilter, DevotionColors, FilterProp,
-    ObjectProperty, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope, PossessionAxis,
-    PropertyAggregate, QuantityExpr, QuantityRef, RoundingMode, TargetFilter, ThisWayCause,
-    TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
+    ControllerRef, CountScope, CrewRelation, DamageChannel, DamageKindFilter, DevotionColors,
+    FilterProp, ObjectProperty, ObjectScope, PlayerFilter, PlayerRelation, PlayerScope,
+    PossessionAxis, PropertyAggregate, QuantityExpr, QuantityRef, RoundingMode, TargetFilter,
+    ThisWayCause, TrackedAnaphorSource, TypeFilter, TypedFilter, ZoneRef,
 };
 use crate::types::counter::CounterType;
 use crate::types::event_kinds::PlayerActionKind;
@@ -887,14 +887,14 @@ pub(crate) fn parse_cda_quantity_with_context(
 ) -> Option<QuantityExpr> {
     let text = text.trim().trim_end_matches('.');
 
-    // CR 608.2k: owner-bound possessive pronouns ("its power", "2 plus its
-    // power", "half its toughness"). When the context carries a
+    // CR 608.2k: owner-bound pronouns ("its power", "2 plus its power",
+    // "half its toughness", "the number of counters on it"). When the context carries a
     // `characteristic_pronoun_owner` (set only by the where-X interpreters:
     // `parse_where_x_quantity_expression_with_owner` for boon-granted
     // "it"/"that" tails, and the antecedent rung for a trigger body whose "it"
     // names the trigger event's object — in both the pronoun names that
     // object), the
-    // bare pronoun-characteristic surface binds the owner STRUCTURALLY during
+    // bare pronoun surface binds the owner STRUCTURALLY during
     // this shared parse — every recursive arm below (fractions, multipliers,
     // offsets, sums) re-enters through this same context, so composed and
     // nested forms bind the owner at every level with no post-hoc repair.
@@ -902,12 +902,13 @@ pub(crate) fn parse_cda_quantity_with_context(
     // and fall through to the `Source` arms below unchanged. `None` (every
     // other caller) skips this arm entirely: zero behavior change.
     if let Some(owner) = ctx.characteristic_pronoun_owner {
-        if let Ok((rest, qty)) =
-            nom_quantity::parse_pronoun_characteristic_ref_with_scope(text, owner)
+        if let Ok((_, qty)) = all_consuming(alt((
+            |i| nom_quantity::parse_pronoun_characteristic_ref_with_scope(i, owner),
+            |i| nom_quantity::parse_number_of_counters_on_pronoun_with_scope(i, owner),
+        )))
+        .parse(text)
         {
-            if rest.is_empty() {
-                return Some(QuantityExpr::Ref { qty });
-            }
+            return Some(QuantityExpr::Ref { qty });
         }
     }
 
@@ -2685,6 +2686,8 @@ fn filter_is_nontrivial_for_tracked_set(filter: &crate::types::ability::TargetFi
 ///   - milled this way → `Milled` (CR 701.17a).
 ///   - discarded this way → `Discarded` (CR 701.9a).
 ///   - exiled this way → `Exiled` (CR 701.13a).
+///   - tapped this way → `Tapped` (CR 701.26a). Its suffixes all keep the
+///     leading space, so "untapped this way" is never read as a tap.
 ///
 /// Uses `terminated(take_until(suffix), tag(suffix))` to split at each
 /// recognized suffix, then delegates the prefix to `parse_type_phrase_folding`. The
@@ -2718,6 +2721,9 @@ fn parse_destroyed_or_sacrificed_this_way_filter(
         (" that were exiled this way", ThisWayCause::Exiled),
         (" exiled this way", ThisWayCause::Exiled),
         ("exiled this way", ThisWayCause::Exiled),
+        (" that was tapped this way", ThisWayCause::Tapped),
+        (" that were tapped this way", ThisWayCause::Tapped),
+        (" tapped this way", ThisWayCause::Tapped),
     ];
     for &(suffix, cause) in suffixes {
         // terminated(take_until(suffix), tag(suffix)) parses the noun-phrase
@@ -3718,7 +3724,7 @@ pub(crate) fn parse_for_each_clause(clause: &str) -> Option<QuantityRef> {
     // affected set, so it takes the `_deferred` entry below; for everyone else
     // the pronoun names the ability's own object — exactly what `Source` meant
     // before the scope started carrying provenance, so the AST is unchanged.
-    settle_deferred_counter_anaphor_ref(&mut qty);
+    settle_deferred_counter_anaphor_ref(&mut qty, ObjectScope::Source);
     Some(qty)
 }
 
@@ -3828,11 +3834,11 @@ pub(crate) fn has_kinds_pronoun_census_tail(text: &str) -> bool {
     .is_some()
 }
 
-/// CR 608.2k: Collapse an unbound deferred counter anaphor back to `Source`.
-fn settle_deferred_counter_anaphor_ref(qty: &mut QuantityRef) {
+/// CR 608.2k: bind a deferred counter anaphor to `referent`.
+fn settle_deferred_counter_anaphor_ref(qty: &mut QuantityRef, referent: ObjectScope) {
     if let QuantityRef::CountersOn { scope, .. } = qty {
         if *scope == ObjectScope::Anaphoric {
-            *scope = ObjectScope::Source;
+            *scope = referent;
         }
     }
 }
@@ -3867,9 +3873,12 @@ pub(crate) fn parse_for_each_clause_with_context(
         PlayerAntecedents::for_each_iteration(ctx),
         ctx,
     )?;
-    // CR 608.2k: same settle as `parse_for_each_clause` — the counter-COUNT
-    // anaphor keeps its established reading here, the ability's own object.
-    settle_deferred_counter_anaphor_ref(&mut qty);
+    // CR 608.2k: "it" is the object the trigger is about, else the ability's own object.
+    let referent = ctx
+        .player_antecedents()
+        .characteristic_pronoun_owner
+        .unwrap_or(ObjectScope::Source);
+    settle_deferred_counter_anaphor_ref(&mut qty, referent);
     Some(qty)
 }
 
@@ -4302,6 +4311,27 @@ fn parse_for_each_clause_with_they_controller(
     let mut tp_ctx = for_each_anaphor_context(ctx, &antecedents);
     let (filter, remainder) = parse_type_phrase_folding_with_ctx(clause, &mut tp_ctx);
     if !matches!(filter, TargetFilter::Any) && remainder.trim().is_empty() {
+        // CR 702.122c + CR 400.7: "each creature that crewed it this turn" counts the
+        // crew ledger, which keeps crewers that have since left; every other
+        // crew-history shape stays a filter count for the demotion post-pass.
+        if let TargetFilter::Typed(TypedFilter {
+            type_filters,
+            controller: None,
+            properties,
+        }) = &filter
+        {
+            if let (
+                [TypeFilter::Creature],
+                [FilterProp::CrewedThisTurn {
+                    relation: CrewRelation::CrewedSource,
+                }],
+            ) = (type_filters.as_slice(), properties.as_slice())
+            {
+                return Some(QuantityRef::CrewHistoryCount {
+                    relation: CrewRelation::CrewedSource,
+                });
+            }
+        }
         return Some(QuantityRef::ObjectCount { filter });
     }
 
@@ -8607,7 +8637,7 @@ mod tests {
         }
     }
 
-    /// CR 701.27g: "for each transformed permanent you control" counts
+    /// CR 701.27h: "for each transformed permanent you control" counts
     /// transformed permanents through the shared typed-filter grammar. Reverting
     /// the `FilterProp::Transformed` adjective support drops the property and
     /// collapses Mutagen Connoisseur's static to a flat modifier.
@@ -9932,6 +9962,41 @@ mod tests {
             ),
             "controller-bearing prefix must not become a clean FilteredTrackedSetSize, got {result:?}"
         );
+    }
+
+    /// CR 701.26a: "tapped this way" names its producer action, so the count
+    /// reads only the permanents that instruction or cost tapped.
+    #[test]
+    fn creatures_tapped_this_way_are_counted_by_cause() {
+        let tapped = |qty: &QuantityRef| {
+            matches!(
+                qty,
+                QuantityRef::FilteredTrackedSetSize {
+                    filter,
+                    caused_by: Some(ThisWayCause::Tapped),
+                    destination: None,
+                } if matches!(filter.as_ref(), TargetFilter::Typed(typed)
+                    if typed.type_filters == [TypeFilter::Creature])
+            )
+        };
+        // Burn at the Stake.
+        let expr =
+            parse_event_context_quantity("three times the number of creatures tapped this way");
+        assert!(
+            matches!(
+                &expr,
+                Some(QuantityExpr::Multiply { factor: 3, inner })
+                    if matches!(inner.as_ref(), QuantityExpr::Ref { qty } if tapped(qty))
+            ),
+            "{expr:?}"
+        );
+        // Explosive Singularity.
+        let qty = parse_for_each_clause("creature tapped this way");
+        assert!(qty.as_ref().is_some_and(tapped), "{qty:?}");
+        // No card counts permanents untapped this way; the nearest printed clause is
+        // Devout Invocation's "for each creature tapped this way".
+        let qty = parse_for_each_clause("creature untapped this way");
+        assert!(!qty.as_ref().is_some_and(tapped), "{qty:?}");
     }
 
     /// NEGATIVE: the landing-zone combinator is bounce/graveyard only — a

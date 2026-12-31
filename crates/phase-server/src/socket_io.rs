@@ -633,7 +633,18 @@ async fn write_socket<S>(
                     #[cfg(test)]
                     let mut sink =
                         crate::socket_test_hooks::FlushGateSink::new(&mut sink, flush_gate);
-                    sink.send(frame).await
+                    let frames = match control.encoding() {
+                        Encoding::ChunkedText => {
+                            wire::chunk_text_frame(frame, wire::MAX_CHUNKED_TEXT_FRAME_BYTES)
+                        }
+                        Encoding::Pending | Encoding::Plain | Encoding::GzipEnvelope => {
+                            vec![frame]
+                        }
+                    };
+                    for frame in frames {
+                        sink.send(frame).await?;
+                    }
+                    Ok(())
                 }
                 // Reading Close already queued the library's echo. poll_close
                 // flushes it without attempting a second SendAfterClosing.
@@ -760,7 +771,7 @@ async fn read_socket<S>(
                 let encoding = control.encoding();
                 let heartbeat = match encoding {
                     Encoding::Pending => HeartbeatInspection::Deferred,
-                    Encoding::Plain | Encoding::GzipEnvelope => {
+                    Encoding::Plain | Encoding::GzipEnvelope | Encoding::ChunkedText => {
                         if let Some(timestamp) = control.probe_heartbeat(&frame) {
                             control.application_pong(timestamp, encoding.wire_format());
                             control.note_application_activity();
@@ -1112,6 +1123,7 @@ fn state_frame(message: &ServerMessage) -> StateFrame<'_> {
         | ServerMessage::InteractionPreviewFailed { .. }
         | ServerMessage::OpponentDisconnected { .. }
         | ServerMessage::OpponentReconnected { .. }
+        | ServerMessage::AwaitedSeats { .. }
         | ServerMessage::GameOver { .. }
         | ServerMessage::AiDriverFault { .. }
         | ServerMessage::TerminalBootstrapResult { .. }
@@ -1882,6 +1894,7 @@ mod codec_tests {
             category: LogCategory::Game,
             segments: vec![LogSegment::Text("bounded presentation fixture".repeat(512))],
             presentation: Default::default(),
+            token_image_ref: None,
         }];
         update
     }
@@ -3738,6 +3751,7 @@ mod socket_tests {
                     Encoding::GzipEnvelope => {
                         facade.set_wire_format(Some(WireFormat::GzipEnvelopeV1))
                     }
+                    Encoding::ChunkedText => unreachable!("the loop names the unchunked encodings"),
                 }
                 codec_facade.set_wire_format(
                     (encoding == Encoding::GzipEnvelope).then_some(WireFormat::GzipEnvelopeV1),

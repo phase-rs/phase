@@ -12,6 +12,10 @@ import {
   buildPriorityWaitingFor,
 } from "../../../test/factories/gameStateFactory.ts";
 import { ActionButton } from "../ActionButton";
+import { forgetPassPresses } from "../../../game/passPressState.ts";
+
+// Each test starts with no press behind it.
+afterEach(forgetPassPresses);
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
@@ -178,8 +182,9 @@ describe("the empty-stack pass buttons say what the pass does", () => {
     expect(buttons.map((b) => (b.textContent ?? "").trim())).toEqual(["Waiting", "End turn"]);
     expect(screen.queryByRole("button", { name: /^Go to Combat$/ })).not.toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    // Waiting is switched off by attribute: `disabled` would drop the focus of the button that was pressed.
     for (const button of buttons) {
-      expect(button).toBeDisabled();
+      expect(button.matches(':disabled, [aria-disabled="true"]')).toBe(true);
       fireEvent.click(button);
     }
     expect(dispatchAction).not.toHaveBeenCalled();

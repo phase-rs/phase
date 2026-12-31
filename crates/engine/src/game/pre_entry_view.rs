@@ -329,7 +329,7 @@ impl PreEntryRulesView {
     /// The die-roll pipeline writes nothing else the game keeps: its matcher reads
     /// nothing, its applier writes only the event, the `RollDice` / `RollDie` pair
     /// stashes no post-replacement continuation, and the replacement index is
-    /// rebuilt per pipeline call. CR 104.4b + CR 732: a remembered ordering that
+    /// rebuilt per pipeline call. CR 104.4b + CR 733: a remembered ordering that
     /// answers a prompt inside the pipeline counts as a loop decision, so the
     /// decision tally is handed over too.
     pub(crate) fn replace(
@@ -697,7 +697,7 @@ If you control five or more untapped lands, this creature enters with two +1/+1 
         }
     }
 
-    /// CR 104.4b + CR 732.2a: a decision answered while a step runs on the view
+    /// CR 104.4b + CR 733.2a: a decision answered while a step runs on the view
     /// (a remembered order replayed inside the pipeline) counts for the game, so the
     /// handover carries the loop-decision tally with the pending record and tail.
     #[test]

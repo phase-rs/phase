@@ -171,7 +171,7 @@ describe("classifySetupFrame", () => {
     expect(classifySetupFrame("game", refused(4), 4)).toEqual({ kind: "other" });
   });
 
-  it.each(["Pong", "OpponentReconnected", "PlayerSlotsUpdate"])("leaves %s unclassified", (type) => {
+  it.each(["Pong", "OpponentReconnected", "PlayerSlotsUpdate", "AwaitedSeats"])("leaves %s unclassified", (type) => {
     expect(classifySetupFrame("game", frame(type, {}))).toEqual({ kind: "other" });
   });
 

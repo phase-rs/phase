@@ -10,7 +10,7 @@ const cards = Object.fromEntries(["Beseech the Mirror", "Memnite", "Forest"].map
 }));
 
 for (const answer of ["accept", "decline", "cancel"]) {
-  test(`bargain_prompt — ${answer}`, async ({ page }) => {
+  test(`bargain_prompt — ${answer}`, { tag: "@smoke" }, async ({ page }) => {
     await page.route("**/card-data.json", (route) => route.fulfill({ json: cards }));
     await page.route("**/scryfall-*.json", (route) => route.fulfill({ json: {} }));
     await page.goto("/");

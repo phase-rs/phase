@@ -86,6 +86,10 @@ pub(super) fn keyword_view(r: &GameRunner, id: ObjectId, c: &str, keyword: &str)
     )
 }
 pub(super) fn family_view(r: &GameRunner, id: ObjectId, family: Value) -> Value {
+    binary_view(r, id, json!({"type":"PayKeywordCost","family":family}))
+}
+
+pub(super) fn binary_view(r: &GameRunner, id: ObjectId, question: Value) -> Value {
     let state = r.state();
     let obj = &state.objects[&id];
     let before = checkpoint(state);
@@ -112,7 +116,7 @@ pub(super) fn family_view(r: &GameRunner, id: ObjectId, family: Value) -> Value 
         })
     });
     let mut expected = json!({
-        "question":{"type":"PayKeywordCost","family":family},
+        "question":question,
         "source":{"name":obj.name,"object_id":id},
         "trigger_events":[], "done_steps":[], "later_steps":[],
         "default_answer":null, "outcomes":outcomes
@@ -284,7 +288,7 @@ fn foretold_four_branches() {
             let grant = card(&mut s, P0, "As Foretold", Zone::Battlefield);
             s.with_counter(grant, engine::types::counter::CounterType::Time, 1);
             let mut r = start(s, id);
-            legacy(&r);
+            super::casting_cost::zero(&r, id);
             let (cost, p) = offer(&r, id);
             assert_eq!(
                 *cost,
@@ -443,7 +447,13 @@ pub(super) fn check_filtered(r: &GameRunner, id: ObjectId, wrong: Keyword) {
             0 => *player = P1,
             1 => p.object_id = ObjectId(0),
             2 => p.card_id.0 ^= 1,
-            3 => *origin = Origin::Casualty,
+            3 => {
+                *origin = if *origin == Origin::Casualty {
+                    Origin::Bargain
+                } else {
+                    Origin::Casualty
+                }
+            }
             4 => *gift_kind = Some(GiftKind::Card),
             5 => *cost = optional("{4}"),
             6 => *times_kicked = 1,
@@ -1018,19 +1028,25 @@ fn modifiers() {
     }
 }
 
+/// CR 702.27a: The spell with buyback offers its own additional cost.
+#[test]
+fn memory_crystal_offers_no_buyback() {
+    let (r, id) = spell("Memory Crystal", "CCC");
+    assert!(!matches!(
+        r.state().waiting_for,
+        WaitingFor::OptionalCostChoice { .. }
+    ));
+    finished(&r, id, &[], 3);
+}
+
 #[test]
 fn excluded_faces() {
-    for (name, budget, c) in [
-        ("Memory Crystal", "CCC", "{0}"),
-        ("Innocuous Insect", "CCUUU", "{1}{U}"),
-    ] {
-        let (mut r, id) = spell(name, budget);
-        assert_eq!(offer(&r, id).0, &optional(c));
-        assert!(r.state().objects[&id].keywords.contains(&keyword(c)));
-        withheld(r.state());
-        answer(&mut r, 1);
-        finished(&r, id, &[], 3);
-    }
+    let (mut r, id) = spell("Innocuous Insect", "CCUUU");
+    assert_eq!(offer(&r, id).0, &optional("{1}{U}"));
+    assert!(r.state().objects[&id].keywords.contains(&keyword("{1}{U}")));
+    withheld(r.state());
+    answer(&mut r, 1);
+    finished(&r, id, &[], 3);
 }
 
 fn decline_nonmana(r: &mut GameRunner, id: ObjectId, expected: AbilityCost, spent: u32) {

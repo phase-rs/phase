@@ -12,6 +12,7 @@ import { useIsMobile } from "../../hooks/useIsMobile.ts";
 import { useIsPhoneScreen } from "../../hooks/useIsPhoneScreen.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import type { ZoneCollapseMode } from "../../stores/preferencesStore.ts";
+import { useShownCount, useShownMembers } from "../../stores/pileLossStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
 import type { GroupedPermanent } from "../../viewmodel/battlefieldProps.ts";
@@ -45,8 +46,6 @@ interface BattlefieldZoneOverflowProps {
   /** Mark inline opponent cards so the action rail's hint keeps clear of them. */
   opponentCards?: boolean;
   multiplayerOpponent?: boolean;
-  /** This row is the viewer's lowest battlefield row, the one against the hand strip. */
-  viewerBottomRow?: boolean;
 }
 
 const ZONE_COLLAPSE_MODES: ZoneCollapseMode[] = ["auto", "on", "off"];
@@ -63,6 +62,24 @@ const SPLIT_COLLAPSE_GROUPS = 4;
 // bodies — a lone 20-token Saproling swarm shouldn't trip the overflow.
 const MOBILE_COLLAPSE_CREATURE_GROUPS = 6;
 const DESKTOP_COLLAPSE_CREATURE_GROUPS = 12;
+// Collapse decisions remember their current state (hysteresis): group counts
+// jitter as cards tap/untap, take damage, or gain/lose counters, and a pure
+// threshold compare would flip a crowded row between inline cards and summary
+// tiles on every such change. Once collapsed, a row re-expands only after the
+// count falls this far back under the bound. A bound change itself (resize,
+// viewport) re-decides from scratch — those are deliberate, not jitter.
+const COLLAPSE_HYSTERESIS_GROUPS = 2;
+
+function exceedsWithHysteresis(
+  wasExceeded: boolean,
+  metric: number,
+  bound: number,
+  boundChanged: boolean,
+): boolean {
+  if (boundChanged) return metric > bound;
+  if (!wasExceeded) return metric > bound;
+  return metric > bound - COLLAPSE_HYSTERESIS_GROUPS;
+}
 const MANA_COLOR_ORDER: Array<ManaColor | "Colorless"> = [
   "White",
   "Blue",
@@ -92,7 +109,6 @@ export function BattlefieldZoneOverflow({
   renderInlineRow,
   opponentCards = false,
   multiplayerOpponent = false,
-  viewerBottomRow = false,
 }: BattlefieldZoneOverflowProps) {
   const { t } = useTranslation("game");
   const [open, setOpen] = useState(false);
@@ -107,6 +123,7 @@ export function BattlefieldZoneOverflow({
       ? SPLIT_COLLAPSE_GROUPS
       : (compact ? MOBILE_COLLAPSE_GROUPS : DESKTOP_COLLAPSE_GROUPS);
   const objectIds = useMemo(() => groups.flatMap((group) => group.ids), [groups]);
+  const shownCount = useShownCount(objectIds);
   // Collapse by DISTINCT stack count, never body count: identical permanents
   // already render as one grouped tile, so 7 Forests + 2 duals reads as ~3
   // visible stacks — the space a body count of 9 implies is never actually
@@ -123,7 +140,31 @@ export function BattlefieldZoneOverflow({
   // or a crowded row, fits its cards and falls back to the pile.
   const crowded = collapseMetric > threshold;
   const fitted = isCreatures && (multiplayerOpponent || crowded);
-  const collapsed = !isCreatures && (collapseMode === "on" || (collapseMode === "auto" && crowded));
+  // The auto-collapse decision remembers its current state (hysteresis): group
+  // counts jitter as cards tap/untap, take damage, or gain/lose counters, and
+  // a pure threshold compare would flip a crowded row between inline cards and
+  // the summary launcher on every such change. Once collapsed, the row
+  // re-expands only after the count falls back under the bound by
+  // COLLAPSE_HYSTERESIS_GROUPS. A bound change itself (resize, viewport)
+  // re-decides from scratch — those are deliberate, not jitter.
+  const collapsedRef = useRef(false);
+  const prevThresholdRef = useRef<number | null>(null);
+  const thresholdChanged =
+    prevThresholdRef.current === null || prevThresholdRef.current !== threshold;
+  prevThresholdRef.current = threshold;
+  if (collapseMode === "on") {
+    collapsedRef.current = true;
+  } else if (collapseMode === "off") {
+    collapsedRef.current = false;
+  } else {
+    collapsedRef.current = exceedsWithHysteresis(
+      collapsedRef.current,
+      collapseMetric,
+      threshold,
+      thresholdChanged,
+    );
+  }
+  const collapsed = !isCreatures && collapsedRef.current;
 
   useEffect(() => {
     if (!open) return;
@@ -154,9 +195,9 @@ export function BattlefieldZoneOverflow({
     <button type="button" data-creature-pile-launcher="" data-grouped-ids={objectIds.join(" ")}
       style={KEEP_TAP_SIZE}
       className="shrink-0 whitespace-nowrap rounded border border-white/30 bg-slate-950 px-1 text-xs text-white [@media(pointer:coarse)]:min-h-[44px] [@media(pointer:coarse)]:min-w-[44px]"
-      aria-label={t("battlefieldOverflow.creatures.open", { count: objectIds.length })}
+      aria-label={t("battlefieldOverflow.creatures.open", { count: shownCount })}
       onClick={() => setOpen(true)}>
-      {t("battlefieldOverflow.creatures.label")} · {objectIds.length}
+      {t("battlefieldOverflow.creatures.label")} · {shownCount}
     </button>
   ) : (
     <ZoneSummaryTile groups={groups} objectIds={objectIds} zone={zone}
@@ -167,7 +208,6 @@ export function BattlefieldZoneOverflow({
     dividerBeforeIndex={dividerBeforeIndex} className={className}
     splitOverview={splitOverview} opponentCards={opponentCards}
     fitted={fitted} overflow={launcher} reserveBlock={!renderInlineRow}
-    viewerBottomRow={viewerBottomRow}
     // Your own creatures never go behind a pile: you pick them one by one to attack and block, so they stay and scroll.
     scrollFallback={isCreatures && !opponentCards
       ? <CreatureOverview groups={groups} objectIds={objectIds} onOpen={() => setOpen(true)} />
@@ -237,6 +277,7 @@ interface CreatureOverviewProps {
  */
 function CreatureOverview({ groups, objectIds, onOpen }: CreatureOverviewProps) {
   const { t } = useTranslation("game");
+  const shownCount = useShownCount(objectIds);
   const selectedAttackers = useUiStore((s) => s.selectedAttackers);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
   const { committedAttackerIds, incomingAttackerCounts } = useBoardInteractionState();
@@ -293,7 +334,7 @@ function CreatureOverview({ groups, objectIds, onOpen }: CreatureOverviewProps) 
           {t("battlefieldOverflow.creatures.label")}
         </span>
         <span className="rounded-full bg-white/10 px-2 py-0.5 text-[11px] font-black tabular-nums text-white" data-board-surface="">
-          {objectIds.length}
+          {shownCount}
         </span>
         <CreatureSummary groups={groups} inHeader />
         {edges.bottom && (
@@ -306,7 +347,7 @@ function CreatureOverview({ groups, objectIds, onOpen }: CreatureOverviewProps) 
           type="button"
           onClick={onOpen}
           style={KEEP_TAP_SIZE}
-          aria-label={t("battlefieldOverflow.creatures.open", { count: objectIds.length })}
+          aria-label={t("battlefieldOverflow.creatures.open", { count: shownCount })}
           className="rounded-md bg-white/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.14em] text-slate-200 transition hover:bg-white/20 hover:text-white"
         >
           {t("battlefieldOverflow.creatures.viewAll")}
@@ -403,7 +444,7 @@ function ZoneSummaryTile({
       .filter((obj): obj is GameObject => obj != null),
     [gameState?.objects, objectIds],
   );
-  const cardCount = objectIds.length;
+  const cardCount = useShownCount(objectIds);
   const interaction = useMemo(() => {
     let activatable = 0;
     let attacking = 0;
@@ -822,9 +863,10 @@ function SupportCounts({ counts }: { counts: SupportTypeCounts }) {
 function CreatureSummary({ groups, inHeader = false }: { groups: GroupedPermanent[]; inHeader?: boolean }) {
   const { t } = useTranslation("game");
   const objects = useGameStore(s => s.gameState?.objects);
+  const shownIds = useShownMembers(groups.flatMap(({ ids }) => ids));
   let power = 0;
   let toughness = 0;
-  for (const group of groups) for (const id of group.ids) {
+  for (const id of shownIds) {
     power += objects?.[id]?.power ?? 0;
     toughness += objects?.[id]?.toughness ?? 0;
   }
@@ -860,7 +902,7 @@ function BattlefieldZoneDrawer({
   panelRef,
 }: BattlefieldZoneDrawerProps) {
   const { t } = useTranslation("game");
-  const objectCount = groups.reduce((total, group) => total + group.count, 0);
+  const objectCount = useShownCount(groups.flatMap(({ ids }) => ids), groups.reduce((total, group) => total + group.count, 0));
 
   return (
     <div className="fixed inset-0 z-[58] overscroll-contain">
@@ -873,11 +915,12 @@ function BattlefieldZoneDrawer({
       />
       <div
         ref={panelRef}
+        data-battlefield-drawer={side}
         role="dialog"
         aria-modal="true"
         aria-label={t(`battlefieldOverflow.${zone}.title`, { count: objectCount })}
         tabIndex={-1}
-        className={`absolute top-0 flex h-full w-[min(22rem,85vw)] flex-col border-white/10 bg-[#0b1020]/96 shadow-2xl backdrop-blur-md outline-none ${
+        className={`absolute top-0 flex h-full w-[var(--battlefield-drawer-width)] flex-col border-white/10 bg-[#0b1020]/96 shadow-2xl backdrop-blur-md outline-none ${
           side === "left" ? "left-0 border-r" : "right-0 border-l"
         }`}
       >
@@ -913,6 +956,7 @@ function BattlefieldZoneDrawer({
             groups={groups}
             rowType={zone}
             fixedSize={zone === "creatures"}
+            showExpandedPileCount={zone === "creatures"}
             dividerBeforeIndex={dividerBeforeIndex}
             className={`${zone === "lands" ? "justify-start" : zone === "creatures" ? "[justify-content:safe_center]" : "[justify-content:safe_flex-end]"} ${className ?? ""}`}
           />

@@ -15,7 +15,7 @@ import { ShellProvider } from "../../components/chrome/ShellContext";
 import { DRAFT_WORKSPACE_PREFERENCES_KEY } from "../../constants/storage";
 import type { DraftWorkspaceProps } from "../../components/draft/workspace/DraftWorkspace";
 import type { DraftWorkspaceState } from "../../components/draft/workspace/types";
-import type { ResponsiveDraftLayout } from "../../components/draft/workspace/workspacePreferences";
+import { DRAFT_WORKSPACE_PACK_SCALE_DEFAULT, type ResponsiveDraftLayout } from "../../components/draft/workspace/workspacePreferences";
 import type { DraftPoolGroupKind } from "../../adapter/draft-adapter";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { DraftPodPage } from "../DraftPodPage";
@@ -621,7 +621,7 @@ describe("DraftPodPage workspace", () => {
     fireEvent.click(screen.getByRole("button", { name: "Continue" }));
     const setItem = vi.spyOn(Storage.prototype, "setItem");
 
-    for (const [raw, repaired] of [[1.11, 1.11], [0.734, 0.73], [0, 0.4], [3, 2.9], [Number.NaN, 1.65]] as const) {
+    for (const [raw, repaired] of [[1.11, 1.11], [0.734, 0.73], [0, 0.4], [3, 2.9], [Number.NaN, DRAFT_WORKSPACE_PACK_SCALE_DEFAULT]] as const) {
       setItem.mockClear();
       await act(async () => captured.presentation!.setPackScale(raw));
       expect(captured.presentation!.packScale).toBe(repaired);

@@ -1,9 +1,9 @@
 // engine-citation-gate: symbol anchors only
 //! PR-7 Phase 3 — interactive loop-shortcut protocol + APNAP response window.
 //!
-//! Covers the CR 732.2a/b/c live-detect bridge, `LoopDetectionMode::Interactive`, the
+//! Covers the CR 733.2a/b/c live-detect bridge, `LoopDetectionMode::Interactive`, the
 //! `WaitingFor::LoopShortcut`/`RespondToShortcut` states, the `DeclareShortcut`/
-//! `RespondToShortcut` actions, the CR 732.4 all-mandatory no-loss draw, and the
+//! `RespondToShortcut` actions, the CR 733.4 all-mandatory no-loss draw, and the
 //! conservative Shorten → priority window.
 
 use crate::loop_period_remade_token_source::repetitions;
@@ -28,8 +28,8 @@ use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoPassRequest, CastPaymentMode, GameEnd, GameState, LoopDetectionMode, StackEntryKind,
-    WaitingFor, YieldTarget,
+    AutoPassRequest, CastPaymentMode, GameEnd, GameEndCause, GameState, LoopDetectionMode,
+    StackEntryKind, WaitingFor, YieldTarget,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -47,7 +47,7 @@ const P2: PlayerId = PlayerId(2);
 
 /// The one-element ranking a schedule step carries when it names a single object: a
 /// `Ranking::one(Object(src))` IS the pre-parameterization constant subject, so every site
-/// below is a re-spelling with no behaviour delta (CR 732.2a — only the head is ever
+/// below is a re-spelling with no behaviour delta (CR 733.2a — only the head is ever
 /// resolved within one drive).
 fn obj_rank(src: YieldTarget) -> Ranking {
     Ranking::one(AnnouncementSubject::Object(src))
@@ -164,7 +164,7 @@ fn setup_2p_drain_with_uncast_hulk() -> (GameRunner, ObjectId, ObjectId) {
     (runner, kickoff, hulk)
 }
 
-/// CR 732.2a + CR 601.2f: an UNCAST Blaster Hulk in hand must not stop an unrelated, energy-free
+/// CR 733.2a + CR 601.2f: an UNCAST Blaster Hulk in hand must not stop an unrelated, energy-free
 /// recurrence from certifying. Its self-spell reduction functions in hand (CR 113.6 —
 /// `active_zones` opts into Hand/Library), but the period pays no energy, so the journal it
 /// prices on is zero on both compared frames and its price cannot differ between repeats. Under
@@ -218,7 +218,60 @@ fn uncast_blaster_hulk_in_hand_does_not_block_drain_loop_certification() {
     );
 }
 
-/// CR 601.2f + CR 107.14 + CR 732.2a: the control that keeps the test above from being a blanket
+/// Marauding Blight-Priest and Exquisite Blood. Without an answer in P1's hand the engine crowns
+/// P0 and P1's life total is unbounded. With one, P1 accepts a number of repetitions, which are
+/// played, so P1 leaves with the life total they reached.
+#[test]
+fn a_printed_drain_shows_a_life_total_only_where_its_repetitions_are_played() {
+    let lives = |runner: &GameRunner| -> Vec<Option<i32>> {
+        let standings = recorded_result(runner).standings;
+        assert_eq!(
+            standings
+                .iter()
+                .map(|standing| (standing.players.clone(), standing.place, standing.won))
+                .collect::<Vec<_>>(),
+            [(vec![P0], 1, true), (vec![P1], 2, false)]
+        );
+        standings.iter().map(|standing| standing.life).collect()
+    };
+
+    let (mut crowned, wine) = setup_2p_drain(LoopDetectionMode::Interactive);
+    let _ = crowned.cast(wine).resolve();
+    let (_events, end) = drive_collect(&mut crowned, 500);
+    assert_eq!(end, WaitingFor::GameOver { winner: Some(P0) });
+    assert!(
+        life(&crowned, P1) > 0 && !is_eliminated(&crowned, P1),
+        "reach guard: the shortcut ended the game"
+    );
+    assert_eq!(lives(&crowned), [None, None]);
+
+    let (mut played, wine, _bolt, _priest) = setup_2p_blight_priest_drain();
+    let _ = played.cast(wine).resolve();
+    let (_events, offer) = drive_collect(&mut played, 500);
+    assert!(
+        matches!(offer, WaitingFor::LoopShortcut { .. }),
+        "{offer:?}"
+    );
+    declare_and_accept(&mut played, IterationCount::Fixed(19));
+    assert_eq!(
+        played.state().waiting_for,
+        WaitingFor::GameOver { winner: Some(P0) }
+    );
+    assert_eq!(
+        lives(&played),
+        [Some(life(&played, P0)), Some(life(&played, P1))]
+    );
+    assert!(life(&played, P1) <= 0);
+}
+
+fn recorded_result(runner: &GameRunner) -> engine::types::game_record::FinishedGame {
+    let record = runner.state().game_record.get().as_ref();
+    let finished = &record.expect("the game is recorded").finished;
+    assert_eq!(finished.len(), 1);
+    finished[0].clone()
+}
+
+/// CR 601.2f + CR 107.14 + CR 733.2a: the control that keeps the test above from being a blanket
 /// exemption. On the SAME production board with the SAME real Hulk, a frame where the journal the
 /// reduction reads has MOVED (the shape one `{E}{E}` payment leaves) must compare UNEQUAL: the
 /// journal is projected out of the comparison, so without the period-tied veto these frames would
@@ -404,12 +457,12 @@ fn robots(state: &GameState) -> usize {
         .count()
 }
 
-/// CR 107.14 + CR 601.2f + CR 732.2a/c: a PRINTED `{E}{E}{E}` period driven through the
+/// CR 107.14 + CR 601.2f + CR 733.2a/c: a PRINTED `{E}{E}{E}` period driven through the
 /// production recorded road. Its first activation is enough for the confirmer to name, CONFIRM
 /// and OFFER the period (reach control: the recurrence/offer boundary really is reached), and the
 /// offer is the counting replay's SPEND bound — the reserve left at the offer divided by three —
 /// not an unbounded ∞ certificate, because every repetition consumes counters. An accepted take
-/// replays the printed payment each time (CR 732.2c).
+/// replays the printed payment each time (CR 733.2c).
 ///
 /// The real Blaster Hulk in hand is the ONLY variable between the two runs (CR 601.2f): its
 /// projection-priced reduction must neither suppress the confirmed period nor change what the
@@ -523,7 +576,7 @@ fn printed_energy_activation_period_reaches_the_recorded_offer_and_replays_each_
     );
 }
 
-/// CR 107.14 + CR 732.2a: Paying energy costs records the per-turn payment in
+/// CR 107.14 + CR 733.2a: Paying energy costs records the per-turn payment in
 /// `energy_paid_or_lost_this_turn`. When this tally nears `u32::MAX`, the counting replay
 /// in period confirmation probes successive payments until tally addition fails.
 /// The failure must propagate as a typed refusal (`LifeChangeUnrepresentable`) rather than
@@ -566,7 +619,7 @@ fn printed_energy_counting_replay_stops_on_tally_overflow_without_panicking() {
     );
 }
 
-/// CR 107.14 + CR 732.2a: When `energy_paid_or_lost_this_turn` cannot fit further cycles,
+/// CR 107.14 + CR 733.2a: When `energy_paid_or_lost_this_turn` cannot fit further cycles,
 /// the payment settlement in costs propagates `EngineError::LifeChangeUnrepresentable`
 /// cleanly without panicking (#10543).
 #[test]
@@ -626,7 +679,7 @@ fn printed_energy_initial_confirmation_refuses_when_cycle_unrepresentable_withou
     );
 }
 
-/// CR 107.14 + CR 732.2a: a batched take honours the bound a performed one does. Four Decoction
+/// CR 107.14 + CR 733.2a: a batched take honours the bound a performed one does. Four Decoction
 /// Modules refund one energy more than each Robot's `{E}{E}{E}` (an energy gained and three paid
 /// each repetition), so the offer states the repetitions the nearer `u32` counter holds, and the
 /// take lands it on the limit whether its middle repetitions are applied or performed.
@@ -1130,7 +1183,7 @@ fn printed_harnessed_lightning_pays_its_minted_energy_prompt_at_the_signed_limit
     ));
 }
 
-/// CR 107.14 + CR 601.2f + CR 732.2a/c: three printed Modules refund Assembly Line's
+/// CR 107.14 + CR 601.2f + CR 733.2a/c: three printed Modules refund Assembly Line's
 /// payment, so the recorded offer is unbounded even though Hulk's cost journal keeps moving.
 /// The accepted fixed take must replay those gross payments, not merely mark token growth.
 #[test]
@@ -1468,7 +1521,7 @@ fn interactive_3p_optional_cascade_apnap_accept_win() {
 /// after every action.
 ///
 /// **Fixture pin:** P1 accepts first, so the window measured is P2's with `remaining_players`
-/// empty — the seat whose `Accept` is the materializing one (CR 732.2c: the shortcut is taken once
+/// empty — the seat whose `Accept` is the materializing one (CR 733.2c: the shortcut is taken once
 /// the last player has answered). On a window that still has a queued
 /// responder an `Accept` merely advances the poll, which is why the shorter window would pass
 /// vacuously. The enumeration reach guard (the Accept and the issued Shorten) is what keeps the
@@ -1528,9 +1581,11 @@ fn shortcut_accept_validation_does_not_take_the_shortcut() {
             actions.as_slice(),
             [GameAction::RespondToShortcut {
                 response: ShortcutResponse::Accept
+            }, GameAction::RespondToShortcut {
+                response: ShortcutResponse::Shorten { at_iteration: 0 }
             }, issued] if *issued == shorten
         ),
-        "REACH-GUARD: the window enumerates the materializing Accept and the issued Shorten, got \
+        "REACH-GUARD: the window enumerates the materializing Accept and the issued Shortens, got \
          {actions:?}"
     );
     assert_eq!(
@@ -1542,7 +1597,7 @@ fn shortcut_accept_validation_does_not_take_the_shortcut() {
         "legality reads measured evidence, so it takes nothing on a scratch state"
     );
 
-    // CR 732.2b: P2 holds nothing at place 1, so the committed Shorten is refused there and P2
+    // CR 733.2b: P2 holds nothing at place 1, so the committed Shorten is refused there and P2
     // keeps the window it can still accept from.
     assert_eq!(
         shorten_refusal(
@@ -1727,7 +1782,7 @@ fn previewing_a_responders_accept_takes_nothing() {
     );
 }
 
-/// CR 732.2a: a shortcut belongs to the player with priority, not necessarily the player whose loop
+/// CR 733.2a: a shortcut belongs to the player with priority, not necessarily the player whose loop
 /// it is. On P1's turn P1 casts Soothing Balm on P0, who holds Marauding Blight-Priest and
 /// Exquisite Blood: the gain (CR 119.9 + CR 603.2c) starts the drain, and every repetition costs
 /// P1 a life. P1 holds priority at P0 26 / P1 19 and is offered 18, the bound 19 its own
@@ -1807,8 +1862,51 @@ fn interactive_offer_separates_priority_proposer_from_predicted_winner() {
 
 // ─────────────────────────── T-3p-draw ────────────────────────────
 
+/// CR 104.4b: a loop of mandatory actions draws the game for those still in it. A player who
+/// left before the loop did worse.
+#[test]
+fn a_loop_draw_ranks_an_earlier_departure_below_those_still_in() {
+    let p3 = PlayerId(3);
+    let (mut runner, animate, dragon) = setup_worldgorger(4, LoopDetectionMode::Interactive);
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("P2 concedes");
+    let _ = runner.cast(animate).target_object(dragon).resolve();
+    let (_events, end) = drive_collect(&mut runner, 500);
+    assert_eq!(end, WaitingFor::GameOver { winner: None });
+    let gone: Vec<PlayerId> = [P0, P1, P2, p3]
+        .into_iter()
+        .filter(|&seat| is_eliminated(&runner, seat))
+        .collect();
+    assert_eq!(gone, [P2], "reach guard: the loop ended the game");
+
+    let result = recorded_result(&runner);
+    assert!(result.winners.is_empty());
+    let left: Vec<PlayerId> = result
+        .departures
+        .iter()
+        .flat_map(|departure| &departure.players)
+        .map(|departed| departed.player)
+        .collect();
+    assert_eq!(left, [P2]);
+    let places: Vec<_> = result
+        .standings
+        .iter()
+        .map(|standing| (standing.players.clone(), standing.place, standing.won))
+        .collect();
+    assert_eq!(
+        places,
+        [
+            (vec![P0], 1, false),
+            (vec![P1], 1, false),
+            (vec![p3], 1, false),
+            (vec![P2], 4, false),
+        ]
+    );
+}
+
 /// T-3p-draw: a ≥3p MANDATORY, net-progress, no-loss, unstoppable loop draws under
-/// `Interactive` (CR 732.4). Discriminator: the SAME fixture under `Off` does NOT draw (it
+/// `Interactive` (CR 733.4). Discriminator: the SAME fixture under `Off` does NOT draw (it
 /// grinds / halts, never reaching the draw branch), proving the draw is the Interactive path,
 /// not a
 /// pre-existing outcome.
@@ -1820,7 +1918,22 @@ fn interactive_3p_mandatory_no_loss_draw() {
     assert_eq!(
         wf,
         WaitingFor::GameOver { winner: None },
-        "Interactive: an all-mandatory, no-loss, unstoppable net-progress loop is a CR 732.4 draw"
+        "Interactive: an all-mandatory, no-loss, unstoppable net-progress loop is a CR 733.4 draw"
+    );
+    let result = recorded_result(&runner);
+    assert!(result.winners.is_empty() && result.departures.is_empty());
+    let standings: Vec<_> = result
+        .standings
+        .iter()
+        .map(|standing| (standing.players.clone(), standing.place, standing.won))
+        .collect();
+    assert_eq!(
+        standings,
+        [
+            (vec![P0], 1, false),
+            (vec![P1], 1, false),
+            (vec![P2], 1, false),
+        ]
     );
 
     // Discriminator: under Off the same fixture never draws via that branch (it grinds to the
@@ -1831,7 +1944,7 @@ fn interactive_3p_mandatory_no_loss_draw() {
     assert_ne!(
         owf,
         WaitingFor::GameOver { winner: None },
-        "Off must NOT reach the CR 732.4 net-progress draw (that branch is Interactive-only)"
+        "Off must NOT reach the CR 733.4 net-progress draw (that branch is Interactive-only)"
     );
 }
 
@@ -1839,7 +1952,7 @@ fn interactive_3p_mandatory_no_loss_draw() {
 
 /// T-Q1-shorten ⭐: an OPTIONAL winning drain under `Interactive`. The proposer declares the
 /// shortcut; the opponent SHORTENS at a low place ⇒ the shortened drive commits its cycles and
-/// the ending point lands on THAT opponent (CR 732.2b/c); the opponent casts removal on an
+/// the ending point lands on THAT opponent (CR 733.2b/c); the opponent casts removal on an
 /// enabler ⇒ the loop breaks (no GameOver, re-detection does not re-confirm). Discriminator:
 /// replacing Shorten with Accept runs the same fixture to `GameOver{winner: P0}` — proving the
 /// WINDOW stopped it, not an unrelated fizzle.
@@ -1882,7 +1995,7 @@ fn interactive_shorten_hands_priority_and_breaks_loop() {
         })
         .expect("P1 shortens");
 
-    // CR 732.2b/c: the shortcut was taken to the place P1 named, and P1 holds its ending point.
+    // CR 733.2b/c: the shortcut was taken to the place P1 named, and P1 holds its ending point.
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P1 },
@@ -1937,7 +2050,7 @@ fn interactive_shorten_hands_priority_and_breaks_loop() {
 
 // ───────────────────── T-Q1-decline (Seam 1) ───────────────────────
 
-/// T-Q1-decline ⭐ (interactive bridge, Seam 1): CR 732.2a — suggesting a shortcut is
+/// T-Q1-decline ⭐ (interactive bridge, Seam 1): CR 733.2a — suggesting a shortcut is
 /// OPTIONAL, so the proposer may DECLINE the auto-offered optional drain. The engine dismisses
 /// the offer and restores ordinary priority to the living seat (P0 here); an ordinary action
 /// then resolves and the declined loop is NOT immediately re-offered by the post-return
@@ -1962,7 +2075,7 @@ fn interactive_optional_drain_decline_restores_priority_no_reoffer() {
         "optional drain must OFFER a LoopShortcut to P0, got {wf:?}"
     );
 
-    // CR 732.2a: the proposer (P0) declines the offer.
+    // CR 733.2a: the proposer (P0) declines the offer.
     let decline = runner
         .act(GameAction::DeclineShortcut)
         .expect("P0 declines the shortcut");
@@ -1984,7 +2097,7 @@ fn interactive_optional_drain_decline_restores_priority_no_reoffer() {
         .expect("an ordinary PassPriority resolves after the decline handback");
 
     // (c) the SAME loop is not instantly re-offered on the immediate next beat (a genuine later
-    // re-recurrence would legitimately re-arm the offer — CR 732.2a event-driven re-arm).
+    // re-recurrence would legitimately re-arm the offer — CR 733.2a event-driven re-arm).
     assert!(
         !matches!(runner.state().waiting_for, WaitingFor::LoopShortcut { .. }),
         "the declined loop must not be re-offered on the immediate next beat, got {:?}",
@@ -2057,7 +2170,7 @@ fn declare_and_respond_authorization() {
     )
     .expect("the prompted opponent accepts");
 
-    // RIDER-2 — CR 732.2a decline authorization (fresh runner: the flow above consumed the
+    // RIDER-2 — CR 733.2a decline authorization (fresh runner: the flow above consumed the
     // offer). `DeclineShortcut` is a normal protocol action dispatched via the
     // `(waiting_for, action)` match; `game/engine.rs`'s `check_actor_authorization` runs BEFORE
     // `apply_action` and keys on `WaitingFor::LoopShortcut.acting_player` == the proposer.
@@ -2254,7 +2367,7 @@ fn interactive_proposer_concede_mid_apnap_does_not_crown_departed() {
         runner.state().waiting_for
     );
 
-    // The other answer CR 732.2b grants this same seat at this same window. A departed proposer
+    // The other answer CR 733.2b grants this same seat at this same window. A departed proposer
     // is not a fact P2's next answer can change, so refusing at the responder's seam would wedge
     // the seat instead of the answer: the seam TAKES the shortening.
     {
@@ -2314,7 +2427,7 @@ fn interactive_proposer_concede_mid_apnap_does_not_crown_departed() {
 /// `handle_respond_to_shortcut` (F2) must DROP the departed seat instead of advancing onto the
 /// departed P2 (CR 800.4a: never wait on a player who has left). The accepted period includes P0
 /// ordering the two Exquisite Blood triggers that P1's and P2's losses raise (CR 603.3b); with P2
-/// gone a drain raises one trigger, so the period cannot be taken (CR 732.2a): nothing is taken and
+/// gone a drain raises one trigger, so the period cannot be taken (CR 733.2a): nothing is taken and
 /// priority returns to P0, whose two-seat offer then crowns P0. Reverting F2 makes P1's Accept set
 /// `RespondToShortcut{player: P2}` — a permanent wait on a departed player.
 #[test]
@@ -2494,7 +2607,7 @@ fn synthetic_lethal_cert() -> LoopCertificate {
         unbounded: vec![],
         rising: vec![],
         win_kind: Some(WinKind::LethalDamage),
-        // CR 732.2a + CR 704.5a: a winner-naming offer carries the crossing its
+        // CR 733.2a + CR 704.5a: a winner-naming offer carries the crossing its
         // take ends at, as every production mint does — here the last repetition the engine's
         // budget drives, so every place below it stays inside the sequence.
         win_kind_at: Some(1_000),
@@ -2740,7 +2853,7 @@ fn b3_materialize_stop_short() {
     );
 }
 
-/// PR-7 DoS cap (CR 732.2a SAFETY LIMIT): a `Fixed` count over `MAX_SHORTCUT_CYCLES` is
+/// PR-7 DoS cap (CR 733.2a SAFETY LIMIT): a `Fixed` count over `MAX_SHORTCUT_CYCLES` is
 /// handed back to manual play with NO drive. This is the engine-side count cap that stops the
 /// catastrophic 4-byte remote vector — `Fixed(u32)` scalar-encodes ~4.3e9 cycles in ~10 bytes,
 /// sailing through the WS frame cap (`phase-server`'s `MAX_WS_MESSAGE_BYTES`, 64 KB). The count
@@ -2794,7 +2907,7 @@ fn over_cap_fixed_count_hands_back_with_no_drive() {
         "no crown — the drive never ran, got {:?}",
         runner.state().waiting_for
     );
-    // CR 732.2a: the handback is ordinary priority for the living seat.
+    // CR 733.2a: the handback is ordinary priority for the living seat.
     assert_eq!(
         runner.state().waiting_for,
         WaitingFor::Priority { player: P0 },
@@ -2824,7 +2937,7 @@ fn setup_3p_life_engine(engines: &[(&str, &str)]) -> (GameRunner, ObjectId) {
     (runner, wine)
 }
 
-/// CR 732.4 + CR 704.5c: the pure lifegain loop is a draw; the same loop with a poison rider is
+/// CR 733.4 + CR 704.5c: the pure lifegain loop is a draw; the same loop with a poison rider is
 /// no draw. The loop continues whichever of P0's two triggers resolves first (CR 603.3b), so the
 /// order is no decision and P0 wins the mandatory loop outright.
 /// No printed card gains life or gives only opponents poison whenever you gain life; the nearest
@@ -2832,7 +2945,7 @@ fn setup_3p_life_engine(engines: &[(&str, &str)]) -> (GameRunner, ObjectId) {
 /// Rats ("When this creature enters, each player gets a poison counter.").
 #[test]
 fn interactive_recurring_poison_is_not_drawn() {
-    // CONTROL (differential anchor): the SHARED pure-lifegain structure reaches the CR 732.4
+    // CONTROL (differential anchor): the SHARED pure-lifegain structure reaches the CR 733.4
     // gate and DRAWS — establishes that this fixture shape is one that CAN be certified a draw,
     // so the variant's not-drawing is attributable to the one added line (the poison rider).
     let engine = ("Test Life Engine", SELF_LIFE_ENGINE);
@@ -2842,7 +2955,7 @@ fn interactive_recurring_poison_is_not_drawn() {
     assert_eq!(
         cwf,
         WaitingFor::GameOver { winner: None },
-        "control anchor: the pure-lifegain structure IS certified a CR 732.4 draw — so the ONLY \
+        "control anchor: the pure-lifegain structure IS certified a CR 733.4 draw — so the ONLY \
          fixture change (the poison rider) is what makes the variant below not-draw"
     );
 
@@ -2862,7 +2975,7 @@ fn interactive_recurring_poison_is_not_drawn() {
         !events
             .iter()
             .any(|e| matches!(e, GameEvent::GameOver { winner: None })),
-        "no CR 732.4 draw event may be emitted for a poison-dripping loop"
+        "no CR 733.4 draw event may be emitted for a poison-dripping loop"
     );
 }
 
@@ -2883,16 +2996,18 @@ const WITHERBLOOM_AFFINITY_ORACLE: &str =
 /// 1/1 Saproling creatures + Sprout Swarm ({1}{G}, Buyback {3}, Convoke) in P0's hand.
 /// Returns `(runner, sprout_id, fodder_ids)`. `Interactive` loop-detection ON.
 pub(crate) fn sprout_swarm_scenario(n_fodder: usize) -> (GameRunner, ObjectId, Vec<ObjectId>) {
-    sprout_swarm_scenario_with_drain(n_fodder, None)
+    sprout_swarm_scenario_with_drain(n_fodder, None, |_| {})
 }
 
 /// As [`sprout_swarm_scenario`], but optionally adds a big "Test Drain Engine" permanent whose
 /// `drain_oracle` (a `"Whenever you cast a spell, ..."` trigger) fires on EACH recast and drains
 /// a resource axis in the LIVE recast body — the N4/N5/N6 no-offer negative controls. The engine
 /// is a 9/9 so a self-damage drain does not kill it within the 2-iteration detection drive.
+/// `extra` adds further permanents before the board is built.
 fn sprout_swarm_scenario_with_drain(
     n_fodder: usize,
     drain_oracle: Option<&str>,
+    extra: impl FnOnce(&mut GameScenario),
 ) -> (GameRunner, ObjectId, Vec<ObjectId>) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -2906,6 +3021,7 @@ fn sprout_swarm_scenario_with_drain(
     if let Some(oracle) = drain_oracle {
         scenario.add_creature_from_oracle(P0, "Test Drain Engine", 9, 9, oracle);
     }
+    extra(&mut scenario);
     let mut fodder = Vec::new();
     for _ in 0..n_fodder {
         fodder.push(scenario.add_creature(P0, "Saproling", 1, 1).id());
@@ -3026,7 +3142,109 @@ fn object_growth_51st_sprout_swarm_covers_and_offers() {
     );
 }
 
-/// **CR 708.2a + CR 732.2a: a face-down permanent moves neither the offer verdict nor either
+/// Casts Sprout Swarm with buyback and convoke on [`sprout_swarm_scenario`]'s board plus `extra`,
+/// then takes the offered loop twelve times both ways. Returns the offer, the taken board and the
+/// take records.
+fn sprout_swarm_take_of_twelve(
+    extra: impl FnOnce(&mut GameScenario),
+) -> (GameState, GameState, Vec<TakeCostRecord>) {
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, None, extra);
+    runner
+        .cast(sprout)
+        .accept_optional()
+        .convoke_with(&[fodder[0]])
+        .commit()
+        .resolve();
+    let offer = runner.state().clone();
+    assert!(
+        matches!(offer.waiting_for, WaitingFor::LoopShortcut { .. }),
+        "reach: the loop is offered, got {:?}",
+        offer.waiting_for
+    );
+    let (taken, (), records) =
+        taken_both_ways(&offer, |state| r6a_declare_and_accept_all(state, P0, 12));
+    assert_eq!(saproling_count(&taken), saproling_count(&offer) + 12);
+    (offer, taken, records)
+}
+
+/// The (count, delivered, performed, applied) of each take record.
+fn take_shape(records: &[TakeCostRecord]) -> Vec<(u32, u32, usize, u32)> {
+    records
+        .iter()
+        .map(|take| (take.count, take.delivered, take.cycles.len(), take.applied))
+        .collect()
+}
+
+/// One take of twelve that performs at most three repetitions and applies the rest.
+fn assert_twelve_applied_in_closed_form(records: &[TakeCostRecord]) {
+    let shape = take_shape(records);
+    let [(12, 12, performed, applied)] = shape.as_slice() else {
+        panic!("{shape:?}");
+    };
+    assert!(*performed <= 3 && *applied >= 9, "{shape:?}");
+}
+
+/// Meren of Clan Nel Toth's verbatim Oracle text.
+const MEREN_OF_CLAN_NEL_TOTH_ORACLE: &str = "Whenever another creature you control dies, you get an experience counter.\nAt the beginning of your end step, choose target creature card in your graveyard. If that card's mana value is less than or equal to the number of experience counters you have, return it to the battlefield. Otherwise, put it into your hand.";
+
+/// CR 603.4 + CR 608.2c + CR 733.1b: an opponent's Meren of Clan Nel Toth, whose end-step trigger
+/// the Sprout Swarm loop never fires, does not force every repetition of a take to be performed:
+/// its effect conditional is read only as that trigger resolves.
+#[test]
+fn a_take_beside_an_unfired_trigger_with_an_effect_conditional_applies_in_closed_form() {
+    let mut meren = None;
+    let (offer, _, records) = sprout_swarm_take_of_twelve(|scenario| {
+        meren = Some(
+            scenario
+                .add_creature_from_oracle(
+                    P1,
+                    "Meren of Clan Nel Toth",
+                    3,
+                    4,
+                    MEREN_OF_CLAN_NEL_TOTH_ORACLE,
+                )
+                .id(),
+        );
+    });
+    let meren = meren.expect("Meren is added");
+    assert!(
+        engine::analysis::resource::functioning_comparator_seats_for_tests(&offer)
+            .iter()
+            .any(|(source, _)| *source == meren),
+        "reach: Meren's effect conditional is a functioning read of the whole board"
+    );
+    assert_twelve_applied_in_closed_form(&records);
+}
+
+/// The Meren row's board without Meren of Clan Nel Toth takes the same closed form.
+#[test]
+fn a_sprout_swarm_take_of_twelve_applies_in_closed_form() {
+    let (_, _, records) = sprout_swarm_take_of_twelve(|_| {});
+    assert_twelve_applied_in_closed_form(&records);
+}
+
+/// CR 608.2c: Prismari Pianist ("Whenever you cast an instant or sorcery spell, create a 1/1 blue
+/// and red Elemental creature token. If that spell's mana value is 5 or greater, create three of
+/// those tokens instead.") fires on every recast, so its effect conditional stays watched through
+/// its pushed entry and every repetition of the take is still performed.
+#[test]
+fn a_take_that_fires_a_trigger_with_an_effect_conditional_keeps_performing_it() {
+    const PIANIST: &str = "Whenever you cast an instant or sorcery spell, create a 1/1 blue and red Elemental creature token. If that spell's mana value is 5 or greater, create three of those tokens instead.";
+    let elementals = |state: &GameState| {
+        state
+            .battlefield
+            .iter()
+            .filter(|id| state.objects[id].name == "Elemental")
+            .count()
+    };
+    let (offer, taken, records) = sprout_swarm_take_of_twelve(|scenario| {
+        scenario.add_creature_from_oracle(P0, "Prismari Pianist", 2, 1, PIANIST);
+    });
+    assert_eq!(elementals(&taken), elementals(&offer) + 12);
+    assert_eq!(take_shape(&records), vec![(12, 12, 12, 0)]);
+}
+
+/// **CR 708.2a + CR 733.2a: a face-down permanent moves neither the offer verdict nor either
 /// projection leaf's job.**
 ///
 /// The offering board with ONE grafted face-down permanent still reaches `LoopShortcut` under
@@ -3194,7 +3412,7 @@ fn growing_class_observer_outside_the_battlefield(
     (runner, sprout, kodama, fodder)
 }
 
-/// Drive the fixture's one Sprout Swarm cycle and assert the CR 732.2a offer surfaces naming
+/// Drive the fixture's one Sprout Swarm cycle and assert the CR 733.2a offer surfaces naming
 /// the token-growth axis — the loop genuinely detected, not an unrelated fall-through.
 fn assert_growing_class_observer_is_ignored(
     mut runner: GameRunner,
@@ -3278,7 +3496,7 @@ fn object_named_in_zone(
         .map(|o| o.id)
 }
 
-/// CR 732.2c: accepting an unbounded object-growth shortcut performs its declared count at the
+/// CR 733.2c: accepting an unbounded object-growth shortcut performs its declared count at the
 /// take and marks the certificate's unbounded axes for the controller.
 #[test]
 fn object_growth_51st_accept_mints_its_count_and_marks_unbounded() {
@@ -3317,7 +3535,7 @@ fn object_growth_51st_accept_mints_its_count_and_marks_unbounded() {
     assert_eq!(
         saproling_count(runner.state()),
         at_offer + 5,
-        "CR 732.2c: the take performs its five repetitions"
+        "CR 733.2c: the take performs its five repetitions"
     );
     let axes = runner
         .state()
@@ -3345,7 +3563,7 @@ fn object_growth_51st_accept_mints_its_count_and_marks_unbounded() {
     );
 }
 
-/// T-object-growth-decline ⭐ (Seam 2): CR 732.2a — the controller DECLINES the auto-offered
+/// T-object-growth-decline ⭐ (Seam 2): CR 733.2a — the controller DECLINES the auto-offered
 /// object-growth (Sprout Swarm) shortcut. The engine restores ordinary priority, clears the
 /// window's trace, an ordinary action resolves, and the loop is NOT re-offered.
 #[test]
@@ -3394,7 +3612,7 @@ fn object_growth_sprout_swarm_decline_restores_priority_no_reoffer() {
         );
     }
 
-    // CR 732.2a: the controller (P0) declines the offer.
+    // CR 733.2a: the controller (P0) declines the offer.
     let decline = runner
         .act(GameAction::DeclineShortcut)
         .expect("P0 declines the object-growth shortcut");
@@ -3482,7 +3700,7 @@ fn object_growth_no_affinity_does_not_offer() {
 
 // ---------------------------------------------------------------------------
 // INTERRUPTIBILITY matched pair (combo 2+3): the opponent HOLDS a real Murder.
-// Undefused (opponent passes) ⇒ the CR 732.2a object-growth shortcut is GRANTED.
+// Undefused (opponent passes) ⇒ the CR 733.2a object-growth shortcut is GRANTED.
 // Defused (opponent Murders Witherbloom in response to Sprout Swarm on the
 // stack, CR 601.2i) ⇒ the affinity granter is gone, so the empty-stack hook's
 // clone-drive re-derives the recast WITHOUT affinity, convoke alone can't pay
@@ -3505,7 +3723,7 @@ fn arm_murder(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
     murder.id()
 }
 
-/// As [`sprout_swarm_scenario`], but ALSO arms P1 with a held Murder (the defuse for the CR 732.2a
+/// As [`sprout_swarm_scenario`], but ALSO arms P1 with a held Murder (the defuse for the CR 733.2a
 /// interruptibility pair). Returns `(runner, sprout, witherbloom, murder, fodder)`.
 ///
 /// R3: pinned at `n_fodder = 4`. The defused negative relies on the driven recast being unpayable
@@ -3554,7 +3772,7 @@ fn sprout_swarm_scenario_with_murder(
 }
 
 /// T-object-growth-INT-a ⭐ — INTERRUPTIBILITY, UNDEFUSED: P1 HOLDS a real Murder but PASSES ⇒ the
-/// CR 732.2a object-growth shortcut is GRANTED. Sprout Swarm resolves through a genuine response
+/// CR 733.2a object-growth shortcut is GRANTED. Sprout Swarm resolves through a genuine response
 /// window (P1 auto-passes, CR 601.2i/117.3c), the token-growth loop settles, and the shortcut is
 /// OFFERED. Matched with the defused twin: P1's pass-vs-respond is the SOLE delta and FLIPS the
 /// outcome. Reach-guards prove the defuse was genuinely held (Murder still in hand, Witherbloom
@@ -3594,7 +3812,7 @@ fn object_growth_interruptibility_undefused_opponent_passes_grants() {
 /// CR 601.2i) by casting Murder on Witherbloom. The affinity granter is destroyed, Sprout resolves
 /// (one Saproling made, buyback → hand), and the empty-stack hook's clone-drive re-derives the
 /// recast WITHOUT affinity ⇒ convoke-only {4}{G} needs 5 taps but ≤4 untapped greens remain ⇒
-/// unpayable ⇒ NO grant beyond the current stack (CR 732.2a). The ONLY delta vs the undefused twin
+/// unpayable ⇒ NO grant beyond the current stack (CR 733.2a). The ONLY delta vs the undefused twin
 /// is P1's respond-vs-pass, and the outcome FLIPS (offer → no offer). This is the exact
 /// `object_growth_no_affinity_does_not_offer` mechanism, reached at RUNTIME by removing affinity
 /// mid-stack instead of omitting the granter from the fixture.
@@ -3667,7 +3885,7 @@ fn object_growth_interruptibility_defused_opponent_responds_no_grant() {
 }
 
 /// The 2p Vito drain made optional by P1's Mountain and Lightning Bolt, ALSO arming P1 with a held
-/// Murder (the defuse for the CR 732.2a Vito-drain interruptibility pair) and capturing the
+/// Murder (the defuse for the CR 733.2a Vito-drain interruptibility pair) and capturing the
 /// Bloodthirsty Conqueror + Murder ids.
 ///
 /// Sanguine Bond is a REDUNDANT drainer: the drain loop is Vito+Conqueror OR Sanguine+Conqueror
@@ -3699,7 +3917,7 @@ fn setup_2p_vito_optional_with_murder(
     (runner, kickoff, conqueror, murder)
 }
 
-/// T-Vito-INT-a ⭐ — INTERRUPTIBILITY, UNDEFUSED: P1 HOLDS a real Murder but PASSES ⇒ the CR 732.2a
+/// T-Vito-INT-a ⭐ — INTERRUPTIBILITY, UNDEFUSED: P1 HOLDS a real Murder but PASSES ⇒ the CR 733.2a
 /// Vito-drain shortcut is GRANTED. The kickoff resolves, the Vito/Sanguine drains fan out through
 /// genuine APNAP priority windows (P1 auto-passes, CR 601.2i/117.3c), the loop settles, and the
 /// shortcut is OFFERED to P0. Matched with the defused twin: P1's pass-vs-respond is the SOLE delta
@@ -3753,7 +3971,7 @@ fn vito_interruptibility_undefused_opponent_passes_grants() {
 /// T-Vito-INT-b ⭐ — INTERRUPTIBILITY, DEFUSED: P1 RESPONDS at the first pre-offer priority window
 /// that has the Vito/Sanguine drains on the stack (CR 603.3b) by casting Murder on Bloodthirsty
 /// Conqueror. The single closer is destroyed; the 2 in-flight drains then resolve (P1 loses EXACTLY
-/// 2, no Conqueror re-gain) and the stack empties ⇒ NO grant beyond the current stack (CR 732.2a).
+/// 2, no Conqueror re-gain) and the stack empties ⇒ NO grant beyond the current stack (CR 733.2a).
 /// The ONLY delta vs the undefused twin is P1's respond-vs-pass, and the outcome FLIPS (offer → no
 /// offer). Non-vacuity reach-guards: the response LANDED (Conqueror → graveyard), the defuse was
 /// spent (Murder left P1's hand), and P1 lost EXACTLY 2 — the precise decrement proves the 2 drains
@@ -3989,10 +4207,10 @@ fn sprout_shell_scenario(body: &str) -> (GameRunner, ObjectId, Vec<ObjectId>) {
     (runner, sprout, fodder)
 }
 
-/// A2 (CR 732.2a determinism gate) — RECAST-BODY randomness NO-OFFER control. The recast spell's
+/// A2 (CR 733.2a determinism gate) — RECAST-BODY randomness NO-OFFER control. The recast spell's
 /// own resolution body creates the fodder token AND flips a coin (CR 705.1). The board still grows
 /// deterministically by one Saproling per cycle (so the fodder cover + sign-check pass), but the
-/// coin makes the loop outcome-dependent ⇒ NOT a legal CR 732.2a shortcut ⇒ NO offer.
+/// coin makes the loop outcome-dependent ⇒ NOT a legal CR 733.2a shortcut ⇒ NO offer.
 ///
 /// The cover does NOT scan the resolving
 /// recast *spell's* body, so a coin flip there is exactly the gap A2 closes; MEASURED: with BOTH
@@ -4034,7 +4252,7 @@ fn object_growth_random_recast_body_does_not_offer() {
         .resolve();
     assert!(
         !matches!(outcome.final_waiting_for(), WaitingFor::LoopShortcut { .. }),
-        "A2: a recast body bearing a coin flip is outcome-dependent (CR 732.2a) ⇒ must NOT offer, \
+        "A2: a recast body bearing a coin flip is outcome-dependent (CR 733.2a) ⇒ must NOT offer, \
          got {:?}",
         outcome.final_waiting_for()
     );
@@ -4113,7 +4331,7 @@ fn object_growth_offer_schema_has_live_convoke_taps() {
             schema.points[0].kind
         );
     };
-    // CR 732.2a + CR 732.2c: the object-growth mint overwrites the win-kind seed with the budget
+    // CR 733.2a + CR 733.2c: the object-growth mint overwrites the win-kind seed with the budget
     // and measures no threshold, so this offer's suggestion and capacity coincide — the frontend
     // echoes this value verbatim.
     assert_eq!(
@@ -4305,7 +4523,7 @@ fn loop_shortcut_schema_redacts_hidden_targets_for_non_controller() {
 /// crates/engine/src/game/visibility.rs` was 0: the identical pin vector was public to every
 /// responder and spectator.
 ///
-/// CR 732.2b, ALL-OR-NOTHING: the responder's right is to shorten "by naming a place where they
+/// CR 733.2b, ALL-OR-NOTHING: the responder's right is to shorten "by naming a place where they
 /// will make a game choice that's different than what's been proposed", so a half-shown pin set
 /// would state a proposal that was never made. The hostile fixture pins ONE hidden hand card and
 /// ONE public seat, and the assertion is `template.is_none()` — an implementation that merely
@@ -4394,7 +4612,7 @@ fn respond_to_shortcut_template_redacts_a_hidden_pin_for_non_proposers() {
     let projected = |state: &GameState, viewer: PlayerId| -> Option<DecisionTemplate> {
         match engine::game::visibility::filter_state_for_viewer(state, viewer).waiting_for {
             WaitingFor::RespondToShortcut { proposal, .. } => proposal.template,
-            other => panic!("the fixture parks on the CR 732.2b response window, got {other:?}"),
+            other => panic!("the fixture parks on the CR 733.2b response window, got {other:?}"),
         }
     };
 
@@ -4414,7 +4632,7 @@ fn respond_to_shortcut_template_redacts_a_hidden_pin_for_non_proposers() {
     );
     assert!(
         projected(&hidden_state, P1).is_none(),
-        "CR 732.2b: the CURRENT responder must not receive a proposal whose pin names a card in \
+        "CR 733.2b: the CURRENT responder must not receive a proposal whose pin names a card in \
          a hand they cannot see — and all-or-nothing means the public seat pin goes with it"
     );
     assert!(
@@ -4883,7 +5101,7 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
                 CarrierKind::Via("ShortcutProposal".to_string())
             ),
         ],
-        "CR 732.2a / CR 723.4: exactly TWO `WaitingFor` variants carry a `DecisionTemplate` — \
+        "CR 733.2a / CR 724.4: exactly TWO `WaitingFor` variants carry a `DecisionTemplate` — \
          `LoopShortcut` directly and `RespondToShortcut` through `ShortcutProposal` — and both \
          are named rather than counted, because a census asserting `>= 1 carrier` is vacuous. A \
          THIRD carrier is a new per-viewer redaction obligation: the dispatch in \
@@ -4894,7 +5112,7 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     for (name, kind) in &carriers {
         assert!(
             redaction_arm_present(&visibility_src, name),
-            "CR 723.4: every `DecisionTemplate` carrier needs its own dispatch arm inside \
+            "CR 724.4: every `DecisionTemplate` carrier needs its own dispatch arm inside \
              `filter_state_for_scope`; `{name}` ({kind:?}) has none"
         );
     }
@@ -5029,7 +5247,7 @@ fn exactly_two_waiting_for_variants_carry_a_decision_template_and_both_are_redac
     );
 }
 
-/// CR 732.2a: the answers a standing offer's confirmed period replays — which may name a card a
+/// CR 733.2a: the answers a standing offer's confirmed period replays — which may name a card a
 /// viewer cannot see — reach no viewer: the period is stripped from every filtered state, the
 /// proposer's included, while the unfiltered state keeps it for the take.
 #[test]
@@ -5235,7 +5453,7 @@ fn object_growth_phase_unreachable_ledger_observer_does_not_suppress_offer() {
         other => panic!(
             "(1) CR 510.2 / CR 506.1: Park Heights Pegasus's combat-damage trigger cannot \
              fire inside a PreCombatMain loop window, so it must NOT suppress the \
-             CR 732.2a object-growth offer; got {other:?}"
+             CR 733.2a object-growth offer; got {other:?}"
         ),
     }
 }
@@ -5265,7 +5483,7 @@ fn offers_beside_observer(
 }
 
 /// The object-growth loop offers beside Park Heights Pegasus in the combat damage step; whether it
-/// reads the growing class is the loop's own replay to show (CR 732.2a).
+/// reads the growing class is the loop's own replay to show (CR 733.2a).
 #[test]
 fn combat_damage_step_ledger_observer_still_suppresses_offer() {
     offers_beside_observer(Phase::CombatDamage, P0, PARK_HEIGHTS_PEGASUS_ORACLE, (1, 0));
@@ -5317,7 +5535,7 @@ fn smugglers_share_end_step_observer_does_not_suppress_offer() {
 }
 
 /// The object-growth loop offers beside Smuggler's Share in an end-step window; whether it reads
-/// the growing class is the loop's own replay to show (CR 732.2a).
+/// the growing class is the loop's own replay to show (CR 733.2a).
 #[test]
 fn end_step_window_end_step_observer_still_suppresses_offer() {
     offers_beside_observer(Phase::End, P0, SMUGGLERS_SHARE_ORACLE, (1, 0));
@@ -5433,7 +5651,7 @@ const AGGREGATE_TWO_SURFACE_ORACLE: &str = "Flying, trample\n{2}: Draw a card fo
 
 /// The object-growth loop offers beside the driver's own class-counting activated ability, alone
 /// or with a class-counting trigger beside it; whether it reads the growing class is the loop's own
-/// replay to show (CR 732.2a).
+/// replay to show (CR 733.2a).
 #[test]
 fn driver_own_unproposed_activated_ability_is_relieved() {
     offers_beside_observer(Phase::PreCombatMain, P0, AGGREGATE_ACTIVATED_ORACLE, (0, 1));
@@ -5446,7 +5664,7 @@ fn driver_own_unproposed_activated_ability_is_relieved() {
 }
 
 /// The object-growth loop offers beside an opponent's class-counting mana ability (CR 605.3a);
-/// whether it reads the growing class is the loop's own replay to show (CR 732.2a).
+/// whether it reads the growing class is the loop's own replay to show (CR 733.2a).
 #[test]
 fn foreign_mana_ability_still_vetoes() {
     let (runner, bystander) =
@@ -5458,7 +5676,7 @@ fn foreign_mana_ability_still_vetoes() {
 
 /// The object-growth loop offers beside an opponent's permanent with a class-counting activated
 /// ability and attack trigger; whether it reads the growing class is the loop's own replay to show
-/// (CR 732.2a).
+/// (CR 733.2a).
 #[test]
 fn foreign_object_second_surface_still_vetoes_after_x1() {
     offers_beside_observer(
@@ -5470,7 +5688,7 @@ fn foreign_object_second_surface_still_vetoes_after_x1() {
 }
 
 // ===========================================================================
-// PR-7 Phase 1b — CR 732.2a loop detection across a FORCED
+// PR-7 Phase 1b — CR 733.2a loop detection across a FORCED
 // pre-priority window and the action that answers it.
 //
 // Both rows LOAD a committed real 4-player dump through the production restore
@@ -5497,7 +5715,7 @@ pub(crate) fn restore_dump(json: &str) -> GameState {
     // Decode AS `PersistedGameState` rather than decoding a bare `GameState` and wrapping
     // it in `Raw`: only the former runs `reject_legacy_raw_prompt_authority` and
     // `decode_persisted_resolution_state`, which is the rest of the production chokepoint
-    // — including the CR 732.2a load-seam bound invariant `w15_*` below pins.
+    // — including the CR 733.2a load-seam bound invariant `w15_*` below pins.
     // The test unwraps the fallible persistence boundary after asserting this fixture decodes.
     serde_json::from_value::<engine::types::game_state::PersistedGameState>(
         envelope["gameState"].clone(),
@@ -5507,7 +5725,7 @@ pub(crate) fn restore_dump(json: &str) -> GameState {
     .expect("persisted test snapshot satisfies the checked restore contract")
 }
 
-/// CR 732.2a: a save whose detector reads the legacy `On` loads as `Interactive`, in the runtime
+/// CR 733.2a: a save whose detector reads the legacy `On` loads as `Interactive`, in the runtime
 /// flag and in its match config.
 #[test]
 fn a_legacy_on_save_loads_as_interactive() {
@@ -5808,13 +6026,13 @@ fn migrated_dump_decodes_through_both_decoders_and_unmigrated_through_neither() 
     );
 }
 
-/// R0d — CR 732.2a: a persisted `LoopShortcut` offer whose WIRE bound is `0` must fail the
+/// R0d — CR 733.2a: a persisted `LoopShortcut` offer whose WIRE bound is `0` must fail the
 /// load, and one whose bound is `5` must not.
 ///
 /// The defect this pins (W15) is real and was measured before the fix: a wire
 /// count of `0` deserialized clean, satisfied `is_bounded()`, and reached
 /// `ai_support/candidates.rs`, which echoed it as a declared `IterationCount::Fixed(0)` —
-/// so the engine opened the CR 732.2b response window for an offer that admits no legally
+/// so the engine opened the CR 733.2b response window for an offer that admits no legally
 /// takeable sequence. The offer was corrupt one beat BEFORE any count was declared.
 ///
 /// ⚠ THE FIXTURE CHOICE IS LOAD-BEARING — this row uses TENACITY, not the dellian dump the
@@ -5835,7 +6053,7 @@ fn migrated_dump_decodes_through_both_decoders_and_unmigrated_through_neither() 
 /// its call) ⇒ the `0` arm decodes `Ok` ⇒ FAILS. The wire-`5` arm is the anti-vacuity half:
 /// it proves the mutation instrument reaches the field and that the invariant refuses `0`
 /// specifically rather than refusing every mutated save.
-/// CR 732.2a: a restored proposal's deliverable capacity is a PROOF, never a default. A save
+/// CR 733.2a: a restored proposal's deliverable capacity is a PROOF, never a default. A save
 /// that omits the field (written before it existed) and one that states zero prove no count and
 /// fail the load; an explicit full-budget capacity is a proof and loads.
 #[test]
@@ -5888,8 +6106,9 @@ fn a_wire_proposal_without_a_proved_capacity_fails_the_load() {
     .expect_err("an omitted capacity proves nothing and must fail the load")
     .to_string();
     assert!(
-        omitted.contains("deliverable_capacity"),
-        "the rejection must name the field, got: {omitted}"
+        omitted.contains("RESTORE_INCOMPATIBLE_SHORTCUT_CAPACITY")
+            && omitted.contains("deliverable_capacity"),
+        "the rejection must name the field and an earlier version's save, got: {omitted}"
     );
 
     let zero = serde_json::from_value::<engine::types::game_state::PersistedGameState>(
@@ -5898,7 +6117,8 @@ fn a_wire_proposal_without_a_proved_capacity_fails_the_load() {
     .expect_err("a stated zero capacity proves no count and must fail the load")
     .to_string();
     assert!(
-        zero.contains("deliverable_capacity"),
+        zero.contains("deliverable_capacity")
+            && !engine::types::game_state::is_incompatible_save_refusal(&zero),
         "the rejection must name the field, got: {zero}"
     );
 
@@ -5975,7 +6195,7 @@ fn a_wire_zero_shortcut_bound_fails_the_load_and_a_wire_five_does_not() {
         v
     };
 
-    // CR 732.2a: a proposal must describe "a sequence of game choices ... that may be
+    // CR 733.2a: a proposal must describe "a sequence of game choices ... that may be
     // legally taken based on the current game state". A bound of 0 admits none.
     let zero =
         serde_json::from_value::<engine::types::game_state::PersistedGameState>(with_bound(0));
@@ -6028,7 +6248,7 @@ fn a_wire_zero_shortcut_bound_fails_the_load_and_a_wire_five_does_not() {
     assert_eq!(schema.deliverable_capacity, sentinel);
 
     // ── THE SECOND INGRESS ──────────────────────────────────────────────────────────
-    // CR 732.2a again, through the OTHER decode entry point. Upstream #6933 split the
+    // CR 733.2a again, through the OTHER decode entry point. Upstream #6933 split the
     // decode surface in two: `GameStateDecode::decode_persisted_resolution_state` (which
     // the arms above reach) deserializes `ResolutionStateWire` itself and NEVER calls
     // `GameStateDecode::decode`. A bare `GameState` decode routes through `decode` with
@@ -6075,7 +6295,7 @@ fn a_wire_zero_shortcut_bound_fails_the_load_and_a_wire_five_does_not() {
 }
 
 /// Opponents the ENGINE considers living. `Player::is_eliminated` is the authority the
-/// CR 732.2a detector uses when it builds its `living` set — `eliminated_players` and
+/// CR 733.2a detector uses when it builds its `living` set — `eliminated_players` and
 /// `life > 0` are not sufficient on their own, so this reads the field the detector reads.
 fn engine_live_opponents(state: &GameState, of: PlayerId) -> Vec<PlayerId> {
     state
@@ -6326,7 +6546,7 @@ fn dump_drive_one_beat(
     // CR 117.3d: at a priority window this policy always passes, so dispatch the pass instead of
     // enumerating the whole per-viewer candidate set to find it — on the 152-entry `dellian` stack
     // that scan is a real per-beat cost. This reproduces both halves of the enumerator's hatch —
-    // its structural predicate and the submitter identity it authorizes (CR 723.5) — so this arm
+    // its structural predicate and the submitter identity it authorizes (CR 724.5) — so this arm
     // stays inside the subset that hatch asserts equivalent to a simulated pass; every other shape
     // falls through to the enumerating path below.
     if let WaitingFor::Priority { player } = state.waiting_for {
@@ -6369,7 +6589,7 @@ fn dump_drive_one_beat(
         .map_err(|e| format!("apply err ({action:?}): {e:?}"))
 }
 
-/// CR 732.2a: the untargeted `each opponent loses 1 life` drain reifies no per-iteration player
+/// CR 733.2a: the untargeted `each opponent loses 1 life` drain reifies no per-iteration player
 /// choice, so its real offer publishes no decision point.
 #[test]
 fn the_untargeted_drain_offer_publishes_no_decision_point() {
@@ -6409,7 +6629,7 @@ fn dump_c_still_crowns_at_one_living_opponent_after_pause_retention() {
         engine_live_opponents(&state, P0),
         vec![PlayerId(3)],
         "reach-guard: dump C ships with EXACTLY ONE living opponent (P3) — the only \
-         population the CR 732.2a crown gate admits"
+         population the CR 733.2a crown gate admits"
     );
     let WaitingFor::LoopShortcut { proposer, .. } = state.waiting_for.clone() else {
         panic!(
@@ -6490,7 +6710,7 @@ pub(crate) fn one_item_period() -> engine::game::period_confirm::ConfirmedPeriod
     .expect("a one-item period deserializes")
 }
 
-/// Seam D (CR 732.2a): against a NON-EMPTY schema on an offer that published no declaration of
+/// Seam D (CR 733.2a): against a NON-EMPTY schema on an offer that published no declaration of
 /// its own, a `template: None` declaration validates no pins. That is legitimate only when the
 /// offer carries the confirmed period the take replays, so the guard's two halves differ only in
 /// the offer's period, on ONE fixture and ONE schema:
@@ -6553,7 +6773,7 @@ fn template_none_against_a_pin_consuming_schema_falls_back_to_manual_play() {
     let without_period = declare_with_period(Default::default());
     assert!(
         matches!(without_period, WaitingFor::Priority { .. }),
-        "CR 732.2a: a pin-consuming schema declared with NO template and NO confirmed period \
+        "CR 733.2a: a pin-consuming schema declared with NO template and NO confirmed period \
          must fail closed to manual play, not open APNAP; got {without_period:?}"
     );
 
@@ -6647,7 +6867,7 @@ fn witherbloom_lumaret_4p_offers_with_opponent_utility_lands() {
         "reach-guard: Buyback returned Sprout Swarm to P0's hand"
     );
 
-    // ── DISCRIMINATOR: the CR 732.2a offer surfaces ──
+    // ── DISCRIMINATOR: the CR 733.2a offer surfaces ──
     match outcome.final_waiting_for() {
         WaitingFor::LoopShortcut {
             proposer,
@@ -6663,7 +6883,7 @@ fn witherbloom_lumaret_4p_offers_with_opponent_utility_lands() {
             assert_eq!(
                 certificate.win_kind,
                 Some(WinKind::Advantage),
-                "CR 732.2a: this is a beneficial (advantage) loop, not a mandatory win"
+                "CR 733.2a: this is a beneficial (advantage) loop, not a mandatory win"
             );
             assert!(
                 certificate.unbounded.contains(&ResourceAxis::TokensCreated),
@@ -6742,7 +6962,7 @@ fn noncombat_damage_ledger_observer_whose_filter_excludes_the_class_does_not_sup
 }
 
 /// The object-growth loop offers beside a noncombat-damage ledger observer whose filter counts the
-/// Saprolings; whether it reads the growing class is the loop's own replay to show (CR 732.2a).
+/// Saprolings; whether it reads the growing class is the loop's own replay to show (CR 733.2a).
 #[test]
 fn noncombat_damage_ledger_observer_whose_filter_matches_the_class_still_suppresses_offer() {
     offers_beside_observer(
@@ -6798,7 +7018,7 @@ fn phase_reachable_ledger_observer_whose_filter_excludes_the_class_does_not_supp
 }
 
 /// The object-growth loop offers beside a phase-reachable ledger observer whose filter counts the
-/// Saprolings; whether it reads the growing class is the loop's own replay to show (CR 732.2a).
+/// Saprolings; whether it reads the growing class is the loop's own replay to show (CR 733.2a).
 #[test]
 fn phase_reachable_ledger_observer_whose_filter_matches_the_class_still_suppresses_offer() {
     offers_beside_observer(
@@ -6819,7 +7039,7 @@ const R6A_SPROUT: ObjectId = ObjectId(405);
 const R6A_FODDER: ObjectId = ObjectId(1412);
 
 /// Load the simple 4p Witherbloom/Sprout capture and drive one real buyback+convoke
-/// recast through the cast pipeline, returning the state AT the CR 732.2a offer.
+/// recast through the cast pipeline, returning the state AT the CR 733.2a offer.
 fn r6a_offer_state() -> GameState {
     let mut state = restore_dump(&gunzip_dump(include_bytes!(
         "../fixtures/witherbloom_sprout_lumaret_simple_4p.json.gz"
@@ -6862,7 +7082,7 @@ fn r6a_declare_and_accept_all(state: &mut GameState, proposer: PlayerId, n: u32)
     }
 }
 
-/// MED-2 (CR 732.2a + CR 110.1): a pile member that has LEFT the battlefield is omitted from
+/// MED-2 (CR 733.2a + CR 110.1): a pile member that has LEFT the battlefield is omitted from
 /// the WIRE while the STORE keeps it.
 ///
 /// The store/wire split is the whole contract: `unbounded_loop_pile` must stay unfiltered
@@ -7003,8 +7223,8 @@ impl TakeHistoryVector {
                 &copy.battlefield_entries_this_turn,
             ),
             Self::CountersAdded => of(
-                &original.counter_added_this_turn,
-                &copy.counter_added_this_turn,
+                original.counter_added_this_turn.entries(),
+                copy.counter_added_this_turn.entries(),
             ),
         }
     }
@@ -7287,7 +7507,7 @@ fn treasure_sacrifice_take_history_work_is_flat_per_cycle() {
                 return runner.state().clone();
             }
         }
-        panic!("reach-guard: the Treasure loop surfaces a CR 732.2a offer within 8 cycles");
+        panic!("reach-guard: the Treasure loop surfaces a CR 733.2a offer within 8 cycles");
     };
     assert_take_history_work_is_flat(
         32,
@@ -7313,7 +7533,7 @@ fn treasure_sacrifice_take_history_work_is_flat_per_cycle() {
     );
 }
 
-/// CR 732.2c: a count of ZERO performs nothing and TAKES the shortcut, on either response: the
+/// CR 733.2c: a count of ZERO performs nothing and TAKES the shortcut, on either response: the
 /// board is unchanged, the trace offers the period no more, and a priority window follows. The
 /// `Fixed(1)` control on the same rig performs its repetition at the accept, so the zero leg's
 /// unchanged board is a property of the count.
@@ -7336,7 +7556,7 @@ fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() 
     assert_ne!(
         board(&one),
         one_at_offer,
-        "control: CR 732.2c an accept at a NON-ZERO count performs at the take"
+        "control: CR 733.2c an accept at a NON-ZERO count performs at the take"
     );
 
     // ── The Accept leg.
@@ -7352,7 +7572,7 @@ fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() 
     assert_eq!(
         board(&zero),
         at_offer,
-        "CR 732.2c: a sequence performed zero times leaves the board where it found it"
+        "CR 733.2c: a sequence performed zero times leaves the board where it found it"
     );
     assert!(
         no_offered_span(&zero),
@@ -7361,7 +7581,7 @@ fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() 
     );
     assert!(
         matches!(zero.waiting_for, WaitingFor::Priority { .. }),
-        "CR 732.2a: the taking ends at a priority point, never at a fresh offer of the loop it \
+        "CR 733.2a: the taking ends at a priority point, never at a fresh offer of the loop it \
          just answered; got {:?}",
         zero.waiting_for
     );
@@ -7415,7 +7635,7 @@ fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() 
     assert_eq!(
         after.players[0].mana_pool.count_color(ManaType::Colorless),
         pool_before,
-        "CR 732.2c: zero periods were performed, so the pool did not move"
+        "CR 733.2c: zero periods were performed, so the pool did not move"
     );
     assert!(
         after.unbounded_resources.is_empty(),
@@ -7428,7 +7648,7 @@ fn a_count_of_zero_performs_nothing_and_takes_the_shortcut_on_either_response() 
     assert_eq!(
         after.waiting_for,
         WaitingFor::Priority { player },
-        "CR 732.2b: the shortener named the place, so the shortener holds its ending point"
+        "CR 733.2b: the shortener named the place, so the shortener holds its ending point"
     );
 }
 
@@ -7442,7 +7662,7 @@ fn relic_offer_state() -> Option<(GameState, ObjectId)> {
     Some((state, relic))
 }
 
-/// CR 732.2b + CR 732.2c: the place a shortening responder reaches is past every later responder's
+/// CR 733.2b + CR 733.2c: the place a shortening responder reaches is past every later responder's
 /// answer. On the 4p Sprout board P1 is polled first with P2 and P3 queued; shortening at one and
 /// both of them accepting seats P1 at its own priority, where the latch is cleared so a pass is
 /// answerable.
@@ -7492,7 +7712,7 @@ fn the_shortened_place_is_reached_past_every_later_responder() {
 
 /// Relic of Progenitus ("{T}: Target player exiles a card from their graveyard.") on the
 /// battlefield of every living opponent of the offer's proposer, so each seat the offer polls holds
-/// a game choice at every place it may name (CR 732.2b).
+/// a game choice at every place it may name (CR 733.2b).
 pub(crate) fn arm_responders(state: &mut GameState) {
     let WaitingFor::LoopShortcut { proposer, .. } = state.waiting_for else {
         panic!(
@@ -7512,7 +7732,7 @@ pub(crate) fn arm_responders(state: &mut GameState) {
     }
 }
 
-/// The shortener's different choice (CR 732.2c): activate Relic of Progenitus at a player whose
+/// The shortener's different choice (CR 733.2c): activate Relic of Progenitus at a player whose
 /// graveyard is empty, so the ability resolves without a prompt of its own.
 fn diverge_with_relic(state: &mut GameState, shortener: PlayerId, relic: ObjectId) {
     let ability_index = crate::play_trace::ability(state, relic, false);
@@ -7549,10 +7769,10 @@ fn diverge_with_relic(state: &mut GameState, shortener: PlayerId, relic: ObjectI
     );
 }
 
-/// CR 732.2c: a shortened proposal performs the named number of periods, and the accepted
+/// CR 733.2c: a shortened proposal performs the named number of periods, and the accepted
 /// control performs its own count at the take, so the two shortening lengths separate performing
 /// the named number from performing the proposal. P1 holds Relic of Progenitus, so each place it
-/// names is one where it has a different game choice (CR 732.2b).
+/// names is one where it has a different game choice (CR 733.2b).
 #[test]
 fn a_relic_holders_shortened_sprout_loop_performs_the_named_count() {
     let Some((offer, relic)) = relic_offer_state() else {
@@ -7575,7 +7795,7 @@ fn a_relic_holders_shortened_sprout_loop_performs_the_named_count() {
     assert_eq!(
         board(&accepted),
         (at_offer.0 + 2, at_offer.1),
-        "control: CR 732.2c the accept performs its two periods at the take"
+        "control: CR 733.2c the accept performs its two periods at the take"
     );
 
     for place in [1u32, 2] {
@@ -7616,7 +7836,7 @@ fn a_relic_holders_shortened_sprout_loop_performs_the_named_count() {
         assert_eq!(
             board(&state),
             (at_offer.0 + i64::from(place), at_offer.1),
-            "CR 732.2c at place {place}: that many real periods stand on the board"
+            "CR 733.2c at place {place}: that many real periods stand on the board"
         );
         assert!(
             no_offered_span(&state),
@@ -7631,13 +7851,13 @@ fn a_relic_holders_shortened_sprout_loop_performs_the_named_count() {
         let pass = apply(&mut state.clone(), shortener, GameAction::PassPriority);
         assert!(
             matches!(pass, Err(EngineError::ActionNotAllowed(_))),
-            "CR 732.2c: the shortener owes a different choice than a pass; got {pass:?}"
+            "CR 733.2c: the shortener owes a different choice than a pass; got {pass:?}"
         );
         diverge_with_relic(&mut state, shortener, relic);
     }
 }
 
-/// CR 732.2b: a responder shortens by "naming a place where they will make a game choice that's
+/// CR 733.2b: a responder shortens by "naming a place where they will make a game choice that's
 /// different than what's been proposed". On the real 4p Sprout board P1 has no legal action but a
 /// pass at the place it names, so its committed `Shorten` is refused and its window survives, while
 /// the AI legality hatch, reading measured evidence only, admits it without a take; the same place
@@ -7724,7 +7944,7 @@ fn a_shorten_by_a_seat_with_no_other_choice_at_its_place_is_refused() {
     );
 }
 
-/// CR 732.2b: the published shortening range is a superset of the places `apply()` admits, so a
+/// CR 733.2b: the published shortening range is a superset of the places `apply()` admits, so a
 /// place inside it that names no different choice is refused at the reducer with its typed reason,
 /// and the window survives for the same responder to accept.
 #[test]
@@ -7793,12 +8013,12 @@ fn a_refused_place_inside_the_published_range_leaves_the_window_to_accept() {
 }
 
 // ===========================================================================
-// PR-7 Phase 5b — CR 732.2a BOUNDED cycle fast-forward, on a REAL 4p dump.
+// PR-7 Phase 5b — CR 733.2a BOUNDED cycle fast-forward, on a REAL 4p dump.
 //
 // The class Path A and the recorded road's mandatory consumer both refuse: a drain lethal
 // to SOME opponents leaves a second non-faller, so CR 104.2a determinacy (`loop_check`'s
 // crown gate) will not crown,
-// and a life-loss axis is not a CR 732.4 no-loss draw. Every row below LOADS
+// and a life-loss axis is not a CR 733.4 no-loss draw. Every row below LOADS
 // `dina_conqueror_4p.json.gz` through the production restore chokepoint and DRIVES real
 // beats through `apply()` — the offer is an accumulation across dozens of them, which no
 // synthetic `GameScenario` reproduces.
@@ -7877,7 +8097,7 @@ fn dina_untargeted_drain_4p_offers_at_three_live_opponents() {
     );
 
     let beat = drive_to_bounded_offer(&mut state, 400).expect(
-        "CR 732.2a: the bounded offer must FIRE on this real 4p drain. BASE (no Path D) drove \
+        "CR 733.2a: the bounded offer must FIRE on this real 4p drain. BASE (no Path D) drove \
          326 beats on this same dump and reached zero LoopShortcut beats, so a failure here is \
          the offer never being raised, not a fixture accident.",
     );
@@ -7887,7 +8107,7 @@ fn dina_untargeted_drain_4p_offers_at_three_live_opponents() {
     // ── the two binding field-value discriminators ──
     assert_eq!(
         proposer, state.active_player,
-        "CR 732.2a: the proposer is the priority holder, and step (2) requires that to be the \
+        "CR 733.2a: the proposer is the priority holder, and step (2) requires that to be the \
          active player"
     );
     assert!(
@@ -7996,7 +8216,7 @@ fn dina_untargeted_drain_4p_offers_at_three_live_opponents() {
     assert_eq!(
         schema.iteration_count,
         engine::analysis::decision_template::IterationCount::Fixed(schema.deliverable_capacity),
-        "CR 732.1b: the offer's own declaration drives the whole cascade here, and with no \
+        "CR 733.1b: the offer's own declaration drives the whole cascade here, and with no \
          charged slot there is nothing for a witness declaration to re-aim, so the SUGGESTION \
          and the CEILING coincide on this class"
     );
@@ -8037,7 +8257,7 @@ fn dina_untargeted_drain_4p_offers_at_three_live_opponents() {
 
     // ── F6: THE PREVIEW REACHES A REAL GAME ──
     //
-    // Every other row that asserts anything about the CR 732.2a count preview hand-builds a
+    // Every other row that asserts anything about the CR 733.2a count preview hand-builds a
     // `WaitingFor` and projects it. That leaves one hole none of them can see: the preview is
     // published only when the offer pairs `per_cycle: Some` with a FINITE count, and the
     // producer that pairs them is the bounded one. This row closes that by reading the preview
@@ -8090,7 +8310,7 @@ fn dina_untargeted_drain_4p_offers_at_three_live_opponents() {
     for endpoint in [*min, *max] {
         assert!(
             published.contains(&endpoint),
-            "CR 732.2a: the window's own {endpoint} must be published; got {published:?}"
+            "CR 733.2a: the window's own {endpoint} must be published; got {published:?}"
         );
     }
 
@@ -8135,7 +8355,7 @@ fn dina_untargeted_drain_4p_offers_at_three_live_opponents() {
         .iter()
         .find(|element| i64::from(element.count) == suggested)
         .expect(
-            "CR 732.2a: the offer the engine raised on a REAL 4p drain must publish what its \
+            "CR 733.2a: the offer the engine raised on a REAL 4p drain must publish what its \
              suggested count does. An absent element means every preview has vanished from \
              every real game while the hand-built projection rows stayed green.",
         );
@@ -8240,7 +8460,7 @@ fn multiplayer_pure_life_drain_offers_at_three_and_four_players() {
 
         let beat = drive_scenario_to_bounded_offer(&mut runner, 200).unwrap_or_else(|| {
             panic!(
-                "CR 732.2a: the untargeted every-opponent drain must raise a bounded offer at \
+                "CR 733.2a: the untargeted every-opponent drain must raise a bounded offer at \
                  {seats} players. This is the multiplayer half of the claim — a 2-player-only \
                  detector is not what this lane ships."
             )
@@ -8250,7 +8470,7 @@ fn multiplayer_pure_life_drain_offers_at_three_and_four_players() {
         let (proposer, certificate, schema) = bounded_offer_parts(state);
         assert_eq!(
             proposer, state.active_player,
-            "{seats}p: CR 732.2a step (2) — the proposer is the active priority holder"
+            "{seats}p: CR 733.2a step (2) — the proposer is the active priority holder"
         );
         assert!(
             schema.points.is_empty(),
@@ -8348,13 +8568,13 @@ fn declared_count_above_the_offered_bound_is_handed_back() {
 
     assert!(
         matches!(result.waiting_for, WaitingFor::Priority { .. }),
-        "CR 732.2a: an over-bound count contains a conditional action, so it is handed back to \
+        "CR 733.2a: an over-bound count contains a conditional action, so it is handed back to \
          ordinary priority — no APNAP window, no drive; got {:?}",
         result.waiting_for
     );
     assert!(
         !matches!(state.waiting_for, WaitingFor::RespondToShortcut { .. }),
-        "the CR 732.2b response window must never open for a rejected declaration"
+        "the CR 733.2b response window must never open for a rejected declaration"
     );
     assert_eq!(
         state.players.iter().filter(|p| p.is_eliminated).count(),
@@ -8455,7 +8675,7 @@ fn a_bloodloop_take_carries_its_drawn_card_forward() {
     }
 }
 
-/// PR-7 Phase 5c ACCEPTANCE — the bounded CR 732.2a offer fires on a MANDATORY-DRAW
+/// PR-7 Phase 5c ACCEPTANCE — the bounded CR 733.2a offer fires on a MANDATORY-DRAW
 /// cascade at 2, 3 and 4 players.
 ///
 /// # Why the beats are pinned literals
@@ -8745,7 +8965,7 @@ fn bounded_fixed_count_commits_exactly_n_periods() {
     }
 }
 
-/// CR 732.1b + CR 732.2c: a recorded take of the real Dina/Conqueror drain keeps its first and last
+/// CR 733.1b + CR 733.2c: a recorded take of the real Dina/Conqueror drain keeps its first and last
 /// repetition. One repetition: a Dina, Soul Steeper trigger ("Whenever you gain life, each opponent
 /// loses 1 life.") makes P1, P2 and P3 each lose 1 (CR 119.3); each loss triggers Bloodthirsty
 /// Conqueror ("Whenever an opponent loses life, you gain that much life.") once (CR 603.2c); one of
@@ -8805,7 +9025,7 @@ fn a_recorded_take_of_the_dina_drain_keeps_its_first_and_last_repetition() {
     }
 }
 
-/// CR 732.2a + CR 119.3: the real Dina/Conqueror drain near the life limit (#10543). With P0
+/// CR 733.2a + CR 119.3: the real Dina/Conqueror drain near the life limit (#10543). With P0
 /// at `i32::MAX - 2` on the offer frame and opponents holding enough life for 30 repetitions,
 /// the offer's exact-gain sizing (the engine's `repetition_budget`) bounds declaration at the two
 /// gains that land in full at or below the cap; declaring three exceeds the offer's capacity and
@@ -8885,7 +9105,7 @@ fn setup_2p_optional_dina_conqueror(
     (runner, kickoff, bolt, dina)
 }
 
-/// CR 732.2a + CR 704.5a: the PRINTED Dina–Conqueror drain whose crossing lies past the
+/// CR 733.2a + CR 704.5a: the PRINTED Dina–Conqueror drain whose crossing lies past the
 /// engine's repetition horizon is offered at the full reachable count — and that count COMMITS.
 /// The offer names no winner, drives every repetition it states, and hands priority back with
 /// the drained seat still alive.
@@ -8997,7 +9217,7 @@ fn restore_runner(payload: serde_json::Value) -> GameRunner {
     )
 }
 
-/// CR 732.2a: an offer carrying neither its per-period signature nor its confirmed period gives
+/// CR 733.2a: an offer carrying neither its per-period signature nor its confirmed period gives
 /// the declare seam nothing to measure again, so the seam trusts its capacity only where the
 /// schema records the producer's measurement. A PREDECESSOR's offer — the shape the mint
 /// published before the measurement existed: the full engine budget as capacity, no crossing,
@@ -9132,7 +9352,7 @@ fn a_predecessor_offer_without_measured_headroom_takes_no_fixed_count() {
         "unprovable offer exposes no shortcut declaration to AI; got {unproven_candidates:?}"
     );
 
-    // CR 732.2a: an unprovable offer whose signature no producer bounded the count with is still
+    // CR 733.2a: an unprovable offer whose signature no producer bounded the count with is still
     // unprovable; one a producer bounded is not.
     let signed_reads = |scope: SignatureScope| {
         let mut signed = runner.state().clone();
@@ -9236,7 +9456,7 @@ fn a_predecessor_offer_without_measured_headroom_takes_no_fixed_count() {
     assert_eq!(honest.state().players[P0.0 as usize].life, i32::MAX);
 }
 
-/// CR 732.2a + CR 119.3: an offer restored from a save that carries no capacity decodes the engine
+/// CR 733.2a + CR 119.3: an offer restored from a save that carries no capacity decodes the engine
 /// budget. A life total stops at `i32::MAX` rather than refusing the change, so that budget is a
 /// count the take can perform: on the near-limit Dina board the offer proves two gains, and with
 /// its capacity stripped — the shape every save written before the field had — a declaration of
@@ -9295,7 +9515,7 @@ fn a_restored_budget_only_offer_declares_past_the_life_limit() {
     assert_eq!(markers(&result.events), vec![(P0, 1), (P0, 2)]);
     assert_eq!(restored.players[0].life, i32::MAX);
 }
-/// ITEM 2 (CR 732.2a) — the ACCEPT side: an opponent's play in the window's trace must not divert
+/// ITEM 2 (CR 733.2a) — the ACCEPT side: an opponent's play in the window's trace must not divert
 /// an accepted bounded grant away from the drain materializer.
 ///
 /// **SITE F IS NOT ON THIS PATH, and that is asserted rather than assumed** — dina's bounded offer
@@ -9365,7 +9585,7 @@ fn an_accepted_bounded_grant_drains_even_with_a_foreign_period_in_state() {
         assert_eq!(
             *delta,
             i64::from(N) * per_cycle.delta.life.get(seat).copied().unwrap_or(0),
-            "CR 732.2a: with a FOREIGN play in the trace the accepted grant must still commit \
+            "CR 733.2a: with a FOREIGN play in the trace the accepted grant must still commit \
              exactly `n` copies of the published per-period delta ({:?}); a zero here is a \
              misroute away from the drain. {seat:?} committed {committed:?}",
             per_cycle.delta.life
@@ -9373,7 +9593,7 @@ fn an_accepted_bounded_grant_drains_even_with_a_foreign_period_in_state() {
     }
 }
 
-/// CR 732.2a — the DECLINE seam: one seat's decline discards only its own plays from the window's
+/// CR 733.2a — the DECLINE seam: one seat's decline discards only its own plays from the window's
 /// trace, never another seat's.
 ///
 /// | arm | trace at the decline | assertion |
@@ -9404,7 +9624,7 @@ fn declining_a_shortcut_discards_only_the_decliners_own_driving_period() {
              decline lands"
         );
         apply(&mut state, proposer, GameAction::DeclineShortcut)
-            .expect("the proposer may always decline their own offer (CR 732.2a)");
+            .expect("the proposer may always decline their own offer (CR 733.2a)");
         state
     };
 
@@ -9423,12 +9643,12 @@ fn declining_a_shortcut_discards_only_the_decliners_own_driving_period() {
     assert_eq!(
         trace_seats(&state),
         vec![opp],
-        "CR 732.2a: {proposer:?} declining their own offer must leave {opp:?}'s accumulating \
+        "CR 733.2a: {proposer:?} declining their own offer must leave {opp:?}'s accumulating \
          period intact"
     );
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { .. }),
-        "CR 732.2a: preserving {opp:?}'s foreign period must not re-offer {proposer:?}'s declined \
+        "CR 733.2a: preserving {opp:?}'s foreign period must not re-offer {proposer:?}'s declined \
          shortcut within the same `apply()`; got {:?}",
         state.waiting_for
     );
@@ -9440,7 +9660,7 @@ fn declining_a_shortcut_discards_only_the_decliners_own_driving_period() {
     );
     assert!(
         trace_seats(&state).is_empty(),
-        "CR 732.2a: the decliner's OWN period must still be discarded; seats = {:?}",
+        "CR 733.2a: the decliner's OWN period must still be discarded; seats = {:?}",
         trace_seats(&state)
     );
     assert!(
@@ -9644,7 +9864,7 @@ fn bounded_fixed_drive_stops_at_the_first_lethal_cycle() {
     assert!(
         matches!(state.waiting_for, WaitingFor::Priority { player }
             if !state.players.iter().any(|p| p.id == player && p.is_eliminated)),
-        "ⓑ CR 732.2a: the refusal ends at a place where a player has priority; got {:?}",
+        "ⓑ CR 733.2a: the refusal ends at a place where a player has priority; got {:?}",
         state.waiting_for
     );
 }
@@ -9652,7 +9872,7 @@ fn bounded_fixed_drive_stops_at_the_first_lethal_cycle() {
 /// THE TERMINAL CYCLE. A crossing that eliminates ONE seat while **≥2 players survive** raises
 /// no `GameOver` (CR 104.2a crowns nobody), so the drive does not cross-lethal. It COMMITS that
 /// cycle, and the published ceiling being that crossing's own repetition is what leaves the drive
-/// at the priority window the removal was observed at — CR 732.2a's ending point, reached rather
+/// at the priority window the removal was observed at — CR 733.2a's ending point, reached rather
 /// than manufactured, because CR 704.3 + CR 117.5 run the state-based sweep every time a player
 /// would get priority.
 ///
@@ -9675,7 +9895,7 @@ fn bounded_fixed_drive_stops_at_the_first_lethal_cycle() {
 /// whose remainder is unmakeable**. Measured on this board, the terminal cycle IS partial: the
 /// drained seats take the full count of losses while the proposer's own lifelink gain lands one
 /// fewer time, because that trigger is still on the stack at the ending point. That is what
-/// CR 732.2a asks for — the sequence stops at a priority window and what is unresolved is live
+/// CR 733.2a asks for — the sequence stops at a priority window and what is unresolved is live
 /// for manual play.
 ///
 /// # Why this row had to exist separately — the fixture-symmetry trap
@@ -9819,7 +10039,7 @@ fn bounded_fixed_drive_commits_the_terminal_cycle_that_eliminates_one_seat() {
         let result = take_recorded(&mut doctored, n);
         assert_last_take_applied("terminal");
 
-        // CR 732.1b + CR 704.5a: each repetition is Dina, Soul Steeper's "Whenever you gain life,
+        // CR 733.1b + CR 704.5a: each repetition is Dina, Soul Steeper's "Whenever you gain life,
         // each opponent loses 1 life." answered by Bloodthirsty Conqueror's "Whenever an opponent
         // loses life, you gain that much life."; all `n` commit, the n-th taking the first victim
         // to 0, and the record keeps the first and the n-th.
@@ -9912,7 +10132,7 @@ fn dina_bounded_offer() -> (GameState, PlayerId, LoopCertificate, u32) {
     )
 }
 
-/// CR 732.2b: reach the confirmed-shortcut seam through the **untrusted restore ingress** — a
+/// CR 733.2b: reach the confirmed-shortcut seam through the **untrusted restore ingress** — a
 /// constructed `WaitingFor::RespondToShortcut` carrying whatever signature a wire may deliver,
 /// then every living opponent accepting through the production `apply()` handler.
 ///
@@ -9990,12 +10210,12 @@ fn eliminated_seats(state: &GameState) -> Vec<PlayerId> {
         .collect()
 }
 
-/// **V2 — CR 704.5a + CR 732.2a: a count above the consumption ceiling is refused where the
+/// **V2 — CR 704.5a + CR 733.2a: a count above the consumption ceiling is refused where the
 /// proposal is spent.**
 ///
 /// The ceiling is RE-DERIVED at the seam from the proposal's own signature and the board the
 /// drive would run on, never read off a schema that is gone by then and never copied onto the
-/// proposal. CR 732.2a admits only a sequence that "may be legally taken based on the current
+/// proposal. CR 733.2a admits only a sequence that "may be legally taken based on the current
 /// game state and the predictable results of the sequence of choices", and CR 704.3 runs the
 /// CR 704.5a check at every priority beat inside it, so a count that would carry a seat past a
 /// threshold before its final iteration is not a legal shortcut whatever schema states it.
@@ -10041,7 +10261,7 @@ fn an_over_bound_count_is_refused_at_consumption() {
     assert!(
         matches!(refused.waiting_for, WaitingFor::Priority { player }
             if !refused.players.iter().any(|p| p.id == player && p.is_eliminated)),
-        "CR 732.2a: the refusal ends at a place where a player has priority; got {:?}",
+        "CR 733.2a: the refusal ends at a place where a player has priority; got {:?}",
         refused.waiting_for
     );
 
@@ -10287,7 +10507,7 @@ fn one_accept_crosses_every_threshold_the_published_ceiling_contains() {
         );
         assert!(
             matches!(sub.waiting_for, WaitingFor::Priority { .. }),
-            "SUB-CASCADE: opponents survive it, so CR 732.2a's ending point is a priority window; \
+            "SUB-CASCADE: opponents survive it, so CR 733.2a's ending point is a priority window; \
              got {:?}",
             sub.waiting_for
         );
@@ -10368,7 +10588,7 @@ fn a_tied_entry_is_one_seat_set_and_the_accept_takes_all_of_it() {
     }
 }
 
-/// **ROW 5 + ROW 5b — CR 732.2a: the published SUGGESTION is a count the offer's own declaration
+/// **ROW 5 + ROW 5b — CR 733.2a: the published SUGGESTION is a count the offer's own declaration
 /// drives, and the published CEILING is never below it.**
 ///
 /// The population is the committed dumps this walk reaches a bounded offer on.
@@ -10383,7 +10603,7 @@ fn a_tied_entry_is_one_seat_set_and_the_accept_takes_all_of_it() {
 /// as a freshly derived one.
 ///
 /// The first observable is the BOARD MOVING. Declaring `schema.iteration_count` verbatim with
-/// `template: None` opens the CR 732.2b response window (the reach guard, which separates "declare
+/// `template: None` opens the CR 733.2b response window (the reach guard, which separates "declare
 /// refused" from "drive aborted"), and the accept then has to commit a change rather than hand a
 /// zero-cycle priority back — which is what publishing a suggestion the consumption seam's
 /// drivability gate refuses would produce.
@@ -10442,7 +10662,7 @@ fn every_live_bounded_offer_publishes_a_suggestion_its_own_declaration_drives() 
         // ── ROW 5b — the pair, on every board ──
         assert!(
             capacity >= suggestion && suggestion >= 1,
-            "[{label}] CR 732.2a: the declare handler refuses any count above the capacity, so a \
+            "[{label}] CR 733.2a: the declare handler refuses any count above the capacity, so a \
              ceiling below the suggestion would have it refuse the offer's own suggestion; got \
              capacity {capacity} vs suggestion {suggestion}"
         );
@@ -10466,7 +10686,7 @@ fn every_live_bounded_offer_publishes_a_suggestion_its_own_declaration_drives() 
         });
         assert!(
             matches!(driven.waiting_for, WaitingFor::RespondToShortcut { .. }),
-            "[{label}] REACH-GUARD: the declaration must OPEN the CR 732.2b response window, which \
+            "[{label}] REACH-GUARD: the declaration must OPEN the CR 733.2b response window, which \
              is what separates 'declare refused' from 'drive aborted'; got {:?}",
             driven.waiting_for
         );
@@ -10483,7 +10703,7 @@ fn every_live_bounded_offer_publishes_a_suggestion_its_own_declaration_drives() 
         assert_ne!(
             seat_lives(&driven),
             before,
-            "[{label}] CR 732.2c: the accepted sequence is TAKEN — a suggestion the consumption \
+            "[{label}] CR 733.2c: the accepted sequence is TAKEN — a suggestion the consumption \
              seam's drivability gate refuses commits zero cycles and hands priority back with the \
              board unmoved"
         );
@@ -10650,7 +10870,7 @@ fn the_accept_at_a_cascade_crossing_commits_that_cycle_and_eliminates_its_seat()
     );
     assert!(
         matches!(driven.waiting_for, WaitingFor::Priority { .. }),
-        "CR 732.2a: two opponents survive, so the ending point is a priority window and not a \
+        "CR 733.2a: two opponents survive, so the ending point is a priority window and not a \
          CR 104.2a game end; got {:?}",
         driven.waiting_for
     );
@@ -10788,7 +11008,7 @@ fn a_tie_entrys_seat_set_is_refused_when_only_one_of_them_departs() {
     assert!(
         matches!(grouped.waiting_for, WaitingFor::Priority { player }
             if !grouped.players.iter().any(|p| p.id == player && p.is_eliminated)),
-        "CR 732.2a: the dropped cycle ends at a place where a player has priority; got {:?}",
+        "CR 733.2a: the dropped cycle ends at a place where a player has priority; got {:?}",
         grouped.waiting_for
     );
 
@@ -10817,7 +11037,7 @@ fn a_tie_entrys_seat_set_is_refused_when_only_one_of_them_departs() {
     );
 }
 
-/// CR 732.2b: declares the offer's count and, in the response window, applies `edit` to the
+/// CR 733.2b: declares the offer's count and, in the response window, applies `edit` to the
 /// departures of the record the take reads (its fields are crate-private, so through serde); then
 /// every responder accepts. Returns the departures as the offer recorded them.
 pub(crate) fn take_with_edited_departures(
@@ -10879,7 +11099,7 @@ fn window_with_edited_departures(
     .expect("the offer's own count is declarable");
     let WaitingFor::RespondToShortcut { proposal, .. } = &mut state.waiting_for else {
         panic!(
-            "the declaration opens the CR 732.2b window, got {:?}",
+            "the declaration opens the CR 733.2b window, got {:?}",
             state.waiting_for
         );
     };
@@ -10904,7 +11124,7 @@ fn window_with_edited_departures(
     (recorded, state)
 }
 
-/// CR 732.2c: a take refused at the repetition `recorded[refused]`'s seat leaves on commits every
+/// CR 733.2c: a take refused at the repetition `recorded[refused]`'s seat leaves on commits every
 /// repetition before it (that seat's life at the offer frame minus 1) and hands priority back.
 fn assert_refused_at(
     label: &str,
@@ -10943,7 +11163,7 @@ fn assert_refused_at(
         assert_eq!(
             life(taken, seat),
             life(at_offer, seat) - committed,
-            "[{label}] {seat:?}: CR 732.2c: every repetition before the refused one commits"
+            "[{label}] {seat:?}: CR 733.2c: every repetition before the refused one commits"
         );
     }
     assert_eq!(
@@ -10979,7 +11199,7 @@ fn assert_unedited_take_wins(label: &str, at_offer: &GameState) {
     );
 }
 
-/// CR 732.2a + CR 732.2c: a departure the record did not predict is refused from either arm of the
+/// CR 733.2a + CR 733.2c: a departure the record did not predict is refused from either arm of the
 /// recorded take, every repetition before it committed. On the turn-5 Dina board every entry is
 /// moved one repetition early, so P1's departing repetition comes round unpredicted; on the
 /// Conqueror board the last entry names P1 for P3, so P3's departing repetition ends with its
@@ -11067,7 +11287,7 @@ fn a_co_departure_the_prediction_does_not_name_is_refused() {
     assert_eq!(
         seat_lives(&both),
         before,
-        "CR 732.2a: the driven cycle removed a seat the sequence never predicted, so it is \
+        "CR 733.2a: the driven cycle removed a seat the sequence never predicted, so it is \
          dropped whole and the board is the one the offer was made on"
     );
     assert_eq!(
@@ -11078,7 +11298,7 @@ fn a_co_departure_the_prediction_does_not_name_is_refused() {
     assert!(
         matches!(both.waiting_for, WaitingFor::Priority { player }
             if !both.players.iter().any(|p| p.id == player && p.is_eliminated)),
-        "CR 732.2a: the dropped cycle ends at a place where a player has priority; got {:?}",
+        "CR 733.2a: the dropped cycle ends at a place where a player has priority; got {:?}",
         both.waiting_for
     );
 
@@ -11096,7 +11316,7 @@ fn a_co_departure_the_prediction_does_not_name_is_refused() {
     );
 }
 
-/// CR 732.2a + CR 732.2c: a record that predicts no departure admits none; the take stops before
+/// CR 733.2a + CR 733.2c: a record that predicts no departure admits none; the take stops before
 /// the first seat leaves.
 #[test]
 fn an_absent_prediction_admits_no_departure() {
@@ -11106,7 +11326,7 @@ fn an_absent_prediction_admits_no_departure() {
     assert_unedited_take_wins("cleared", &at_offer);
 }
 
-/// CR 732.2a + CR 732.2c: a departure on a repetition the record did not name is refused, though
+/// CR 733.2a + CR 733.2c: a departure on a repetition the record did not name is refused, though
 /// the record names its seat.
 #[test]
 fn a_departure_on_an_iteration_the_prediction_did_not_name_is_refused() {
@@ -11132,7 +11352,7 @@ fn assert_last_take_applied(label: &str) {
     );
 }
 
-/// CR 732.1b + CR 732.2b: runs `take` on a copy of `board` normally and on another inside
+/// CR 733.1b + CR 733.2b: runs `take` on a copy of `board` normally and on another inside
 /// `PerformEveryRepetition`; their outputs agree, each take delivers the same repetitions either
 /// way, and what a seat observes agrees: its reply, the next prompt and the position. The prompt is
 /// compared by `WaitingFor`'s ordinary equality, which skips every strict-only field in it, the
@@ -11186,7 +11406,7 @@ pub(crate) fn taken_both_ways<T: std::fmt::Debug>(
     (batched, out, records)
 }
 
-/// **V5b — CR 732.2a: an unsigned proposal keeps COMMIT-AND-STOP at a mid-drive departure.**
+/// **V5b — CR 733.2a: an unsigned proposal keeps COMMIT-AND-STOP at a mid-drive departure.**
 ///
 /// The row above covers the GUARD's half of the population boundary — no signature, no derived
 /// ceiling. This is the DRIVE's half, on the same boundary: with no signature there is no
@@ -11247,7 +11467,7 @@ fn an_unsigned_proposal_commits_the_cycle_a_seat_departs_on() {
     assert_eq!(
         eliminated_seats(&board),
         vec![P1],
-        "CR 732.2a: an unsigned proposal predicts nothing, so there is no divergence to refuse \
+        "CR 733.2a: an unsigned proposal predicts nothing, so there is no divergence to refuse \
          — the drive commits the cycle the removal landed on and that seat has left the game"
     );
     assert_ne!(
@@ -11264,7 +11484,7 @@ fn an_unsigned_proposal_commits_the_cycle_a_seat_departs_on() {
     assert!(
         matches!(board.waiting_for, WaitingFor::Priority { player }
             if !board.players.iter().any(|p| p.id == player && p.is_eliminated)),
-        "CR 732.2a: the drive STOPS at an ending point where a living player has priority; got \
+        "CR 733.2a: the drive STOPS at an ending point where a living player has priority; got \
          {:?}",
         board.waiting_for
     );
@@ -11326,7 +11546,7 @@ fn the_honest_count_reaches_the_cross_lethal_arm_when_the_crossing_takes_the_las
 
     let result = take_recorded(&mut state, honest);
 
-    // CR 732.1b + CR 104.2a: each repetition is Psychosis Crawler's "Whenever you draw a card,
+    // CR 733.1b + CR 104.2a: each repetition is Psychosis Crawler's "Whenever you draw a card,
     // each opponent loses 1 life." answered by a draw, as Kefka, Ruler of Ruin's "Whenever an
     // opponent loses life during your turn, you draw that many cards." does on P0's turn at a
     // loss of 1; the crossing repetition ends the game, and the record keeps the first and it.
@@ -11461,7 +11681,7 @@ fn ai_bounded_declare_candidate_is_generated_legal_and_drives() {
         .expect("the AI's generated candidate must be accepted by the reducer");
     assert!(
         matches!(state.waiting_for, WaitingFor::RespondToShortcut { .. }),
-        "CR 732.2b: an accepted declaration opens the APNAP response window; a handback to \
+        "CR 733.2b: an accepted declaration opens the APNAP response window; a handback to \
          Priority would mean the generator produced a count the engine refuses. got {:?}",
         state.waiting_for
     );
@@ -11516,7 +11736,7 @@ fn ai_bounded_declare_candidate_is_generated_legal_and_drives() {
 // PUBLISHED `legal_targets`.
 //
 // Every arm drives the PRODUCTION entry `apply_action(GameAction::DeclareShortcut { .. })`
-// and asserts on the published `waiting_for`: `RespondToShortcut` = ingested (CR 732.2b's
+// and asserts on the published `waiting_for`: `RespondToShortcut` = ingested (CR 733.2b's
 // response window opened), `Priority` = refused into the manual-play handback.
 // ---------------------------------------------------------------------------
 
@@ -11645,7 +11865,7 @@ fn declared_count_beyond_the_published_schedule_window_is_refused() {
             g1_declare_verdict(false, IterationCount::Fixed(8), &piecewise_a_then_b, false),
             WaitingFor::Priority { .. }
         ),
-        "CR 732.2a: a count that drives into an UNPUBLISHED schedule arm is not a sequence \
+        "CR 733.2a: a count that drives into an UNPUBLISHED schedule arm is not a sequence \
          that may be legally taken — refuse to manual play"
     );
     // B — reach-guard: the same schedule inside the published window is ingested.
@@ -11667,7 +11887,7 @@ fn declared_count_beyond_the_published_schedule_window_is_refused() {
     );
 }
 
-/// CR 732.2a + CR 732.2b: an unbounded declaration names no count, and a shorten may name any
+/// CR 733.2a + CR 733.2b: an unbounded declaration names no count, and a shorten may name any
 /// place, so its pins are validated over the schedule's extent: a schedule switching to an
 /// unpublished target at index 5 is refused into the manual-play handback without end, as at
 /// count 7, while a count short of the switch, or both targets published, is
@@ -11700,7 +11920,7 @@ fn an_unbounded_declaration_is_validated_over_its_schedules_extent() {
     );
 }
 
-/// CR 732.2b: a shortened proposal without end drives the template, so the declare firewall
+/// CR 733.2b: a shortened proposal without end drives the template, so the declare firewall
 /// validates it over the drive period.
 #[test]
 fn a_without_end_declaration_is_validated_over_the_drive_period() {
@@ -11740,7 +11960,7 @@ fn declared_count_shorter_than_the_rotation_is_not_over_refused() {
             g1_declare_verdict(false, IterationCount::Fixed(1), &round_robin_a_b, false),
             WaitingFor::RespondToShortcut { .. }
         ),
-        "CR 732.2a: a count of 1 drives index 0 only, which selects the PUBLISHED arm — \
+        "CR 733.2a: a count of 1 drives index 0 only, which selects the PUBLISHED arm — \
          refusing it is the over-veto this fix removes"
     );
     // D2 — must-not-flip, both counts.
@@ -11767,8 +11987,8 @@ fn declared_count_shorter_than_the_rotation_is_not_over_refused() {
 /// R9 arms E / E-neg — `Fixed(0)` validates over an EMPTY range, and the firewall is STILL
 /// live there.
 ///
-/// CR 732.2b: a shortened proposal's new ending point is the first deviating choice, and
-/// CR 732.2c makes taking the shortcut mandatory once accepted — so a zero-repetition
+/// CR 733.2b: a shortened proposal's new ending point is the first deviating choice, and
+/// CR 733.2c makes taking the shortcut mandatory once accepted — so a zero-repetition
 /// proposal must be representable AND validatable. The `.max(1)` floor validated index 0 of a
 /// range nothing drives.
 ///
@@ -11791,7 +12011,7 @@ fn a_zero_count_declaration_validates_over_an_empty_range_but_still_checks_cardi
             g1_declare_verdict(false, IterationCount::Fixed(0), &piecewise_b_then_a, false),
             WaitingFor::RespondToShortcut { .. }
         ),
-        "CR 732.2b/c: a zero-repetition proposal drives no index, so no index can leave the \
+        "CR 733.2b/c: a zero-repetition proposal drives no index, so no index can leave the \
          published set — the floor was refusing a conforming declaration"
     );
     // E-neg — the firewall is still live at the same count.
@@ -11862,7 +12082,7 @@ fn r5_pin_template(slot: DecisionSlot, seat: PlayerId, count: u32) -> DecisionTe
 }
 
 /// [`r5_pin_template`] with its pins removed and `owner` supplied — the declaration a
-/// POINTS-EMPTY offer admits on the PIN axis. CR 732.2a: a declaration may pin only choices the
+/// POINTS-EMPTY offer admits on the PIN axis. CR 733.2a: a declaration may pin only choices the
 /// offer published, so a SLOT-ADDRESSING pin naming an unexposed slot is refused.
 fn r28_pinless_template(slot: DecisionSlot, owner: PlayerId) -> DecisionTemplate {
     let mut template = r5_pin_template(slot, P1, 1);
@@ -11921,7 +12141,7 @@ fn r5_reach_offer() -> (GameRunner, DecisionSlot, ObjectId, ObjectId, Vec<i32>) 
         "the published point is the Bond trigger's single-player target slot; got {:?}",
         schema.points[0].kind
     );
-    // CR 732.2a: the ENGINE-issued slot is the pin authority. Hand-assembling one here
+    // CR 733.2a: the ENGINE-issued slot is the pin authority. Hand-assembling one here
     // silently drifted from it (`incarnation: None` vs the published `Some(0)`), which
     // `validate_pins` then rejected — a test artefact, not an engine defect.
     let pinned_slot = schema.points[0].slot.clone();
@@ -12175,7 +12395,7 @@ fn a_declared_target_made_illegal_mid_drive_stops_short_and_never_retargets() {
     );
 }
 
-/// CR 732.2a + CR 119.3: when an offer's choices re-aim a drain from the observed victim (P1)
+/// CR 733.2a + CR 119.3: when an offer's choices re-aim a drain from the observed victim (P1)
 /// onto another legal victim (P2), the re-aimed seat's per-turn lost tally is advanced by the
 /// drain. That tally saturates at `u32::MAX` and a life change never fails on it, so a tally one
 /// short of the limit refuses no count: the declaration opens its window and the take leaves the
@@ -12209,7 +12429,7 @@ fn a_drain_retargeted_to_a_near_full_lost_tally_saturates_it() {
 
 // ─────────── 5d U2 / R28 — the declared template's `owner` is ENGINE-BOUND ───────────
 
-/// CR 732.2a: stage the live offer with an EMPTY point set, so arm (a″) runs the declare gates
+/// CR 733.2a: stage the live offer with an EMPTY point set, so arm (a″) runs the declare gates
 /// on an offer that exposed no slot for them to decide. Counterpart to
 /// [`r28_nonempty_schema_offer`]; `offer.proposer` still comes from the live
 /// `WaitingFor::LoopShortcut`, which is the firewall's engine-issued comparand.
@@ -12294,7 +12514,7 @@ fn r28_nonempty_schema_offer(runner: &mut GameRunner, slot: DecisionSlot) {
     };
 }
 
-/// R28 arms (a)/(a′) — **CR 732.2a + CR 603.5: a declaration whose `template.owner` names
+/// R28 arms (a)/(a′) — **CR 733.2a + CR 603.5: a declaration whose `template.owner` names
 /// another seat is refused AT DECLARE.**
 ///
 /// `template.owner` arrives VERBATIM from the client (`GameAction::DeclareShortcut { template }`
@@ -12345,7 +12565,7 @@ fn r28_a_declared_template_owning_another_seat_is_refused_at_declare() {
             assert_eq!(
                 runner.state().waiting_for,
                 WaitingFor::Priority { player: P0 },
-                "(a) a wrong-`owner` declaration hands priority back to P0 (CR 732.2a)"
+                "(a) a wrong-`owner` declaration hands priority back to P0 (CR 733.2a)"
             );
             assert!(
                 !matches!(
@@ -12396,7 +12616,7 @@ fn r28_a_declared_template_owning_another_seat_is_refused_at_declare() {
 /// the firewall refuses the same declarations anywhere between the `or_else` that resolves the
 /// template and the end of the match.
 ///
-/// Both declarations here are PIN-FREE. CR 732.2a lets a declaration pin only choices the offer
+/// Both declarations here are PIN-FREE. CR 733.2a lets a declaration pin only choices the offer
 /// published, so a SLOT-ADDRESSING pin naming an unexposed slot is refused on the PIN axis and
 /// the owner axis this row varies would not be the operative one.
 ///
@@ -12610,7 +12830,7 @@ fn r28_c_a_restored_proposal_with_a_foreign_template_owner_is_refused_at_consump
 /// reached `materialize_fixed_shortcut` through one Accept — a `GameState` clone plus a drive per
 /// cycle, which is the vector the declare site calls the catastrophic remote one.
 ///
-/// What the guard costs is named rather than hidden: CR 732.2c says the shortcut IS taken, and a
+/// What the guard costs is named rather than hidden: CR 733.2c says the shortcut IS taken, and a
 /// handback does not take it. The cap is ours and not the game's, and failing closed onto manual
 /// play runs in the more-responder-agency direction.
 ///
@@ -12715,7 +12935,7 @@ fn an_over_cap_count_is_refused_at_consumption() {
 /// **AI1 — the generator's `Fixed(suggestion)` candidate is keyed to the PUBLISHED PIN SET, measured
 /// in BOTH directions on ONE board.**
 ///
-/// CR 732.2a. `ai_support::candidates` emits `DeclareShortcut { count: Fixed(suggestion),
+/// CR 733.2a. `ai_support::candidates` emits `DeclareShortcut { count: Fixed(suggestion),
 /// template: None }` only `if schema.points.is_empty() && schema.is_bounded()`, because a
 /// `template: None` declaration fail-closes against a published pin set — the engine would
 /// ACCEPT it and then discard it, handing the search layer an action that looks legal and is
@@ -12818,7 +13038,7 @@ fn ai1_the_bounded_declare_candidate_carries_the_offers_own_pin_when_one_is_publ
         "AI1(a): against a points-carrying bounded offer that HAS a declaration, the generator \
          emits the offer's suggestion — carrying the ENGINE's own pin set, never one the AI built"
     );
-    // CR 732.2b: the responder is stated the declaration the AI took, at its count.
+    // CR 733.2b: the responder is stated the declaration the AI took, at its count.
     let mut declared = runner.state().clone();
     apply(&mut declared, P0, live[0].clone()).expect("the AI's declaration is admitted");
     let WaitingFor::RespondToShortcut { player, .. } = declared.waiting_for.clone() else {
@@ -12879,7 +13099,7 @@ fn ai1_the_bounded_declare_candidate_carries_the_offers_own_pin_when_one_is_publ
 
 /// **Row D7 — a PRE-DECLARATION save decodes with `declaration: None`, i.e. today's refusal.**
 ///
-/// CR 732.2a. `WaitingFor::LoopShortcut.declaration` carries `#[serde(default)]`, following
+/// CR 733.2a. `WaitingFor::LoopShortcut.declaration` carries `#[serde(default)]`, following
 /// `schema`'s precedent on the same variant. The consequence is CHOSEN, not discovered: a
 /// snapshot written before this field existed decodes with `None`, the AI's declare candidate
 /// stays withheld (`declaration.is_some()` is false) and the human path is unchanged — the same
@@ -12974,7 +13194,7 @@ fn d7_a_pre_declaration_save_decodes_with_no_declaration() {
          decodes an unmodified payload and asserts nothing"
     );
     let decoded: WaitingFor = serde_json::from_value(json).expect(
-        "an OLD save must still decode (CR 732.2a offers \
+        "an OLD save must still decode (CR 733.2a offers \
              predate this field)",
     );
     assert!(
@@ -13091,7 +13311,7 @@ fn detector_cost_legs(beats: usize) -> (CostLeg, CostLeg) {
     (interactive, off)
 }
 
-/// CR 732.2a: the same drive, ATTRIBUTED — every part's share of `wall(Interactive) -
+/// CR 733.2a: the same drive, ATTRIBUTED — every part's share of `wall(Interactive) -
 /// wall(Off)`, with the residual reported rather than absorbed into a neighbouring share.
 ///
 /// An instrument, not a CI row: share stability is what needs the long drive, and a wall clock
@@ -13196,10 +13416,10 @@ fn match_reading(state: &GameState) -> MatchReading {
     )
 }
 
-/// CR 104.1 + CR 100.4: game 1 is over on the record for `winner`; a best-of-one is complete,
-/// and a best-of-three asks P0 to sideboard for game 2.
-fn ended(match_type: MatchType, winner: Option<PlayerId>) -> MatchReading {
-    let record = Some(GameEnd { winner });
+/// CR 104.1 + CR 100.4: game 1 is over on the record for `winner` by `cause`; a best-of-one is
+/// complete, and a best-of-three asks P0 to sideboard for game 2.
+fn ended(match_type: MatchType, winner: Option<PlayerId>, cause: GameEndCause) -> MatchReading {
+    let record = Some(GameEnd { winner, cause });
     match match_type {
         MatchType::Bo1 => (record, MatchPhase::Completed, 1, "GameOver", None),
         MatchType::Bo3 => (
@@ -13237,7 +13457,7 @@ pub(crate) fn declare_and_accept(runner: &mut GameRunner, count: IterationCount)
     events
 }
 
-/// CR 732.2a + CR 104.2a: a mandatory drain the detector crowns ends the game on the record and
+/// CR 733.2a + CR 104.2a: a mandatory drain the detector crowns ends the game on the record and
 /// reaches its match.
 #[test]
 fn a_crowned_mandatory_drain_is_recorded_and_reaches_its_match() {
@@ -13254,7 +13474,11 @@ fn a_crowned_mandatory_drain_is_recorded_and_reaches_its_match() {
             "{mode:?} {match_type:?}: reach: a crown ended the game, not a CR 704.5a death"
         );
         got.push((mode, match_type, match_reading(runner.state())));
-        want.push((mode, match_type, ended(match_type, Some(P0))));
+        want.push((
+            mode,
+            match_type,
+            ended(match_type, Some(P0), GameEndCause::MandatoryLoop),
+        ));
     }
     assert_eq!(got, want);
 }
@@ -13270,11 +13494,11 @@ fn a_natural_drain_death_in_a_best_of_three_reaches_sideboarding() {
     assert!(is_eliminated(&runner, P1) && life(&runner, P1) == 0);
     assert_eq!(
         match_reading(runner.state()),
-        ended(MatchType::Bo3, Some(P0))
+        ended(MatchType::Bo3, Some(P0), GameEndCause::Rules)
     );
 }
 
-/// CR 104.4b + CR 732.4: Animate Dead on Worldgorger Dragon is a mandatory loop that moves
+/// CR 104.4b + CR 733.4: Animate Dead on Worldgorger Dragon is a mandatory loop that moves
 /// nobody toward losing — a drawn game, which a best-of-three scores and follows with
 /// sideboarding.
 #[test]
@@ -13287,7 +13511,10 @@ fn a_mandatory_no_loss_loop_draw_in_a_best_of_three_reaches_sideboarding() {
     let state = runner.state();
     assert_eq!(state.match_score.draws, 1, "reach: the game was drawn");
     assert!(state.players.iter().all(|p| !p.is_eliminated));
-    assert_eq!(match_reading(state), ended(MatchType::Bo3, None));
+    assert_eq!(
+        match_reading(state),
+        ended(MatchType::Bo3, None, GameEndCause::MandatoryLoop)
+    );
 }
 
 /// CR 704.5a + CR 104.2a: a take whose own driven cycle takes the opponent to 0 ends the game
@@ -13326,7 +13553,7 @@ fn a_take_whose_drive_ends_the_game_commits_that_ending() {
         ));
         want.push((
             match_type,
-            ended(match_type, Some(P0)),
+            ended(match_type, Some(P0), GameEndCause::Rules),
             0,
             true,
             vec![GameEvent::GameOver { winner: Some(P0) }],
@@ -13337,7 +13564,7 @@ fn a_take_whose_drive_ends_the_game_commits_that_ending() {
     assert_eq!(got, want);
 }
 
-/// CR 732.2a + CR 104.2a: a mandatory drain the detector crowns only after auto-pass has advanced
+/// CR 733.2a + CR 104.2a: a mandatory drain the detector crowns only after auto-pass has advanced
 /// the game ends on the record and reaches its match.
 #[test]
 fn a_drain_crowned_after_an_auto_pass_advance_reaches_its_match() {
@@ -13386,7 +13613,10 @@ fn a_drain_crowned_after_an_auto_pass_advance_reaches_its_match() {
             "{match_type:?}: reach: a crown ended the game, not a CR 704.5a death"
         );
         got.push((match_type, match_reading(runner.state())));
-        want.push((match_type, ended(match_type, Some(P0))));
+        want.push((
+            match_type,
+            ended(match_type, Some(P0), GameEndCause::MandatoryLoop),
+        ));
     }
     assert_eq!(got, want);
 }
@@ -13451,7 +13681,7 @@ fn a_take_ending_at_an_answer_beat_ends_where_play_by_hand_does() {
         want.push((
             count,
             match_type,
-            ended(match_type, Some(P0)),
+            ended(match_type, Some(P0), GameEndCause::Rules),
             by_hand_life,
             vec![GameEvent::GameOver { winner: Some(P0) }],
         ));
@@ -13472,7 +13702,7 @@ fn self_damage_recast_offers(
     take_first: bool,
 ) -> Vec<Option<(bool, u32)>> {
     let drain = "Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine.";
-    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain));
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain), |_| {});
     runner.state_mut().loop_detection = mode;
     runner
         .cast(sprout)
@@ -13547,7 +13777,7 @@ fn runner_capacity(runner: &GameRunner) -> u32 {
     }
 }
 
-/// CR 704.5g + CR 732.2a: each recast fires "Whenever you cast a spell, Test Drain Engine deals 1
+/// CR 704.5g + CR 733.2a: each recast fires "Whenever you cast a spell, Test Drain Engine deals 1
 /// damage to Test Drain Engine." on the controller's 9/9, so damage grows on the engine and the
 /// period is counted by replay, not left unbounded. Nothing stops the recasts when the engine
 /// dies, so the count is the shortcut's most; a take of the whole count makes a Saproling a cycle
@@ -13571,6 +13801,7 @@ fn object_growth_self_damage_recast_is_counted() {
     let (mut taker, sprout, fodder) = sprout_swarm_scenario_with_drain(
         4,
         Some("Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine."),
+        |_| {},
     );
     taker
         .cast(sprout)
@@ -13609,6 +13840,7 @@ fn object_growth_self_damage_recast_is_counted() {
     let (mut measured, measured_sprout, measured_fodder) = sprout_swarm_scenario_with_drain(
         4,
         Some("Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine."),
+        |_| {},
     );
     measured
         .cast(measured_sprout)
@@ -13682,7 +13914,7 @@ fn object_growth_self_damage_recast_is_counted() {
     assert!(!schema.is_bounded());
 }
 
-/// CR 732.1b: on the board of [`object_growth_self_damage_recast_is_counted`], each counted recast
+/// CR 733.1b: on the board of [`object_growth_self_damage_recast_is_counted`], each counted recast
 /// of the declined path counts the repetitions after Test Drain Engine's death without applying
 /// them, so no counted recast applies a stretch as long as the 9/9 engine's life, and a take of six
 /// from the first offer applies one and ends as performing every repetition does. No printed card
@@ -13693,7 +13925,7 @@ fn object_growth_self_damage_recast_is_counted() {
 fn the_self_damage_recast_confirms_batch() {
     use engine::game::perf_counters::period_batch_counters;
     let drain = "Whenever you cast a spell, Test Drain Engine deals 1 damage to Test Drain Engine.";
-    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain));
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, Some(drain), |_| {});
     let before = period_batch_counters();
     runner
         .cast(sprout)
@@ -13734,7 +13966,7 @@ fn the_self_damage_recast_confirms_batch() {
 /// A bought-back Sprout Swarm, cast with buyback and convoked by `fodder[0]`, with loop detection
 /// off. Returns `(runner, sprout, fodder)`.
 fn bought_back_convoked_sprout() -> (GameRunner, ObjectId, Vec<ObjectId>) {
-    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, None);
+    let (mut runner, sprout, fodder) = sprout_swarm_scenario_with_drain(4, None, |_| {});
     runner.state_mut().loop_detection = LoopDetectionMode::Off;
     let committed = runner
         .cast(sprout)
@@ -13770,7 +14002,7 @@ fn a_bought_back_convoke_spell_carries_no_convoke_record() {
         .is_empty());
 }
 
-/// CR 733.1: cancelling an unconvoked recast of a bought-back Sprout Swarm at its mana payment
+/// CR 734.1: cancelling an unconvoked recast of a bought-back Sprout Swarm at its mana payment
 /// returns it to hand and leaves the earlier, resolved cast's convoker tapped.
 #[test]
 fn cancelling_an_unconvoked_recast_leaves_the_earlier_convoker_tapped() {
@@ -13833,7 +14065,7 @@ fn r5_piecewise_pin_template(slot: DecisionSlot, p1_count: u32, p2_count: u32) -
     }
 }
 
-/// CR 732.2a + CR 119.3: a piecewise schedule re-aims the Sanguine Bond drain from P1 to P2
+/// CR 733.2a + CR 119.3: a piecewise schedule re-aims the Sanguine Bond drain from P1 to P2
 /// partway through a take. P2's per-turn lost tally saturates at `u32::MAX` rather than refusing
 /// the loss, so a tally one short of the limit bounds no segment of the schedule: Fixed(4) opens
 /// its window, runs to its ending point, and leaves the tally at the limit (#10543, #10416).
@@ -13878,7 +14110,7 @@ fn sanguine_bond_piecewise_schedule_saturates_a_later_pins_tally() {
     );
 }
 
-/// CR 732.2b: a fixed-count proposal publishes its own shortening range.
+/// CR 733.2b: a fixed-count proposal publishes its own shortening range.
 /// A zero, absent or over-budget deliverable capacity proves no count.
 #[test]
 fn proposal_shortening_range_and_zero_capacity_fallback() {
@@ -14062,7 +14294,7 @@ fn library_len(state: &GameState, seat: PlayerId) -> usize {
     state.players[seat.0 as usize].library.len()
 }
 
-/// CR 603.3b + CR 732.2a + CR 800.4a: Marauding Blight-Priest's loss triggers Bloodthirsty
+/// CR 603.3b + CR 733.2a + CR 800.4a: Marauding Blight-Priest's loss triggers Bloodthirsty
 /// Conqueror and Kefka; P0 orders the Kefka triggers below, so they stay buried and P0 draws
 /// nothing. From P1 2 / P2 8, P1 leaves at repetition 2, and every later repetition orders the
 /// remaining Conqueror and Kefka triggers as the record did; P2 leaves at repetition 8 and P0 wins
@@ -14476,7 +14708,7 @@ fn bind(state: &mut GameState) {
     .expect("an interaction authority");
 }
 
-/// CR 732.2b: only the take to place 1 decides that P2 is left with nothing but passing there, so
+/// CR 733.2b: only the take to place 1 decides that P2 is left with nothing but passing there, so
 /// it runs once; the same Shorten again reads that verdict, legality stops issuing it, and P2's
 /// Accept still takes the shortcut.
 #[test]
@@ -14541,7 +14773,7 @@ fn a_shorten_receipt_dies_with_a_concession() {
     }
 }
 
-/// CR 732.2b + CR 402.3: P2's hand order is no part of the position, so the refusal stands at no
+/// CR 733.2b + CR 402.3: P2's hand order is no part of the position, so the refusal stands at no
 /// cost; no performance reads the stops, so it stands through them too.
 #[test]
 fn a_shorten_receipt_survives_a_preference() {
@@ -14582,7 +14814,7 @@ fn a_shorten_receipt_survives_a_preference() {
     }
 }
 
-/// CR 732.2b: preferences toggled by the answering seat and the others change no performance, so
+/// CR 733.2b: preferences toggled by the answering seat and the others change no performance, so
 /// P2's refused place 7 stands at no cost through every toggle and P2's Accept still takes the
 /// shortcut.
 #[test]
@@ -14626,7 +14858,7 @@ fn refused_shortens_between_preferences_perform_once() {
     assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: Some(P0) });
 }
 
-/// CR 117.1 + CR 732.2b: P2's Shorten at 7 on a bound drain window where P2 holds nothing, whose
+/// CR 117.1 + CR 733.2b: P2's Shorten at 7 on a bound drain window where P2 holds nothing, whose
 /// probe entries are those of places 0 to 2, the run's measured repetitions, the rest counted;
 /// performing every repetition on a copy probes all eight places 0 to 7.
 fn bare_p2_refused_at_7(
@@ -14644,7 +14876,7 @@ fn bare_p2_refused_at_7(
     refused
 }
 
-/// CR 117.3d + CR 732.1 + CR 800.4a: a standing session is no game choice of the period, so the
+/// CR 117.3d + CR 733.1 + CR 800.4a: a standing session is no game choice of the period, so the
 /// take withholds it and leaves the passes the game's own lifecycle gives: P1 leaves the game in
 /// the take, so it holds no session after it, as without the session. No game reaches a live
 /// session at this window; it is written in, so the row pins the take's contract.
@@ -14683,7 +14915,7 @@ fn the_take_restores_no_pass_it_withheld() {
     }
 }
 
-/// CR 732.2b: P2's Un-card opt-out writes a standing store no performance reads, and a tell writes
+/// CR 733.2b: P2's Un-card opt-out writes a standing store no performance reads, and a tell writes
 /// only what the position compares, so P2's refused place 7 survives both. Beside Laughing Hyena
 /// ("Gotcha — If an opponent laughs, you may say "Gotcha!" ...") or Vile Bile ("Whenever a
 /// player's skin or fingernail touches this creature, that player loses 2 life."), P2's first
@@ -14818,7 +15050,7 @@ fn a_refused_shorten_submitted_again_performs_nothing() {
     assert!(p2_answers(state));
 }
 
-/// CR 732.2b + CR 732.2c: at P2's life 5 holding Gut Shot, the take refuses place 3 and admits
+/// CR 733.2b + CR 733.2c: at P2's life 5 holding Gut Shot, the take refuses place 3 and admits
 /// place 4. The window performs the proposal once: a refused place submitted again costs nothing,
 /// and one take takes the admitted 4, performing it, as P2 leaves the game in its fourth
 /// repetition. Performing every repetition, the refusal at 3 then the admitted 4 together cost
@@ -14875,7 +15107,7 @@ fn an_admitted_shorten_takes_its_place_once() {
     assert_eq!(admitted, Ok(()));
 }
 
-/// CR 732.2b + CR 732.2c: a take to a place is the first repetitions of the take to any later
+/// CR 733.2b + CR 733.2c: a take to a place is the first repetitions of the take to any later
 /// place, so every Shorten P2 names in one window reads one performance. P2 holds only a Forest,
 /// whose mana ability is no meaningful priority action, so every place is refused. Performing
 /// every repetition, distinct refused places cost together what the furthest costs alone, one
@@ -15021,7 +15253,7 @@ fn distinct_refused_shortens_share_one_performance() {
     }
 }
 
-/// CR 117.1 + CR 732.2b + CR 800.4a: on the drain at lives 20, 20 and 5, P2 holds nothing and
+/// CR 117.1 + CR 733.2b + CR 800.4a: on the drain at lives 20, 20 and 5, P2 holds nothing and
 /// loses in repetition 4, the departure the offer records. At place 3 P2 is in the game with no
 /// different choice, so its Shorten there is refused; at place 8 P2 has left, so the take latches
 /// no priority for it and the place is admitted, and the take is performed, as the run's
@@ -15050,7 +15282,7 @@ fn a_bare_responder_gone_by_the_place_is_admitted() {
     admitted.expect("place 8 is admitted after place 3 is refused");
 }
 
-/// CR 117.1 + CR 732.2b + CR 800.4a: on the drain at lives 20, 5 and 20, P1 loses in repetition 4.
+/// CR 117.1 + CR 733.2b + CR 800.4a: on the drain at lives 20, 5 and 20, P1 loses in repetition 4.
 /// With the offer's record moved one repetition early, that departure is one the record does not
 /// name, so the take stops before it and never reaches place 8: P2's Shorten there is admitted, and
 /// P1 is still in the game after it. On the record as offered P1 leaves at 4 as named, and P2, in
@@ -15091,7 +15323,7 @@ fn a_bare_responder_past_an_unnamed_departure_is_admitted() {
     }
 }
 
-/// CR 732.2a: the drain offer carries no performance to measure a declaration against, so neither
+/// CR 733.2a: the drain offer carries no performance to measure a declaration against, so neither
 /// its published count submitted through the ingress nor a declared template performs anything.
 #[test]
 fn a_published_declaration_submits_without_a_performance() {
@@ -15173,7 +15405,7 @@ fn a_published_declaration_submits_without_a_performance() {
     assert_eq!(cost, 0);
 }
 
-/// CR 732.2b: an answer from a seat the window does not wait on is refused before any take.
+/// CR 733.2b: an answer from a seat the window does not wait on is refused before any take.
 #[test]
 fn a_seat_that_may_not_answer_performs_nothing() {
     let mut runner = cascade_at_p2_window();
@@ -15185,7 +15417,7 @@ fn a_seat_that_may_not_answer_performs_nothing() {
     assert!(cost > 0, "reach: P2's own Shorten performs the take");
 }
 
-/// CR 732.2a: a signature no producer bounded the count with predicts no crossing, so a
+/// CR 733.2a: a signature no producer bounded the count with predicts no crossing, so a
 /// declaration aiming every repetition at the seat its period drains conforms; the same period
 /// bounding the count departs that seat first.
 #[test]

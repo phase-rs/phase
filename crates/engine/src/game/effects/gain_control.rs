@@ -1752,6 +1752,7 @@ mod tests {
         );
         let create_treasures = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Treasure".to_string(),
                 power: PtValue::Fixed(0),
@@ -2047,6 +2048,7 @@ mod tests {
             Zone::Battlefield,
         );
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: kain,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,
@@ -2127,6 +2129,7 @@ then lose that much life.";
             Zone::Battlefield,
         );
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: kain,
             target: TargetRef::Player(PlayerId(1)),
             amount: 2,

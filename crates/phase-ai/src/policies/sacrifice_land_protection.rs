@@ -33,7 +33,7 @@ use crate::features::DeckFeatures;
 /// threat is especially costly — amplify the veto with an extra preference-band
 /// penalty so search cannot prefer the line when multiple pass-equivalent
 /// candidates exist. Not a substitute for `Reject` on the no-payoff path.
-const LOW_LAND_COUNT_FLOOR: usize = 4;
+pub(super) const LOW_LAND_COUNT_FLOOR: usize = 4;
 
 pub struct SacrificeLandProtectionPolicy;
 

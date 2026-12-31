@@ -26,11 +26,13 @@ function useVeiledExit(veiled: boolean, leaving = false): boolean {
   // A row leaving with a departing panel reports that exit through `leaving`:
   // its own presence never sees it. framer reuses the instance when a
   // same-key child returns mid-exit, so the latch releases once the surface is
-  // present again.
-  const [exitLatched, setExitLatched] = useState(false);
-  const latched = (!isPresent || leaving) && (veiled || exitLatched);
-  if (latched !== exitLatched) setExitLatched(latched);
-  return latched;
+  // present again. One commit can both lift the veil and remove the surface, so
+  // what it last showed while present counts too.
+  const exiting = !isPresent || leaving;
+  const [lastVeiled, setLastVeiled] = useState(veiled);
+  const stillVeiled = veiled || (exiting && lastVeiled);
+  if (stillVeiled !== lastVeiled) setLastVeiled(stillVeiled);
+  return exiting && stillVeiled;
 }
 
 /** A cancel return conceals paint, not the real card's hit box. Unlike a

@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::config::AiConfig;
 use crate::search::choose_action_with_issued_contract;
-use crate::session::AiSession;
+use crate::session::{AiSession, SubmissionOutcome};
 
 /// Maximum AI actions before forcing a stop (safety invariant — not CR-derived).
 /// Typical AI sequences (mulligans + full turn) are 30–50 actions.
@@ -167,7 +167,7 @@ pub fn eligible_ai_decision(
     })
 }
 
-/// CR 732.2a: the loop-recording key an AI seat reports now, as that seat. An AI seat records its
+/// CR 733.2a: the loop-recording key an AI seat reports now, as that seat. An AI seat records its
 /// whole turn and never another's, so it holds its key scoped to its own turns (CR 102.1 +
 /// CR 805.4a: every member of the active team) and the engine opens and closes the window at each
 /// turn boundary. The lowest seat not yet holding so goes first.
@@ -330,7 +330,7 @@ pub fn run_ai_action(
             }),
         };
     }
-    // CR 723.5: The controller makes the controlled player's decisions, so the
+    // CR 724.5: The controller makes the controlled player's decisions, so the
     // authorized submitter, not the semantic owner, selects the AI config.
     let Some((semantic_owner, actor)) = eligible_ai_decision(state, ai_players) else {
         return std::ops::ControlFlow::Break(AiActionsStop::NoEligibleAiActor);
@@ -373,24 +373,30 @@ pub fn run_ai_action(
     // Un-card (no CR entry): the issued candidate carries no instant (its
     // projection never reads a clock). This in-process driver is the AI's
     // host, so it stamps a spoken saying with the instant it submits it.
-    let action = action.stamped_by_host(engine::util::host_clock::epoch_ms());
+    let stamped = action
+        .clone()
+        .stamped_by_host(engine::util::host_clock::epoch_ms());
     let applied = if is_stack_recheck_pass {
-        apply_verified_ai_priority_pass(state, actor, &contract, action.clone())
+        apply_verified_ai_priority_pass(state, actor, &contract, stamped.clone())
     } else {
-        apply_interaction(state, actor, semantic_owner, action.clone())
+        apply_interaction(state, actor, semantic_owner, stamped.clone())
     };
     match applied {
-        Ok(result) => std::ops::ControlFlow::Continue(AiActionResult {
-            action,
-            state: state.clone(),
-            events: result.events,
-            log_entries: result.log_entries,
-        }),
+        Ok(result) => {
+            session.settle_owed_steps(semantic_owner, SubmissionOutcome::Applied(&action));
+            std::ops::ControlFlow::Continue(AiActionResult {
+                action: stamped,
+                state: state.clone(),
+                events: result.events,
+                log_entries: result.log_entries,
+            })
+        }
         Err(error) => {
+            session.settle_owed_steps(semantic_owner, SubmissionOutcome::Rejected);
             tracing::error!(player = ?actor, %error, "AI action apply failed — stopping");
             std::ops::ControlFlow::Break(AiActionsStop::ApplyFailed {
                 player: actor,
-                action: Box::new(action),
+                action: Box::new(stamped),
                 error,
             })
         }
@@ -1033,7 +1039,7 @@ mod tests {
         );
     }
 
-    /// CR 117.3b + CR 117.4 + CR 732.2b: P0's verified pass and P1's standing
+    /// CR 117.3b + CR 117.4 + CR 733.2b: P0's verified pass and P1's standing
     /// pass over its own triggers (`priority::standing_priority_pass`) authorize
     /// every skipped window over P1's run, so the declined trigger run resolves
     /// as one proven inert batch.
@@ -1362,6 +1368,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: rep,
             valid_attacker_ids: vec![bear],
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: vec![AttackTarget::Player(PlayerId(2))],
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),
@@ -1507,6 +1516,9 @@ mod tests {
                 WaitingFor::DeclareAttackers {
                     player: ally,
                     valid_attacker_ids: Vec::new(),
+                    declarer_valid_attacker_ids: vec![],
+                    valid_attacker_ids_by_owner: Default::default(),
+                    reopened_reason: None,
                     valid_attack_targets: Vec::new(),
                     valid_attack_targets_by_attacker: None,
                     attacker_constraints: Default::default(),
@@ -1621,6 +1633,9 @@ mod tests {
         state.waiting_for = WaitingFor::DeclareAttackers {
             player: p0,
             valid_attacker_ids: Vec::new(),
+            declarer_valid_attacker_ids: vec![],
+            valid_attacker_ids_by_owner: Default::default(),
+            reopened_reason: None,
             valid_attack_targets: Vec::new(),
             valid_attack_targets_by_attacker: None,
             attacker_constraints: Default::default(),

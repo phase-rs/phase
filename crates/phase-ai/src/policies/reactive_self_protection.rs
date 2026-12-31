@@ -18,6 +18,7 @@
 //! protection in hand for the moment a threat arrives is strictly better
 //! than burning it pre-emptively.
 
+use engine::types::ability::{CostCategory, Effect};
 use engine::types::actions::GameAction;
 use engine::types::game_state::GameState;
 use engine::types::player::PlayerId;
@@ -68,10 +69,22 @@ impl TacticalPolicy for ReactiveSelfProtectionPolicy {
             let Some(ability) = ctx.effective_activated_ability() else {
                 return PolicyVerdict::neutral(PolicyReason::new("reactive_self_protection_na"));
             };
-            if !collect_definition_effects(&ability)
+            let protections: Vec<_> = collect_definition_effects(&ability)
                 .into_iter()
-                .any(is_self_protection_effect)
-            {
+                .filter(|effect| is_self_protection_effect(effect))
+                .collect();
+            // Paying for regeneration with a sacrifice or a discard may be the point
+            // (Goblin Turncoat), so only a cost that buys nothing else is judged.
+            let cost_may_be_the_point = protections
+                .iter()
+                .all(|effect| matches!(effect, Effect::Regenerate { .. }))
+                && ability.cost_categories().iter().any(|category| {
+                    matches!(
+                        category,
+                        CostCategory::SacrificesPermanent | CostCategory::Discards
+                    )
+                });
+            if protections.is_empty() || cost_may_be_the_point {
                 return PolicyVerdict::neutral(PolicyReason::new("reactive_self_protection_na"));
             }
             return match self_protection_activation_payoff(
@@ -242,6 +255,80 @@ mod tests {
         ReactiveSelfProtectionPolicy.verdict(&ctx)
     }
 
+    /// A sacrifice or a discard paid for regeneration may be the point of paying it, so this
+    /// policy has no opinion there. Any other cost buys only the shield.
+    #[test]
+    fn regeneration_is_judged_unless_its_cost_may_be_the_point() {
+        for (name, oracle, expected) in [
+            (
+                "Deepwood Ghoul",
+                "Pay 2 life: Regenerate this creature.",
+                "reactive_self_protection_no_payoff",
+            ),
+            (
+                "Goblin Turncoat",
+                "Sacrifice a Goblin: Regenerate this creature.",
+                "reactive_self_protection_na",
+            ),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let source = scenario
+                .add_creature_from_oracle(AI, name, 2, 1, oracle)
+                .id();
+            let verdict = activate_verdict(scenario.build().state(), source);
+            let (PolicyVerdict::Reject { reason } | PolicyVerdict::Score { reason, .. }) = verdict;
+            assert_eq!(reason.kind, expected, "{name}");
+        }
+    }
+
+    /// The AI's own sweeper on the stack is a threat to its creature like any other, unless
+    /// it rules regeneration out (CR 701.19c).
+    #[test]
+    fn regeneration_answers_the_ais_own_sweeper() {
+        for (name, oracle, expected) in [
+            (
+                "Day of Judgment",
+                "Destroy all creatures.",
+                "reactive_self_protection_exact_payoff",
+            ),
+            (
+                "Wrath of God",
+                "Destroy all creatures. They can't be regenerated.",
+                "reactive_self_protection_no_payoff",
+            ),
+        ] {
+            let mut scenario = GameScenario::new();
+            scenario.at_phase(Phase::PreCombatMain);
+            let ghoul = scenario
+                .add_creature_from_oracle(
+                    AI,
+                    "Deepwood Ghoul",
+                    2,
+                    1,
+                    "Pay 2 life: Regenerate this creature.",
+                )
+                .id();
+            let sweeper = scenario
+                .add_spell_to_hand_from_oracle(AI, name, false, oracle)
+                .id();
+            let mut runner = scenario.build();
+            let card_id = runner.state().objects[&sweeper].card_id;
+            runner
+                .act(GameAction::CastSpell {
+                    object_id: sweeper,
+                    card_id,
+                    targets: vec![],
+                    payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+                })
+                .expect("cast the sweeper");
+            assert_eq!(runner.state().stack.len(), 1, "reach guard: {name}");
+            let verdict = activate_verdict(runner.state(), ghoul);
+            let (PolicyVerdict::Reject { reason } | PolicyVerdict::Score { reason, .. }) = verdict;
+            assert_eq!(reason.kind, expected, "{name}");
+        }
+    }
+
     #[test]
     fn adanto_vanguard_can_survive_marked_damage_after_torment_shrinks_it() {
         use engine::game::scenario::{GameRunner, P0, P1};
@@ -402,6 +489,160 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The number chosen for one Expel the Interlopers stays on its player until the next
+    /// resolution. The AI answers a second Expel before that one has a number, so the first
+    /// number must not decide whether Adanto Vanguard needs protection.
+    #[test]
+    fn a_number_left_by_an_earlier_expel_does_not_judge_the_next_one() {
+        use crate::policies::context::SearchDepth;
+        use crate::policies::registry::PolicyRegistry;
+        use engine::game::scenario::{GameRunner, P0, P1};
+        use engine::types::game_state::CastPaymentMode;
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use rand::{rngs::SmallRng, SeedableRng};
+
+        const EXPEL: (&str, &str, &str) = (
+            "Expel the Interlopers",
+            "{3}{W}{W}",
+            "Choose a number between 0 and 10. Destroy all creatures with power greater than or equal to the chosen number.",
+        );
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mut mana = vec![ManaUnit::new(ManaType::White, ObjectId(0), false, vec![]); 13];
+        mana.push(ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]));
+        scenario.with_mana_pool(P0, mana);
+        for player in [P0, P1] {
+            scenario.with_library_top(player, &["Plains"; 10]);
+        }
+        let vanguard = scenario.add_creature_from_oracle(
+            P1, "Adanto Vanguard", 1, 1,
+            "As long as this creature is attacking, it gets +2/+0.\nPay 4 life: This creature gains indestructible until end of turn. (Damage and effects that say \"destroy\" don't destroy it.)",
+        ).id();
+        let [first_expel, second_expel, retribution, hydrosurge] = [
+            EXPEL,
+            EXPEL,
+            (
+                "Retribution of the Meek",
+                "{2}{W}",
+                "Destroy all creatures with power 4 or greater. They can't be regenerated.",
+            ),
+            (
+                "Hydrosurge",
+                "{U}",
+                "Target creature gets -5/-0 until end of turn.",
+            ),
+        ]
+        .map(|(name, cost, text)| {
+            scenario
+                .add_spell_to_hand_from_oracle(P0, name, name == "Hydrosurge", text)
+                .with_mana_cost(parse_mtgjson_mana_cost(cost))
+                .id()
+        });
+        let mut runner = scenario.build();
+
+        let announce = |runner: &mut GameRunner, spell: ObjectId| {
+            runner.cast(spell).commit();
+            runner
+                .act(GameAction::PassPriority)
+                .expect("give the AI priority");
+        };
+        // No clock and no random draw: the AI takes its best action.
+        let config = AiConfig {
+            temperature: 0.0,
+            ..AiConfig::default().into_measurement(42)
+        };
+        // The AI is P1. This is the action it takes, and the policies that reject Vanguard's.
+        let answer = |runner: &GameRunner| -> (GameAction, Vec<PolicyId>) {
+            let state = runner.state();
+            let spell = state.stack.back().and_then(|entry| entry.ability());
+            assert!(
+                std::iter::successors(spell, |ability| ability.sub_ability.as_deref())
+                    .any(|ability| matches!(ability.effect, Effect::DestroyAll { .. })),
+                "the AI answers a spell that destroys creatures"
+            );
+            let decision = engine::ai_support::build_decision_context(state);
+            let candidate = decision
+                .candidates
+                .iter()
+                .find(|candidate| {
+                    matches!(candidate.action, GameAction::ActivateAbility { source_id, .. }
+                        if source_id == vanguard)
+                })
+                .expect("the AI can pay 4 life for Vanguard's ability");
+            let context = AiContext::empty(&config.weights);
+            let rejected_by = PolicyRegistry::shared()
+                .verdicts(&PolicyContext {
+                    state,
+                    decision: &decision,
+                    candidate,
+                    ai_player: P1,
+                    config: &config,
+                    context: &context,
+                    cast_facts: None,
+                    search_depth: SearchDepth::Root,
+                })
+                .into_iter()
+                .filter(|(_, verdict)| matches!(verdict, PolicyVerdict::Reject { .. }))
+                .map(|(id, _)| id)
+                .collect();
+            let action = crate::choose_action(state, P1, &config, &mut SmallRng::seed_from_u64(42))
+                .expect("the AI answers");
+            (action, rejected_by)
+        };
+        let pay_life = GameAction::ActivateAbility {
+            source_id: vanguard,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        };
+        let protects = (pay_life.clone(), vec![]);
+        let keeps_its_life = (
+            GameAction::PassPriority,
+            vec![PolicyId::ReactiveSelfProtection, PolicyId::SelfCostValue],
+        );
+
+        announce(&mut runner, first_expel);
+        assert_eq!(answer(&runner), protects);
+        runner
+            .act(GameAction::PassPriority)
+            .expect("resolve the first Expel");
+        runner
+            .act(GameAction::ChooseOption {
+                choice: "10".to_string(),
+            })
+            .expect("choose 10");
+        assert_eq!(runner.state().objects[&vanguard].zone, Zone::Battlefield);
+
+        // Retribution of the Meek reads no chosen number, and it can't destroy Vanguard.
+        let mut other = GameRunner::from_state(runner.state().clone());
+        announce(&mut other, retribution);
+        assert_eq!(other.state().players[0].chosen_number(), Some(10));
+        assert_eq!(answer(&other), keeps_its_life);
+
+        // No number from 0 up reaches power -4, so the 4 life would buy nothing.
+        let mut shrunk = GameRunner::from_state(runner.state().clone());
+        shrunk.cast(hydrosurge).target_object(vanguard).resolve();
+        assert_eq!(
+            shrunk.state().objects[&vanguard].power(Reader::Outside),
+            Some(-4)
+        );
+        announce(&mut shrunk, second_expel);
+        assert_eq!(answer(&shrunk), keeps_its_life);
+
+        announce(&mut runner, second_expel);
+        assert_eq!(runner.state().players[0].chosen_number(), Some(10));
+        assert_eq!(answer(&runner), protects);
+
+        // With indestructible, Vanguard is safe from any number.
+        runner.act(pay_life).expect("pay 4 life");
+        runner.resolve_top();
+        runner
+            .act(GameAction::PassPriority)
+            .expect("give the AI priority");
+        assert!(runner.state().objects[&vanguard].has_keyword(&Keyword::Indestructible));
+        assert_eq!(answer(&runner), keeps_its_life);
     }
 
     fn cast_verdict(state: &GameState, object_id: ObjectId) -> PolicyVerdict {
@@ -585,6 +826,7 @@ mod tests {
     fn classifier_recognises_self_phaseout() {
         let effect = Effect::PhaseOut {
             target: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
+            scope: engine::types::ability::EffectScope::Single,
         };
         assert!(is_self_protection_effect(&effect));
     }

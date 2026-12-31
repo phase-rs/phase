@@ -334,7 +334,7 @@ fn token_anchor() -> String {
 ///   and they are the COMMON multi-line form in Rust — MEASURED: of 156 raw-string openers in
 ///   `engine/src` (`(?<![A-Za-z0-9_])(b|c)?r#*"`, counted per occurrence), 28 have no closing
 ///   delimiter on the same line, several of them brace-dense JSON fixtures in
-///   `database/card_db.rs` and `database/mtgjson.rs`. The earlier revision named neither the raw
+///   `database/card_db.rs`. The earlier revision named neither the raw
 ///   form nor the right line.
 ///   What keeps this LATENT is the population this scanner actually walks — the anchor LINES, not
 ///   the subset it keeps: 326 `ZoneChanged` and 38 `TokenCreated` anchor lines in `engine/src`, of
@@ -1009,13 +1009,13 @@ fn every_from_none_battlefield_entry_construction_lives_in_the_authority() {
 
     assert_eq!(
         (production.len(), test_scoped.len()),
-        (4, 14),
+        (4, 15),
         "the no-origin-zone battlefield-entry construction surface moved. Expected 4 production \
          hits — the authority plus three adjudicated survivors:{ADJUDICATED_SURVIVORS}\
          A NEW production hit means a SEVENTH clone of the record/emit split was written: route it \
          through `zones::record_and_emit_entry_from_no_zone` instead. A REMOVED hit means the \
-         authority or a survivor moved. The 14 test-scoped hits include \
-         the Saga entry-boundary regression, 9 other constructions spelled `from: None` \
+         authority or a survivor moved. The 15 test-scoped hits include \
+         the Saga entry-boundary regression, 10 other constructions spelled `from: None` \
          (one is the exile creation record of the pinned mana-value test in `quantity.rs`), \
          and 4 written in field-init shorthand \
          (`analysis/sim.rs`, `trigger_matchers.rs`, `targeting.rs`, `game_state.rs`), which the shorthand branch of \
@@ -1094,7 +1094,7 @@ fn every_token_created_construction_lives_in_the_single_emitter() {
 
     assert_eq!(
         (production.len(), test_scoped.len()),
-        (1, 10),
+        (1, 11),
         "the `TokenCreated` construction surface moved. Expected one production construction — \
          `token::push_committed_token_entry_events`, the SINGLE emitter every one of its eight \
          callers inherits its `record.is_some()` gate from. \
@@ -1103,8 +1103,8 @@ fn every_token_created_construction_lives_in_the_single_emitter() {
          it, which makes `trigger_matchers::match_token_created` skip its CR 111.2 controller \
          filter and fire for a controller it should have rejected. Route it through \
          `token::push_committed_token_entry_events` instead. A REMOVED hit means the emitter moved. \
-         The 10 test-scoped constructions include `analysis/sim.rs`, \
-         `game/log.rs`, `game/triggers.rs` x4, and `game/effects/destroy.rs` x4. \
+         The 11 test-scoped constructions include `analysis/sim.rs`, \
+         `game/log.rs` x2, `game/triggers.rs` x4, and `game/effects/destroy.rs` x4. \
          Production hits = {production:#?}"
     );
 

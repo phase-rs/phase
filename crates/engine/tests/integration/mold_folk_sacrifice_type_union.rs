@@ -211,7 +211,7 @@ fn mold_folk_may_sacrifice_itself_once_it_is_an_artifact() {
 ///
 /// CR 601.2h: with no other permanent to sacrifice and the source excluded from
 /// the only leg it could match, the cost is unpayable — "Unpayable costs can't
-/// be paid" — so the activation cannot be completed, and CR 733.1 reverses the
+/// be paid" — so the activation cannot be completed, and CR 734.1 reverses the
 /// entire action, leaving the board exactly as it was.
 ///
 /// Revert-failing: remove `FilterProp::Another` from the creature leg and the
@@ -993,7 +993,7 @@ fn suspend_generates_no_activation_event_or_history() {
         GameEvent::AbilityActivated { source_id, .. } if *source_id == card
     )));
     assert!(finished.events.iter().any(|event| matches!(event,
-        GameEvent::CounterAdded { object_id, counter_type: CounterType::Time, count: 10, actor: P0, instruction_lead: _, battlefield_incarnation: _ }
+        GameEvent::CounterAdded { object_id, counter_type: CounterType::Time, count: 10, actor: P0, instruction_lead: _, zone: _, battlefield_incarnation: _ }
             if *object_id == card
     )));
 

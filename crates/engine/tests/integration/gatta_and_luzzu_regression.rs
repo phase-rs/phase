@@ -127,6 +127,7 @@ fn build_gatta_prevention_chain(
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: engine::types::ability::RedirectionLifetime::Continuous,
         },
         vec![TargetRef::Object(chosen)],
         gatta,

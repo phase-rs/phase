@@ -9,15 +9,16 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::analysis::decision_template::PinnedDecision;
 use crate::analysis::repetition_delta::{
     apply_to_breakpoint, certify, draws_between, first_breakpoint, opens_window, recompute_derived,
-    survival_crossing, two_frame, Advancing, Batched, CertifiedDelta, Footprint, GroupAnswer,
-    Groups, GrowthLeaf, JournalLengths, Marks, MeasuredRepetition, Predecessor, RepetitionSlice,
+    repetition_states_equal, survival_crossing, two_frame, Advancing, Applies, Batched,
+    CertifiedDelta, Footprint, GroupAnswer, Groups, GrowthLeaf, JournalLengths, Marks,
+    MeasuredRepetition, Predecessor, RepetitionSlice, FOLD_CHECK_REPETITIONS,
 };
 use crate::analysis::resource::{AnnouncedLead, PredictedDeparture};
 use crate::game::engine::{repetition_budget, MAX_SHORTCUT_CYCLES};
 use crate::game::extremum::{record_extremum_reads, without_extremum_reads};
 use crate::game::period_confirm::Frame;
 use crate::game::period_confirm::{
-    departure_charge, library_ids, seats, Charge, Count, CycleEnd, Repetition,
+    departure_charge, library_ids, seats, Charge, Count, CycleEnd, Library, Repetition,
 };
 use crate::game::play_trace::PeriodReach;
 use crate::game::stack::OccurrenceTally;
@@ -33,8 +34,9 @@ use crate::types::resolved_commands::{
     ResolvedInformationReplayInvariantError, ResolvedLedgerEditReplayInvariantError,
     ResolvedLibraryArrangementReplayInvariantError, ResolvedLibraryShuffleReplayInvariantError,
     ResolvedManaReplayInvariantError, ResolvedObjectCeaseReplayInvariantError,
-    ResolvedObjectCounterReplayInvariantError, ResolvedObjectEditReplayInvariantError,
-    ResolvedObjectProvenanceReplayInvariantError, ResolvedObjectTransformReplayInvariantError,
+    ResolvedObjectCounterCommand, ResolvedObjectCounterReplayInvariantError,
+    ResolvedObjectEditReplayInvariantError, ResolvedObjectProvenanceReplayInvariantError,
+    ResolvedObjectTransformReplayInvariantError, ResolvedPlayerEdit,
     ResolvedPlayerEditReplayInvariantError, ResolvedPlayerLeaveReplayInvariantError,
     ResolvedPromptTransitionReplayInvariantError, ResolvedRandomDrawReplayInvariantError,
     ResolvedRulesCommand, ResolvedRulesJournal, ResolvedRulesJournalError,
@@ -417,6 +419,8 @@ pub(crate) fn apply_slice_settling(
             // Applied before it is re-recorded, the order its performed writer followed, so an
             // applier that reads the journal does not see the entry it is applying.
             Some(command) => {
+                #[cfg(feature = "test-support")]
+                crate::game::perf_counters::record_period_batch(|c| c.slice_commands += 1);
                 apply_command(state, command).map_err(|refusal| BatchRefusal::Command {
                     ordinal: entry.ordinal,
                     refusal,
@@ -439,20 +443,482 @@ pub(crate) fn apply_slice_settling(
     }
 }
 
-/// CR 732.2a: reaches the end of the `k` repetitions after those `delta` was certified over by
+/// CR 733.2a: reaches the end of the `k` repetitions after those `delta` was certified over by
 /// applying their advanced journal slices, from the frame its last measured repetition ended at,
 /// settling as the delta's [`CertifiedDelta::settles`] says.
 pub fn apply(state: &mut GameState, delta: &CertifiedDelta, k: u32) -> Result<(), BatchRefusal> {
     apply_each(state, delta, k, |_, _| {})
 }
 
-/// [`apply`], each repetition committed as it is applied ([`commit_applied`]).
+/// [`apply`], each repetition committed as it is applied ([`commit_applied`]), or, when
+/// [`CertifiedDelta::applies`] says so, the repetitions between the first and last folded.
 pub(crate) fn commit(
     state: &mut GameState,
     delta: &CertifiedDelta,
     k: u32,
 ) -> Result<(), BatchRefusal> {
-    apply_each(state, delta, k, commit_applied)
+    match delta.applies(state, k) {
+        Applies::Folded => {
+            commit_folded(state, delta, k)?;
+            #[cfg(feature = "test-support")]
+            crate::game::perf_counters::record_period_batch(|c| c.folded += u64::from(k - 2));
+            Ok(())
+        }
+        Applies::EachRepetition => apply_each(state, delta, k, commit_applied),
+    }
+}
+
+/// CR 733.1b: whether folding reproduces committing each repetition, over
+/// [`FOLD_CHECK_REPETITIONS`] repetitions from `start`; run once per commit that may fold.
+pub(crate) fn folds_like_commit(delta: &CertifiedDelta, start: &GameState) -> bool {
+    let mut committed = start.clone();
+    let mut folded = start.clone();
+    apply_each(
+        &mut committed,
+        delta,
+        FOLD_CHECK_REPETITIONS,
+        commit_applied,
+    )
+    .is_ok()
+        && commit_folded(&mut folded, delta, FOLD_CHECK_REPETITIONS).is_ok()
+        && repetition_states_equal(&committed, &folded)
+}
+
+/// CR 733.1b: commits `k` repetitions, the first and last applied and committed and the `k - 2`
+/// between folded.
+fn commit_folded(
+    state: &mut GameState,
+    delta: &CertifiedDelta,
+    k: u32,
+) -> Result<(), BatchRefusal> {
+    if !delta.starts_at(state) {
+        return Err(BatchRefusal::StaleFrame);
+    }
+    let skipped = k.checked_sub(2).ok_or(BatchRefusal::Unrepresentable)?;
+    let mut advancing = delta.advancing();
+    let start = JournalLengths::of(&state.resolved_rules_journal);
+    let journal_start = state.resolved_rules_journal.entries().len();
+    apply_one(state, &mut advancing, delta.settles(), |_, _| {})?;
+    commit_applied(state, journal_start);
+    // What the retirement kept of the first repetition, which entry-level retention would
+    // overstate by the openings of the proposal nodes it removes.
+    let kept = RepetitionSlice::appended(&state.resolved_rules_journal, start);
+    fold(state, &mut advancing, kept, u64::from(skipped))?;
+    let journal_start = state.resolved_rules_journal.entries().len();
+    apply_one(state, &mut advancing, delta.settles(), |_, _| {})?;
+    commit_applied(state, journal_start);
+    // CR 613.1: derived characteristics are settled once, after the last repetition.
+    recompute_derived(state);
+    Ok(())
+}
+
+/// What a fold does with a folded repetition's command that the retirement does not keep.
+enum FoldRole {
+    /// Its amounts over the folded repetitions are applied at once.
+    Summed,
+    /// Left out; the fold check is what confirms that leaving it out changes nothing.
+    Skipped,
+}
+
+fn fold_role(command: &ResolvedRulesCommand) -> FoldRole {
+    use crate::types::resolved_commands::{ResolvedLedgerEdit as L, ResolvedPlayerEdit as P};
+    use ResolvedRulesCommand as C;
+    match command {
+        C::PlayerEdit(command) => match command.edit {
+            P::Life { .. } | P::Energy { .. } | P::Counter { .. } => FoldRole::Summed,
+            P::Speed { .. } => FoldRole::Skipped,
+        },
+        C::ObjectCounter(_) => FoldRole::Summed,
+        C::LedgerEdit(command) => match command.edit {
+            L::TurnTally { .. } => FoldRole::Summed,
+            L::CompletedCycle { .. }
+            | L::SpellCast { .. }
+            | L::AbilityActivated { .. }
+            | L::CrimeCommitted { .. }
+            | L::TriggerFired { .. }
+            | L::OncePerTurnPermission { .. }
+            | L::CardsDrawn { .. }
+            | L::LoopDecisionTallied { .. }
+            | L::PlayerActionRecorded { .. }
+            | L::DamageDealt { .. }
+            | L::CreatureFought { .. }
+            | L::CommanderZoneReturnDeclined { .. }
+            | L::TrackedSet { .. }
+            | L::CoinFlip { .. }
+            | L::DecisionTemplateKey { .. } => FoldRole::Skipped,
+        },
+        C::ManaInsert(_)
+        | C::ManaSpend(_)
+        | C::ObjectEdit(_)
+        | C::ObjectTransform(_)
+        | C::Attachment(_)
+        | C::DelayedTriggerInstall(_)
+        | C::ContinuousEffect(_)
+        | C::CombatMembership(_)
+        | C::ControllerOverride(_)
+        | C::ObjectProvenance(_)
+        | C::ObjectCease(_)
+        | C::PlayerLeave(_)
+        | C::TokenCreation(_)
+        | C::Information(_)
+        | C::LibraryShuffle(_)
+        | C::RandomDraw(_)
+        | C::ZoneChange(_)
+        | C::FrameTransition(_)
+        | C::PromptTransition(_)
+        | C::TriggerCollection(_)
+        | C::StackPush(_)
+        | C::StackEntryFinalize(_)
+        | C::UncommittedTriggerRemoval(_)
+        | C::StackRemoval(_)
+        | C::StackEntryEdit(_)
+        | C::ZoneRecord(_)
+        | C::ManaPoolEdit(_)
+        | C::CopyCreation(_)
+        | C::LibraryArrangement(_) => FoldRole::Skipped,
+    }
+}
+
+/// CR 733.1b: folds the `skipped` repetitions after the one `advancing` last applied, whose
+/// retirement kept `kept`: each folded repetition's kept records re-appended, the summed amounts
+/// applied once, and the cursors, marks and advance moved past them.
+fn fold(
+    state: &mut GameState,
+    advancing: &mut Advancing<'_>,
+    kept: RepetitionSlice,
+    skipped: u64,
+) -> Result<(), BatchRefusal> {
+    const REFUSED: BatchRefusal = BatchRefusal::Unrepresentable;
+    // CR 117.5: a folded repetition changes the board the last witnessed settle vouched for.
+    state.settle_witness = SettleWitness::default();
+    let strides = advancing.strides().ok_or(REFUSED)?.clone();
+    let end = Marks::of(state);
+    let kept_ordinals: BTreeSet<ResolvedCommandOrdinal> =
+        kept.entries.iter().map(|entry| entry.ordinal).collect();
+    let summed = RepetitionSlice {
+        entries: advancing
+            .template()
+            .ok_or(REFUSED)?
+            .entries
+            .iter()
+            .filter(|entry| {
+                !kept_ordinals.contains(&entry.ordinal)
+                    && entry
+                        .command
+                        .as_ref()
+                        .is_some_and(|command| matches!(fold_role(command), FoldRole::Summed))
+            })
+            .cloned()
+            .collect(),
+        ..RepetitionSlice::default()
+    };
+    let carry = advancing.carry(kept)?;
+    for steps in 1..=skipped {
+        let records = carry.at(state, steps)?;
+        reappend(state, &records)?;
+    }
+    let target = end.advanced(&strides, skipped).ok_or(REFUSED)?;
+    let (command, node) = target.journal_cursors();
+    state
+        .resolved_rules_journal
+        .advance_cursors(command, node)
+        .map_err(BatchRefusal::Journal)?;
+    let carry = advancing.carry(summed)?;
+    let (first, last) = (carry.at(state, 1)?, carry.at(state, skipped)?);
+    apply_summed(state, &first, &last, skipped)?;
+    target.restore(state);
+    advancing.skip(state, skipped)
+}
+
+/// One folded repetition's kept records, each at its own ordinal: commands applied and
+/// re-recorded, node openings reopened, settle points recorded.
+fn reappend(state: &mut GameState, records: &RepetitionSlice) -> Result<(), BatchRefusal> {
+    let nodes: BTreeMap<RulesExecutionNodeRef, &SettlementNode> = records
+        .nodes
+        .iter()
+        .map(|node| (node.identity, node))
+        .collect();
+    let mut settles = records.settles.iter().copied().peekable();
+    let settle = |state: &mut GameState, point: ResolvedCommandOrdinal| {
+        let node = state.resolved_rules_journal.next_settlement_node_ordinal();
+        state
+            .resolved_rules_journal
+            .advance_cursors(point, node)
+            .map_err(BatchRefusal::Journal)?;
+        state.resolved_rules_journal.record_settle();
+        Ok::<(), BatchRefusal>(())
+    };
+    for entry in &records.entries {
+        while let Some(point) = settles.next_if(|point| *point <= entry.ordinal) {
+            settle(state, point)?;
+        }
+        let node = match &entry.command {
+            None => {
+                nodes
+                    .get(&entry.node)
+                    .ok_or(BatchRefusal::Rerecorded)?
+                    .ordinal
+            }
+            Some(_) => state.resolved_rules_journal.next_settlement_node_ordinal(),
+        };
+        state
+            .resolved_rules_journal
+            .advance_cursors(entry.ordinal, node)
+            .map_err(BatchRefusal::Journal)?;
+        match &entry.command {
+            Some(command) => {
+                apply_command(state, command).map_err(|refusal| BatchRefusal::Command {
+                    ordinal: entry.ordinal,
+                    refusal,
+                })?;
+                rerecord(&mut state.resolved_rules_journal, command)
+                    .map_err(BatchRefusal::Journal)?;
+            }
+            None => reopen(&mut state.resolved_rules_journal, &nodes, entry)?,
+        }
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_period_batch(|c| c.reappended += 1);
+    }
+    for point in settles {
+        settle(state, point)?;
+    }
+    Ok(())
+}
+
+/// CR 119.3 + CR 122.6: applies the summed commands of `skipped` folded repetitions, from the
+/// first's and last's records, increases before decreases, each with the live prior value; a
+/// counter placement is delivered once per folded repetition, never as one placement of the sum.
+fn apply_summed(
+    state: &mut GameState,
+    first: &RepetitionSlice,
+    last: &RepetitionSlice,
+    skipped: u64,
+) -> Result<(), BatchRefusal> {
+    use crate::types::resolved_commands::{
+        ResolvedLedgerEdit as L, ResolvedObjectCounterEdit as O, ResolvedPlayerEdit as P,
+        ResolvedPlayerEditCommand, ResolvedTallyChange,
+    };
+    use ResolvedRulesCommand as C;
+    const REFUSED: BatchRefusal = BatchRefusal::Unrepresentable;
+    // A constant or linear amount's total over the folded repetitions is an arithmetic series.
+    let total = |a: i128, b: i128| -> Option<i128> {
+        i128::from(skipped)
+            .checked_mul(a.checked_add(b)?)
+            .map(|doubled| doubled / 2)
+    };
+    let mut increases = Vec::new();
+    let mut decreases = Vec::new();
+    let mut placements = Vec::new();
+    for (a, b) in first.entries.iter().zip(&last.entries) {
+        let ordinal = a.ordinal;
+        match (&a.command, &b.command) {
+            (Some(C::PlayerEdit(x)), Some(C::PlayerEdit(y))) => {
+                let (edit, sum) = summed_player_edit(&x.edit, &y.edit, total).ok_or(REFUSED)?;
+                let command = Summed::Player(ResolvedPlayerEditCommand {
+                    player: x.player,
+                    edit,
+                    cause: x.cause,
+                });
+                match sum.signum() {
+                    1 => increases.push((ordinal, command)),
+                    -1 => decreases.push((ordinal, command)),
+                    _ => {}
+                }
+            }
+            (Some(C::ObjectCounter(x)), Some(C::ObjectCounter(y))) => match &x.edit {
+                O::Add { count: n, .. } => {
+                    let O::Add { count: m, .. } = &y.edit else {
+                        return Err(REFUSED);
+                    };
+                    if n != m || x.object != y.object {
+                        return Err(REFUSED);
+                    }
+                    placements.push((ordinal, x.clone()));
+                }
+                O::Remove { count: n } => {
+                    let O::Remove { count: m } = &y.edit else {
+                        return Err(REFUSED);
+                    };
+                    let count = total((*n).into(), (*m).into())
+                        .and_then(|sum| u32::try_from(sum).ok())
+                        .ok_or(REFUSED)?;
+                    let mut command = x.clone();
+                    command.edit = O::Remove { count };
+                    decreases.push((ordinal, Summed::Removal(command)));
+                }
+            },
+            (Some(C::LedgerEdit(x)), Some(C::LedgerEdit(y))) => match (&x.edit, &y.edit) {
+                (
+                    L::TurnTally {
+                        tally,
+                        by: n,
+                        change,
+                        ..
+                    },
+                    L::TurnTally { by: m, .. },
+                ) => {
+                    let by = total((*n).into(), (*m).into())
+                        .and_then(|sum| u32::try_from(sum).ok())
+                        .ok_or(REFUSED)?;
+                    let command = Summed::Tally {
+                        tally: tally.clone(),
+                        by,
+                        change: *change,
+                        cause: x.cause,
+                    };
+                    match change {
+                        ResolvedTallyChange::Increase => increases.push((ordinal, command)),
+                        ResolvedTallyChange::Decrease => decreases.push((ordinal, command)),
+                    }
+                }
+                _ => return Err(REFUSED),
+            },
+            _ => return Err(REFUSED),
+        }
+    }
+    let life = |summed: &Summed| match summed {
+        Summed::Player(ResolvedPlayerEditCommand {
+            player,
+            edit: P::Life { delta },
+            ..
+        }) => Some((*player, i64::from(*delta))),
+        Summed::Player(ResolvedPlayerEditCommand {
+            edit: P::Energy { .. } | P::Counter { .. } | P::Speed { .. },
+            ..
+        })
+        | Summed::Removal(_)
+        | Summed::Tally { .. } => None,
+    };
+    // Life stops at `i32::MAX` and a fold applies gains before losses, so the gains alone must fit.
+    let gains: Vec<_> = increases
+        .iter()
+        .filter_map(|(_, summed)| life(summed))
+        .collect();
+    let raised: i64 = gains.iter().map(|(_, delta)| delta).sum();
+    for (player, _) in &gains {
+        let fields = super::players::life_change_fields(state, *player);
+        if super::players::life_fields_total(state, &fields) + raised > i64::from(i32::MAX) {
+            return Err(REFUSED);
+        }
+    }
+    let refused = |ordinal: ResolvedCommandOrdinal| {
+        move |refusal: CommandRefusal| BatchRefusal::Command { ordinal, refusal }
+    };
+    let repeats = u32::try_from(skipped)
+        .ok()
+        .and_then(std::num::NonZeroU32::new)
+        .ok_or(REFUSED)?;
+    for (ordinal, mut command) in placements {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_period_batch(|c| c.slice_commands += 1);
+        command.expected_old = live_counter(state, &command)?;
+        super::effects::counters::apply_resolved_counter_edits(state, &command, repeats)
+            .map_err(|refusal| refused(ordinal)(CommandRefusal::ObjectCounter(refusal)))?;
+    }
+    for (ordinal, summed) in increases.into_iter().chain(decreases) {
+        #[cfg(feature = "test-support")]
+        crate::game::perf_counters::record_period_batch(|c| c.slice_commands += 1);
+        let command = summed.command(state)?;
+        apply_command(state, &command).map_err(refused(ordinal))?;
+    }
+    Ok(())
+}
+
+/// A fold's summed increase or decrease, before its live prior value is read.
+enum Summed {
+    Player(crate::types::resolved_commands::ResolvedPlayerEditCommand),
+    Removal(ResolvedObjectCounterCommand),
+    Tally {
+        tally: crate::types::resolved_commands::ResolvedTurnTally,
+        by: u32,
+        change: crate::types::resolved_commands::ResolvedTallyChange,
+        cause: RulesExecutionNodeRef,
+    },
+}
+
+impl Summed {
+    /// The command, with the live prior value a removal or tally edit expects.
+    fn command(self, state: &GameState) -> Result<ResolvedRulesCommand, BatchRefusal> {
+        use crate::types::resolved_commands::{ResolvedLedgerEdit, ResolvedLedgerEditCommand};
+        Ok(match self {
+            Self::Player(command) => ResolvedRulesCommand::PlayerEdit(command),
+            Self::Removal(mut command) => {
+                command.expected_old = live_counter(state, &command)?;
+                ResolvedRulesCommand::ObjectCounter(command)
+            }
+            Self::Tally {
+                tally,
+                by,
+                change,
+                cause,
+            } => ResolvedRulesCommand::LedgerEdit(ResolvedLedgerEditCommand {
+                edit: ResolvedLedgerEdit::TurnTally {
+                    expected_old: super::ledger::turn_tally_count(state, &tally),
+                    tally,
+                    by,
+                    change,
+                },
+                cause,
+            }),
+        })
+    }
+}
+
+/// `first`'s player edit with its delta the `total` of `first`'s and `last`'s, and that delta;
+/// `None` when the two are different edits or the total does not fit.
+fn summed_player_edit(
+    first: &ResolvedPlayerEdit,
+    last: &ResolvedPlayerEdit,
+    total: impl Fn(i128, i128) -> Option<i128>,
+) -> Option<(ResolvedPlayerEdit, i32)> {
+    use ResolvedPlayerEdit as P;
+    let sum = |x: i32, y: i32| i32::try_from(total(x.into(), y.into())?).ok();
+    match first {
+        P::Life { delta: x } => {
+            let P::Life { delta: y } = last else {
+                return None;
+            };
+            let delta = sum(*x, *y)?;
+            Some((P::Life { delta }, delta))
+        }
+        P::Energy { delta: x } => {
+            let P::Energy { delta: y } = last else {
+                return None;
+            };
+            let delta = sum(*x, *y)?;
+            Some((P::Energy { delta }, delta))
+        }
+        P::Counter { kind, delta: x } => {
+            let P::Counter {
+                kind: other,
+                delta: y,
+            } = last
+            else {
+                return None;
+            };
+            if kind != other {
+                return None;
+            }
+            let delta = sum(*x, *y)?;
+            Some((P::Counter { kind: *kind, delta }, delta))
+        }
+        P::Speed { .. } => None,
+    }
+}
+
+/// The live count of `command`'s counter type on its object.
+fn live_counter(
+    state: &GameState,
+    command: &ResolvedObjectCounterCommand,
+) -> Result<u32, BatchRefusal> {
+    Ok(state
+        .objects
+        .get(&command.object.object_id)
+        .ok_or(BatchRefusal::Unrepresentable)?
+        .counters(crate::game::object_reads::Reader::Bookkeeping)
+        .get(&command.counter_type)
+        .copied()
+        .unwrap_or(0))
 }
 
 fn apply_each(
@@ -474,7 +940,7 @@ fn apply_each(
     Ok(())
 }
 
-/// CR 732.1b: an applied repetition that recorded from journal position `journal_start` keeps only
+/// CR 733.1b: an applied repetition that recorded from journal position `journal_start` keeps only
 /// the entries read after it, as a take keeps of each repetition it commits.
 pub(crate) fn commit_applied(state: &mut GameState, journal_start: usize) {
     state.retire_repetition_journal(journal_start);
@@ -579,6 +1045,9 @@ pub(crate) struct Performance {
     pub(crate) repetitions: u32,
     /// Numbered by absolute repetition, the first after the performance's start being `start + 1`.
     pub(crate) departures: Vec<PredictedDeparture>,
+    /// The charged seat's library after each repetition from the performance's start,
+    /// while its count recorded every one.
+    pub(crate) libraries: Vec<u32>,
     /// How the last repetition attempted ended; `CameRound` when the count was reached.
     pub(crate) last: CycleEnd,
     /// The last repetition attempted's events.
@@ -679,11 +1148,11 @@ pub(crate) enum Reached<'s> {
 pub(crate) enum Reads {
     /// Every frame it materializes.
     Frames,
-    /// CR 732.1b: only how far the rest reaches.
+    /// CR 733.1b: only how far the rest reaches.
     Count,
 }
 
-/// CR 732.1b: whether a performance may determine repetitions without performing them.
+/// CR 733.1b: whether a performance may determine repetitions without performing them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Schedule {
     /// Each segment is measured, and a certified one applied in closed form.
@@ -716,7 +1185,7 @@ struct Performing<'p, 'a> {
 impl Performing<'_, '_> {
     /// Performs the next repetition; whether another may follow.
     fn one(&mut self, state: &mut GameState) -> bool {
-        let index = self.count.repetitions;
+        let index = self.count.repetitions();
         if let Some(record) = self.record.as_deref_mut() {
             record.append(&mut self.last_events);
         }
@@ -805,17 +1274,24 @@ impl Performing<'_, '_> {
     /// [`Performing::one`], noting the repetition it performed in `last` as the next one's
     /// predecessor.
     fn one_after(&mut self, state: &mut GameState, last: &mut Option<Predecessor>) -> bool {
-        let start = Footprint::of(state, self.count.repetitions);
+        let start = Footprint::of(state, self.count.repetitions());
         let more = self.one(state);
         *last = Predecessor::of(start, state);
         more
     }
 
-    /// Counts `k` repetitions applied from `start`, the frame before them, which `orders` trigger
-    /// orders had reached, to `state`.
-    fn applied(&mut self, k: u32, start: Option<GameState>, orders: usize, state: &GameState) {
-        let from = self.count.repetitions;
-        self.count.repetitions += k;
+    /// Counts `k` repetitions `delta` applied from `start`, the frame before them, which `orders`
+    /// trigger orders had reached, to `state`.
+    fn applied(
+        &mut self,
+        k: u32,
+        delta: &CertifiedDelta,
+        start: Option<GameState>,
+        orders: usize,
+        state: &GameState,
+    ) {
+        let from = self.count.repetitions();
+        self.count.advance(k, Library::Law(delta));
         if let Some(start) = start {
             self.show(Reached::Applied {
                 from,
@@ -863,7 +1339,7 @@ fn charged_horizon(
         .map_or(MAX_SHORTCUT_CYCLES, |j| j - 1)
 }
 
-/// CR 732.1b + CR 732.2c: performs `until` repetitions of `repetition` from `state`, the frame
+/// CR 733.1b + CR 733.2c: performs `until` repetitions of `repetition` from `state`, the frame
 /// after `start` of them, reaching what performing each would reach. Each segment's first two
 /// repetitions are performed and measured; a segment whose first measured window refuses with no
 /// breakpoint slides once, and stays performed repetition by repetition only when the slid window
@@ -888,7 +1364,7 @@ pub(crate) fn perform(
     )
 }
 
-/// CR 732.1b: [`perform`] on `schedule`, showing `observe` every frame the performance
+/// CR 733.1b: [`perform`] on `schedule`, showing `observe` every frame the performance
 /// materializes and no other; while `observe` reads only the count, a certified rest is counted as
 /// a holder-view performance's is.
 pub(crate) fn perform_observed<'p>(
@@ -900,7 +1376,7 @@ pub(crate) fn perform_observed<'p>(
     schedule: Schedule,
     observe: Option<Observer<'p>>,
 ) -> Performance {
-    // CR 732.2a: a target pin is the only declared choice that reads the repetition index.
+    // CR 733.2a: a target pin is the only declared choice that reads the repetition index.
     let boundaries = match repetition.declared {
         Some(template)
             if template
@@ -920,19 +1396,18 @@ pub(crate) fn perform_observed<'p>(
     let left = |count: &Count| {
         until
             .allows(start, &count.departures)
-            .saturating_sub(count.repetitions - start)
+            .saturating_sub(count.repetitions() - start)
     };
     let mut run = Performing {
         repetition,
-        count: Count {
-            repetitions: start,
-            departures: Vec::new(),
-            charge: repetition.charge.map(|(seat, charged)| Charge {
+        count: Count::new(
+            start,
+            repetition.charge.map(|(seat, charged)| Charge {
                 seat,
                 charged,
                 rate: (0, 0),
             }),
-        },
+        ),
         last: CycleEnd::CameRound,
         last_events: Vec::new(),
         charges: [0, 0],
@@ -950,7 +1425,7 @@ pub(crate) fn perform_observed<'p>(
         revealed: false,
     };
     let mut batching = run.may_batch;
-    // CR 732.2a: the random loop's measured repetitions, grouped by their draws, across segments.
+    // CR 733.2a: the random loop's measured repetitions, grouped by their draws, across segments.
     let mut groups = Groups::default();
     let mut last: Option<Predecessor> = None;
     'segments: loop {
@@ -960,14 +1435,14 @@ pub(crate) fn perform_observed<'p>(
         }
         if !batching
             || to_go <= 2
-            || near_boundary(run.count.repetitions)
+            || near_boundary(run.count.repetitions())
             || performs_every_repetition()
         {
             let revealed_before = run.revealed;
             if !run.one_after(state, &mut last) {
                 break;
             }
-            // CR 732.1b + CR 401.2: once a repetition shows its holder nothing after one that
+            // CR 733.1b + CR 401.2: once a repetition shows its holder nothing after one that
             // did, the repetitions are again determined without performing them.
             if !batching && run.may_batch && revealed_before && !run.revealed {
                 batching = true;
@@ -976,7 +1451,7 @@ pub(crate) fn perform_observed<'p>(
         }
         let delta = match groups.resume(state, repetition.orders_applied(), last.as_ref()) {
             GroupAnswer::Certified(delta) => delta,
-            // CR 732.1b: a group whose second member does not certify ends batching.
+            // CR 733.1b: a group whose second member does not certify ends batching.
             GroupAnswer::Refused => {
                 batching = false;
                 continue;
@@ -1010,7 +1485,7 @@ pub(crate) fn perform_observed<'p>(
                     let mut learning = false;
                     if reads == [false, false] {
                         let answer = if draws_between(&s0, state) {
-                            groups.measure([&s0, &s1, state], orders, run.count.repetitions - 2)
+                            groups.measure([&s0, &s1, state], orders, run.count.repetitions() - 2)
                         } else {
                             certify(
                                 [&s0, &s1, state],
@@ -1020,7 +1495,7 @@ pub(crate) fn perform_observed<'p>(
                             .map_or(GroupAnswer::Refused, GroupAnswer::Certified)
                         };
                         match answer {
-                            // CR 732.2a: a multiplying law counts a period only over its offer's own
+                            // CR 733.2a: a multiplying law counts a period only over its offer's own
                             // pair, so one met here is applied only where the count left is within
                             // the object ceiling's count from the pair's first repetition.
                             GroupAnswer::Certified(delta)
@@ -1046,14 +1521,14 @@ pub(crate) fn perform_observed<'p>(
                     {
                         continue 'segments;
                     }
-                    // CR 732.1b: a refused window may open on a lead-in the loop did not mint, so
+                    // CR 733.1b: a refused window may open on a lead-in the loop did not mint, so
                     // the segment slides once to the window one repetition later, where one more
                     // repetition, a stretch and the performed last one still fit before the count
                     // and any boundary. A window still learning its groups slides on, each slide
                     // feeding one more member.
                     if (slid && !learning)
                         || left(&run.count) < 3
-                        || near_boundary(run.count.repetitions - 1)
+                        || near_boundary(run.count.repetitions() - 1)
                     {
                         batching = false;
                         continue 'segments;
@@ -1071,13 +1546,13 @@ pub(crate) fn perform_observed<'p>(
         };
         run.measure_rate();
         let (first, growth) = delta.budget();
-        let next = run.count.repetitions;
+        let next = run.count.repetitions();
         let to_boundary = boundaries.as_ref().map_or(0, |set| {
             set.range(next..)
                 .next()
                 .map_or(u32::MAX, |boundary| boundary - next)
         });
-        // CR 732.1b: a holder-view performance reads only its count and its ending, so the
+        // CR 733.1b: a holder-view performance reads only its count and its ending, so the
         // repetitions left, when no crossing, departure or boundary lies in them and they fit the
         // budget, are counted without performing them; so are they for a consumer reading only
         // the count.
@@ -1087,8 +1562,8 @@ pub(crate) fn perform_observed<'p>(
                 && rest <= repetition_budget(state, first, growth, delta.object_law())
                 && first_breakpoint(&delta, state, rest).is_none()
             {
-                let from = run.count.repetitions;
-                run.count.repetitions += rest;
+                let from = run.count.repetitions();
+                run.count.advance(rest, Library::Law(&delta));
                 run.show(Reached::Counted {
                     from,
                     to: from + rest,
@@ -1107,7 +1582,7 @@ pub(crate) fn perform_observed<'p>(
         let orders = repetition.orders_applied();
         let (k, tallies) = match apply_to_breakpoint(&delta, state, horizon) {
             Batched::Applied(k) => (k, delta.leaf() == GrowthLeaf::SelfMultiplying),
-            // CR 732.2a: a member that cannot be re-based for any reason but its key or a
+            // CR 733.2a: a member that cannot be re-based for any reason but its key or a
             // crossing ends batching once the members before it apply.
             Batched::Ended(k) => {
                 batching = false;
@@ -1119,7 +1594,7 @@ pub(crate) fn perform_observed<'p>(
             }
         };
         if k >= 1 {
-            run.applied(k, start, orders, state);
+            run.applied(k, &delta, start, orders, state);
         }
         // An occurrence the delta has no template for is measured where it lies.
         if opens_window(&delta, state) {
@@ -1141,9 +1616,12 @@ pub(crate) fn perform_observed<'p>(
     if let (Some(record), true) = (record, last.performed()) {
         record.extend(last_events.iter().cloned());
     }
+    let repetitions = count.repetitions() - start;
+    let (departures, libraries) = count.into_record();
     Performance {
-        repetitions: count.repetitions - start,
-        departures: count.departures,
+        repetitions,
+        departures,
+        libraries,
         last,
         last_events,
         started,

@@ -252,7 +252,8 @@ pub(crate) struct ModalIr {
 /// `vote` is always an `Effect::Vote`; `pre_vote_choose` captures the one
 /// structural wrapper in this class (Truth or Consequences' random opponent
 /// choice). Lowering reconstructs that wrapper around the typed vote effect and
-/// then sends the root through ordinary trigger-chain lowering.
+/// then sends the root through ordinary trigger-chain lowering. `post_vote` is
+/// the instruction printed after the final per-choice clause, resolved after the tally.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct VoteIr {
     #[serde(skip)]
@@ -260,6 +261,7 @@ pub(crate) struct VoteIr {
     source_text: String,
     vote: Effect,
     pre_vote_choose: Option<ChoiceType>,
+    post_vote: Option<AbilityDefinition>,
     actor: Option<ControllerRef>,
     in_trigger: bool,
 }
@@ -272,9 +274,15 @@ impl VoteIr {
             source_text: String::new(),
             vote,
             pre_vote_choose,
+            post_vote: None,
             actor: None,
             in_trigger: false,
         }
+    }
+
+    pub(crate) fn with_post_vote(mut self, post_vote: Option<AbilityDefinition>) -> Self {
+        self.post_vote = post_vote;
+        self
     }
 
     pub(crate) fn with_history(mut self, history: Vec<PendingHistory>) -> Self {
@@ -297,6 +305,7 @@ impl VoteIr {
     /// root definition. The nested vote definition is a continuation payload
     /// of the typed random-choice wrapper, not the trigger body itself.
     pub(crate) fn effect_chain(&self, kind: AbilityKind) -> EffectChainIr {
+        let post_vote = self.post_vote.clone().map(Box::new);
         let mut parsed = match &self.pre_vote_choose {
             Some(choice_type) => {
                 let mut root = parsed_clause(Effect::Choose {
@@ -305,10 +314,16 @@ impl VoteIr {
                     persist: true,
                     selection: TargetSelectionMode::Random,
                 });
-                root.sub_ability = Some(Box::new(AbilityDefinition::new(kind, self.vote.clone())));
+                let mut vote = AbilityDefinition::new(kind, self.vote.clone());
+                vote.sub_ability = post_vote;
+                root.sub_ability = Some(Box::new(vote));
                 root
             }
-            None => parsed_clause(self.vote.clone()),
+            None => {
+                let mut root = parsed_clause(self.vote.clone());
+                root.sub_ability = post_vote;
+                root
+            }
         };
         parsed.head_text = Some(String::new());
         parsed.history = self.history.clone();
@@ -347,7 +362,8 @@ impl VoteIr {
                 record
             })
             .collect();
-        let vote = AbilityDefinition::new(kind, self.vote);
+        let mut vote = AbilityDefinition::new(kind, self.vote);
+        vote.sub_ability = self.post_vote.map(Box::new);
         let value = match self.pre_vote_choose {
             Some(choice_type) => AbilityDefinition::new(
                 kind,

@@ -30,11 +30,11 @@ import { DraggableWidget } from "../flexlayout/DraggableWidget.tsx";
 import { ColumnEdgeHandle } from "../flexlayout/ColumnEdgeHandle.tsx";
 import { CellAlignControl } from "../flexlayout/CellAlignControl.tsx";
 import type { DraggableTarget } from "../../hooks/useDraggableWidget.ts";
-import { GROUP_COLLAPSE_THRESHOLD, groupCardScale } from "./groupRenderMode.ts";
-import { PERMANENT_BADGE_OUTSET_PX, permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
+import { groupCardScale } from "./groupRenderMode.ts";
+import { permanentPaintEnvelope, permanentTapAngle, tapSweepClearance } from "./tapGeometry.ts";
 import { useFitSeatZoom } from "./useFitSeatZoom.ts";
 import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
-import { useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
+import { DockedRailReserveContext, useDockedRailReserve, useRailFootprintReserve } from "../../hooks/useRailFootprintReserve.ts";
 
 /** Base scales — used when few cards; shrinks as more are added.
  *  On compact-height (landscape phones), lands shrink hard so creatures
@@ -212,6 +212,8 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
         fittedRow.style.zoom = value === null ? "" : String(value);
         // Only what this row shrinks past the probe's own zoom is undone on its controls (KEEP_TAP_SIZE).
         fittedRow.style.setProperty("--row-zoom", String(value === null ? 1 : Math.min(1, value / probeZoom)));
+        // Marker slop also cancels the probe's fit, not only the extra shrink.
+        fittedRow.style.setProperty("--paint-row-zoom", String(value ?? 1));
       };
       // The probe is the one-line footprint of an attachment group. A row taller
       // than the band for any other reason (cards wrapped onto a second line in
@@ -293,6 +295,7 @@ function OpponentPaintRow({ row, style, heightFraction, fitActual = false, child
       window.clearTimeout(settled);
       fittedRow.style.zoom = "";
       fittedRow.style.removeProperty("--deco-scale");
+      fittedRow.style.removeProperty("--paint-row-zoom");
       probe.parentElement?.style.removeProperty("--deco-scale");
     };
   }, [style, heightFraction, fitActual]);
@@ -467,13 +470,24 @@ export function PlayerArea({
     }).join(",") ?? "";
   // The fit tries full size again as each turn begins and as each end of combat step begins, an added combat's too (CR 511.1,
   // CR 500.8), so a seat a misread look left small does not stay small for the rest of the game. Both counts are the engine's:
-  // the turn, and how many end of combat steps have begun in it. A combat an effect ends early has no such step (CR 724.2e):
+  // the turn, and how many end of combat steps have begun in it. A combat an effect ends early has no such step (CR 725.2e):
   // the next turn retries.
   const quietAt = gameState ? `${gameState.turn_number}:${gameState.steps_started_this_turn?.EndCombat ?? 0}` : "";
   // The seat's element exists only once there is a game and the area is not the compact strip.
   useFitSeatZoom(seatContentRef, (splitOverview || fitSeat) && Boolean(gameState) && mode !== "compact", seatIds, quietAt);
-  // The action rail docks over the viewer's board: its rows lay out beside it.
-  useRailFootprintReserve(seatContentRef, mode === "full" && Boolean(gameState), playerId);
+  const defaultFlexLayout = usePreferencesStore(({ flexLayout }) => {
+    const offset = flexLayout.widgets.actionRail;
+    return flexLayout.activePreset === "default" && !offset?.dx && !offset?.dy &&
+      (flexLayout.scales?.actionRail ?? 1) === 1;
+  });
+  const reservesRail = mode === "full" && Boolean(gameState);
+  const order = storedMiddleOrder ?? DEFAULT_MIDDLE_ROW_ORDER;
+  // GamePage puts the command slot in the rail only on the desktop slim bar.
+  const usesDockedRailReserve = reservesRail && commandInRail && !fitSeat && !splitOverview && !flexEditMode &&
+    defaultFlexLayout && landSupportRatio === DEFAULT_LAND_SUPPORT_RATIO && order.length === DEFAULT_MIDDLE_ROW_ORDER.length &&
+    DEFAULT_MIDDLE_ROW_ORDER.every((cell, i) => order[i] === cell && (cellAlign?.[cell] ?? DEFAULT_CELL_ALIGN[cell]) === DEFAULT_CELL_ALIGN[cell]);
+  useDockedRailReserve(seatContentRef, usesDockedRailReserve, playerId);
+  useRailFootprintReserve(seatContentRef, reservesRail, playerId, usesDockedRailReserve);
 
   if (!gameState) return null;
 
@@ -512,12 +526,6 @@ export function PlayerArea({
     for (const group of groups) {
       // Staggered/expanded copies already reserve their offsets in layout.
       // Inspect every member, not just the collapsed representative.
-      if (group.count >= GROUP_COLLAPSE_THRESHOLD) {
-        const badge = `calc(${PERMANENT_BADGE_OUTSET_PX}px * var(--deco-scale, var(--screen-scale)))`;
-        starts.push(badge);
-        ends.push(badge);
-        inlines.push(badge);
-      }
       for (const id of group.ids) {
         const paint = permanentPaintEnvelope(id, gameState.objects, gameState.derived, battlefieldCardDisplay, showKeywordStrip, groupCardScale(group), tapAngle);
         starts.push(paint.blockStart);
@@ -557,9 +565,6 @@ export function PlayerArea({
   // ratio it sets is global, so every area reflows in step.
   const isOwnArea = mode === "full";
   const partitioned = battlefieldView;
-  // The viewer's own area stacks creatures, the middle row (lands/support/command), and an optional `other` row, so its
-  // lowest battlefield row — the one against the hand strip — is `other` when present and the middle row otherwise.
-  const middleRowIsBottom = isOwnArea && (partitioned?.other.length ?? 0) === 0;
 
   const creatures = creatureOverride ?? partitioned?.creatures ?? [];
   // User-chosen per-cell content alignment (left/center/right), defaulting to the
@@ -615,7 +620,6 @@ export function PlayerArea({
           side="left"
           className="justify-start px-0"
           showCollapseControl={isOwnArea}
-          viewerBottomRow={middleRowIsBottom}
           splitOverview={splitOverview}
           renderInlineRow={constrainOpponentRows && landCount > 0 ? (row) => (
             <OpponentPaintRow row="lands" style={tapPadding(partitioned?.lands ?? [])} heightFraction={opponentRowsHeightFraction} fitActual>
@@ -644,7 +648,6 @@ export function PlayerArea({
           dividerBeforeIndex={supportDividerIndex}
           className="justify-end px-0"
           showCollapseControl={isOwnArea}
-          viewerBottomRow={middleRowIsBottom}
           splitOverview={splitOverview}
           renderInlineRow={constrainOpponentRows && supportCount > 0 ? (row) => (
             <OpponentPaintRow row="support" style={tapPadding(supportGroups)} heightFraction={opponentRowsHeightFraction} fitActual>
@@ -879,11 +882,13 @@ export function PlayerArea({
         ) : (
           <>
             <div className="min-h-0 flex-1 px-2 [--tilt-away:1]" data-debug-label="Creatures" data-rail-yield={isOwnArea ? "" : undefined} data-player-cards={isOwnArea ? "" : undefined}>
-              <BattlefieldZoneOverflow
-                groups={creatures}
-                zone="creatures"
-                side="left"
-              />
+              <DockedRailReserveContext.Provider value={usesDockedRailReserve}>
+                <BattlefieldZoneOverflow
+                  groups={creatures}
+                  zone="creatures"
+                  side="left"
+                />
+              </DockedRailReserveContext.Provider>
             </div>
             <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} className={`relative ${isCompactHeight ? "min-h-0 max-h-[40%]" : "shrink-0"}`}>
               {middleRow}
@@ -891,7 +896,7 @@ export function PlayerArea({
             </div>
             {(partitioned?.other.length ?? 0) > 0 && (
               <div data-tap-through={mode === "full" ? "" : undefined} data-rail-yield={isOwnArea ? "" : undefined} data-player-cards={isOwnArea ? "" : undefined}>
-                <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" viewerBottomRow={isOwnArea} />
+                <BattlefieldRow groups={partitioned?.other ?? []} rowType="other" />
               </div>
             )}
           </>

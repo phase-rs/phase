@@ -285,8 +285,10 @@ fn sauron_mode_two_illegal_without_another_creature() {
                 // CR 700.2b: the targetless mode is surfaced as unavailable.
                 assert_eq!(
                     unavailable_modes,
-                    vec![1],
-                    "mode 2 must be unavailable with no other creature on the battlefield"
+                    vec![engine::types::game_state::UnavailableMode::no_legal_target(
+                        1
+                    )],
+                    "mode 2 must be unavailable (NoLegalTarget) with no other creature on the battlefield"
                 );
                 // The engine must also REJECT an attempt to choose it.
                 assert!(

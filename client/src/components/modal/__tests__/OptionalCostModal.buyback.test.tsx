@@ -7,6 +7,7 @@ import i18n from "../../../i18n";
 import { SUPPORTED_LNGS } from "../../../i18n/resources";
 import { OptionalCostModal } from "../../../pages/GamePage";
 import { useGameStore } from "../../../stores/gameStore";
+import { useMultiplayerStore } from "../../../stores/multiplayerStore";
 
 const { dispatch, imageRequest, inspectHoverProps } = vi.hoisted(() => ({
   dispatch: vi.fn(),
@@ -261,7 +262,7 @@ describe.each([
       expect(button(/^Pay (squad|replicate|once more)/)).toBeTruthy();
       cleanup();
       vi.clearAllMocks();
-    } else if (name === "Bargain") expect(frame.view).toBeDefined();
+    } else if (["Bargain", "Casualty", "Teamwork", "Conspire", "Force"].includes(name)) expect(frame.view).toBeDefined();
     else expect(frame.view).toBeUndefined();
     for (const view of [undefined, capturedDeclaration(primary).view]) for (const index of [0, 1]) {
       mount({ ...frame, view });
@@ -483,6 +484,460 @@ describe.each([
       fireEvent.click(pay);
       expect(dispatch).toHaveBeenCalledExactlyOnceWith(payload(0));
       dispatch.mockClear();
+    }
+  });
+});
+
+describe("casting cost election", () => {
+  const accept = "Pay 1 life and exile a blue card from your hand";
+  const decline = "Use the mana cost";
+  const next = "Decline this cost";
+  function show(frame: ReturnType<typeof capturedDeclaration>) {
+    publish(frame, frame.view?.interaction_id);
+  }
+  it.each([
+    ["Force", accept, decline],
+    ["CastFirst", accept, next],
+    ["CastGrant", "Use the {0} cost", decline],
+    ["CastLocal", accept, decline],
+    ["CastGuest", accept, decline],
+    ["CastTwo", "Exile two blue cards from your hand", decline],
+    ["CastLife", "Pay 4 life", decline],
+    ["CastSuns", "Use the {W}{U}{B}{R}{G} cost", decline],
+    ["CastEnergy", "Pay 8 energy", decline],
+    ["CastEvidence", "Collect evidence 10", decline],
+    ["CastWaiver", "Cast without paying its mana cost", decline],
+    ["CastOther", "Use the alternative cost", decline],
+    ["CastDelegated", "Pay 1 life and exile a blue card from Seat 1’s hand", decline],
+  ] as const)("renders only the authenticated choices for %s", (key, yes, no) => {
+    const frame = capturedDeclaration(key);
+    const name = frame.view!.source!.name;
+    for (const [index, label] of [yes, no].entries()) {
+      show(frame);
+      render(<OptionalCostModal />);
+      expect(words(screen.getByRole("heading", { level: 2 }))).toBe(`How will ${key === "CastDelegated" ? "Seat 1" : "you"} cast ${name}?`);
+      expect(screen.getAllByRole("button")).toHaveLength(2);
+      expect(imageRequest).toHaveBeenCalledWith(name, expect.objectContaining({ size: "normal" }));
+      expect(screen.queryAllByAltText("0")).toHaveLength(key === "CastGrant" ? 1 : 0);
+      fireEvent.keyDown(document, { key: "Escape" });
+      const option = screen.getAllByRole("button")[index];
+      expect(words(option)).toBe(label);
+      fireEvent.click(option);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(payload(index));
+      cleanup();
+      vi.clearAllMocks();
+    }
+  });
+
+  it("uses the caster’s raw name for both the spell and the hand", () => {
+    const { playerNames } = useMultiplayerStore.getState();
+    const player = "Jordan {9} {{cost}} $t(game:player.you) \uE000\uE001\u202e";
+    useMultiplayerStore.setState({ playerNames: new Map([[0, player]]) });
+    try {
+      const frame = capturedDeclaration("CastDelegated");
+      show(frame);
+      render(<OptionalCostModal />);
+      expect(words(screen.getByRole("heading", { level: 2 }))).toBe(`How will ${player} cast Force of Will?`);
+      expect([...document.querySelectorAll("bdi")].map(node => node.textContent)).toEqual([player, player]);
+      expect(screen.queryByAltText("9")).toBeNull();
+      expect(words(screen.getAllByRole("button")[0])).toBe(`Pay 1 life and exile a blue card from ${player}’s hand`);
+      const two = capturedDeclaration("CastTwo");
+      if (two.view?.question.type !== "ChooseCastingCost") throw new Error("expected election");
+      two.view.question.caster = { type: "Player", id: 0 };
+      show(two);
+      expect(words(screen.getAllByRole("button")[0])).toBe(`Exile two blue cards from ${player}’s hand`);
+    } finally {
+      cleanup();
+      useMultiplayerStore.setState({ playerNames });
+    }
+  });
+
+  it("remounts on decline, drops stale inspection and recovers after a mandatory choice", () => {
+    show(capturedDeclaration("CastFirst"));
+    render(<OptionalCostModal />);
+    const first = button(next);
+    first.focus();
+    fireEvent.click(first);
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(payload(1));
+    dispatch.mockClear();
+    const grant = capturedDeclaration("CastGrant");
+    show(grant);
+    expect(first).not.toBeInTheDocument();
+    const second = button(decline);
+    expect(second).not.toHaveFocus();
+    second.focus();
+    fireEvent.keyDown(second, { key: "Enter", repeat: true });
+    fireEvent.click(second, { detail: 0 });
+    expect(dispatch).not.toHaveBeenCalled();
+    fireEvent.keyUp(second, { key: "Enter" });
+    fireEvent.click(second, { detail: 1 });
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(payload(1));
+    show(capturedDeclaration("Agate"));
+    expect(button("Pay offspring")).toBeTruthy();
+    vi.clearAllMocks();
+    show(capturedDeclaration("Mandatory"));
+    expect(button("Sacrifice")).toBeTruthy();
+    publish(grant, "retired");
+    expect(screen.getByText("Choose a cost")).toBeTruthy();
+    expect(imageRequest).not.toHaveBeenCalled();
+    show(grant);
+    expect(button(decline)).toBeTruthy();
+  });
+
+  function fallback(frame: ReturnType<typeof capturedDeclaration>, opportunity: unknown) {
+    const good = capturedDeclaration("Force");
+    show(good);
+    render(<OptionalCostModal />);
+    expect(button(accept)).toBeTruthy();
+    vi.clearAllMocks();
+    publish(frame, opportunity);
+    expect(screen.getByText("Choose a cost")).toBeTruthy();
+    expect(imageRequest).not.toHaveBeenCalled();
+    expect(inspectHoverProps).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    fireEvent.keyDown(document, { key: "Escape" });
+    for (const i of [0, 1]) {
+      fireEvent.click(screen.getAllByRole("button")[i]);
+      expect(dispatch).toHaveBeenCalledExactlyOnceWith(payload(i));
+      dispatch.mockClear();
+    }
+    show(good);
+    expect(button(accept)).toBeTruthy();
+    cleanup();
+  }
+
+  it("requires the exact current occurrence or two absent ids", () => {
+    const frame = capturedDeclaration("Force");
+    for (const id of [undefined, "stale", null, 0, {}, " ", "é".repeat(129)]) fallback(frame, id);
+    fallback(capturedDeclaration("CastLocal"), frame.view!.interaction_id);
+    for (const id of [null, "", " ", "é".repeat(129), 1, {}]) {
+      const bad = capturedDeclaration("Force");
+      Object.assign(bad.view!, { interaction_id: id });
+      fallback(bad, id);
+    }
+  });
+
+  it("checks both player IDs against the wire range", () => {
+    for (const id of [-1, 1.5, 256, 255]) {
+      const frame = capturedDeclaration("CastDelegated");
+      const q = frame.view!.question;
+      if (q.type !== "ChooseCastingCost") throw new Error("expected election");
+      frame.wait.data.player = id;
+      q.caster = { type: "Player", id };
+      if (id !== 255) fallback(frame, frame.view?.interaction_id);
+      else {
+        show(frame);
+        render(<OptionalCostModal />);
+        expect(button(decline)).toBeTruthy();
+      }
+    }
+  });
+
+  const alt = "view.question.alternative";
+  const pending = "wait.data.pending_cast";
+  const hostile: [string, unknown][] = [
+    ["wait.data.player", 256], ["view", undefined], ["view.question.otherwise", undefined], ["view.question.otherwise.type", "Unknown"],
+    ["view.question.otherwise.amount", 3], ["view.question.extra", true], ["view.question.caster", { type: "Player", id: 1 }],
+    ["view.question.caster.id", 0], ["view.question.caster.type", "Opponent"], ["view.source.name", " "],
+    ["view.source.object_id", 900], ["view.source.object_id", 0], ["view.source", null],
+    ["view.default_answer", undefined], ["view.default_answer", { type: "Accept" }],
+    ["view.rules_text", {}], ["view.done_steps", [{}]], ["view.later_steps", [{}]], ["view.trigger_events", [{}]],
+    ["view.outcomes", undefined], ["view.outcomes.0.tone", "safe"], ["view.outcomes.0.remembered_label", {}],
+    ["view.outcomes.1.remembered_label", undefined], ["view.outcomes.0.answer.type", "Decline"],
+    ["view.outcomes.1.label.type", "Accept"], ["view.outcomes.0.answer.extra", 1], ["view.outcomes.1.label.extra", 1],
+    ["wait.data.origin", "Gift"], ["wait.data.gift_kind", { type: "Card" }], ["wait.data.times_kicked", 1],
+    [pending + ".activation_ability_index", 0], [pending + ".activation_cost", { type: "Tap" }],
+    ["wait.data.cost.data.1.type", "Tap"], [alt + ".life", undefined], [alt + ".life", 0],
+    [alt, undefined], [alt, { type: "Other" }], [alt + ".type", "Unknown"], [alt + ".extra", true], [alt + ".color", "Colorless"], [alt + ".count", 3],
+  ];
+  it.each(hostile)("rejects %s = %j", (path, value) => {
+    const frame = capturedDeclaration("Force");
+    const keys = path.split(".");
+    const key = keys.pop()!;
+    const object = keys.reduce<object>((o, k) => Reflect.get(o, k), frame);
+    if (value === undefined) Reflect.deleteProperty(object, key);
+    else Reflect.set(object, key, value);
+    fallback(frame, frame.view?.interaction_id);
+  });
+
+  it("checks row count, answer order and exact tag payloads", () => {
+    for (const edit of ["rows", "short", "extra", "answers", "duplicate"]) {
+      const frame = capturedDeclaration("Force");
+      const { cost } = frame.wait.data;
+      if (cost.type !== "Choice") throw new Error("expected choice");
+      const rows = frame.view!.outcomes;
+      switch (edit) {
+        case "rows": cost.data.push({ type: "Tap" }); break;
+        case "short": rows.pop(); break;
+        case "extra": rows.push(rows[0]); break;
+        case "answers": rows.reverse(); break;
+        case "duplicate": rows[1] = rows[0]; break;
+      }
+      fallback(frame, frame.view?.interaction_id);
+    }
+    for (const key of ["CastTwo", "CastGrant", "CastWaiver", "CastLife"] as const) {
+      const frame = capturedDeclaration(key);
+      const q = frame.view!.question;
+      if (q.type !== "ChooseCastingCost" || !q.alternative) throw new Error("expected election");
+      Object.assign(q.alternative, { extra: 0 });
+      fallback(frame, frame.view?.interaction_id);
+    }
+  });
+
+  it.each([
+    [1, ["Black"], "Use the 1 B cost"],
+    [2, ["Blue", "Blue"], "Use the 2 U U cost"],
+  ] as const)("uses the question’s mana even when the raw rows differ (%i generic)", (generic, shards, label) => {
+    const frame = capturedDeclaration("CastGrant");
+    const q = frame.view!.question;
+    const { cost } = frame.wait.data;
+    if (q.type !== "ChooseCastingCost" || !q.alternative || cost.type !== "Choice") throw new Error("expected election");
+    const price = { type: "Cost", generic, shards };
+    Object.assign(q.alternative, { cost: price });
+    cost.data[1].cost = { type: "Cost", generic: 99, shards: [] };
+    show(frame);
+    render(<OptionalCostModal />);
+    expect(button(label)).toBeTruthy();
+    expect(button(decline)).toBeTruthy();
+    expect(screen.queryByAltText("99")).toBeNull();
+  });
+
+  it("requires explicit nullable life", () => {
+    const two = capturedDeclaration("CastTwo");
+    if (two.view?.question.type !== "ChooseCastingCost" || !two.view.question.alternative) throw new Error("expected election");
+    Reflect.deleteProperty(two.view.question.alternative, "life");
+    fallback(two, two.view.interaction_id);
+  });
+
+  it("rejects invalid quantities and unsupported mana", () => {
+    for (const key of ["CastLife", "CastEnergy", "CastEvidence"] as const) for (const amount of [-1, 0, 1.5, 2 ** 31, "1"]) {
+      const frame = capturedDeclaration(key);
+      const q = frame.view!.question;
+      if (q.type !== "ChooseCastingCost" || !q.alternative) throw new Error("expected election");
+      Object.assign(q.alternative, { amount });
+      fallback(frame, frame.view?.interaction_id);
+    }
+    for (const generic of [-1, 1.5, 2 ** 32]) {
+      const frame = capturedDeclaration("CastGrant");
+      const q = frame.view!.question;
+      if (q.type !== "ChooseCastingCost" || q.alternative?.type !== "Mana") throw new Error("expected mana");
+      Object.assign(q.alternative.cost, { generic });
+      fallback(frame, frame.view?.interaction_id);
+    }
+    for (const shards of [["X"], ["Purple"], ["White", "X"]]) {
+      const frame = capturedDeclaration("CastGrant");
+      const q = frame.view!.question;
+      if (q.type !== "ChooseCastingCost" || !q.alternative) throw new Error("expected election");
+      const price = { type: "Cost", shards, generic: 0 };
+      Object.assign(q.alternative, { cost: price });
+      fallback(frame, frame.view?.interaction_id);
+    }
+  });
+
+  const copy = {
+    en: [
+      "How will you cast %s?", "How will Jordan cast Force of Will?",
+      "Pay 1 life and exile a blue card from your hand", "Pay 1 life and exile a blue card from Jordan’s hand",
+      "Exile two blue cards from your hand", "Pay 4 life", "Use the {0} cost",
+      "Cast without paying its mana cost", "Use the alternative cost", "Use the mana cost", "Decline this cost",
+    ],
+    de: [
+      "Wie möchtest du %s wirken?", "Wie wird Jordan Force of Will wirken?",
+      "1 Lebenspunkt bezahlen und eine blaue Karte aus deiner Hand ins Exil schicken",
+      "1 Lebenspunkt bezahlen und eine blaue Karte aus der Hand von Jordan ins Exil schicken",
+      "Zwei blaue Karten aus deiner Hand ins Exil schicken", "4 Lebenspunkte bezahlen", "Kosten von {0} verwenden",
+      "Wirken, ohne die Manakosten zu bezahlen", "Alternative Kosten verwenden", "Manakosten verwenden", "Diese Kosten ablehnen",
+    ],
+    es: [
+      "¿Cómo lanzarás %s?", "¿Cómo lanzará Jordan Force of Will?",
+      "Pagar 1 vida y exiliar una carta azul de tu mano", "Pagar 1 vida y exiliar una carta azul de la mano de Jordan",
+      "Exiliar dos cartas azules de tu mano", "Pagar 4 vidas", "Usar el coste de {0}",
+      "Lanzar sin pagar su coste de maná", "Usar el coste alternativo", "Usar el coste de maná", "Rechazar este coste",
+    ],
+    fr: [
+      "Comment allez-vous lancer %s ?", "Comment faire lancer Force of Will à Jordan ?",
+      "Payer 1 point de vie et exiler une carte bleue de votre main", "Payer 1 point de vie et exiler une carte bleue de la main de Jordan",
+      "Exiler deux cartes bleues de votre main", "Payer 4 points de vie", "Utiliser le coût de {0}",
+      "Lancer sans payer son coût de mana", "Utiliser le coût alternatif", "Utiliser le coût de mana", "Refuser ce coût",
+    ],
+    it: [
+      "Come lancerai %s?", "Come lancerà Force of Will il giocatore Jordan?",
+      "Paga 1 punto vita ed esilia una carta blu dalla tua mano", "Paga 1 punto vita ed esilia una carta blu dalla mano di Jordan",
+      "Esilia due carte blu dalla tua mano", "Paga 4 punti vita", "Usa il costo di {0}",
+      "Lancia senza pagare il suo costo di mana", "Usa il costo alternativo", "Usa il costo di mana", "Rifiuta questo costo",
+    ],
+    ja: [
+      "%sをどう唱えますか？", "JordanはForce of Willをどう唱えますか？",
+      "ライフを1点支払い、あなたの手札から青のカード１枚を追放する", "ライフを1点支払い、Jordanの手札から青のカード１枚を追放する",
+      "あなたの手札から青のカード２枚を追放する", "ライフを4点支払う", "{0}のコストを使う",
+      "マナ・コストを支払わずに唱える", "代替コストを使う", "マナ・コストを使う", "このコストを選ばない",
+    ],
+    pl: [
+      "Jak rzucisz czar %s?", "Jak Jordan rzuci czar Force of Will?",
+      "Zapłać 1 punkt życia i wygnaj niebieską kartę ze swojej ręki", "Zapłać 1 punkt życia i wygnaj niebieską kartę z ręki gracza Jordan",
+      "Wygnaj dwie niebieskie karty ze swojej ręki", "Zapłać 4 punkty życia", "Użyj kosztu {0}",
+      "Rzuć bez płacenia kosztu many", "Użyj kosztu alternatywnego", "Użyj kosztu many", "Odrzuć ten koszt",
+    ],
+    pt: [
+      "Como você vai conjurar %s?", "Como Jordan vai conjurar Force of Will?",
+      "Pagar 1 ponto de vida e exilar um card azul de sua mão", "Pagar 1 ponto de vida e exilar um card azul da mão de Jordan",
+      "Exilar dois cards azuis de sua mão", "Pagar 4 pontos de vida", "Usar o custo de {0}",
+      "Conjurar sem pagar o custo de mana", "Usar o custo alternativo", "Usar o custo de mana", "Recusar este custo",
+    ],
+    zh: [
+      "你要如何施放%s？", "Jordan要如何施放Force of Will？",
+      "支付1点生命并从你的手牌中放逐一张蓝色牌", "支付1点生命并从Jordan的手牌中放逐一张蓝色牌",
+      "从你的手牌中放逐两张蓝色牌", "支付4点生命", "使用{0}费用",
+      "不支付法术力费用施放", "使用替代性费用", "使用法术力费用", "拒绝此费用",
+    ],
+  } as const;
+
+  const exileLabels = {
+    en: {
+      CastMantra: "Exile a white card from your hand",
+      CastSunscour: "Exile two white cards from your hand",
+      CastUnmask: "Exile a black card from your hand",
+      CastSpike: "Exile two black cards from your hand",
+      CastRowan: "Pay 1 life and exile a red card from your hand",
+      CastFury: "Exile two red cards from your hand",
+      CastDryad: "Exile a green card from your hand",
+      CastRider: "Exile two green cards from your hand",
+    },
+    de: {
+      CastMantra: "Eine weiße Karte aus deiner Hand ins Exil schicken",
+      CastSunscour: "Zwei weiße Karten aus deiner Hand ins Exil schicken",
+      CastUnmask: "Eine schwarze Karte aus deiner Hand ins Exil schicken",
+      CastSpike: "Zwei schwarze Karten aus deiner Hand ins Exil schicken",
+      CastRowan: "1 Lebenspunkt bezahlen und eine rote Karte aus deiner Hand ins Exil schicken",
+      CastFury: "Zwei rote Karten aus deiner Hand ins Exil schicken",
+      CastDryad: "Eine grüne Karte aus deiner Hand ins Exil schicken",
+      CastRider: "Zwei grüne Karten aus deiner Hand ins Exil schicken",
+    },
+    es: {
+      CastMantra: "Exiliar una carta blanca de tu mano",
+      CastSunscour: "Exiliar dos cartas blancas de tu mano",
+      CastUnmask: "Exiliar una carta negra de tu mano",
+      CastSpike: "Exiliar dos cartas negras de tu mano",
+      CastRowan: "Pagar 1 vida y exiliar una carta roja de tu mano",
+      CastFury: "Exiliar dos cartas rojas de tu mano",
+      CastDryad: "Exiliar una carta verde de tu mano",
+      CastRider: "Exiliar dos cartas verdes de tu mano",
+    },
+    fr: {
+      CastMantra: "Exiler une carte blanche de votre main",
+      CastSunscour: "Exiler deux cartes blanches de votre main",
+      CastUnmask: "Exiler une carte noire de votre main",
+      CastSpike: "Exiler deux cartes noires de votre main",
+      CastRowan: "Payer 1 point de vie et exiler une carte rouge de votre main",
+      CastFury: "Exiler deux cartes rouges de votre main",
+      CastDryad: "Exiler une carte verte de votre main",
+      CastRider: "Exiler deux cartes vertes de votre main",
+    },
+    it: {
+      CastMantra: "Esilia una carta bianca dalla tua mano",
+      CastSunscour: "Esilia due carte bianche dalla tua mano",
+      CastUnmask: "Esilia una carta nera dalla tua mano",
+      CastSpike: "Esilia due carte nere dalla tua mano",
+      CastRowan: "Paga 1 punto vita ed esilia una carta rossa dalla tua mano",
+      CastFury: "Esilia due carte rosse dalla tua mano",
+      CastDryad: "Esilia una carta verde dalla tua mano",
+      CastRider: "Esilia due carte verdi dalla tua mano",
+    },
+    ja: {
+      CastMantra: "あなたの手札から白のカード１枚を追放する",
+      CastSunscour: "あなたの手札から白のカード２枚を追放する",
+      CastUnmask: "あなたの手札から黒のカード１枚を追放する",
+      CastSpike: "あなたの手札から黒のカード２枚を追放する",
+      CastRowan: "ライフを1点支払い、あなたの手札から赤のカード１枚を追放する",
+      CastFury: "あなたの手札から赤のカード２枚を追放する",
+      CastDryad: "あなたの手札から緑のカード１枚を追放する",
+      CastRider: "あなたの手札から緑のカード２枚を追放する",
+    },
+    pl: {
+      CastMantra: "Wygnaj białą kartę ze swojej ręki",
+      CastSunscour: "Wygnaj dwie białe karty ze swojej ręki",
+      CastUnmask: "Wygnaj czarną kartę ze swojej ręki",
+      CastSpike: "Wygnaj dwie czarne karty ze swojej ręki",
+      CastRowan: "Zapłać 1 punkt życia i wygnaj czerwoną kartę ze swojej ręki",
+      CastFury: "Wygnaj dwie czerwone karty ze swojej ręki",
+      CastDryad: "Wygnaj zieloną kartę ze swojej ręki",
+      CastRider: "Wygnaj dwie zielone karty ze swojej ręki",
+    },
+    pt: {
+      CastMantra: "Exilar um card branco de sua mão",
+      CastSunscour: "Exilar dois cards brancos de sua mão",
+      CastUnmask: "Exilar um card preto de sua mão",
+      CastSpike: "Exilar dois cards pretos de sua mão",
+      CastRowan: "Pagar 1 ponto de vida e exilar um card vermelho de sua mão",
+      CastFury: "Exilar dois cards vermelhos de sua mão",
+      CastDryad: "Exilar um card verde de sua mão",
+      CastRider: "Exilar dois cards verdes de sua mão",
+    },
+    zh: {
+      CastMantra: "从你的手牌中放逐一张白色牌",
+      CastSunscour: "从你的手牌中放逐两张白色牌",
+      CastUnmask: "从你的手牌中放逐一张黑色牌",
+      CastSpike: "从你的手牌中放逐两张黑色牌",
+      CastRowan: "支付1点生命并从你的手牌中放逐一张红色牌",
+      CastFury: "从你的手牌中放逐两张红色牌",
+      CastDryad: "从你的手牌中放逐一张绿色牌",
+      CastRider: "从你的手牌中放逐两张绿色牌",
+    },
+  } as const;
+
+  const grantedLabels = {
+    en: ["Use the {W}{U}{B}{R}{G} cost", "Pay 8 energy", "Collect evidence 10"],
+    de: ["Kosten von {W}{U}{B}{R}{G} verwenden", "8 Energie bezahlen", "Beweise sammeln 10"],
+    es: ["Usar el coste de {W}{U}{B}{R}{G}", "Pagar 8 de energía", "Reunir pruebas 10"],
+    fr: ["Utiliser le coût de {W}{U}{B}{R}{G}", "Payer 8 énergie", "Rassembler des preuves 10"],
+    it: ["Usa il costo di {W}{U}{B}{R}{G}", "Paga 8 energia", "Raccogli prove 10"],
+    ja: ["{W}{U}{B}{R}{G}のコストを使う", "エネルギーを8点支払う", "証拠収集10を行う"],
+    pl: ["Użyj kosztu {W}{U}{B}{R}{G}", "Zapłać 8 energii", "Zbierz dowody 10"],
+    pt: ["Usar o custo de {W}{U}{B}{R}{G}", "Pagar 8 de energia", "Coletar evidências 10"],
+    zh: ["使用{W}{U}{B}{R}{G}费用", "支付8点能量", "搜证10"],
+  } as const;
+
+  function words(element: HTMLElement) {
+    const clone = element.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll("img").forEach(img => img.replaceWith(`{${img.alt}}`));
+    return clone.textContent;
+  }
+
+  it.each(SUPPORTED_LNGS)("renders complete titles and choices in %s", async (lng) => {
+    const local = i18n.cloneInstance({ lng, fallbackLng: false });
+    await local.changeLanguage(lng);
+    const [title, delegated, force, hand, two, life, base, waive, other, mana, skip] = copy[lng];
+    const { playerNames } = useMultiplayerStore.getState();
+    useMultiplayerStore.setState({ playerNames: new Map([[0, "Jordan"]]) });
+    try {
+      for (const [key, spell, yes] of [
+        ["CastFirst", "Force of Will", force],
+        ["CastDelegated", "Force of Will", hand],
+        ["CastGrant", "Force of Will", base],
+        ["CastLife", "Snuff Out", life],
+        ["CastTwo", "Commandeer", two],
+        ["CastMantra", "Reverent Mantra", exileLabels[lng].CastMantra],
+        ["CastSunscour", "Sunscour", exileLabels[lng].CastSunscour],
+        ["CastUnmask", "Unmask", exileLabels[lng].CastUnmask],
+        ["CastSpike", "Soul Spike", exileLabels[lng].CastSpike],
+        ["CastRowan", "Force of Rowan", exileLabels[lng].CastRowan],
+        ["CastFury", "Fury of the Horde", exileLabels[lng].CastFury],
+        ["CastDryad", "Vine Dryad", exileLabels[lng].CastDryad],
+        ["CastRider", "Allosaurus Rider", exileLabels[lng].CastRider],
+        ["CastSuns", "Grizzly Bears", grantedLabels[lng][0]],
+        ["CastEnergy", "Grizzly Bears", grantedLabels[lng][1]],
+        ["CastEvidence", "Grizzly Bears", grantedLabels[lng][2]],
+        ["CastWaiver", "Fierce Guardianship", waive],
+        ["CastOther", "Fireblast", other],
+      ] as const) {
+        show(capturedDeclaration(key));
+        render(<I18nextProvider i18n={local}><OptionalCostModal /></I18nextProvider>);
+        expect(words(screen.getByRole("heading", { level: 2 }))).toBe(key === "CastDelegated" ? delegated : title.replace("%s", spell));
+        expect(screen.getAllByRole("button").map(words)).toEqual([yes, key === "CastFirst" ? skip : mana]);
+        cleanup();
+      }
+    } finally {
+      useMultiplayerStore.setState({ playerNames });
     }
   });
 });

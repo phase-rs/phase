@@ -244,7 +244,7 @@ async function expectArc(page: Page, tone: "attack" | "block", source: Locator, 
 
 // Red proof: PermanentCard.tsx's canAttackNow -> ATTACK_MARK branch, its
 // isAttacking -> AttackArrow render, or attackRelations in arrowRelations.ts.
-test("declaring attackers outlines eligible cards and draws chosen attack arrows", async ({ page }) => {
+test("declaring attackers outlines eligible cards and draws chosen attack arrows", { tag: "@smoke" }, async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await load(page, 4, "attack");
   for (const id of ids(0)) await outlined(card(page, id), "orange-400");
@@ -500,7 +500,9 @@ for (const seats of [2, 3, 4] as const) {
 /** The names and power boxes on the table that lines don't turn see-through over, wholly or in part. Each is found by
  *  what it says, and only the part of it that shows has to be kept clear. */
 const uncleared = (page: Page) => page.evaluate(() => {
-  const outline = new Path2D(document.querySelector("[data-arrow-overlay] mask path:last-of-type")!.getAttribute("d") ?? "");
+  const cuts = document.querySelectorAll('[data-arrow-overlay] mask path[fill="#2a2a2a"]');
+  if (cuts.length !== 1) throw new Error(`${cuts.length} paths cut the names out, not one`);
+  const outline = new Path2D(cuts[0].getAttribute("d") ?? "");
   const canvas = document.createElement("canvas").getContext("2d")!;
   const says = (node: Element | null) => node?.textContent?.trim() ?? "";
   const labels = Array.from(document.querySelectorAll("[data-permanent-card]")).flatMap((card) => {
@@ -621,7 +623,9 @@ test("full_card: lines are see-through over the whole name of an attacked battle
   }, [BEARS, BATTLE]);
   await settle(page);
   const names = await page.evaluate((cards) => {
-    const outline = new Path2D(document.querySelector("[data-arrow-overlay] mask path:last-of-type")!.getAttribute("d") ?? "");
+    const cuts = document.querySelectorAll('[data-arrow-overlay] mask path[fill="#2a2a2a"]');
+    if (cuts.length !== 1) throw new Error(`${cuts.length} paths cut the names out, not one`);
+    const outline = new Path2D(cuts[0].getAttribute("d") ?? "");
     const canvas = document.createElement("canvas").getContext("2d")!;
     const lines = Array.from(document.querySelectorAll<SVGPathElement>("[data-arrow-line]"));
     const drawn = lines.flatMap((path) => Array.from({ length: 401 }, (_, i) => path.getPointAtLength(path.getTotalLength() * i / 400)));
@@ -704,10 +708,28 @@ for (const [end, seat, width, height] of [["source", 1, 1440, 900], ["target", 0
       const seat = document.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
       const real = window.requestAnimationFrame.bind(window);
       const waiting: FrameRequestCallback[] = [];
+      // A frame that looks up the seat's own cards is one that waits for them to rest. It asks for itself again.
+      const looks = new Set<FrameRequestCallback>();
+      let running: FrameRequestCallback | undefined;
+      const content = seat.querySelector<HTMLElement>(":scope > [data-tap-through], :scope > .flex-col")!;
+      const query = content.querySelectorAll.bind(content);
+      content.querySelectorAll = (selector: string) => {
+        if (running && selector === "[data-permanent-card]") looks.add(running);
+        return query(selector);
+      };
       window.requestAnimationFrame = (frame) => {
-        if (!seat.querySelector(":scope > [data-seat-hold]") || !String(frame).includes("[data-permanent-card]")) return real(frame);
-        waiting.push(frame);
-        return 0;
+        if (seat.querySelector(":scope > [data-seat-hold]") && looks.has(frame)) {
+          waiting.push(frame);
+          return 0;
+        }
+        return real((time) => {
+          running = frame;
+          try {
+            frame(time);
+          } finally {
+            running = undefined;
+          }
+        });
       };
       (window as unknown as { goOn: () => void }).goOn = () => {
         window.requestAnimationFrame = real;
@@ -848,12 +870,12 @@ for (const touch of [false, true]) {
       await load(page, 4, "block", false, "art_crop", false, CROWD);
       for (const seat of [1, 2, 3]) {
         await expect(pile(page, seat)).toHaveText(`Creatures · ${CROWD}`);
-        await expect(page.getByTestId(`player-area-${seat}`).locator("[data-pile-total]")).toHaveText(`×${CROWD}`);
+        await expect(page.getByTestId(`player-area-${seat}`).locator("[data-pile-layout] [data-permanent-count]")).toHaveText(`×${CROWD}`);
         await expect(page.getByTestId(`player-area-${seat}`).locator("[data-permanent-card]")).toHaveCount(2); // Front creature and Forest.
       }
       await outlined(card(page, 100), "sky-400");
       await point(page, card(page, 100), touch);
-      const pileTotal = page.getByTestId("player-area-1").locator("[data-pile-total]");
+      const pileTotal = page.getByTestId("player-area-1").locator("[data-pile-layout] [data-permanent-count]");
       await point(page, pileTotal, touch);
       await expect(drawer(page)).toBeVisible();
       await settle(page);

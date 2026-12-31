@@ -13,7 +13,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
-use crate::support::shared_card_db;
+use crate::support::{restore, save, shared_card_db};
 
 const URN: &str = "Colfenor's Urn";
 
@@ -346,12 +346,29 @@ fn replacement_order_pause_still_completes_the_sacrifice_gate() {
         .iter()
         .position(|c| c.source_id == b.rest_in_peace)
         .expect("Rest in Peace also applies to this sacrifice");
-    b.runner
-        .act(GameAction::ChooseReplacement { index: rest_index })
-        .expect("choose the offered replacement");
-    assert_idle(&b.runner);
-    assert_zone(&b.runner, b.urn, Zone::Exile);
-    b.assert_creatures(0..3, Zone::Battlefield);
+    // A mandatory sacrifice already has the released shape: neither writer
+    // records an unless answer. Its completion must still release the rider.
+    let saved = save(&b.runner);
+    let frame = saved["state"]["resolution_frames"]["frames"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap();
+    assert_eq!(frame["type"], "AbilityContinuation");
+    assert!(frame["data"]["pending"]
+        .get("unless_payment_choice")
+        .is_none());
+    let finish = |b: &mut Board| {
+        b.runner
+            .act(GameAction::ChooseReplacement { index: rest_index })
+            .expect("choose the offered replacement");
+        assert_idle(&b.runner);
+        assert_zone(&b.runner, b.urn, Zone::Exile);
+        b.assert_creatures(0..3, Zone::Battlefield);
+    };
+    finish(&mut b);
+    b.runner = GameRunner::from_state(restore(&saved).unwrap());
+    finish(&mut b);
 }
 
 #[test]

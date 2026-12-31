@@ -884,14 +884,15 @@ fn uninterrupted_dig_rest_and_mass_put_all_complete_synchronously() {
 /// carrier owns the kept-card delivery.
 #[test]
 fn dig_deferred_reveal_rest_pile_repauses_and_completes_once() {
+    use engine::game::scenario_db::GameScenarioDbExt;
+
+    let db = crate::support::shared_card_db().expect("the committed card fixture loads");
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let source = scenario
         .add_creature(P0, "Deferred Dig Rest-Pile Source", 1, 1)
         .id();
-    let kept = scenario
-        .add_spell_to_library_top(P0, "Deferred Dig Kept", true)
-        .id();
+    let kept = scenario.add_real_card(P0, "Plains", Zone::Library, db);
     let rest_a = scenario
         .add_spell_to_library_top(P0, "Deferred Dig Rest A", true)
         .id();
@@ -1197,8 +1198,9 @@ fn stage_prevented_cost_move(state: &mut GameState, source: engine::types::ident
         .description("Prevent the staged mana cost move".to_string())]
     .into();
     state.pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed: ProposedEvent::Destroy {
             object_id: source,
             source: None,
@@ -5808,8 +5810,9 @@ fn effect_pay_cost_composite_mana_life_prevention_serializes_and_rides_once() {
         .description("Prevent the staged cost move".to_string())]
     .into();
     runner.state_mut().pending_replacement = Some(PendingReplacement {
+        damage_batch_id: Default::default(),
         damage_delivery_owner: None,
-        settled_damage_guards: Vec::new(),
+        settled_damage_guards: Default::default(),
         proposed: ProposedEvent::Destroy {
             object_id: source,
             source: None,
@@ -7088,6 +7091,7 @@ fn masked_unless_payment_root_mana_batch_stays_queued_until_the_owner_settles() 
     )
     .sub_ability(paid_rider);
     punisher.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(1),
         },
@@ -7831,6 +7835,7 @@ fn unless_pay_one_punisher() -> AbilityDefinition {
     )
     .sub_ability(paid_rider);
     punisher.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(1),
         },
@@ -11562,7 +11567,7 @@ impl DelveWitness {
                 // CR 104.4b: monotone loop-decision tally; only a difference between reads counts.
                 || path == "/loop_decision_tally"
                 || path.starts_with("/loop_decision_tally/")
-                // CR 601.2a + CR 733.1: monotone spell-announcement counter; an
+                // CR 601.2a + CR 734.1: monotone spell-announcement counter; an
                 // undone announcement's id is never reminted.
                 || path == "/next_spell_announcement"
                 // Layer-pass caches derived from printed characteristics.
@@ -11586,7 +11591,7 @@ impl DelveWitness {
     }
 }
 
-/// CR 601.2h + CR 733.1: selecting delve cards moves nothing, so a cancelled
+/// CR 601.2h + CR 734.1: selecting delve cards moves nothing, so a cancelled
 /// cast leaves the game exactly as it was before the cast: no zone-change row,
 /// no battlefield entry, no death, no descend mark, no journal entry.
 #[test]
@@ -12081,12 +12086,9 @@ fn post_distribution_delve_exile_parks_for_a_replacement_choice() {
     }
     scenario.with_mana_pool(
         P0,
-        vec![engine::types::mana::ManaUnit::new(
-            ManaType::Red,
-            ObjectId(0),
-            false,
-            vec![],
-        )],
+        [ManaType::Red, ManaType::Colorless]
+            .map(|color| engine::types::mana::ManaUnit::new(color, ObjectId(0), false, vec![]))
+            .to_vec(),
     );
     let mut runner = scenario.build();
     let card_id = runner.state().objects[&spell].card_id;
@@ -12099,8 +12101,15 @@ fn post_distribution_delve_exile_parks_for_a_replacement_choice() {
         })
         .expect("delve spell reaches mana payment");
     runner
-        .act(GameAction::ChooseX { value: 0 })
-        .expect("announce X = 0");
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("announce X = 1");
+    runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("announce no target");
+    // A spell announced with targets is divided before payment, so only a target given to
+    // the pending cast during payment leads to the post-payment division.
+    let pending = runner.state_mut().pending_cast.as_mut();
+    pending.expect("payment window").ability.targets = vec![TargetRef::Player(P1)];
     runner
         .act(GameAction::TapForConvoke {
             object_id: fuel,
@@ -12118,7 +12127,7 @@ fn post_distribution_delve_exile_parks_for_a_replacement_choice() {
 
     let parked = runner
         .act(GameAction::DistributeAmong {
-            distribution: vec![],
+            distribution: vec![(TargetRef::Player(P1), 1)],
         })
         .expect("completing the distribution pays the delve exile")
         .waiting_for;
@@ -15148,6 +15157,7 @@ fn effect_zone_put_at_library_position_mixed_sources_preserves_legacy_library_or
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
+            entry_withheld: None,
         };
 
         let completed = runner
@@ -17116,6 +17126,7 @@ fn suspend_payment_witness_resumes_the_optional_exile_redirect() {
                 .filter(|event| matches!(event, GameEvent::CounterAdded {
             object_id, counter_type: CounterType::Time, count: 10, actor: P0,
             instruction_lead: _,
+            zone: _,
             battlefield_incarnation: _,
         } if *object_id == card))
                 .count(),

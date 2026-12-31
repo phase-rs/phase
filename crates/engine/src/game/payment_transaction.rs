@@ -65,12 +65,11 @@ fn payment_only_root(ability: &ResolvedAbility) -> ResolvedAbility {
     // CR 608.2c + CR 118.12: the chain walker evaluated this instruction's
     // condition, in its own resolution context, before `pay::resolve` opened the
     // transaction; that evaluation is the fresh one. The shadow re-materializes
-    // only the payment and must not ask again: at `begin` its depth-0 entry has
-    // reset the resolution-local state the condition may read, and on `replay`
-    // canonical state may have changed through an outside-transaction action
-    // such as another player's concession (CR 104.3a + CR 800.4a). A false
-    // verdict there would skip the payment and settle the choice as paid, or
-    // strand the recorded answers.
+    // only the payment and must not ask again: on `replay` canonical state may
+    // have changed through an outside-transaction action such as another
+    // player's concession (CR 104.3a + CR 800.4a). A false verdict there would
+    // skip the payment and settle the choice as paid, or strand the recorded
+    // answers.
     payment.condition = None;
     payment
 }
@@ -126,7 +125,9 @@ pub(crate) fn begin(
     shadow.payment_transaction_just_handled = false;
     let mut buffered_events = Vec::new();
     let payment_root = payment_only_root(ability);
-    effects::resolve_ability_chain(&mut shadow, &payment_root, &mut buffered_events, 0)?;
+    // CR 608.2c: the payment is an instruction of the resolution in flight, so the
+    // shadow continues it (depth 1) instead of starting a new one.
+    effects::resolve_ability_chain(&mut shadow, &payment_root, &mut buffered_events, 1)?;
     restore_trigger_context(&mut shadow, resolving_trigger_context.as_ref());
     shadow.payment_transaction_replay = false;
 
@@ -184,7 +185,7 @@ pub(crate) fn begin(
     Ok(())
 }
 
-/// CR 509.1d + CR 733.1 + CR 805.10d: stage a shared-turn taxed block split
+/// CR 509.1d + CR 734.1 + CR 805.10d: stage a shared-turn taxed block split
 /// from the opener's accepted tax payment.
 ///
 /// The caller (the combat-tax accept path) has not yet committed any payment
@@ -192,7 +193,7 @@ pub(crate) fn begin(
 /// untouched base; every later seat's answers extend the transcript, and the
 /// split commits only when [`split_is_complete`] judges the replayed shadow
 /// finished. A void (tax-decline strand, departure) drops the descriptor, so
-/// CR 733.1 cancels every provisional payment instead of refunding it.
+/// CR 734.1 cancels every provisional payment instead of refunding it.
 ///
 /// The descriptor owner is the opener, the base prompt is the live tax
 /// prompt, and no trigger context or recovery checkpoint is captured (splits
@@ -270,7 +271,7 @@ fn replay(
     }
 }
 
-/// CR 509.1d + CR 733.1 + CR 805.10d: whether the replayed split shadow is a
+/// CR 509.1d + CR 734.1 + CR 805.10d: whether the replayed split shadow is a
 /// finished combined block: every living defender decided (a seat eliminated
 /// mid-transcript drops out of `defending_players_in_turn_order`, so the dead
 /// are excluded by construction) and the shadow left the declaration prompts.
@@ -291,7 +292,7 @@ fn split_is_complete(shadow: &GameState) -> bool {
         )
 }
 
-/// CR 509.1d + CR 733.1 + CR 805.10d: re-materialize a staged block split.
+/// CR 509.1d + CR 734.1 + CR 805.10d: re-materialize a staged block split.
 /// The transcript IS the split — no ability root resolves first, so there
 /// are no initial emissions to collect — and each accepted answer runs in an
 /// action boundary of its own, exactly as the resolution path replays its
@@ -423,8 +424,10 @@ fn replay_resolution_payment(
             // already made, so the root pays through the latched entry. Each event
             // is still clamped as it happens.
             shadow.resolving_head_payment_origin = ResolutionPaymentOrigin::LatchedSuffix;
+            // CR 608.2c: the replayed payment continues the resolution in flight
+            // (depth 1) instead of starting a new one.
             let root_outcome =
-                effects::resolve_ability_chain(&mut shadow, &payment_root, &mut buffered, 0);
+                effects::resolve_ability_chain(&mut shadow, &payment_root, &mut buffered, 1);
             shadow.resolving_head_payment_origin = ResolutionPaymentOrigin::FreshChoice;
             root_outcome.map_err(replay_error)?;
             restore_trigger_context(&mut shadow, transaction.resolving_trigger_context.as_ref());
@@ -587,11 +590,11 @@ pub(crate) fn apply_pending_action(
     actor: crate::types::player::PlayerId,
     action: GameAction,
 ) -> Result<ActionResult, EngineError> {
-    // CR 509.1c + CR 733.1 + CR 805.10d: a decline against a staged split
+    // CR 509.1c + CR 734.1 + CR 805.10d: a decline against a staged split
     // never enters the transcript blind. Peek at the staged position first: a
     // tax-free way forward means the decline was a choice, so it records
     // normally below; a strand voids the whole provisional split (payments
-    // canceled, CR 733.1) instead of replaying a decline the shadow cannot
+    // canceled, CR 734.1) instead of replaying a decline the shadow cannot
     // advance past.
     if matches!(action, GameAction::PayCombatTax { accept: false }) {
         if let Some(transaction) = state.payment_transaction.as_deref() {
@@ -691,7 +694,7 @@ fn settle_replay_outcome(
                     state.waiting_for.clone(),
                 ))
             }
-            // CR 509.1d + CR 733.1: a staged split answer that cannot be paid
+            // CR 509.1d + CR 734.1: a staged split answer that cannot be paid
             // rejects the ENTRY, not the split. The pushed answer is dropped
             // by never storing it, the canonical base (with its pre-entry
             // descriptor) is untouched, and the payer stays at their prompt
@@ -755,7 +758,7 @@ fn settle_replay_outcome(
                 *state = shadow;
                 Ok(ActionResult::applied(events, waiting_for).with_log_entries(log_entries))
             }
-            // CR 509.1d + CR 733.1 + CR 805.10d: the split finished on the
+            // CR 509.1d + CR 734.1 + CR 805.10d: the split finished on the
             // shadow — every living defender decided. Commit the swept shadow
             // wholesale (declarations, payments, and any mid-transcript
             // elimination alike) and publish the staged events exactly once.
@@ -799,7 +802,7 @@ pub(crate) fn settle_after_outside_action(
         return Ok(None);
     };
 
-    // CR 104.3a + CR 800.4a + CR 733.1: a departure voids a staged split
+    // CR 104.3a + CR 800.4a + CR 734.1: a departure voids a staged split
     // outright. The canonical base never staged anything, so there is no
     // accepted prefix to preserve and no replay across the departure — the
     // survivors re-declare from the swept base. The backup is dropped, never
@@ -1169,9 +1172,13 @@ pub(crate) fn hydrated_checkpoint(
 /// state, never part of the accepted payment.
 fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     shadow.card_db = live.card_db.clone();
+    shadow.card_identity_rules = live.card_identity_rules;
     shadow.copied_card_data = live.copied_card_data;
+    shadow.stored_face_cleanup_rules = live.stored_face_cleanup_rules;
+    shadow.solved_trigger_rules = live.solved_trigger_rules;
     shadow.card_face_registry = live.card_face_registry.clone();
     shadow.meld_pair_registry = live.meld_pair_registry.clone();
+    shadow.outside_game_back_faces = live.outside_game_back_faces.clone();
     shadow.booster_shelf = live.booster_shelf.clone();
     shadow.all_card_names = live.all_card_names.clone();
     shadow.log_player_names = live.log_player_names.clone();
@@ -1279,7 +1286,7 @@ fn departure_can_change_parked_prompt(shadow: &GameState) -> bool {
 /// its printed rider fails. Retire the transaction and its prompt, and publish a
 /// valid priority boundary; the canonical departure stays.
 pub(crate) fn abandon_failed_recovery(state: &mut GameState) {
-    // CR 104.3a + CR 800.4a + CR 733.1: a staged split whose departure
+    // CR 104.3a + CR 800.4a + CR 734.1: a staged split whose departure
     // recovery failed is voided, never restored: drop the descriptor and the
     // backup, then re-drive the survivors from the swept base. A re-drive
     // failure leaves the live prompt standing (a debug assert fires) — a
@@ -1396,7 +1403,7 @@ pub(crate) fn project_for_viewer(
         return state.clone();
     };
     let shadow = project(state);
-    // CR 723.5: shadow access follows the exact submitter set that
+    // CR 724.5: shadow access follows the exact submitter set that
     // admits the next action. A semantic seat is not enough when a controller
     // effect routes its prompt to another actor; fail closed to the canonical
     // base unless the viewer is that currently authorized submitter.
@@ -1462,7 +1469,7 @@ pub(crate) fn resolve_abandoned_continuation(
             transaction.resolving_trigger_context.as_ref(),
             events,
         ),
-        // CR 800.4a + CR 733.1: the split opener left the game, so the staged
+        // CR 800.4a + CR 734.1: the split opener left the game, so the staged
         // split is voided from the swept base: the survivors re-declare and
         // departed combat state stays gone (the backup is dropped, never
         // restored).
@@ -1512,7 +1519,7 @@ pub(crate) fn owns_action(state: &GameState, action: &GameAction) -> bool {
     if is_outside_transaction(action) {
         return false;
     }
-    // CR 805.10d + CR 733.1: a staged split owns every answer to its own
+    // CR 805.10d + CR 734.1: a staged split owns every answer to its own
     // prompts, including one it will reject. The ordinary reducer would judge a
     // rejected answer against the base, where the teammate's paid declaration
     // was never made, and silently discard that declaration.
@@ -1562,6 +1569,38 @@ pub(crate) fn admits(mut probe: GameState, actor: PlayerId, action: &GameAction)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// CR 400.7: a payment shadow of a replayed game follows the recording's clean-up rule,
+    /// not the rule a checkpoint or a fresh state holds.
+    #[test]
+    fn a_shadow_takes_the_live_stored_face_cleanup_rule() {
+        use crate::types::game_state::StoredFaceCleanupRules;
+
+        let mut live = GameState::new_two_player(7);
+        let mut shadow = live.clone();
+        live.stored_face_cleanup_rules = StoredFaceCleanupRules::StaysInStoredFace;
+        hydrate_runtime_authorities(&mut shadow, &live);
+        assert_eq!(
+            shadow.stored_face_cleanup_rules,
+            StoredFaceCleanupRules::StaysInStoredFace
+        );
+    }
+
+    /// CR 702.169c: a payment shadow of a replayed game also reads a Case's "Solved" triggered
+    /// ability as the recording did.
+    #[test]
+    fn a_shadow_takes_the_live_solved_trigger_rule() {
+        use crate::types::game_state::SolvedTriggerRules;
+
+        let mut live = GameState::new_two_player(7);
+        let mut shadow = live.clone();
+        live.solved_trigger_rules = SolvedTriggerRules::AlsoWhileUnsolved;
+        hydrate_runtime_authorities(&mut shadow, &live);
+        assert_eq!(
+            shadow.solved_trigger_rules,
+            SolvedTriggerRules::AlsoWhileUnsolved
+        );
+    }
 
     /// CR 104.3a + CR 118.12: a payment shadow runs in the live action's
     /// ingress window, keeps a failure it already recorded in this action
@@ -1622,7 +1661,7 @@ mod tests {
     // The behavioral T1–T4 fixtures live beside the payment authority in the
     // engine test suite; this module keeps one small persistence witness close
     // to the descriptor implementation itself.
-    /// CR 509.1d + CR 733.1 + CR 805.10d: the transaction root kinds share
+    /// CR 509.1d + CR 734.1 + CR 805.10d: the transaction root kinds share
     /// one untagged wire with `Resolution` first, so a v1 descriptor (bare
     /// ability JSON, version defaulting to 1) keeps parsing as `Resolution`
     /// while v2 split descriptors parse as `BlockSplit` and round-trip.
@@ -1815,6 +1854,7 @@ mod tests {
         let mut state = GameState::new_two_player(7);
         state.game_end = Some(crate::types::game_state::GameEnd {
             winner: Some(PlayerId(0)),
+            cause: crate::types::game_state::GameEndCause::Rules,
         });
         state.payment_transaction = Some(Box::new(ResolutionPaymentTransaction {
             wire_version: 1,
@@ -1918,7 +1958,7 @@ mod tests {
                         target_creature: ObjectIncarnationRef::of(ObjectId(3), LEGACY_INCARNATION),
                     },
                 },
-                "pending Equip is missing the Equipment or target creature incarnation",
+                "RESTORE_INCOMPATIBLE_KEYWORD_SOURCE: pending Equip is missing the Equipment or target creature incarnation",
             ),
         ] {
             let mut state = GameState::new_two_player(7);
@@ -2602,6 +2642,7 @@ mod tests {
             Zone::Hand,
         );
         state.current_trigger_event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
             player_id: PlayerId(1),
             amount: 3,
             new_total: crate::types::events::LifeTotalReading::default(),
@@ -3641,11 +3682,8 @@ mod tests {
             (hand_delta, runner.life(P0) - life_before, transaction_left)
         }
 
-        /// CR 608.2c + CR 118.12: `begin`'s shadow resolves the payment at depth 0, where the resolution-local
-        /// state its condition reads has been reset. The walker's admission stands, so both legs are paid.
-        ///
-        /// Revert probe: keeping `condition` in `payment_only_root` makes the shadow skip the payment and
-        /// `begin` commit it as a synchronous success with nothing drawn (hand +0).
+        /// CR 608.2c + CR 118.12: a staged payment the walker admitted on the previous instruction's
+        /// amount pays both legs, then its rider runs.
         #[test]
         fn a_staged_payment_honours_a_condition_read_from_the_previous_instruction() {
             assert_eq!(

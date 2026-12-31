@@ -1903,10 +1903,14 @@ mod tests {
             },
             "derived": {
                 "unique_authorized_submitter": player_id,
-                "battlefield_keyword_badges": {
-                    "3": ["Flying"],
-                    "18": ["Ward"],
-                },
+                "keyword_lists": [
+                    [{ "keyword": "Flying", "origin": { "kind": "printed" } }],
+                    [{
+                        "keyword": { "Ward": { "type": "Mana", "data": { "type": "Cost", "shards": [], "generic": 2 } } },
+                        "origin": { "kind": "cloaked" },
+                    }],
+                ],
+                "keyword_markers": { "3": 0, "18": 1 },
             },
         })
         .to_string()
@@ -1944,6 +1948,7 @@ mod tests {
                 ranked: false,
                 booster_pack_pool: None,
                 lobby_meta: None,
+                password_protected: false,
                 deck_pools: Vec::new(),
             },
             deck_pools_json: "[]".into(),
@@ -2208,13 +2213,13 @@ mod tests {
 
     #[test]
     fn legacy_sensation_limit_in_a_detached_sideboard_is_refused_and_retained() {
-        use engine::types::ability::ZoneChangeOccurrence;
+        use engine::types::ability::EventOccurrence;
 
         assert_legacy_sideboard_limit_refused(
             "Crawling Sensation",
             1,
             "Land",
-            Some(ZoneChangeOccurrence::FirstEachTurn),
+            Some(EventOccurrence::FirstEachTurn),
             None,
         );
     }
@@ -2223,7 +2228,7 @@ mod tests {
         name: &str,
         slot: usize,
         noun: &str,
-        occurrence: Option<engine::types::ability::ZoneChangeOccurrence>,
+        occurrence: Option<engine::types::ability::EventOccurrence>,
         constraint: Option<engine::types::ability::TriggerConstraint>,
     ) {
         use engine::game::deck_loading::DeckEntry;
@@ -2233,7 +2238,7 @@ mod tests {
         let cards = Arc::new(engine::database::CardDatabase::from_integration_fixture().unwrap());
         let face = cards.get_face_by_name(name).unwrap();
         let trigger = &face.triggers[slot];
-        assert_eq!(trigger.zone_change_occurrence, occurrence);
+        assert_eq!(trigger.event_occurrence, occurrence);
         assert_eq!(trigger.constraint, constraint);
         let mut pool = pool_named("Forest");
         pool.current_sideboard = Arc::new(vec![DeckEntry::from_resolved_face(&cards, face, 1)]);
@@ -2314,7 +2319,7 @@ mod tests {
             );
             assert_eq!(
                 PersistedSession::decode_row(&payload, &detached).unwrap_err(),
-                "incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
+                "RESTORE_INCOMPATIBLE_GRAVEYARD_TRIGGER_LIMIT: incompatible graveyard trigger limit: legacy once-per-turn firing ledger"
             );
             assert_eq!(column::<String>(&db, "session_state_json", &code), payload);
             assert_eq!(column::<String>(&db, "deck_pools_json", &code), detached);
@@ -2426,7 +2431,7 @@ mod tests {
         code
     }
 
-    /// CR 732.2c: a row whose save still owes an accepted shortcut's
+    /// CR 733.2c: a row whose save still owes an accepted shortcut's
     /// repetitions is refused at boot; the same game saved after they were
     /// performed restores.
     #[test]

@@ -80,6 +80,10 @@ fn apply_to_permanent_text(obj: &mut GameObject, substitution: &TextSubstitution
     for keyword in obj.keywords.iter_mut() {
         occurrences += substitution.rewrite_in_place(keyword);
     }
+    // Provenance follows the rewritten instances without counting more words.
+    obj.rewrite_keyword_origins(|keyword| {
+        substitution.rewrite_in_place(keyword);
+    });
 
     // CR 205.3i + CR 612.1: a land-type word on the type line is text too.
     if let TextSubstitution::BasicLandType { from, .. } = substitution {
@@ -285,6 +289,7 @@ fn rewrite_resolved_ability(
         controller: _,
         original_controller: _,
         scoped_player: _,
+        scoped_player_target_slot: _, // CR 608.2b which declared slot named the bound player
         kind: _,
         context: _,
         optional_targeting: _,
@@ -303,6 +308,7 @@ fn rewrite_resolved_ability(
         copy_count_status: _,
         forward_result: _,
         distribution: _,
+        distribution_order: _,
         distribute: _,
         starting_with: _,
         chosen_x: _,
@@ -311,6 +317,7 @@ fn rewrite_resolved_ability(
         cost_paid_objects: _,
         effect_context_object: _,
         amassed_army_object: _,
+        sacrificed_object: _,
         ability_index: _,
         may_trigger_origin: _,
         target_selection_mode: _,

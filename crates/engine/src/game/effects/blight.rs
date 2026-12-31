@@ -1,5 +1,4 @@
 use crate::game::engine::EngineError;
-use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::CounterPlacementProhibitions;
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
 use crate::types::card_type::CoreType;
@@ -36,14 +35,12 @@ pub(crate) fn place_blight_cost(
     count: u32,
     events: &mut Vec<GameEvent>,
 ) -> super::counters::CounterAdditionOutcome {
-    super::counters::place_counter_addition(
+    super::counters::place_cost_counters(
         state,
         player,
         recipient,
         CounterType::Minus1Minus1,
         count,
-        // CR 614.16: paying a cost is neither a resolving effect nor a replacement.
-        crate::types::proposed_event::CounterCause::Other,
         events,
     )
 }
@@ -81,22 +78,33 @@ pub(crate) fn blightable_creatures(
     })
 }
 
-/// The live creatures that can receive a Blight payment.
+/// The live creatures that can receive a Blight payment. For a positive count
+/// each candidate copies the state, so they are found one at a time.
+fn blight_recipients(
+    state: &GameState,
+    player: PlayerId,
+    count: u32,
+) -> impl Iterator<Item = ObjectId> + '_ {
+    blightable_creatures(state, player, count).filter(move |id| {
+        crate::game::effects::counters::cost_counters_can_be_put(
+            state,
+            player,
+            *id,
+            CounterType::Minus1Minus1,
+            count,
+        )
+    })
+}
+
+/// Every live creature that can receive a Blight payment.
 pub fn eligible_blight_creatures(state: &GameState, player: PlayerId, count: u32) -> Vec<ObjectId> {
-    blightable_creatures(state, player, count)
-        .filter(|id| {
-            let object = &state.objects[id];
-            crate::game::effects::counters::preview_counter_addition(
-                state,
-                player,
-                crate::types::identifiers::ObjectIncarnationRef::from_object(object),
-                CounterType::Minus1Minus1,
-                count,
-                crate::types::proposed_event::CounterCause::Other,
-            )
-            .is_some_and(|preview| !preview.is_prohibited())
-        })
-        .collect()
+    blight_recipients(state, player, count).collect()
+}
+
+/// CR 701.68b: whether some creature can receive a Blight payment. Stops at the
+/// first one.
+pub(crate) fn can_pay_blight(state: &GameState, player: PlayerId, count: u32) -> bool {
+    blight_recipients(state, player, count).next().is_some()
 }
 
 /// CR 101.4 + CR 608.2c + CR 701.68b: the generic gate's judge of an optional blight, asked
@@ -208,6 +216,7 @@ pub fn resolve(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     });
 
     Ok(())

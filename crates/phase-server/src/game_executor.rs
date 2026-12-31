@@ -1393,6 +1393,7 @@ mod tests {
             let events = |count: i32| -> Vec<GameEvent> {
                 (1..=count)
                     .map(|amount| GameEvent::LifeChanged {
+                        position: Default::default(),
                         player_id: PlayerId(0),
                         amount,
                         new_total: Default::default(),
@@ -1410,6 +1411,7 @@ mod tests {
                         category: LogCategory::Game,
                         segments: vec![LogSegment::Text("entry".to_string())],
                         presentation: Default::default(),
+                        token_image_ref: None,
                     })
                     .collect()
             };

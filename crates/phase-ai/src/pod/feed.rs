@@ -42,6 +42,18 @@ pub fn load_commander_decks(
     feed: &str,
     max: Option<usize>,
 ) -> Result<(Vec<FeedDeck>, Vec<String>), FeedError> {
+    load_commander_decks_admitting(db, cards_root, feed, max, |_| Ok(()))
+}
+
+/// [`load_commander_decks`] with an admission predicate; see
+/// [`select_commander_decks_admitting`].
+pub fn load_commander_decks_admitting(
+    db: &CardDatabase,
+    cards_root: &Path,
+    feed: &str,
+    max: Option<usize>,
+    admit: impl Fn(&FeedDeck) -> Result<(), String>,
+) -> Result<(Vec<FeedDeck>, Vec<String>), FeedError> {
     let feed_path = cards_root.join(feed);
     let feed_file = std::fs::File::open(&feed_path).map_err(|error| {
         FeedError::new(format!("failed to open {}: {error}", feed_path.display()))
@@ -52,7 +64,7 @@ pub fn load_commander_decks(
     let decks = feed_json["decks"]
         .as_array()
         .ok_or_else(|| FeedError::new(format!("{} missing decks array", feed_path.display())))?;
-    Ok(select_commander_decks(db, decks, max))
+    Ok(select_commander_decks_admitting(db, decks, max, admit))
 }
 
 /// Takes the first `max` decks whose primary commander resolves in `db`, in feed
@@ -62,6 +74,20 @@ pub fn select_commander_decks(
     decks: &[serde_json::Value],
     max: Option<usize>,
 ) -> (Vec<FeedDeck>, Vec<String>) {
+    select_commander_decks_admitting(db, decks, max, |_| Ok(()))
+}
+
+/// [`select_commander_decks`] where a resolved deck must also pass `admit`.
+///
+/// A deck `admit` refuses is skipped with the reason it returns, and `max` counts
+/// admitted decks only, so selection stops at the first `max` decks the caller
+/// can use and every skip message names a deck before that point, in feed order.
+pub fn select_commander_decks_admitting(
+    db: &CardDatabase,
+    decks: &[serde_json::Value],
+    max: Option<usize>,
+    admit: impl Fn(&FeedDeck) -> Result<(), String>,
+) -> (Vec<FeedDeck>, Vec<String>) {
     let mut loaded = Vec::new();
     let mut skipped = Vec::new();
     for deck in decks {
@@ -70,9 +96,11 @@ pub fn select_commander_decks(
         }
         let label = deck["name"].as_str().unwrap_or("<unnamed>").to_string();
         let commander: Vec<String> = match deck["commander"].as_array() {
-            Some(names) if !names.is_empty() => names
+            Some(entries) if !entries.is_empty() => entries
                 .iter()
-                .filter_map(|name| name.as_str().map(str::to_string))
+                // A commander is a bare name, or an object when the feed names its printing.
+                .filter_map(|entry| entry.as_str().or_else(|| entry["name"].as_str()))
+                .map(str::to_string)
                 .collect(),
             Some(_) | None => vec![label.clone()],
         };
@@ -99,14 +127,18 @@ pub fn select_commander_decks(
             let count = entry["count"].as_u64().unwrap_or(0) as usize;
             main_deck.extend(std::iter::repeat_n(name.to_string(), count));
         }
-        loaded.push(FeedDeck {
+        let deck = FeedDeck {
             label,
             list: PlayerDeckList {
                 main_deck,
                 commander,
                 ..Default::default()
             },
-        });
+        };
+        match admit(&deck) {
+            Ok(()) => loaded.push(deck),
+            Err(reason) => skipped.push(reason),
+        }
     }
     (loaded, skipped)
 }
@@ -141,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn feed_loader_handles_both_conventions() {
+    fn feed_loader_handles_every_commander_convention() {
         let dir = std::env::temp_dir().join(format!("phase_pod_feed_{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("create fixture directory");
         let path = dir.join("feed.json");
@@ -149,6 +181,7 @@ mod tests {
             &path,
             serde_json::json!({ "decks": [
                 { "name": "Precon", "commander": ["Commander X"], "main": [{"name":"Card Z","count":2}] },
+                { "name": "Printed", "commander": [{"name":"Commander X","sourcePrinting":{"setCode":"ddt"}}], "main": [{"name":"Card Z","count":1,"sourcePrinting":{"setCode":"5ed"}}] },
                 { "name": "Commander Y", "main": [{"name":"Commander Y","count":1},{"name":"Card Z","count":1}] }
             ]})
             .to_string(),
@@ -159,9 +192,39 @@ mod tests {
         let _ = std::fs::remove_file(path);
         let _ = std::fs::remove_dir(dir);
         assert!(skipped.is_empty());
-        assert_eq!(decks.len(), 2);
+        assert_eq!(decks.len(), 3);
         assert_eq!(decks[0].list.commander, vec!["Commander X".to_string()]);
-        assert_eq!(decks[1].list.commander, vec!["Commander Y".to_string()]);
+        assert_eq!(decks[1].list.commander, vec!["Commander X".to_string()]);
         assert_eq!(decks[1].list.main_deck, vec!["Card Z".to_string()]);
+        assert_eq!(decks[2].list.commander, vec!["Commander Y".to_string()]);
+        assert_eq!(decks[2].list.main_deck, vec!["Card Z".to_string()]);
+    }
+
+    /// `max` counts admitted decks, and a refusal is reported in feed order
+    /// without reporting decks past the point where selection stopped.
+    #[test]
+    fn admission_refusals_are_skipped_and_do_not_count_toward_max() {
+        let deck = |name: &str| {
+            serde_json::json!({ "name": name, "commander": ["Commander X"],
+                                "main": [{"name":"Card Z","count":1}] })
+        };
+        let feed = [
+            deck("A"),
+            deck("refuse B"),
+            deck("C"),
+            deck("refuse D"),
+            deck("E"),
+        ];
+        let (decks, skipped) =
+            select_commander_decks_admitting(&fixture_db(), &feed, Some(2), |deck| {
+                if deck.label.starts_with("refuse") {
+                    Err(format!("{}: refused", deck.label))
+                } else {
+                    Ok(())
+                }
+            });
+        let labels: Vec<&str> = decks.iter().map(|deck| deck.label.as_str()).collect();
+        assert_eq!(labels, ["A", "C"]);
+        assert_eq!(skipped, ["refuse B: refused"]);
     }
 }

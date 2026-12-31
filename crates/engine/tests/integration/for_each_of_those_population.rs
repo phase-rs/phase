@@ -794,7 +794,7 @@ fn real_card_for_each_clauses_over_unadmitted_producers_keep_their_parse() {
     let kaboom = card_abilities(KABOOM, "Kaboom!", &[], &["Sorcery"]);
     assert!(any_node(&kaboom, |d| matches!(
         &*d.effect,
-        Effect::RevealUntil { .. }
+        Effect::Unimplemented { name, .. } if name == "unconsumed_reveal_until_tail"
     )));
     assert!(
         no_tracked_repeat(&kaboom),

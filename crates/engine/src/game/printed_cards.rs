@@ -4,9 +4,9 @@ use crate::database::CardDatabase;
 use crate::game::object_reads::Reader;
 use crate::types::ability::{
     AbilityDefinition, ChoiceType, ConjureSource, ContinuousModification, CopiableValues, Effect,
-    PtValue, QuantityExpr, ReplacementCondition, ReplacementDefinition, ReplacementMode,
-    ResolvedAbility, RestrictionExpiry, SolveCondition, StaticDefinition, TargetFilter,
-    TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
+    PerpetualModification, PtValue, QuantityExpr, ReplacementCondition, ReplacementDefinition,
+    ReplacementMode, ResolvedAbility, RestrictionExpiry, SolveCondition, StaticDefinition,
+    TargetFilter, TriggerCondition, TriggerDefinition, TriggerDefinitionOccurrenceRef,
 };
 // `VoteSubject` is NOT re-imported here: `mod tests`'s only use of it
 // (`crate::types::ability::VoteSubject::Named`) is fully qualified, so a gated
@@ -22,13 +22,13 @@ use crate::types::card_type::{CardType, CoreType};
 use crate::types::counter::CounterType;
 use crate::types::format::GameFormat;
 use crate::types::game_state::{
-    GameState, MeldPairRecord, OutsideGameFaces, PendingCastOwner, StackEntryKind,
+    GameState, MeldPairRecord, OutsideGameFaces, OutsideGamePrintedFaces, PendingCastOwner,
+    StackEntryKind,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::keywords::Keyword;
 use crate::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use crate::types::replacements::ReplacementEvent;
-use crate::types::statics::StaticMode;
 use crate::types::zones::Zone;
 use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
@@ -159,7 +159,7 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     // this object to a new zone, so preserve its installed resolution
     // replacements with their duration and consumption state intact.
     let carried_live_replacements = obj.replacement_definitions.clone();
-    // CR 716.2b: capture the pre-call init flag so we can distinguish
+    // CR 717.2b: capture the pre-call init flag so we can distinguish
     // first-time face application from re-application by
     // `rehydrate_game_from_card_db`. Used below to gate `class_level` seeding.
     let was_initialized = obj.base_characteristics_initialized;
@@ -269,7 +269,7 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     obj.casting_restrictions = card_face.casting_restrictions.clone();
     obj.casting_options = card_face.casting_options.clone();
 
-    // CR 716.2b: "A level is a designation that any permanent can have. A
+    // CR 717.2b: "A level is a designation that any permanent can have. A
     // Class retains its level even if it stops being a Class. Levels are not
     // a copiable characteristic." — once a Class advances past level 1, that
     // level must persist for as long as the permanent stays on the
@@ -281,7 +281,7 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     // level-1 seed runs only on first-time application; subsequent
     // rehydration preserves the runtime level. Re-entry resets are handled
     // separately by `reset_for_battlefield_entry` per CR 400.7.
-    // CR 716.3: Each Class enchantment enters the battlefield at level 1.
+    // CR 717.3: Each Class enchantment enters the battlefield at level 1.
     if !was_initialized && card_face.card_type.subtypes.iter().any(|s| s == "Class") {
         obj.class_level = Some(1);
     }
@@ -317,7 +317,7 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
         }
     }
 
-    // CR 719.3b: refreshing the face replaces the condition, not the designation.
+    // CR 720.3b: refreshing the face replaces the condition, not the designation.
     obj.case_state = case_state_with_condition(
         obj,
         card_face
@@ -342,6 +342,13 @@ pub fn apply_card_face_to_object(obj: &mut GameObject, card_face: &CardFace) {
     }
     // Face install rewrites the printed base: restore the derived art baseline.
     obj.restore_token_art_baseline();
+    // CR 123.5 + CR 123.6 + CR 123.7: a saved public-zone object retains its
+    // stickers across rehydration, so re-apply their live name and ability
+    // effects on top of the refreshed printed baseline. P/T stickers are
+    // re-applied by the ordered layer pass.
+    if !obj.stickers.is_empty() {
+        super::stickers::apply_name_and_ability_stickers(obj);
+    }
 }
 
 pub fn apply_card_face_to_back_face(back_face: &mut BackFaceData, card_face: &CardFace) {
@@ -383,7 +390,7 @@ pub fn apply_card_face_to_back_face(back_face: &mut BackFaceData, card_face: &Ca
 }
 
 pub fn apply_back_face_to_object(obj: &mut GameObject, back_face: BackFaceData) {
-    // CR 712.18: a transform changes this same permanent's face, so carry its
+    // CR 712.15: a transform changes this same permanent's face, so carry its
     // still-live resolution effects across the characteristic rebaseline.
     let carried_live_replacements = obj.replacement_definitions.clone();
     obj.name = back_face.name.clone();
@@ -455,7 +462,33 @@ pub fn apply_back_face_to_object(obj: &mut GameObject, back_face: BackFaceData) 
     obj.restore_token_art_baseline();
 }
 
-/// CR 400.7 + CR 712.8a (#7565): swap the object's live face with its stored
+/// CR 708.8 + CR 708.9: put back the real face stored while `obj` was face down,
+/// with its own base power and toughness without the perpetual bonus.
+pub(crate) fn restore_face_down_stash(obj: &mut GameObject, back_face: BackFaceData) {
+    apply_back_face_to_object(obj, back_face);
+    // After the face: its base setters clear the shown base.
+    obj.set_shown_perpetual_base(obj.stored_perpetual_base());
+    obj.set_stored_perpetual_base(None);
+    obj.reset_layer_base_pt();
+}
+
+/// Show the stored `face` through `install`. Digital-only Alchemy (no CR entry): each
+/// face keeps its own base power and toughness without the perpetual bonus, so the two
+/// values change places with the faces.
+pub(crate) fn exchange_shown_face(
+    obj: &mut GameObject,
+    face: BackFaceData,
+    install: fn(&mut GameObject, BackFaceData),
+) {
+    let turned_away = obj.shown_perpetual_base();
+    install(obj, face);
+    // After the face: its base setters clear the shown base.
+    obj.set_shown_perpetual_base(obj.stored_perpetual_base());
+    obj.set_stored_perpetual_base(turned_away);
+    obj.reset_layer_base_pt();
+}
+
+/// CR 400.7 + CR 712.6a (#7565): swap the object's live face with its stored
 /// back face, preserving the stored slot's `layout_kind`. The layout is a
 /// printed property of the CARD PAIR, not of whichever half happens to be
 /// stashed — the base snapshot hard-codes `None`, so every bare
@@ -476,7 +509,7 @@ pub fn swap_object_faces(obj: &mut GameObject) {
     obj.sync_missing_base_characteristics();
     let mut snapshot = snapshot_object_base_face(obj);
     snapshot.layout_kind = layout_kind;
-    apply_back_face_to_object(obj, stored);
+    exchange_shown_face(obj, stored, apply_back_face_to_object);
     obj.back_face = Some(snapshot);
 }
 
@@ -496,7 +529,7 @@ pub fn swap_object_faces(obj: &mut GameObject) {
 /// printed defense. Computes those intrinsic counters from the loyalty/defense
 /// values of the face the permanent will have *on entry* — the caller passes
 /// the entering face's values, which is the back face for a transformed entry
-/// (CR 712.14a) or the copied permanent's values for a token copy (CR 707.2).
+/// (CR 712.11a) or the copied permanent's values for a token copy (CR 707.2).
 /// Keeping this separate from [`intrinsic_etb_counters`] lets every entry path
 /// (cast, effect-driven entry, play, transform-return, token-copy) seed the
 /// counter map — the single source of truth for loyalty (CR 306.5c) — without
@@ -519,7 +552,7 @@ pub fn intrinsic_face_counters(
     counters
 }
 
-/// CR 714.3a: A Saga entering the battlefield puts a lore counter on it.
+/// CR 715.3a: A Saga entering the battlefield puts a lore counter on it.
 fn intrinsic_saga_lore_counter(card_types: &CardType) -> Option<(CounterType, u32)> {
     if card_types.subtypes.iter().any(|s| s == "Saga") {
         Some((CounterType::Lore, 1))
@@ -529,7 +562,7 @@ fn intrinsic_saga_lore_counter(card_types: &CardType) -> Option<(CounterType, u3
 }
 
 /// CR 306.5b + CR 310.4b: loyalty/defense a face enters with. A Saga's
-/// CR 714.3a lore counter is NOT seeded here — it is the Saga face's own
+/// CR 715.3a lore counter is NOT seeded here — it is the Saga face's own
 /// replacement (`parse_saga_chapters`), which the pipeline applies through
 /// CR 614.12.
 ///
@@ -550,7 +583,7 @@ pub fn intrinsic_face_entry_counters(
     intrinsic_face_counters(loyalty, defense)
 }
 
-/// CR 306.5b + CR 310.4b + CR 714.3a: Intrinsic counters for the face a
+/// CR 306.5b + CR 310.4b + CR 715.3a: Intrinsic counters for the face a
 /// permanent will have on entry — loyalty/defense from the entering face plus
 /// the Saga lore counter when the entering face is a Saga (an "enters as a
 /// copy" entry reads the copied face's values here; a transformed entry uses
@@ -723,6 +756,7 @@ pub fn intrinsic_copiable_values(obj: &GameObject) -> CopiableValues {
         card_types: obj.base_card_types.clone(),
         power: obj.copiable_base_power(Reader::Bookkeeping),
         toughness: obj.copiable_base_toughness(Reader::Bookkeeping),
+        perpetual_base_pt: obj.shown_perpetual_base(),
         loyalty: obj.base_loyalty,
         printed_loyalty: obj.base_printed_loyalty,
         keywords: obj.base_keywords.clone(),
@@ -755,7 +789,7 @@ pub fn intrinsic_copiable_values(obj: &GameObject) -> CopiableValues {
     }
 }
 
-/// CR 722.2a + CR 722.2b: the prepare spell an object's copiable values carry —
+/// CR 723.2a + CR 723.2b: the prepare spell an object's copiable values carry —
 /// the single capture authority for `CopiableValues::prepare_face`.
 ///
 /// CR 708.2: a face-down object has only the characteristics its face-down
@@ -775,13 +809,13 @@ pub(crate) fn copiable_prepare_face(obj: &GameObject) -> Option<Arc<BackFaceData
         .map(|face| Arc::new(face.clone()))
 }
 
-/// CR 722.2a: whether a stored face is a prepare spell (as opposed to a
+/// CR 723.2a: whether a stored face is a prepare spell (as opposed to a
 /// Transform/Modal/Meld back face or an Adventure/Omen/Flip face).
 pub(crate) fn is_prepare_spell_face(face: &BackFaceData) -> bool {
     matches!(face.layout_kind, Some(LayoutKind::Prepare))
 }
 
-/// CR 722.2b + CR 707.2 + CR 613.1a: the prepare spell this object has right
+/// CR 723.2b + CR 707.2 + CR 613.1a: the prepare spell this object has right
 /// now — the single read authority for "does it have a prepare spell, and what
 /// is it". While a Layer-1 copy effect applies, the copy's copiable values
 /// replace the object's own (so a Clone of a preparation creature has the
@@ -805,7 +839,7 @@ fn case_state_with_condition(
     })
 }
 
-/// CR 707.2a + CR 719.3b: a copy replaces the condition, not the designation.
+/// CR 707.2a + CR 720.3b: a copy replaces the condition, not the designation.
 pub(crate) fn effective_case_state(obj: &GameObject) -> Option<CaseState> {
     let condition = if obj.face_down {
         None
@@ -819,7 +853,7 @@ pub(crate) fn effective_case_state(obj: &GameObject) -> Option<CaseState> {
     case_state_with_condition(obj, condition)
 }
 
-/// CR 722.2b: the prepare spell a database card face's printed card carries —
+/// CR 723.2b: the prepare spell a database card face's printed card carries —
 /// the sibling-face lookup for producers that hold only a `CardFace` (a
 /// format-pool draw), where no battlefield object exists to read it from.
 pub(crate) fn printed_prepare_face(
@@ -912,17 +946,62 @@ pub(crate) fn is_runtime_host_lifetime_replacement(def: &ReplacementDefinition) 
     matches!(def.expiry, Some(RestrictionExpiry::UntilHostLeavesPlay))
 }
 
-pub(crate) fn is_runtime_non_copiable_replacement(def: &ReplacementDefinition) -> bool {
-    is_runtime_control_gated_replacement(def)
-        || is_runtime_target_die_exile_replacement(def)
-        || is_runtime_host_lifetime_replacement(def)
+/// CR 611.2b + CR 702.84a: True for a runtime replacement that an effect installs in
+/// the BASE store of the object it is attached to: the "for as long as you control ~"
+/// lock and the "if it would leave the battlefield, exile it instead" rider. The base
+/// store otherwise holds printed text only, so whatever rewrites it from the card data
+/// has to keep these on a permanent. Every other runtime replacement lives in the live store alone.
+pub(crate) fn is_runtime_base_resident_replacement(def: &ReplacementDefinition) -> bool {
+    is_runtime_control_gated_replacement(def) || is_runtime_host_lifetime_replacement(def)
 }
 
-/// CR 707.2 + CR 712.4b: Build the copiable values for a melded permanent
+pub(crate) fn is_runtime_non_copiable_replacement(def: &ReplacementDefinition) -> bool {
+    is_runtime_base_resident_replacement(def) || is_runtime_target_die_exile_replacement(def)
+}
+
+/// The base-resident runtime replacements of a permanent, in their stored order.
+///
+/// CR 400.7 + CR 403.3: they belong to a permanent, so one on a card in any other zone
+/// is left over from an entry that never happened (an unearth stopped by Grafdigger's
+/// Cage) and is not collected. CR 702.26d: a phased-out permanent has not changed zones.
+/// Only one recorded for this object is collected. One saved before the incarnation was
+/// recorded is not: the writers of that time could leave it in the stored face of a later
+/// object, and the save cannot tell. A load then does with it what it always did.
+fn runtime_base_replacements(obj: &GameObject) -> Vec<ReplacementDefinition> {
+    if obj.zone != Zone::Battlefield {
+        return Vec::new();
+    }
+    obj.base_replacement_definitions
+        .iter()
+        .filter(|def| is_runtime_base_resident_replacement(def))
+        .filter(|def| def.target_recipient_incarnation == Some(obj.incarnation))
+        .cloned()
+        .collect()
+}
+
+/// CR 611.2b + CR 702.84a: puts the runtime replacements collected by
+/// [`runtime_base_replacements`] back after the base store was rewritten with printed
+/// text. They go behind the printed entries, where their installer put them, and the
+/// live store is seeded from the new base with the `Resolution`-installed effects last.
+/// That is the order of a layer pass, and a saved CR 616.1 prompt names its candidates
+/// by position in the live store.
+fn restore_runtime_base_replacements(obj: &mut GameObject, runtime: Vec<ReplacementDefinition>) {
+    if runtime.is_empty() {
+        return;
+    }
+    Arc::make_mut(&mut obj.base_replacement_definitions).extend(runtime);
+    obj.replacement_definitions =
+        crate::game::game_object::reseed_replacements_carrying_resolution_effects(
+            &obj.replacement_definitions,
+            &obj.base_replacement_definitions,
+        );
+}
+
+/// CR 707.2 + CR 713.1b: Build the copiable values for a melded permanent
 /// DIRECTLY from the `result` card's face. Meld is LAYER-ONLY: this converter
 /// feeds `install_merge_layer_effect`, so the melded permanent presents the
 /// combined back faces (the named result card) WITHOUT mutating the survivor's
-/// `base_*` — each component returns as its own front face on leave (CR 712.21).
+/// `base_*` — each component returns as its own front face on leave (CR 713.8).
 /// Parameterized over any result face (a building block, not a per-card path);
 /// mirrors `apply_card_face_to_object`'s field derivations without writing base.
 ///
@@ -941,6 +1020,7 @@ pub(crate) fn copiable_values_from_face(
         card_types: result_face.card_type.clone(),
         power: parse_pt(&result_face.power),
         toughness: parse_pt(&result_face.toughness),
+        perpetual_base_pt: None,
         loyalty: PrintedLoyalty::from_raw(result_face.loyalty.as_deref())
             .map(PrintedLoyalty::off_stack_value),
         printed_loyalty: PrintedLoyalty::from_raw(result_face.loyalty.as_deref()),
@@ -965,7 +1045,7 @@ pub(crate) fn copiable_values_from_face(
         replacement_definitions: Arc::new(result_face.replacements.clone()),
         // A format-pool face is never a Room half pair.
         room_halves: None,
-        // CR 722.2b: a lone `CardFace` carries no sibling face, so the producer
+        // CR 723.2b: a lone `CardFace` carries no sibling face, so the producer
         // that knows the printed card supplies its prepare spell (a format-pool
         // draw via `printed_prepare_face`; a meld result is not a preparation
         // card and passes `None`).
@@ -1018,9 +1098,14 @@ pub fn apply_copiable_values(
     obj.set_power(values.power);
     obj.set_toughness(values.toughness);
     // CR 613.1a + CR 613.4b: a copy replaces the copiable baseline seen by
-    // subsequent layer-7b/base-power reads until the next layer reset.
-    obj.set_layer_base_power(values.power);
-    obj.set_layer_base_toughness(values.toughness);
+    // subsequent layer-7b/base-power reads until the next layer reset. CR 208.4b:
+    // that base leaves out a perpetual bonus of the copied object.
+    let (base_power, base_toughness) = match values.perpetual_base_pt {
+        Some((power, toughness)) => (Some(power), Some(toughness)),
+        None => (values.power, values.toughness),
+    };
+    obj.set_layer_base_power(base_power);
+    obj.set_layer_base_toughness(base_toughness);
     obj.set_loyalty(values.loyalty);
     obj.printed_loyalty = values.printed_loyalty;
     obj.replace_keywords(values.keywords.clone());
@@ -1062,12 +1147,21 @@ pub fn apply_copiable_values(
             &obj.replacement_definitions,
             &values.replacement_definitions,
         );
+    // CR 707.2: "other effects" aren't replaced by a copy either. A spell that
+    // becomes a copy (Kallist Rhoka) still can't be countered if the mana spent on
+    // it said so (Cavern of Souls).
+    let cast_prohibition = (obj.zone == crate::types::zones::Zone::Stack)
+        .then(|| crate::game::zones::cast_counterprohibition(obj))
+        .flatten();
     obj.static_definitions = Arc::clone(&values.static_definitions).into();
+    if let Some(prohibition) = cast_prohibition {
+        obj.static_definitions.push(prohibition);
+    }
     obj.static_grant_timestamps.clear();
     // CR 709.5b + CR 707.2: carry the copied Room half data. Layer-derived —
     // the Step-1 seed clears it, so it expires with this copy effect.
     obj.copied_room_halves = values.room_halves.clone();
-    // CR 722.2b + CR 707.2: the prepare spell is a copiable value, so a Layer-1
+    // CR 723.2b + CR 707.2: the prepare spell is a copiable value, so a Layer-1
     // copy of a preparation creature gains it (and a copy of anything else
     // loses it). Layer-derived, not written into the stored `back_face`;
     // `effective_prepare_face` selects between the two.
@@ -1106,8 +1200,9 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     obj.base_card_types = values.card_types.clone();
     obj.set_copiable_base_power(values.power);
     obj.set_copiable_base_toughness(values.toughness);
-    obj.set_layer_base_power(values.power);
-    obj.set_layer_base_toughness(values.toughness);
+    // After the base setters: they clear the shown base.
+    obj.set_shown_perpetual_base(values.perpetual_base_pt);
+    obj.reset_layer_base_pt();
     obj.base_loyalty = values.loyalty;
     obj.base_printed_loyalty = values.printed_loyalty;
     obj.base_keywords = values.keywords.clone();
@@ -1141,15 +1236,15 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
         obj.modal_back_face = false;
         obj.back_face = stored_alternative_of_values(values);
     }
-    // CR 722.2b + CR 707.2: a materialized copy of an object with a prepare
+    // CR 723.2b + CR 707.2: a materialized copy of an object with a prepare
     // spell (a token copy, a conjured duplicate) has that prepare spell too, so
-    // it can become prepared (CR 722.3a) and its CR 722.3c copy takes the
+    // it can become prepared (CR 723.3a) and its CR 723.3c copy takes the
     // prepare spell's characteristics. Mutually exclusive with the Room branch
     // above: a Room is not a preparation card.
     if values.prepare_face.is_some() {
         obj.back_face = stored_alternative_of_values(values);
     }
-    // CR 707.2a + CR 719.3b: materialize the abilities, not the donor's designation.
+    // CR 707.2a + CR 720.3b: materialize the abilities, not the donor's designation.
     obj.case_state = values.solve_condition.as_ref().map(|condition| CaseState {
         is_solved: false,
         solve_condition: Some(Arc::clone(condition)),
@@ -1162,7 +1257,7 @@ pub fn install_copiable_values_as_base(obj: &mut GameObject, values: &CopiableVa
     obj.base_characteristics_initialized = true;
 }
 
-/// CR 709.5b + CR 722.2b: the alternative characteristics a materialized copy stores beside its
+/// CR 709.5b + CR 723.2b: the alternative characteristics a materialized copy stores beside its
 /// face — a Room's other half (identity only: name and door cost; the halves' text rides in the
 /// door-stamped definitions) or a prepare spell. `None` for any other values.
 pub(crate) fn stored_alternative_of_values(values: &CopiableValues) -> Option<BackFaceData> {
@@ -1176,7 +1271,7 @@ pub(crate) fn stored_alternative_of_values(values: &CopiableValues) -> Option<Ba
     values.prepare_face.as_deref().cloned()
 }
 
-/// CR 722.2b + CR 709.5b: where `obj` stores its own alternative characteristics: the
+/// CR 723.2b + CR 709.5b: where `obj` stores its own alternative characteristics: the
 /// double-faced copy slot when set, else `back_face`.
 pub(crate) fn stored_alternative_face(obj: &GameObject) -> Option<&BackFaceData> {
     obj.double_faced_token_alternative
@@ -1461,7 +1556,7 @@ fn collect_conjure_names(effect: &Effect, out: &mut OutsideGameSeeds) {
             choice_type: ChoiceType::CardName { options, .. },
             ..
         } => out.paper.extend(options.iter().cloned()),
-        // CR 701.42 / CR 712.4b: the melded permanent presents the `result`
+        // CR 701.42 / CR 713.1b: the melded permanent presents the `result`
         // card's characteristics, but `result` is an outside-the-game third card.
         // Seed its name so `build_conjure_registry` preloads its `CardFace` into
         // `card_face_registry`. `source` and `partner` are live battlefield
@@ -1695,7 +1790,7 @@ pub fn extend_card_face_registry(state: &mut GameState, faces: &OutsideGameFaces
     }
 }
 
-/// CR 712 / CR 715 / CR 722: Build the other printed face for a face-complete
+/// CR 712 / CR 713 / CR 716 / CR 723: Build the other printed face for a face-complete
 /// card source. This is shared by normal database hydration and debug card
 /// batches so a paused batch can retain DFC/Adventure/Omen/Meld/Prepare data
 /// without consulting the card database again on resume.
@@ -1712,9 +1807,18 @@ fn back_face_for_card_face_with_printed_ref(
     let second_face = db
         .get_by_name(&card_face.name)
         .and_then(|card_rules| match &card_rules.layout {
-            // CR 715: Adventurer cards have alternative Adventure characteristics.
+            // CR 709.3: Split cards expose both halves; attach whichever half is not `card_face`.
+            CardLayout::Split(front, back) => {
+                let other = if front.name.eq_ignore_ascii_case(&card_face.name) {
+                    back
+                } else {
+                    front
+                };
+                Some((LayoutKind::Split, other))
+            }
+            // CR 716: Adventurer cards have alternative Adventure characteristics.
             CardLayout::Adventure(_, back) => Some((LayoutKind::Adventure, back)),
-            // CR 712: Transforming, modal, meld, and omen DFCs need their other face.
+            // CR 712 / CR 713: Transforming, modal, meld, and omen cards need their other face.
             CardLayout::Transform(_, back) => Some((LayoutKind::Transform, back)),
             CardLayout::Modal(_, back) => Some((LayoutKind::Modal, back)),
             CardLayout::Meld(_, back) => Some((LayoutKind::Meld, back)),
@@ -1726,7 +1830,7 @@ fn back_face_for_card_face_with_printed_ref(
             // path (`transform::is_double_faced_permanent`,
             // `transform::transform_permanent`, MDFC/Adventure face choice).
             CardLayout::Flip(_, back) => Some((LayoutKind::Flip, back)),
-            // CR 722: Preparation cards expose prepare-spell characteristics.
+            // CR 723: Preparation cards expose prepare-spell characteristics.
             CardLayout::Prepare(_, back) => Some((LayoutKind::Prepare, back)),
             _ => None,
         })
@@ -1776,7 +1880,7 @@ fn back_face_for_card_face_with_printed_ref(
     Some(back)
 }
 
-/// CR 712 / CR 715 / CR 722: Attach the other printed face to `obj.back_face`
+/// CR 712 / CR 716 / CR 723: Attach the other printed face to `obj.back_face`
 /// when absent. Required for transformed zone changes (Fable of the
 /// Mirror-Breaker chapter III, Ajani flip triggers), adventurer casts, MDFC
 /// casts, and prepare spell access. Without this, `deliver_replaced_zone_change`
@@ -1789,7 +1893,106 @@ pub fn populate_back_face_if_dfc(obj: &mut GameObject, db: &CardDatabase, card_f
     }
 }
 
-/// CR 702.146a + CR 712.8c: Restore the swap-snapshot provenance bit on state
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a + CR 713.5a: Resolve the canonical
+/// database-face-order `(front, back)` pair for `card_face` against `db`.
+/// Always places face index 0 (left half of a split/Fuse card, front face of
+/// a DFC/MDFC/Adventure/Flip/Omen/Meld/Prepare) in `front` and face index 1
+/// in `back`, regardless of which face `card_face` represents.
+fn canonical_printed_faces<'a>(
+    db: &'a CardDatabase,
+    card_face: &'a CardFace,
+) -> (&'a CardFace, Option<BackFaceData>) {
+    let front = card_face
+        .metadata
+        .off_stack_face
+        .as_deref()
+        .or_else(|| db.canonical_front_face_of(card_face))
+        .unwrap_or(card_face);
+    let front_ref = printed_ref_from_face(front);
+    let back = back_face_for_card_face_with_printed_ref(db, front, front_ref.as_ref());
+    (front, back)
+}
+
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 709.4a + CR 712.6a: Resolve the
+/// canonical `(front, back)` pair for an outside-the-game `CardFace`,
+/// consulting `state.card_db` first and falling back to
+/// `state.outside_game_back_faces`. Returns `None` for single-faced cards or
+/// faces with no known second face.
+pub(crate) fn resolve_outside_game_printed_pair(
+    state: &GameState,
+    card_face: &CardFace,
+) -> Option<(CardFace, BackFaceData)> {
+    if let Some(db) = state.card_db.as_deref() {
+        let (front, back) = canonical_printed_faces(db, card_face);
+        return back.map(|back| (front.clone(), back));
+    }
+    let lookup = printed_ref_from_face(card_face)
+        .and_then(|r| state.outside_game_back_faces.get(&r))
+        .or_else(|| {
+            card_face
+                .metadata
+                .off_stack_face
+                .as_deref()
+                .and_then(printed_ref_from_face)
+                .and_then(|r| state.outside_game_back_faces.get(&r))
+        });
+    lookup.map(|entry| (entry.front.clone(), entry.back.clone()))
+}
+
+/// CR 400.11b + CR 702.102d + CR 709.3 + CR 712.6a + CR 713.5a: Initialize a newly
+/// materialized outside-game `GameObject` in canonical database face order
+/// (face index 0 as the live face, face index 1 in `back_face` with
+/// `layout_kind`, plus `specialize_faces`). Consults `state.card_db` first,
+/// falling back to `state.outside_game_back_faces` when `card_db` was not
+/// installed (e.g. `load_and_hydrate_decks` without `install_card_db`).
+pub(crate) fn initialize_printed_card_from_face(
+    state: &mut GameState,
+    obj_id: ObjectId,
+    card_face: &CardFace,
+) {
+    let card_db = state
+        .card_db
+        .as_ref()
+        .map(|handle| Arc::clone(handle.arc()));
+    let printed_faces = Arc::clone(&state.outside_game_back_faces);
+    let Some(obj) = state.objects.get_mut(&obj_id) else {
+        return;
+    };
+    if let Some(db) = card_db.as_deref() {
+        let (front, back) = canonical_printed_faces(db, card_face);
+        apply_card_face_to_object(obj, front);
+        if obj.back_face.is_none() {
+            obj.back_face = back;
+        }
+        populate_specialize_faces(obj, db, front);
+        return;
+    }
+    let cached = printed_ref_from_face(card_face)
+        .and_then(|r| printed_faces.get(&r))
+        .or_else(|| {
+            card_face
+                .metadata
+                .off_stack_face
+                .as_deref()
+                .and_then(printed_ref_from_face)
+                .and_then(|r| printed_faces.get(&r))
+        });
+    if let Some(printed) = cached {
+        apply_card_face_to_object(obj, &printed.front);
+        if obj.back_face.is_none() {
+            obj.back_face = Some(printed.back.clone());
+        }
+    } else {
+        let primary_face = card_face
+            .metadata
+            .off_stack_face
+            .as_deref()
+            .unwrap_or(card_face);
+        apply_card_face_to_object(obj, primary_face);
+    }
+}
+
+/// CR 702.146a + CR 712.6b: Restore the swap-snapshot provenance bit on state
 /// serialized before that bit existed.
 ///
 /// The pre-change contract was implicit: [`snapshot_object_face`] erased
@@ -1834,6 +2037,190 @@ fn restore_legacy_swap_snapshot_provenance(state: &mut GameState) {
         }
         back_face.is_swap_snapshot = true;
     }
+}
+
+/// Digital-only Alchemy (no CR entry): v0.151.0 and older counted a perpetual bonus as
+/// base power and toughness (CR 208.4b) and recorded no base without it. Recover that
+/// base for each face where the save establishes it, and leave the others as saved.
+///
+/// Must run BEFORE [`reapply_printed_faces_from_card_db`], like the pass above.
+fn restore_legacy_perpetual_bases(state: &mut GameState, db: &CardDatabase) {
+    let old_ids: Vec<_> = state
+        .objects
+        .iter()
+        .filter(|(_, obj)| {
+            obj.perpetual_pt_bases.is_none() && obj.perpetual_mods.iter().any(edits_pt)
+        })
+        .map(|(id, _)| *id)
+        .collect();
+    if old_ids.is_empty() {
+        return;
+    }
+    let copied_ids = objects_under_a_copy_effect(state);
+    let printed_pt = |face: &CardFace| parse_pt(&face.power).zip(parse_pt(&face.toughness));
+    let mut changed = false;
+    for object_id in old_ids {
+        let obj = state
+            .objects
+            .get_mut(&object_id)
+            .expect("id from live keys");
+        let edits = &obj.perpetual_mods;
+        // The display reference of a copy names the copied card.
+        let shows_copy = obj.base_printed_ref.is_none() && copied_ids.contains(&object_id);
+        let own_face = obj
+            .base_printed_ref
+            .as_ref()
+            .or(obj.printed_ref.as_ref())
+            .filter(|_| !shows_copy)
+            .and_then(|reference| db.get_face_by_printed_ref(reference));
+        // CR 708.2: the edits of the card under a face-down body are not in the body's base.
+        let face_down_body = obj.face_down
+            && matches!(obj.zone, Zone::Stack | Zone::Battlefield)
+            && obj.back_face.is_some();
+        let saved_shown = obj
+            .copiable_base_power(Reader::Bookkeeping)
+            .zip(obj.copiable_base_toughness(Reader::Bookkeeping));
+        let shown = saved_shown.and_then(|saved| match own_face {
+            _ if face_down_body || shows_copy => None,
+            Some(face) if !obj.is_token => {
+                sole_base(&legacy_unboosted_bases(saved, printed_pt(face)?, edits)?)
+            }
+            // A reload did not rewrite a token, or a card that is not in the database.
+            _ if obj.back_face.is_none() && !obj.face_down => {
+                let base = without_last_bonuses(saved, edits)?;
+                // But a token can be a copied spell that a reload had rewritten.
+                match own_face.and_then(printed_pt) {
+                    Some(printed) => legacy_unboosted_bases(saved, printed, edits)?
+                        .iter()
+                        .all(|other| *other == base)
+                        .then_some(base),
+                    None => Some(base),
+                }
+            }
+            _ => None,
+        });
+        let saved_stored = obj
+            .back_face
+            .as_ref()
+            .and_then(|stored| stored.power.zip(stored.toughness));
+        let stored = saved_stored.filter(|_| !obj.is_token).and_then(|saved| {
+            let face = match &obj.back_face.as_ref()?.printed_ref {
+                Some(reference) => db.get_face_by_printed_ref(reference),
+                None => own_face.filter(|_| face_down_body),
+            }?;
+            sole_base(&legacy_unboosted_bases(saved, printed_pt(face)?, edits)?)
+        });
+
+        // Even when nothing is recovered: the next save is not an old one.
+        obj.ensure_perpetual_pt_record();
+        obj.set_shown_perpetual_base(shown.filter(|_| shown != saved_shown));
+        obj.set_stored_perpetual_base(stored.filter(|_| stored != saved_stored));
+        if obj.shown_perpetual_base().is_some() {
+            obj.reset_pt_to_base();
+            changed = true;
+        }
+    }
+    if changed {
+        super::layers::mark_layers_full(state);
+    }
+}
+
+/// Whether a perpetual edit changes power and toughness.
+fn edits_pt(edit: &PerpetualModification) -> bool {
+    match edit {
+        PerpetualModification::SetBasePowerToughness { .. }
+        | PerpetualModification::ModifyPowerToughness { .. }
+        | PerpetualModification::Become { .. } => true,
+        PerpetualModification::GrantKeywords { .. }
+        | PerpetualModification::ModifyCost { .. }
+        | PerpetualModification::GrantAbility { .. } => false,
+    }
+}
+
+fn sole_base(bases: &HashSet<(i32, i32)>) -> Option<(i32, i32)> {
+    bases.iter().copied().next().filter(|_| bases.len() == 1)
+}
+
+/// Every base v0.150.0 could have baked into `saved`. There a setter replaced the base and
+/// dropped the earlier bonuses, and a bonus added to it. A reload rewrote the base to the
+/// printed one but kept the list of edits, and a face takes only the edits made while it
+/// is shown, so any of the edits can be missing from `saved`.
+fn legacy_unboosted_bases(
+    saved: (i32, i32),
+    printed: (i32, i32),
+    edits: &[PerpetualModification],
+) -> Option<HashSet<(i32, i32)>> {
+    // (base with the bonuses, base without them)
+    let mut readings = HashSet::from([(printed, printed)]);
+    for edit in edits {
+        let edited: Vec<_> = readings
+            .iter()
+            .filter_map(|&(baked, base)| match edit {
+                PerpetualModification::ModifyPowerToughness {
+                    power: QuantityExpr::Fixed { value: power },
+                    toughness: QuantityExpr::Fixed { value: toughness },
+                    keywords: _,
+                } => Some((
+                    (
+                        baked.0.saturating_add(*power),
+                        baked.1.saturating_add(*toughness),
+                    ),
+                    base,
+                )),
+                PerpetualModification::SetBasePowerToughness { power, toughness }
+                | PerpetualModification::Become {
+                    power, toughness, ..
+                } => Some(((*power, *toughness), (*power, *toughness))),
+                // `apply_perpetual_modification` never records a live expression.
+                PerpetualModification::ModifyPowerToughness { .. }
+                | PerpetualModification::GrantKeywords { .. }
+                | PerpetualModification::ModifyCost { .. }
+                | PerpetualModification::GrantAbility { .. } => None,
+            })
+            .collect();
+        readings.extend(edited);
+        // ponytail: repeated doubling doubles the readings, so give up on a card with this
+        // many. It stays as saved.
+        if readings.len() > 10_000 {
+            return None;
+        }
+    }
+    Some(
+        readings
+            .into_iter()
+            .filter(|(baked, _)| *baked == saved)
+            .map(|(_, base)| base)
+            .collect(),
+    )
+}
+
+/// `saved` without the bonuses given after the last setter. `None` when that setter did
+/// not set what is left.
+fn without_last_bonuses(saved: (i32, i32), edits: &[PerpetualModification]) -> Option<(i32, i32)> {
+    let mut base = saved;
+    for edit in edits.iter().rev() {
+        match edit {
+            PerpetualModification::ModifyPowerToughness {
+                power: QuantityExpr::Fixed { value: power },
+                toughness: QuantityExpr::Fixed { value: toughness },
+                keywords: _,
+            } => {
+                base = (
+                    base.0.saturating_sub(*power),
+                    base.1.saturating_sub(*toughness),
+                );
+            }
+            PerpetualModification::SetBasePowerToughness { power, toughness }
+            | PerpetualModification::Become {
+                power, toughness, ..
+            } => return (base == (*power, *toughness)).then_some(base),
+            PerpetualModification::ModifyPowerToughness { .. }
+            | PerpetualModification::GrantKeywords { .. }
+            | PerpetualModification::ModifyCost { .. }
+            | PerpetualModification::GrantAbility { .. } => {}
+        }
+    }
+    Some(base)
 }
 
 pub fn rehydrate_game_from_card_db(state: &mut GameState, db: &CardDatabase) {
@@ -1960,6 +2347,7 @@ fn rehydrate_printed_faces(
     finalization: CardDbRehydrationFinalization,
 ) {
     restore_legacy_swap_snapshot_provenance(state);
+    restore_legacy_perpetual_bases(state, db);
     let (changed_any, changed_battlefield) = reapply_printed_faces_from_card_db(state, db);
     repair_battlefield_trigger_index_after_face_reapply(state, changed_battlefield);
     repair_horde_token_display_routes(state);
@@ -1991,24 +2379,21 @@ fn restore_legacy_copy_solve_conditions(state: &mut GameState, db: &CardDatabase
                 continue;
             };
             let origins = &values.trigger_printed_origins;
-            let matching_trigger =
-                |saved: &TriggerDefinition, printed: &TriggerDefinition, index: usize| {
-                    saved == printed
-                        && origins
-                            .get(index)
-                            .and_then(Option::as_ref)
-                            .is_none_or(|origin| origin.printed_ref == *reference)
-                };
-            if face.solve_condition.is_some()
-                && face.triggers.iter().any(|printed| {
-                    matches!(printed.condition, Some(TriggerCondition::SolveConditionMet))
-                        && values
-                            .trigger_definitions
-                            .iter()
-                            .enumerate()
-                            .any(|(index, saved)| matching_trigger(saved, printed, index))
-                })
-            {
+            // CR 720.3a: every Case has the same solve trigger, so its condition
+            // identifies it. An older save can hold an earlier form of that trigger.
+            let has_solve_trigger =
+                values
+                    .trigger_definitions
+                    .iter()
+                    .enumerate()
+                    .any(|(index, saved)| {
+                        matches!(saved.condition, Some(TriggerCondition::SolveConditionMet))
+                            && origins
+                                .get(index)
+                                .and_then(Option::as_ref)
+                                .is_none_or(|origin| origin.printed_ref == *reference)
+                    });
+            if has_solve_trigger {
                 values.solve_condition = face
                     .solve_condition
                     .as_ref()
@@ -2070,6 +2455,27 @@ fn rehydrate_card_db_metadata(state: &mut GameState, db: &CardDatabase) {
         state.card_face_registry = std::sync::Arc::new(registry);
     }
 
+    // MTR 7.2 + CR 305.6: Limited games with sideboards include an arbitrary
+    // supply of the five basic lands outside the game. Seed any missing basic
+    // land faces into `card_face_registry` so `limited_basic_land_face` can
+    // serve database-backed printed faces even when `state.card_db` is absent.
+    if crate::game::effects::search_outside_game::has_limited_basic_land_supply(state) {
+        let missing_basics: Vec<(String, CardFace)> = crate::types::ability::BasicLandType::all()
+            .iter()
+            .filter_map(|land_type| {
+                let name = land_type.as_subtype_str();
+                let key = name.to_lowercase();
+                if state.card_face_registry.contains_key(&key) {
+                    return None;
+                }
+                db.get_face_by_name(name).cloned().map(|face| (key, face))
+            })
+            .collect();
+        if !missing_basics.is_empty() {
+            Arc::make_mut(&mut state.card_face_registry).extend(missing_basics);
+        }
+    }
+
     // Restore the `#[serde(skip)]` "name a card" validation list. Without this,
     // a NamedChoice { choice_type: CardName, options: [] } (e.g. Petrified Hamlet's
     // "choose a land card name") leaves the AI with zero legal candidates after a
@@ -2096,13 +2502,117 @@ fn rehydrate_card_db_metadata(state: &mut GameState, db: &CardDatabase) {
             None => crate::game::boosters::build_shelf(db, state.rng_seed),
         });
     }
+
+    // CR 709.3 + CR 712.6a + CR 400.11b: Populate companion back-face metadata
+    // for multi-face cards in outside-the-game pools AFTER stocking
+    // `booster_shelf` so split/DFC cards in sideboards, companions, active
+    // prompts, and booster shelves are all captured on first rehydration.
+    populate_outside_game_back_faces(state, db);
 }
 
-/// CR 701.42b + CR 712.4: derive the physical meld-pair authority from card
+fn populate_outside_game_back_faces(state: &mut GameState, db: &CardDatabase) {
+    use crate::types::game_state::{BoosterShelf, OutsideGameChoiceSource, WaitingFor};
+    use std::collections::BTreeMap;
+
+    let mut discovered: BTreeMap<PrintedCardRef, OutsideGamePrintedFaces> = BTreeMap::new();
+    let mut record = |face: &CardFace| {
+        let face_ref = printed_ref_from_face(face);
+        if let Some(ref r) = face_ref {
+            if state.outside_game_back_faces.contains_key(r) || discovered.contains_key(r) {
+                return;
+            }
+        }
+        let (front, Some(back)) = canonical_printed_faces(db, face) else {
+            return;
+        };
+        let front_ref = printed_ref_from_face(front);
+        let needs_face = face_ref.as_ref().is_some_and(|r| {
+            !state.outside_game_back_faces.contains_key(r) && !discovered.contains_key(r)
+        });
+        let needs_front = front_ref.as_ref().is_some_and(|r| {
+            !state.outside_game_back_faces.contains_key(r) && !discovered.contains_key(r)
+        });
+        if !needs_face && !needs_front {
+            return;
+        }
+        let entry = OutsideGamePrintedFaces {
+            front: front.clone(),
+            back,
+        };
+        if needs_face {
+            if let Some(r) = face_ref {
+                if front_ref.as_ref() != Some(&r) || !needs_front {
+                    discovered.insert(r, entry.clone());
+                }
+            }
+        }
+        if needs_front {
+            if let Some(r) = front_ref {
+                discovered.insert(r, entry);
+            }
+        }
+    };
+
+    for pool in &state.deck_pools {
+        for entry in pool
+            .registered_main
+            .iter()
+            .chain(pool.current_main.iter())
+            .chain(pool.registered_sideboard.iter())
+            .chain(pool.current_sideboard.iter())
+            .chain(pool.registered_companion.iter())
+            .chain(pool.current_companion.iter())
+        {
+            record(&entry.card);
+        }
+    }
+    for player in &state.players {
+        if let Some(companion) = &player.companion {
+            record(&companion.card.card);
+        }
+    }
+    if let WaitingFor::OutsideGameChoice { choices, .. } = &state.waiting_for {
+        for choice in choices {
+            match &choice.source {
+                OutsideGameChoiceSource::Sideboard { card, .. } => record(card),
+                OutsideGameChoiceSource::Companion { card }
+                | OutsideGameChoiceSource::BoosterPack { card, .. }
+                | OutsideGameChoiceSource::LimitedBasicLand { card, .. } => record(card),
+                OutsideGameChoiceSource::FaceUpExile { .. } => {}
+            }
+        }
+    }
+    match state.booster_shelf.as_ref() {
+        BoosterShelf::Cube(cards) => {
+            for card in cards {
+                record(card);
+            }
+        }
+        BoosterShelf::Products(products) => {
+            for product in products {
+                for card in product
+                    .commons
+                    .iter()
+                    .chain(&product.uncommons)
+                    .chain(&product.rares)
+                    .chain(&product.mythics)
+                {
+                    record(card);
+                }
+            }
+        }
+    }
+
+    if !discovered.is_empty() {
+        Arc::make_mut(&mut state.outside_game_back_faces).extend(discovered);
+    }
+}
+
+/// CR 701.42b + CR 713.1: derive the physical meld-pair authority from card
 /// database layout metadata and the parsed meld instruction. A forged effect
 /// whose three named faces are not all database-backed meld faces is excluded.
 fn build_meld_pair_registry(db: &CardDatabase) -> HashMap<String, MeldPairRecord> {
-    // CR 701.42a + CR 712.4a: a meld instruction is printed on one card of a
+    // CR 701.42a + CR 713.1a: a meld instruction is printed on one card of a
     // meld pair, so only meld cards' faces can carry one.
     meld_pairs_from_faces(db, db.faces_with_layout(LayoutKind::Meld))
 }
@@ -2219,6 +2729,7 @@ fn restore_missing_back_face_layout(
     back_face.layout_kind = db
         .get_by_name(&card_face.name)
         .and_then(|rules| match &rules.layout {
+            CardLayout::Split(..) => Some(LayoutKind::Split),
             CardLayout::Adventure(..) => Some(LayoutKind::Adventure),
             CardLayout::Transform(..) => Some(LayoutKind::Transform),
             CardLayout::Modal(..) => Some(LayoutKind::Modal),
@@ -2227,7 +2738,7 @@ fn restore_missing_back_face_layout(
             // CR 710.1b: restore the flip tag to keep the stored alternative
             // half out of the double-faced paths.
             CardLayout::Flip(..) => Some(LayoutKind::Flip),
-            // CR 722.2b + CR 722.2c: the prepare spell is a copiable alternative
+            // CR 723.2b + CR 723.2c: the prepare spell is a copiable alternative
             // of one card. Its tag keeps it out of the double-faced paths.
             CardLayout::Prepare(..) => Some(LayoutKind::Prepare),
             _ => None,
@@ -2252,14 +2763,9 @@ fn populate_specialize_faces(obj: &mut GameObject, db: &CardDatabase, card_face:
     }
 }
 
-/// Refresh printed faces, or only native metadata for a saved Layer-1 copy.
-/// Does not finalize public state or flush layers.
-fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) -> (bool, bool) {
-    let object_ids: Vec<_> = state.objects.keys().copied().collect();
-    let mut refreshed_ids = Vec::new();
-    let mut changed_any = false;
-    let mut changed_battlefield = false;
-    let copied_ids: HashSet<_> = state
+/// The objects a live copy effect names.
+fn objects_under_a_copy_effect(state: &GameState) -> HashSet<ObjectId> {
+    state
         .transient_continuous_effects
         .iter()
         .filter(|effect| {
@@ -2268,7 +2774,17 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
             }) && transient_effect_is_live(state, effect)
         })
         .filter_map(|effect| filter_names_single_object(&effect.affected, effect.source_id))
-        .collect();
+        .collect()
+}
+
+/// Refresh printed faces, or only native metadata for a saved Layer-1 copy.
+/// Does not finalize public state or flush layers.
+fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) -> (bool, bool) {
+    let object_ids: Vec<_> = state.objects.keys().copied().collect();
+    let mut refreshed_ids = Vec::new();
+    let mut changed_any = false;
+    let mut changed_battlefield = false;
+    let copied_ids = objects_under_a_copy_effect(state);
 
     for object_id in object_ids {
         let Some(object) = state.objects.get(&object_id) else {
@@ -2278,9 +2794,17 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
         // Equal printed refs use the normal refresh; there is no different face to protect.
         // CR 613.2a: otherwise live effects restore copy and merge overlays.
         // CR 702.26f: an expired copy can stay frozen in the live fields until phase-in.
+        // Old saves and new conjured duplicates have no own reference. Then another shown name
+        // is the sign of an expired copy. A copy of a card with the same name is not recognized.
         if (object.base_printed_ref.is_none() || object.printed_ref != object.base_printed_ref)
             && (copied_ids.contains(&object_id)
-                || (object.base_printed_ref.is_some() && object.is_phased_out_permanent()))
+                || (object.is_phased_out_permanent()
+                    && (object.base_printed_ref.is_some()
+                        || (!object.face_down
+                            && object
+                                .printed_ref
+                                .as_ref()
+                                .is_some_and(|shown| shown.face_name != object.base_name)))))
         {
             changed_battlefield |= zone == Zone::Battlefield;
             // CR 111.3: token art does not identify the token's stored faces.
@@ -2321,25 +2845,47 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
             continue;
         };
 
-        let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
         // CR 112.1 + CR 611.2c: the paid rules modification belongs to this
-        // actual spell, including its parked resolving carrier, until Stack exit.
-        let cast_prohibition = (zone == Zone::Stack
-            && state.stack.iter().chain(state.resolving_stack_entry.iter()).any(|entry| {
-                entry.id == object_id && entry.source_id == object_id
-                    && matches!(entry.kind, StackEntryKind::Spell { card_id, .. } if card_id == object.card_id)
-            })
-            && !object.base_static_definitions.contains(&canonical))
-            .then(|| object.static_definitions.iter_all().find(|definition| **definition == canonical).cloned())
-            .flatten();
-        // CR 718.3b + CR 718.4 + CR 601.2a: a saved prototype form is live only
+        // actual spell, including its parked resolving carrier and an
+        // announced cast still in its origin zone, until Stack exit.
+        let cast_prohibition = if zone == Zone::Stack
+            || crate::game::casting::is_spell_being_cast(state, object_id)
+        {
+            state
+                .stack
+                .iter()
+                .chain(state.resolving_stack_entry.iter())
+                .any(|entry| {
+                    entry.id == object_id
+                        && entry.source_id == object_id
+                        && matches!(entry.kind, StackEntryKind::Spell { card_id, .. } if card_id == object.card_id)
+                })
+                .then(|| crate::game::zones::cast_counterprohibition(object))
+                .flatten()
+        } else {
+            None
+        };
+        // CR 719.3b + CR 719.4 + CR 601.2a: a saved prototype form is live only
         // for the spell (including one still being cast, which is on the stack)
         // and the permanent it becomes; in every other zone the card has only
         // its normal characteristics.
         let in_prototype_lifetime = matches!(zone, Zone::Stack | Zone::Battlefield)
             || crate::game::casting::is_spell_being_cast(state, object_id);
+        // A Room on the battlefield gets both halves from the card data. Without the other half's
+        // face that isn't possible: the face stored in the save can hold text of both halves.
+        let other_room_half = restorable_room_half(state, db, object, &card_face);
         if let Some(obj) = state.objects.get_mut(&object_id) {
             let is_face_down_battlefield = obj.face_down && obj.zone == Zone::Battlefield;
+            // Digital-only Alchemy (no CR entry): the printed card does not have a card's
+            // perpetual edits, so its saved characteristics stay, as a token's do.
+            let serialized_in_full = obj.is_token || !obj.perpetual_mods.is_empty();
+            // Saved characteristics that stay still hold these; adding them back would
+            // double them.
+            let runtime_replacements = if serialized_in_full {
+                Vec::new()
+            } else {
+                runtime_base_replacements(obj)
+            };
 
             if is_face_down_battlefield {
                 if obj.back_face.is_none() {
@@ -2362,16 +2908,26 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
                 obj.printed_ref = printed_ref_from_face(&card_face);
                 obj.base_printed_ref = obj.printed_ref.clone();
             } else {
-                apply_card_face_to_object(obj, &card_face);
+                match other_room_half {
+                    _ if serialized_in_full => {
+                        obj.printed_ref = printed_ref_from_face(&card_face);
+                        obj.base_printed_ref = obj.printed_ref.clone();
+                    }
+                    Some(other_half) => reapply_room_faces(obj, other_half, &card_face),
+                    None => apply_card_face_to_object(obj, &card_face),
+                }
                 if in_prototype_lifetime {
                     refreshed_ids.push(object_id);
                 } else if obj.prototype_form.is_some() {
-                    // CR 718.4 + CR 400.7: a form still carried off the stack
+                    // CR 719.4 + CR 400.7: a form still carried off the stack
                     // and battlefield (a state saved while replay left it in
                     // place) is expired; drop it so a later normal cast cannot
                     // revive it.
                     crate::game::casting::clear_prototype_form(obj);
                 }
+                // CR 611.2b + CR 702.84a: a load or an undo must not end these two
+                // effects. The refresh above wrote the printed replacements only.
+                restore_runtime_base_replacements(obj, runtime_replacements);
                 // CR 702.103b: Rehydration re-stamps printed characteristics from
                 // card-data.json, which clobbers the synthesized Aura subtype while
                 // `bestow_form` remains set (issue #3253). Re-apply the bestow
@@ -2384,21 +2940,22 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
             if let Some(back_face) = obj.back_face.as_mut() {
                 if let Some(back_ref) = back_face.printed_ref.clone() {
                     if let Some(back_card_face) = db.get_face_by_printed_ref(&back_ref) {
-                        if obj.is_token {
+                        if serialized_in_full {
                             // CR 111.1 + CR 707.2: token back-face
                             // characteristics are serialized copiable values,
-                            // not values to re-derive from the printed card.
+                            // not values to re-derive from the printed card. An
+                            // edited card's other face can hold its edits.
                             back_face.printed_ref = printed_ref_from_face(back_card_face);
                         } else {
                             apply_card_face_to_back_face(back_face, back_card_face);
                         }
-                    } else if is_face_down_battlefield && !obj.is_token {
+                    } else if is_face_down_battlefield && !serialized_in_full {
                         apply_card_face_to_back_face(back_face, &card_face);
                     }
-                } else if is_face_down_battlefield && !obj.is_token {
+                } else if is_face_down_battlefield && !serialized_in_full {
                     apply_card_face_to_back_face(back_face, &card_face);
                 }
-                // CR 712.12: Restore layout_kind if it was cleared (e.g. after MDFC
+                // CR 712.9: Restore layout_kind if it was cleared (e.g. after MDFC
                 // front-face choice). Ensures bounced MDFCs can prompt face choice again.
                 // CR 111.1 + CR 707.2 + CR 111.10i: a token's stored face is serialized
                 // copiable values, and its layout is part of its double-faced identity —
@@ -2456,11 +3013,89 @@ fn reapply_printed_faces_from_card_db(state: &mut GameState, db: &CardDatabase) 
         }
     }
 
-    // CR 718.3b: Printed base refresh must retain the saved alternative
+    // CR 719.3b: Printed base refresh must retain the saved alternative
     // characteristics of a prototyped spell or the permanent it becomes; the
-    // batch holds only objects inside that lifetime (CR 718.4).
+    // batch holds only objects inside that lifetime (CR 719.4).
     super::layers::apply_prototype_characteristics(state, refreshed_ids);
     (changed_any, changed_battlefield)
+}
+
+/// CR 709.5: the other half of a Room on the battlefield, if a load may restore both halves.
+/// `None` leaves the permanent as the ordinary refresh does.
+///
+/// An older version that loaded a game while a permanent was a copy of a Room made it that Room
+/// for good, without the orientation of the copied Room. So the printed order has to be known and
+/// fit the orientation, and the save has to show that the permanent is this Room. Two things show
+/// it. Only battlefield entry gives a permanent's own text its doors, and that load removed them.
+/// And the game's cast history names the object as it was cast.
+fn restorable_room_half(
+    state: &GameState,
+    db: &CardDatabase,
+    object: &GameObject,
+    shown: &CardFace,
+) -> Option<BackFaceData> {
+    use crate::game::game_object::RoomDoor;
+    if object.zone != Zone::Battlefield
+        || !crate::game::room::has_shared_type_line(&shown.card_type)
+    {
+        return None;
+    }
+    let door = if db.printed_face_order(&shown.name)? == 0 {
+        RoomDoor::Left
+    } else {
+        RoomDoor::Right
+    };
+    let other_half = back_face_for_card_face(db, shown)?;
+    let own_text_has_doors = object
+        .base_trigger_definitions
+        .iter()
+        .map(|trigger| trigger.room_door)
+        .chain(
+            object
+                .base_static_definitions
+                .iter()
+                .map(|definition| definition.room_door),
+        )
+        .any(|door| door.is_some());
+    let was_cast_as_this_room = || {
+        state
+            .spells_cast_this_game_by_player
+            .values()
+            .flatten()
+            .any(|cast| {
+                cast.spell_object_id == Some(object.id)
+                    && (cast.name == shown.name || cast.name == other_half.name)
+            })
+    };
+    let restorable = door == crate::game::room::live_face_door(object)
+        && (own_text_has_doors || was_cast_as_this_room());
+    restorable.then_some(other_half)
+}
+
+/// The load refresh of a Room on the battlefield. It sets the printed triggers and static
+/// abilities of both halves, each with its door, as battlefield entry does
+/// (`GameObject::install_room_door_text`). CR 709.5: a locked half doesn't have its rules text;
+/// that is decided later, from the doors. The other printed values come from the shown face, as in
+/// any other refresh through `apply_card_face_to_object`.
+fn reapply_room_faces(obj: &mut GameObject, other_half: BackFaceData, card_face: &CardFace) {
+    let mut printed = obj.clone();
+    printed.base_printed_ref = printed_ref_from_face(card_face);
+    printed.base_trigger_definitions = Arc::new(card_face.triggers.clone());
+    printed.base_trigger_printed_origins.clear();
+    printed.base_static_definitions = Arc::new(card_face.static_abilities.clone());
+    printed.back_face = Some(other_half);
+    let text = crate::game::room::door_assigned_text(&printed);
+
+    // A save can hold the shown half alone. The full list keeps that half's slots and appends
+    // the other half's, so the base set is still the same one and references to it stay valid.
+    if *obj.base_trigger_definitions == card_face.triggers {
+        obj.base_trigger_definitions = Arc::clone(&text.triggers);
+    }
+    let mut room_face = card_face.clone();
+    room_face.triggers = Arc::unwrap_or_clone(text.triggers);
+    room_face.static_abilities = Arc::unwrap_or_clone(text.statics);
+    apply_card_face_to_object(obj, &room_face);
+    obj.base_trigger_printed_origins = text.trigger_printed_origins;
 }
 
 /// CR 603.6a: `apply_card_face_to_object` may replace `trigger_definitions`
@@ -3388,6 +4023,165 @@ mod tests {
              (pass 1: {after_first}, pass 2: {after_second})"
         );
         assert_eq!(after_second, 1, "exactly one carried shield must survive");
+    }
+
+    /// CR 712.6d + CR 208.4b: the other face has its own base. This unit test injects
+    /// a perpetual setter and bonus on Village Messenger. Three Tree Battalion can
+    /// set the base of a Village Messenger duplicate.
+    #[test]
+    fn a_perpetual_base_setter_does_not_define_the_other_face() {
+        use crate::types::ability::PerpetualModification;
+
+        let mut state = GameState::new_two_player(42);
+        let id = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Village Messenger".to_string(),
+            Zone::Battlefield,
+        );
+        let obj = state.objects.get_mut(&id).unwrap();
+        obj.card_types.core_types.push(CoreType::Creature);
+        obj.base_card_types = obj.card_types.clone();
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.sync_missing_base_characteristics();
+        let mut back = snapshot_object_base_face(obj);
+        back.name = "Moonrise Intruder".to_string();
+        back.power = Some(2);
+        back.toughness = Some(2);
+        obj.back_face = Some(back);
+        for modification in [
+            PerpetualModification::SetBasePowerToughness {
+                power: 1,
+                toughness: 1,
+            },
+            PerpetualModification::ModifyPowerToughness {
+                power: QuantityExpr::Fixed { value: 1 },
+                toughness: QuantityExpr::Fixed { value: 1 },
+                keywords: vec![],
+            },
+        ] {
+            obj.apply_perpetual_modification(&modification, &[]);
+        }
+        let base = |state: &GameState| {
+            let obj = &state.objects[&id];
+            (
+                obj.effective_base_power(Reader::Outside),
+                obj.effective_base_toughness(Reader::Outside),
+            )
+        };
+        assert_eq!(base(&state), (Some(1), Some(1)), "the face it was set on");
+
+        swap_object_faces(state.objects.get_mut(&id).unwrap());
+        state.layers_dirty.mark_full();
+        crate::game::layers::evaluate_layers(&mut state);
+        assert_eq!(state.objects[&id].name, "Moonrise Intruder");
+        assert_eq!(base(&state), (Some(2), Some(2)));
+    }
+
+    fn legacy_bonus(power: i32, toughness: i32) -> PerpetualModification {
+        PerpetualModification::ModifyPowerToughness {
+            power: QuantityExpr::Fixed { value: power },
+            toughness: QuantityExpr::Fixed { value: toughness },
+            keywords: vec![],
+        }
+    }
+
+    /// CR 208.4b: a v0.150.0 save establishes the base without the bonus when every way
+    /// to reach the saved base agrees on it. The first five rows are printed cards edited
+    /// by Dina, Flesh Sower, Rothga, Bonded Engulfer, High Fae Prankster and Blood Age
+    /// Muster.
+    #[test]
+    fn legacy_unboosted_bases_lists_every_reading() {
+        let bonus = legacy_bonus;
+        let set =
+            |power, toughness| PerpetualModification::SetBasePowerToughness { power, toughness };
+        for (label, saved, printed, edits, expected) in [
+            ("bonus", (4, 4), (2, 2), vec![bonus(2, 2)], vec![(2, 2)]),
+            ("reloaded", (2, 2), (2, 2), vec![bonus(2, 2)], vec![(2, 2)]),
+            (
+                "setter, bonus",
+                (5, 2),
+                (1, 4),
+                vec![set(4, 1), bonus(1, 1)],
+                vec![(4, 1)],
+            ),
+            (
+                "bonus, setter",
+                (4, 1),
+                (1, 4),
+                vec![bonus(1, 1), set(4, 1)],
+                vec![(4, 1)],
+            ),
+            (
+                "intact or reloaded",
+                (3, 3),
+                (3, 3),
+                vec![set(2, 2), bonus(1, 1)],
+                vec![(2, 2), (3, 3)],
+            ),
+            (
+                // No printed game reaches this: a conjured duplicate has no back face until a
+                // reload, which also drops the setter. Nearest: a Brutal Cathar duplicate
+                // from Three Tree Battalion.
+                "edits of two faces",
+                (3, 2),
+                (2, 2),
+                vec![set(1, 1), bonus(1, 0), bonus(1, 0), bonus(1, 1)],
+                vec![(1, 1), (2, 2)],
+            ),
+            ("unknown", (9, 9), (2, 2), vec![bonus(1, 1)], vec![]),
+        ] {
+            let mut bases: Vec<_> = legacy_unboosted_bases(saved, printed, &edits)
+                .expect("few readings")
+                .into_iter()
+                .collect();
+            bases.sort();
+            assert_eq!(bases, expected, "{label}");
+        }
+
+        // Repeated doubling: the restore gives up instead of listing them all.
+        let doubling: Vec<_> = (0..30).map(|n| bonus(1 << n, 1 << n)).collect();
+        assert_eq!(legacy_unboosted_bases((2, 2), (2, 2), &doubling), None);
+    }
+
+    /// CR 111.1 + CR 208.4b: a reload does not rewrite a token, so its bonus comes off the
+    /// saved base. A token from Double Major can be a copy of a boosted Grizzly Bears
+    /// spell that a reload had already rewritten to 2/2: it stays as saved.
+    #[test]
+    fn a_legacy_token_loses_only_a_bonus_it_shows() {
+        let db = crate::test_support::shared_card_db();
+        let face = db
+            .get_face_by_name("Grizzly Bears")
+            .expect("in the fixture");
+        for (saved, recorded, expected) in [
+            ((4, 4), false, Some((2, 2))),
+            ((2, 2), false, None),
+            // Not an old save.
+            ((4, 4), true, None),
+        ] {
+            let mut state = GameState::new_two_player(42);
+            let id = crate::game::deck_loading::create_object_from_card_face(
+                &mut state,
+                face,
+                PlayerId(0),
+            );
+            let obj = state.objects.get_mut(&id).unwrap();
+            obj.is_token = true;
+            obj.set_copiable_base_power(Some(saved.0));
+            obj.set_copiable_base_toughness(Some(saved.1));
+            obj.perpetual_mods = vec![legacy_bonus(2, 2)];
+            if recorded {
+                obj.ensure_perpetual_pt_record();
+            }
+
+            restore_legacy_perpetual_bases(&mut state, db);
+            let obj = &state.objects[&id];
+            assert_eq!(obj.shown_perpetual_base(), expected, "{saved:?}");
+            assert_eq!(obj.copiable_base_power(Reader::Outside), Some(saved.0));
+            assert!(obj.perpetual_pt_bases.is_some(), "the next save is new");
+        }
     }
 
     /// CR 707.2 + CR 613.1 + CR 611.3a: `swap_object_faces` stores the face it
@@ -4404,14 +5198,14 @@ mod tests {
         }
     }
 
-    /// CR 722.2b + CR 707.8 + CR 708.2: the capture carries only a prepare
+    /// CR 723.2b + CR 707.8 + CR 708.2: the capture carries only a prepare
     /// spell, and only for a face-up object; the base install writes it back.
     #[test]
     fn copiable_prepare_face_ignores_non_prepare_back_faces() {
         let prepare = stored_instant_face(Some(LayoutKind::Prepare));
         let captured = intrinsic_copiable_values(&creature_with_stored_face(Some(prepare.clone())))
             .prepare_face
-            .expect("CR 722.2b: a prepare spell is a copiable value");
+            .expect("CR 723.2b: a prepare spell is a copiable value");
         assert_eq!(*captured, prepare);
 
         // CR 707.8: the other face of a double-faced permanent is not a copiable
@@ -4484,7 +5278,7 @@ mod tests {
         obj
     }
 
-    /// CR 722.2b + CR 707.8a: a double-faced copy token whose copied values carry
+    /// CR 723.2b + CR 707.8a: a double-faced copy token whose copied values carry
     /// a prepare spell keeps it in the double-faced copy slot, beside its other
     /// face. Both prepare readers find it there, and a Layer-1 copy effect still
     /// replaces it (CR 613.1a). Nearest printed board: Mirrorweave making Kessig
@@ -4500,7 +5294,7 @@ mod tests {
         assert_eq!(
             intrinsic_copiable_values(&token).prepare_face.as_deref(),
             Some(&jump),
-            "CR 722.2b: the prepare spell stays a copiable value of the token"
+            "CR 723.2b: the prepare spell stays a copiable value of the token"
         );
 
         // CR 613.1a: under a Layer-1 copy effect the copy's values decide.
@@ -4541,7 +5335,7 @@ mod tests {
             Some("Right".to_string())
         );
 
-        // CR 707.8a + CR 712.8f: a token copying a modal double-faced permanent
+        // CR 707.8a + CR 712.6e: a token copying a modal double-faced permanent
         // with its back face up enters back face up, and the slot keeps the
         // halves in printed order.
         token.modal_back_face = true;
@@ -4570,7 +5364,7 @@ mod tests {
         );
     }
 
-    /// CR 722.2b + CR 707.2 + CR 613.1a: a Layer-1 copy carries the prepare
+    /// CR 723.2b + CR 707.2 + CR 613.1a: a Layer-1 copy carries the prepare
     /// spell — gained from a preparation source, lost when the copy source has
     /// none, preserved across a copy of a copy, and inert once the copy effect
     /// no longer applies.
@@ -4621,7 +5415,7 @@ mod tests {
         assert_eq!(effective_prepare_face(&preparation), Some(&prepare));
     }
 
-    /// CR 722.2b: a format-pool draw (Momir Basic) builds its copiable values
+    /// CR 723.2b: a format-pool draw (Momir Basic) builds its copiable values
     /// from a lone `CardFace`; the printed card's sibling prepare spell rides
     /// along, and only a prepare spell does.
     #[test]
@@ -4704,7 +5498,7 @@ mod tests {
         assert_eq!(back, prepared);
     }
 
-    /// CR 712.12: MDFC land face selection requires `LayoutKind::Modal` on the back
+    /// CR 712.9: MDFC land face selection requires `LayoutKind::Modal` on the back
     /// face. When loading from the export path (card-data.json), the `layout` field
     /// in the export entry must be propagated through the layout_index so that
     /// `rehydrate_game_from_card_db` stamps the correct LayoutKind.
@@ -4753,7 +5547,7 @@ mod tests {
         assert_eq!(
             back_face.layout_kind,
             Some(LayoutKind::Modal),
-            "CR 712.12: MDFC back face must have LayoutKind::Modal for face choice prompt"
+            "CR 712.9: MDFC back face must have LayoutKind::Modal for face choice prompt"
         );
     }
 
@@ -4816,7 +5610,7 @@ mod tests {
         );
     }
 
-    /// CR 712.14a: Transform DFCs (Fable of the Mirror-Breaker) must hydrate
+    /// CR 712.11a: Transform DFCs (Fable of the Mirror-Breaker) must hydrate
     /// `back_face` from the export so chapter-III `enter_transformed` returns
     /// work at resolution time.
     #[test]
@@ -5045,8 +5839,8 @@ mod tests {
             object.name = "stale display".to_string();
             object.set_power(Some(77));
         }
-        // CR 718.3b: the ordinary positive is a permanent inside the form's
-        // lifetime; `expired` stays in the library, outside it (CR 718.4).
+        // CR 719.3b: the ordinary positive is a permanent inside the form's
+        // lifetime; `expired` stays in the library, outside it (CR 719.4).
         state.objects.get_mut(ordinary).unwrap().zone = Zone::Battlefield;
         {
             let object = state.objects.get_mut(token).unwrap();
@@ -5095,7 +5889,7 @@ mod tests {
             Some(4)
         );
         assert_eq!(state.objects[ordinary].prototype_form, Some(form.clone()));
-        // CR 718.4: outside the stack and battlefield the refreshed card keeps
+        // CR 719.4: outside the stack and battlefield the refreshed card keeps
         // only its normal characteristics, and the expired form is dropped.
         assert_eq!(
             state.objects[expired].name, "Form isolation",
@@ -5163,6 +5957,11 @@ mod tests {
             CardDatabase::from_json_str(&serde_json::json!({ "paired source": face }).to_string())
                 .unwrap();
         let canonical = StaticDefinition::new(StaticMode::CantBeCountered);
+        let is_cast_prohibition = |definition: &StaticDefinition| {
+            let mut normalized = definition.clone();
+            normalized.origin = crate::types::ability::DefinitionOrigin::Characteristic;
+            normalized == canonical
+        };
         let mut state = GameState::new_two_player(42);
         let mut ids = Vec::new();
         // Bounded identity fixture: no printed paused-Proxy ability is claimed.
@@ -5206,7 +6005,7 @@ mod tests {
                     state.objects[id]
                         .static_definitions
                         .iter_all()
-                        .filter(|definition| **definition == canonical)
+                        .filter(|definition| is_cast_prohibition(definition))
                         .count(),
                     1
                 );
@@ -5226,15 +6025,120 @@ mod tests {
             state.objects[&ids[0]]
                 .static_definitions
                 .iter_all()
-                .filter(|definition| **definition == canonical)
+                .filter(|definition| is_cast_prohibition(definition))
                 .count(),
             1
         );
         assert!(!state.objects[&ids[1]]
             .static_definitions
             .iter_all()
-            .any(|definition| *definition == canonical));
+            .any(is_cast_prohibition));
         assert_eq!(state.objects[&ids[1]].name, "Paired source");
+    }
+
+    /// CR 112.1 + CR 601.2a + CR 611.2c: an announced spell still sitting in
+    /// its origin graveyard keeps Cavern's cast-bound prohibition across a
+    /// card-database rehydration, while the same rehydration drops it once no
+    /// pending cast owns the object.
+    #[test]
+    fn cast_prohibition_restore_pending_origin_zone_spell_keeps_cast_bound_prohibition() {
+        let face = test_face(
+            "Pending source",
+            "pending-source",
+            vec![CoreType::Creature],
+            ManaCost::default(),
+        );
+        let db =
+            CardDatabase::from_json_str(&serde_json::json!({ "pending source": face }).to_string())
+                .unwrap();
+        let mut state = GameState::new_two_player(42);
+        let id = create_object_from_card_face(
+            &mut state,
+            db.get_face_by_name("Pending source").unwrap(),
+            PlayerId(0),
+        );
+        let announcement = state.mint_spell_announcement();
+        super::super::zones::remove_from_zone(&mut state, id, Zone::Library, PlayerId(0));
+        let card_id = state.objects[&id].card_id;
+        {
+            let object = state.objects.get_mut(&id).unwrap();
+            object.zone = Zone::Graveyard;
+            object.name = "stale display".to_string();
+            object.spell_announcement = Some(announcement);
+            object
+                .static_definitions
+                .push(StaticDefinition::new(StaticMode::CantBeCountered).resolution_installed());
+        }
+        state.players[0].graveyard.push_back(id);
+        state.stack.push_back(crate::types::game_state::StackEntry {
+            id,
+            source_id: id,
+            controller: PlayerId(0),
+            kind: StackEntryKind::Spell {
+                card_id,
+                ability: None,
+                casting_variant: crate::types::game_state::CastingVariant::Normal,
+                actual_mana_spent: 0,
+            },
+        });
+        let pending = crate::types::game_state::PendingCast::new(
+            id,
+            card_id,
+            ResolvedAbility::new(Effect::NoOp, vec![], id, PlayerId(0)),
+            ManaCost::NoCost,
+        );
+        state.waiting_for = crate::types::game_state::WaitingFor::PayCost {
+            player: PlayerId(0),
+            kind: crate::types::game_state::PayCostKind::Discard,
+            choices: Vec::new(),
+            count: 0,
+            min_count: 0,
+            resume: crate::types::game_state::CostResume::Spell {
+                spell: Box::new(pending),
+            },
+        };
+
+        let assert_cast_prohibition_count = |state: &GameState, expected: usize| {
+            let object = &state.objects[&id];
+            let prohibitions: Vec<_> = object
+                .static_definitions
+                .iter_all()
+                .filter(|definition| definition.mode == StaticMode::CantBeCountered)
+                .collect();
+            assert_eq!(prohibitions.len(), expected);
+            assert!(prohibitions
+                .iter()
+                .all(|definition| definition.is_resolution_installed()));
+            assert!(!object
+                .base_static_definitions
+                .iter()
+                .any(|definition| definition.mode == StaticMode::CantBeCountered));
+        };
+
+        for _ in 0..2 {
+            rehydrate_game_from_card_db_with_finalization(
+                &mut state,
+                &db,
+                CardDbRehydrationFinalization::Defer,
+            );
+            assert_eq!(state.objects[&id].name, "Pending source");
+            assert_eq!(state.objects[&id].zone, Zone::Graveyard);
+            assert_cast_prohibition_count(&state, 1);
+        }
+
+        // Production clears the announcement and stack entry when the cast
+        // ends; the released object no longer owns a pending cast.
+        state.waiting_for = crate::types::game_state::WaitingFor::Priority {
+            player: PlayerId(0),
+        };
+        state.stack.clear();
+        state.objects.get_mut(&id).unwrap().spell_announcement = None;
+        rehydrate_game_from_card_db_with_finalization(
+            &mut state,
+            &db,
+            CardDbRehydrationFinalization::Defer,
+        );
+        assert_cast_prohibition_count(&state, 0);
     }
 
     fn test_class_face(name: &str, oracle_id: &str) -> CardFace {
@@ -5248,7 +6152,7 @@ mod tests {
         face
     }
 
-    /// CR 716.2b: "A Class retains its level even if it stops being a Class."
+    /// CR 717.2b: "A Class retains its level even if it stops being a Class."
     /// Once a Class has advanced past level 1, that level must persist for as
     /// long as the permanent stays on the battlefield. `rehydrate_game_from_card_db`
     /// must not stomp the runtime level back to 1 when refreshing card-face
@@ -5275,7 +6179,7 @@ mod tests {
         assert_eq!(
             state.objects.get(&object_id).unwrap().class_level,
             Some(1),
-            "first-time face application should seed CR 716.3 level 1"
+            "first-time face application should seed CR 717.3 level 1"
         );
 
         // Simulate the Class advancing to level 3 (e.g. via SetClassLevel).
@@ -5287,7 +6191,7 @@ mod tests {
         assert_eq!(
             state.objects.get(&object_id).unwrap().class_level,
             Some(3),
-            "CR 716.2b: rehydration must preserve the advanced level"
+            "CR 717.2b: rehydration must preserve the advanced level"
         );
     }
 
@@ -5405,7 +6309,7 @@ mod tests {
         );
     }
 
-    /// CR 716.3: A fresh Class entering the battlefield seeds at level 1. The
+    /// CR 717.3: A fresh Class entering the battlefield seeds at level 1. The
     /// `was_initialized` gate must not block first-time application.
     #[test]
     fn first_time_face_application_seeds_class_level_one() {
@@ -5427,7 +6331,7 @@ mod tests {
         assert_eq!(
             obj.class_level,
             Some(1),
-            "CR 716.3: first-time face application of a Class must seed level 1"
+            "CR 717.3: first-time face application of a Class must seed level 1"
         );
         assert!(
             obj.base_characteristics_initialized,
@@ -5494,7 +6398,7 @@ mod tests {
         );
     }
 
-    /// CR 701.42b + CR 712.4: the production JSON loader's layout metadata,
+    /// CR 701.42b + CR 713.1: the production JSON loader's layout metadata,
     /// not arbitrary effect text, is the authority for canonical meld pairs.
     #[test]
     fn real_card_database_builds_only_canonical_meld_pair_registry_entries() {
@@ -5605,7 +6509,7 @@ mod tests {
         assert_eq!(state.meld_pair_registry.as_ref(), &registry);
     }
 
-    /// CR 701.42b + CR 712.4: MTGJSON publishes a meld pair as three single-face
+    /// CR 701.42b + CR 713.1: MTGJSON publishes a meld pair as three single-face
     /// groups (two fronts, one shared combined back). Loaded through the real
     /// parser, that shape must still yield the canonical pair — this is the
     /// production data shape, not a hand-built `meld` layout fixture.
@@ -5904,7 +6808,7 @@ mod tests {
     const MELD_RESULT: &str = "Meld Result";
 
     /// A front face whose meld names `MELD_RESULT` — the outside-the-game third
-    /// card whose characteristics the melded permanent presents (CR 712.4b).
+    /// card whose characteristics the melded permanent presents (CR 713.1b).
     fn meld_seed_face() -> CardFace {
         let mut face = test_face(
             "Meld Front",
@@ -6093,6 +6997,7 @@ mod tests {
             }),
         });
         def.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::EffectCost {
                 effect: Box::new(Effect::Conjure {
                     cards: vec![ConjureCard {
@@ -6241,6 +7146,7 @@ mod tests {
                 definition: Box::new(conjure_ability("token_static", Zone::Hand)),
             });
         let token = Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "T".to_string(),
             power: PtValue::Fixed(1),
@@ -6271,6 +7177,7 @@ mod tests {
         let mut emblem_trigger = TriggerDefinition::new(TriggerMode::ChangesZone);
         emblem_trigger.execute = Some(Box::new(conjure_ability("emblem_trigger", Zone::Hand)));
         let emblem = Effect::CreateEmblem {
+            kind: Default::default(),
             statics: vec![emblem_static],
             triggers: vec![emblem_trigger],
         };
@@ -6304,6 +7211,7 @@ mod tests {
         let mut trigger = TriggerDefinition::new(TriggerMode::ChangesZone);
         trigger.execute = Some(Box::new(conjure_ability("trigger", Zone::Hand)));
         trigger.unless_pay = Some(UnlessPayModifier {
+            kind: Default::default(),
             cost: AbilityCost::EffectCost {
                 effect: Box::new(Effect::Conjure {
                     cards: vec![ConjureCard {
@@ -6699,5 +7607,336 @@ mod tests {
             crate::game::keywords::effective_disturb_cost(&state, ObjectId(1)).is_none(),
             "a printed back face must not grant Disturb"
         );
+    }
+
+    #[test]
+    fn initialize_printed_card_from_face_populates_split_back_face_with_and_without_card_db() {
+        let oracle_id = "fire-ice-test-oracle";
+        let fire = test_face(
+            "Fire",
+            oracle_id,
+            vec![CoreType::Instant],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Red],
+                generic: 1,
+            },
+        );
+        let ice = test_face(
+            "Ice",
+            oracle_id,
+            vec![CoreType::Instant],
+            ManaCost::Cost {
+                shards: vec![ManaCostShard::Blue],
+                generic: 1,
+            },
+        );
+
+        // MTGJSON split-card layout: verify `back_face_for_card_face_with_printed_ref`
+        // handles `CardLayout::Split` for BOTH front ("Fire") and back ("Ice") halves.
+        let mtgjson = serde_json::json!({
+            "data": {
+                "Fire // Ice": [
+                    {
+                        "name": "Fire // Ice",
+                        "faceName": "Fire",
+                        "side": "a",
+                        "layout": "split",
+                        "colors": ["R"],
+                        "colorIdentity": ["R", "U"],
+                        "manaCost": "{1}{R}",
+                        "manaValue": 2.0,
+                        "type": "Instant",
+                        "types": ["Instant"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Fire deals 2 damage divided as you choose among one or two targets.",
+                        "identifiers": { "scryfallOracleId": oracle_id }
+                    },
+                    {
+                        "name": "Fire // Ice",
+                        "faceName": "Ice",
+                        "side": "b",
+                        "layout": "split",
+                        "colors": ["U"],
+                        "colorIdentity": ["R", "U"],
+                        "manaCost": "{1}{U}",
+                        "manaValue": 2.0,
+                        "type": "Instant",
+                        "types": ["Instant"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Tap target permanent.\nDraw a card.",
+                        "identifiers": { "scryfallOracleId": oracle_id }
+                    }
+                ]
+            }
+        });
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut tmp, mtgjson.to_string().as_bytes()).unwrap();
+        let db = Arc::new(CardDatabase::from_mtgjson(tmp.path()).expect("MTGJSON split loads"));
+
+        let fire_back = back_face_for_card_face(&db, &fire).expect("Fire -> Ice back face");
+        assert_eq!(fire_back.name, "Ice");
+        assert_eq!(fire_back.layout_kind, Some(LayoutKind::Split));
+
+        let ice_back = back_face_for_card_face(&db, &ice).expect("Ice -> Fire back face");
+        assert_eq!(ice_back.name, "Fire");
+        assert_eq!(ice_back.layout_kind, Some(LayoutKind::Split));
+
+        // Path 1: `state.card_db` installed (no `outside_game_back_faces` pre-seeded).
+        let mut with_db = GameState::new_two_player(42);
+        install_card_db(&mut with_db, Arc::clone(&db));
+        let obj1 = create_object(
+            &mut with_db,
+            CardId(1),
+            PlayerId(0),
+            "Fire".to_string(),
+            Zone::Hand,
+        );
+        initialize_printed_card_from_face(&mut with_db, obj1, &fire);
+        let back1 = with_db.objects[&obj1]
+            .back_face
+            .as_ref()
+            .expect("card_db path must populate split back_face");
+        assert_eq!(back1.name, "Ice");
+        assert_eq!(back1.layout_kind, Some(LayoutKind::Split));
+
+        // Path 2: `state.card_db` is None, hydrated via `rehydrate_card_db_metadata`
+        // (populates `outside_game_back_faces` from `deck_pools` sideboard).
+        let mut without_db = GameState::new_two_player(42);
+        without_db.deck_pools = vec![crate::types::game_state::PlayerDeckPool {
+            player: PlayerId(0),
+            current_sideboard: Arc::new(vec![crate::game::deck_loading::DeckEntry {
+                card: fire.clone(),
+                count: 1,
+            }]),
+            ..Default::default()
+        }];
+        rehydrate_card_db_metadata(&mut without_db, &db);
+        assert!(without_db.card_db.is_none());
+        let obj2 = create_object(
+            &mut without_db,
+            CardId(2),
+            PlayerId(0),
+            "Fire".to_string(),
+            Zone::Hand,
+        );
+        initialize_printed_card_from_face(&mut without_db, obj2, &fire);
+        let back2 = without_db.objects[&obj2]
+            .back_face
+            .as_ref()
+            .expect("outside_game_back_faces fallback must populate split back_face");
+        assert_eq!(back2.name, "Ice");
+        assert_eq!(back2.layout_kind, Some(LayoutKind::Split));
+    }
+
+    #[test]
+    fn initialize_printed_card_from_face_orders_split_and_fuse_faces_by_database_order() {
+        let fire_ice_oid = "fire-ice-order-oracle";
+        let breaking_entering_oid = "breaking-entering-order-oracle";
+        let dark_ritual_oid = "dark-ritual-order-oracle";
+
+        let mtgjson = serde_json::json!({
+            "data": {
+                "Fire // Ice": [
+                    {
+                        "name": "Fire // Ice",
+                        "faceName": "Fire",
+                        "side": "a",
+                        "layout": "split",
+                        "colors": ["R"],
+                        "colorIdentity": ["R", "U"],
+                        "manaCost": "{1}{R}",
+                        "manaValue": 2.0,
+                        "type": "Instant",
+                        "types": ["Instant"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Fire deals 2 damage divided as you choose among one or two targets.",
+                        "identifiers": { "scryfallOracleId": fire_ice_oid }
+                    },
+                    {
+                        "name": "Fire // Ice",
+                        "faceName": "Ice",
+                        "side": "b",
+                        "layout": "split",
+                        "colors": ["U"],
+                        "colorIdentity": ["R", "U"],
+                        "manaCost": "{1}{U}",
+                        "manaValue": 2.0,
+                        "type": "Instant",
+                        "types": ["Instant"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Tap target permanent.\nDraw a card.",
+                        "identifiers": { "scryfallOracleId": fire_ice_oid }
+                    }
+                ],
+                "Breaking // Entering": [
+                    {
+                        "name": "Breaking // Entering",
+                        "faceName": "Breaking",
+                        "side": "a",
+                        "layout": "split",
+                        "colors": ["U", "B"],
+                        "colorIdentity": ["U", "B", "R"],
+                        "manaCost": "{U}{B}",
+                        "manaValue": 2.0,
+                        "type": "Sorcery",
+                        "types": ["Sorcery"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Target player mills eight cards.\nFuse (You may cast one or both halves of this card from your hand.)",
+                        "identifiers": { "scryfallOracleId": breaking_entering_oid }
+                    },
+                    {
+                        "name": "Breaking // Entering",
+                        "faceName": "Entering",
+                        "side": "b",
+                        "layout": "split",
+                        "colors": ["B", "R"],
+                        "colorIdentity": ["U", "B", "R"],
+                        "manaCost": "{4}{B}{R}",
+                        "manaValue": 6.0,
+                        "type": "Sorcery",
+                        "types": ["Sorcery"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Put a creature card from a graveyard onto the battlefield under your control. It gains haste until end of turn.\nFuse (You may cast one or both halves of this card from your hand.)",
+                        "identifiers": { "scryfallOracleId": breaking_entering_oid }
+                    }
+                ],
+                "Dark Ritual": [
+                    {
+                        "name": "Dark Ritual",
+                        "layout": "normal",
+                        "colors": ["B"],
+                        "colorIdentity": ["B"],
+                        "manaCost": "{B}",
+                        "manaValue": 1.0,
+                        "type": "Instant",
+                        "types": ["Instant"],
+                        "subtypes": [],
+                        "supertypes": [],
+                        "text": "Add {B}{B}{B}.",
+                        "identifiers": { "scryfallOracleId": dark_ritual_oid }
+                    }
+                ]
+            }
+        });
+        let mut tmp = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut tmp, mtgjson.to_string().as_bytes()).unwrap();
+        let db = Arc::new(CardDatabase::from_mtgjson(tmp.path()).expect("MTGJSON loads"));
+
+        let ice = db.get_face_by_name("Ice").expect("Ice face").clone();
+        let entering = db
+            .get_face_by_name("Entering")
+            .expect("Entering face")
+            .clone();
+        let dark_ritual = db
+            .get_face_by_name("Dark Ritual")
+            .expect("Dark Ritual face")
+            .clone();
+        let synthetic = CardFace {
+            name: "Unregistered Synthetic".to_string(),
+            card_type: CardType {
+                core_types: vec![CoreType::Sorcery],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        // Path 1: `state.card_db` installed.
+        let mut with_db = GameState::new_two_player(42);
+        install_card_db(&mut with_db, Arc::clone(&db));
+        for (idx, (input_face, expected_live, expected_back)) in [
+            (&ice, "Fire", Some("Ice")),
+            (&entering, "Breaking", Some("Entering")),
+            (&dark_ritual, "Dark Ritual", None),
+            (&synthetic, "Unregistered Synthetic", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let obj_id = create_object(
+                &mut with_db,
+                CardId((idx + 1) as u64),
+                PlayerId(0),
+                input_face.name.clone(),
+                Zone::Hand,
+            );
+            initialize_printed_card_from_face(&mut with_db, obj_id, input_face);
+            let obj = &with_db.objects[&obj_id];
+            assert_eq!(
+                obj.name, expected_live,
+                "with_db live face for {}",
+                input_face.name
+            );
+            assert_eq!(
+                obj.back_face
+                    .as_ref()
+                    .map(|b| (b.name.as_str(), b.layout_kind)),
+                expected_back.map(|name| (name, Some(LayoutKind::Split))),
+                "with_db back_face for {}",
+                input_face.name
+            );
+        }
+
+        // Path 2: `state.card_db` is None; hydrated via `rehydrate_card_db_metadata`
+        // with right-half sideboard registrations ("Ice", "Entering") + Dark Ritual.
+        let mut without_db = GameState::new_two_player(42);
+        without_db.deck_pools = vec![crate::types::game_state::PlayerDeckPool {
+            player: PlayerId(0),
+            current_sideboard: Arc::new(vec![
+                crate::game::deck_loading::DeckEntry {
+                    card: ice.clone(),
+                    count: 1,
+                },
+                crate::game::deck_loading::DeckEntry {
+                    card: entering.clone(),
+                    count: 1,
+                },
+                crate::game::deck_loading::DeckEntry {
+                    card: dark_ritual.clone(),
+                    count: 1,
+                },
+            ]),
+            ..Default::default()
+        }];
+        rehydrate_card_db_metadata(&mut without_db, &db);
+        assert!(without_db.card_db.is_none());
+
+        for (idx, (input_face, expected_live, expected_back)) in [
+            (&ice, "Fire", Some("Ice")),
+            (&entering, "Breaking", Some("Entering")),
+            (&dark_ritual, "Dark Ritual", None),
+            (&synthetic, "Unregistered Synthetic", None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let obj_id = create_object(
+                &mut without_db,
+                CardId((idx + 10) as u64),
+                PlayerId(0),
+                input_face.name.clone(),
+                Zone::Hand,
+            );
+            initialize_printed_card_from_face(&mut without_db, obj_id, input_face);
+            let obj = &without_db.objects[&obj_id];
+            assert_eq!(
+                obj.name, expected_live,
+                "without_db live face for {}",
+                input_face.name
+            );
+            assert_eq!(
+                obj.back_face
+                    .as_ref()
+                    .map(|b| (b.name.as_str(), b.layout_kind)),
+                expected_back.map(|name| (name, Some(LayoutKind::Split))),
+                "without_db back_face for {}",
+                input_face.name
+            );
+        }
     }
 }

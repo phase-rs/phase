@@ -82,6 +82,14 @@ function mockNoRemoteScryfall(
   return remoteWork;
 }
 
+// The hook's lookup loads the visual pack backend on first use. After
+// resetModules that is a cold import, which on a busy machine outlasts
+// waitFor's second.
+async function loadPictureBackend() {
+  const { loadVisualPackBackend } = await import("../../services/platform.ts");
+  await loadVisualPackBackend();
+}
+
 describe("useCardImage", () => {
   beforeEach(() => {
     vi.resetModules();
@@ -435,6 +443,7 @@ describe("useCardImage", () => {
     }));
 
     const { useCardImage } = await import("../useCardImage");
+    await loadPictureBackend();
     const { result } = renderHook(() =>
       useCardImage("Food", {
         isToken: true,
@@ -496,6 +505,7 @@ describe("useCardImage", () => {
     }));
 
     const { useCardImage } = await import("../useCardImage");
+    await loadPictureBackend();
     const { result, rerender } = renderHook(
       ({ name }) => useCardImage(name),
       { initialProps: { name: "First Card" } },
@@ -550,6 +560,7 @@ describe("useCardImage", () => {
     }));
 
     const { useCardImage } = await import("../useCardImage");
+    await loadPictureBackend();
     const { result } = renderHook(() =>
       useCardImage("", {
         size: "normal",
@@ -681,6 +692,7 @@ describe("useCardImage", () => {
     // resolves through the exact scryfall rung with no live search: the
     // supply path is the restore recovery, not a name lookup.
     const { useCardImage } = await import("../useCardImage");
+    await loadPictureBackend();
     const { result } = renderHook(() =>
       useCardImage(props.cardName, {
         size: "normal",
@@ -2051,6 +2063,22 @@ describe("useCardImage", () => {
       );
 
       await waitFor(() => expect(result.current.src).toBe(normalOf(2)));
+      expectShardOnly(fetchMock);
+    });
+
+    it("uses the set's one printing for a set-only source", async () => {
+      const fetchMock = stubWitnessPrintings();
+
+      const { usePreferencesStore } = await import("../../stores/preferencesStore");
+      usePreferencesStore.getState().clearAllArtOverrides();
+      usePreferencesStore.getState().setArtChain([]);
+
+      const { useCardImage } = await import("../useCardImage");
+      const { result } = renderHook(() =>
+        useCardImage("Eternal Witness", { sourcePrinting: { setCode: "wc04" } })
+      );
+
+      await waitFor(() => expect(result.current.src).toBe(normalOf(5)));
       expectShardOnly(fetchMock);
     });
 
