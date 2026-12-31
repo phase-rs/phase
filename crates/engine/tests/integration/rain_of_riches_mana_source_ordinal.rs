@@ -18,6 +18,7 @@ use engine::types::ability::{Effect, FilterProp, TargetFilter, TargetRef, TypedF
 use engine::types::actions::{CastChoice, DebugAction, GameAction};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{
     with_recovered_payment_board, CastPaymentMode, CastingVariant, GameState, ManaChoice,
     PersistedGameState, PersistedRestoreError, PersistedRestoreFinalization, StackEntryKind,
@@ -25,9 +26,10 @@ use engine::types::game_state::{
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::Keyword;
-use engine::types::mana::{ManaCost, ManaCostShard, ManaType};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolved_commands::ResolvedRulesJournal;
 use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
@@ -1298,6 +1300,44 @@ fn released_save_while_casting_again_after_a_helper_paid() -> serde_json::Value 
     ))
 }
 
+/// The save the released v0.153.0 wrote while P0 chooses where Bobby, Another Dwarf goes, which
+/// P0 returned to cast Dwarven Lightsmith for sneak {2}. P0 paid both mana.
+fn released_save_while_sneaking() -> serde_json::Value {
+    unpack(include_bytes!(
+        "../fixtures/rain_of_riches_v0_153_sneak_save.json.gz"
+    ))
+}
+
+/// The same position, but P1 paid {1} of the cost.
+fn released_save_while_sneaking_after_a_helper_paid() -> serde_json::Value {
+    unpack(include_bytes!(
+        "../fixtures/rain_of_riches_v0_153_sneak_helped_save.json.gz"
+    ))
+}
+
+/// The same position with P1's help, above a Lightning Strike that P0 cast first.
+fn released_save_while_sneaking_above_another_spell() -> serde_json::Value {
+    unpack(include_bytes!(
+        "../fixtures/rain_of_riches_v0_153_sneak_respond_save.json.gz"
+    ))
+}
+
+/// The save the released v0.153.0 wrote with Huddle Up, of which P1 paid {1}, on the stack
+/// under Aetherflux Conduit's trigger.
+fn released_save_after_a_helped_cast() -> serde_json::Value {
+    unpack(include_bytes!(
+        "../fixtures/rain_of_riches_v0_153_helped_cast_save.json.gz"
+    ))
+}
+
+/// The save the released v0.153.0 wrote after P1 paid {1} for the Rhystic Study P0 cast this
+/// turn and returned it with Boomerang. P1's Lightning Strike is on the stack.
+fn released_save_after_paying_for_rhystic_study() -> serde_json::Value {
+    unpack(include_bytes!(
+        "../fixtures/rain_of_riches_v0_153_rhystic_save.json.gz"
+    ))
+}
+
 fn unpack(packed: &[u8]) -> serde_json::Value {
     serde_json::from_reader(flate2::read::GzDecoder::new(packed)).expect("the save is JSON")
 }
@@ -1510,15 +1550,11 @@ fn a_save_made_after_a_helper_paid_counts_each_players_mana() {
     ask_for_help(&mut runner, huddle, 1);
 
     let old = restore(released_save_after_a_helper_paid()).expect("no card asks for sources");
-    let [written, captured] = reload(runner.state());
-    for (mut runner, sources) in [
-        (GameRunner::from_state(old), 2),
-        (written, 3),
-        (captured, 3),
-    ] {
+    let current = reload(runner.state());
+    for mut runner in [GameRunner::from_state(old)].into_iter().chain(current) {
         let huddle = named(&runner, "Huddle Up");
         finish_paying(&mut runner);
-        assert_eq!(mana_recorded(&runner, huddle), (3, sources));
+        assert_eq!(mana_recorded(&runner, huddle), (3, 3));
         assert_eq!(runner.state().mana_spent_on_spells_this_turn[&P0], 4);
         settle(&mut runner);
         for (name, kind, amount) in [
@@ -1627,16 +1663,185 @@ fn a_save_made_after_a_helper_paid_for_a_card_cast_again_counts_only_the_second_
     let old = restore(released_save_while_casting_again_after_a_helper_paid())
         .expect("no card asks for sources");
     let [written, captured] = reload(runner.state());
-    for (mut runner, sources, spent) in [
-        (GameRunner::from_state(old), 2, 7),
-        (written, 3, 6),
-        (captured, 3, 6),
+    for (mut runner, spent) in [
+        (GameRunner::from_state(old), 7),
+        (written, 6),
+        (captured, 6),
     ] {
         let huddle = named(&runner, "Huddle Up");
         finish_paying(&mut runner);
-        assert_eq!(mana_recorded(&runner, huddle), (3, sources));
+        assert_eq!(mana_recorded(&runner, huddle), (3, 3));
         assert_eq!(runner.state().mana_spent_on_spells_this_turn[&P0], spent);
     }
+}
+
+/// Aetherflux Conduit: "Whenever you cast a spell, you get an amount of {E} (energy counters)
+/// equal to the amount of mana spent to cast that spell." CR 903.9b: P0 may put Bobby into the
+/// command zone instead, which changes nothing about the mana.
+#[test]
+fn a_save_made_while_a_sneak_cost_waits_counts_each_players_mana() {
+    let mut scenario = GameScenario::new_with_format(FormatConfig::freeform_commander(), 2, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    for player in [P0, P1] {
+        scenario.add_real_card(player, "Mountain", Zone::Battlefield, db());
+    }
+    scenario.add_real_card(P0, "Aetherflux Conduit", Zone::Battlefield, db());
+    let bobby = scenario.add_real_card(P0, "Bobby, Another Dwarf", Zone::Battlefield, db());
+    let lightsmith = hand(&mut scenario, P0, "Dwarven Lightsmith");
+    let mut runner = scenario.build();
+    let commander = runner.state_mut().objects.get_mut(&bobby).expect("Bobby");
+    commander.is_commander = true;
+    while !matches!(
+        runner.state().waiting_for,
+        WaitingFor::DeclareAttackers { .. }
+    ) {
+        pass(&mut runner);
+    }
+    runner
+        .act(GameAction::DeclareAttackers {
+            attacks: vec![(bobby, AttackTarget::Player(P1))],
+            bands: vec![],
+        })
+        .expect("Bobby attacks");
+    advance_to_phase(&mut runner, Phase::DeclareBlockers);
+    let card_id = runner.state().objects[&lightsmith].card_id;
+    runner
+        .act(GameAction::CastSpellAsSneak {
+            hand_object: lightsmith,
+            card_id,
+            creature_to_return: bobby,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Bobby is unblocked");
+    answer_cast_prompts(&mut runner, 1);
+
+    let [alone, helped] = [
+        released_save_while_sneaking(),
+        released_save_while_sneaking_after_a_helper_paid(),
+    ]
+    .map(|old| GameRunner::from_state(restore(old).expect("no card asks for sources")));
+    let [written, captured] = reload(runner.state());
+    for (loaded, expended) in [(alone, 2), (helped, 1), (written, 1), (captured, 1)] {
+        for (choice, zone) in [
+            ("Put into hand", Zone::Hand),
+            ("Move to command zone", Zone::Command),
+        ] {
+            let mut runner = GameRunner::from_state(loaded.state().clone());
+            let WaitingFor::ReplacementChoice { candidates, .. } = &runner.state().waiting_for
+            else {
+                panic!("{:?}", runner.state().waiting_for);
+            };
+            let index = candidates
+                .iter()
+                .position(|candidate| candidate.description == choice)
+                .expect("P0 may choose it");
+            runner
+                .act(GameAction::ChooseReplacement { index })
+                .expect("P0 chooses where Bobby goes");
+            let state = runner.state();
+            assert_eq!(
+                state.objects[&named(&runner, "Bobby, Another Dwarf")].zone,
+                zone
+            );
+            assert_eq!(state.mana_spent_on_spells_this_turn[&P0], expended);
+            let spell = &state.objects[&named(&runner, "Dwarven Lightsmith")];
+            assert_eq!(spell.colors_spent_to_cast.get(ManaColor::Red), 2);
+            settle(&mut runner);
+            assert_eq!(runner.state().players[0].energy, 2);
+        }
+    }
+}
+
+#[test]
+fn a_released_save_above_another_spell_counts_the_helpers_mana() {
+    let old = restore(released_save_while_sneaking_above_another_spell());
+    let mut runner = GameRunner::from_state(old.expect("no card asks for sources"));
+    runner
+        .act(GameAction::ChooseReplacement { index: 0 })
+        .expect("P0 chooses where Bobby goes");
+    let lightsmith = named(&runner, "Dwarven Lightsmith");
+    assert_eq!(mana_recorded(&runner, lightsmith).0, 2);
+}
+
+/// CR 702.132a: v0.153.0 left P1's mana out of the amount, which Aetherflux Conduit has yet to
+/// read.
+#[test]
+fn a_released_save_with_a_helped_spell_on_the_stack_is_refused() {
+    assert_eq!(
+        restore(released_save_after_a_helped_cast()).err(),
+        Some(PersistedRestoreError::LegacyCastManaSourcesNotRestorable)
+    );
+}
+
+/// The cast says that P1 paid, but the journal doesn't say with what.
+#[test]
+fn an_old_save_without_the_helpers_payment_is_refused() {
+    let mut old = released_save_after_a_helper_paid();
+    old["state"]["resolved_rules_journal"] =
+        serde_json::to_value(ResolvedRulesJournal::default()).expect("an empty journal");
+    assert_eq!(
+        restore(old).err(),
+        Some(PersistedRestoreError::LegacyCastManaSourcesNotRestorable)
+    );
+}
+
+/// The board a paused payment falls back to gets the helper's mana too.
+#[test]
+fn a_recovery_board_made_after_a_helper_paid_counts_the_helpers_mana() {
+    let mut old = save(&with_recovered_payment_board(
+        board(0).build().state().clone(),
+    ));
+    let mut board = released_save_while_sneaking_after_a_helper_paid()["state"].take();
+    board["waiting_for"] = old["state"]["waiting_for"].clone();
+    old["state"]["payment_transaction"]["recovered"]["state"] = board;
+    let loaded = save(&restore(old).expect("the journal has the payment"));
+    let board = &loaded["state"]["payment_transaction"]["recovered"]["state"];
+    let spell = board["objects"]
+        .as_object()
+        .expect("objects")
+        .values()
+        .find(|object| object["name"] == "Dwarven Lightsmith")
+        .expect("the spell");
+    assert_eq!(spell["mana_spent_to_cast_amount"], 2);
+}
+
+/// Once nothing is left to read what was spent on Huddle Up, it no longer matters who paid.
+#[test]
+fn a_helped_cast_matters_to_an_old_save_only_until_everything_resolves() {
+    let mut scenario = board(1);
+    for name in ["Island", "Aetherflux Conduit"] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db());
+    }
+    let huddle = hand(&mut scenario, P0, "Huddle Up");
+    let mut runner = scenario.build();
+    pay_with_help(&mut runner, huddle, 1);
+    assert_refused_without_sources(runner.state());
+    let mut old_board = save(&with_recovered_payment_board(runner.state().clone()));
+    forget_sources(&mut old_board["state"]["payment_transaction"]["recovered"]["state"]);
+    assert_eq!(
+        restore(old_board).err(),
+        Some(PersistedRestoreError::LegacyCastManaSourcesNotRestorable)
+    );
+
+    for mut runner in reload(runner.state()) {
+        settle(&mut runner);
+        assert_eq!(runner.state().players[0].energy, 3);
+        let mut old = save(runner.state());
+        forget_sources(&mut old["state"]);
+        restore(old).expect("nothing can read the amount");
+    }
+}
+
+/// Rhystic Study: "Whenever an opponent casts a spell, you may draw a card unless that player
+/// pays {1}." What P1 paid wasn't spent to cast it.
+#[test]
+fn a_released_save_made_after_an_opponent_paid_for_a_permanent_cast_this_turn_loads() {
+    let old = restore(released_save_after_paying_for_rhystic_study()).expect("nobody helped");
+    let runner = GameRunner::from_state(old);
+    let strike = named(&runner, "Lightning Strike");
+    assert_eq!(mana_recorded(&runner, strike).0, 2);
+    let study = named(&runner, "Rhystic Study");
+    assert_eq!(runner.state().objects[&study].zone, Zone::Hand);
 }
 
 /// A current game in which no mana was made yet records its sources all the same.

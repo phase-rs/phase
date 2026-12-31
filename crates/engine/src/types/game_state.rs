@@ -1247,27 +1247,18 @@ pub enum AssistState {
     /// The committed helper contribution has been paid. This checkpoint is
     /// retained if the caster's later mana payment pauses on a replacement
     /// choice, so the helper is never charged again on resume.
-    Paid {
-        helper: PlayerId,
-        generic: u32,
-        /// How much of `generic` the spell's record of mana spent holds: none in a save
-        /// written before that record included the helper's mana.
-        #[serde(default)]
-        recorded: u32,
-    },
+    Paid { helper: PlayerId, generic: u32 },
 }
 
 impl AssistState {
-    /// CR 702.132a: the mana the helper has paid, and how much of it the spell's record holds.
-    pub(crate) fn helper_mana(self) -> (u32, u32) {
+    /// CR 702.132a: the mana the helper has paid, which the spell's record holds.
+    pub(crate) fn helper_mana(self) -> u32 {
         match self {
-            Self::Paid {
-                generic, recorded, ..
-            } => (generic, recorded),
+            Self::Paid { generic, .. } => generic,
             Self::NotOffered
             | Self::Offered
             | Self::Committed { .. }
-            | Self::PaymentStarted { .. } => (0, 0),
+            | Self::PaymentStarted { .. } => 0,
         }
     }
 }
@@ -30225,8 +30216,9 @@ pub enum PersistedRestoreError {
     LegacyAttackRequirementsNotRestorable,
     /// CR 106.3 + CR 601.2i: a save written before the game recorded what made mana, with
     /// a spell cast this turn or still being cast, or mana still in a pool, and an ability
-    /// that may ask.
-    #[error("RESTORE_INCOMPATIBLE_CAST_MANA_SOURCES: This saved game was made by an earlier version of the game that did not record what made the mana spent on spells this turn or still unspent. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save made before anyone started to cast a spell that turn, while no player had unspent mana, or start a new game.")]
+    /// that may ask. CR 702.132a: such a save also left what an assisting player paid out of
+    /// the mana spent on a spell.
+    #[error("RESTORE_INCOMPATIBLE_CAST_MANA_SOURCES: This saved game was made by an earlier version of the game that did not fully record the mana spent on spells this turn or still unspent. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save made before anyone started to cast a spell that turn, while no player had unspent mana, or start a new game.")]
     LegacyCastManaSourcesNotRestorable,
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
     /// from the current turn's journal or an object's per-kind latch.
@@ -31066,6 +31058,7 @@ impl PersistedGameState {
         state.restore_or_refuse_legacy_activation_commitment()?;
         state.restore_legacy_departure_report_incarnations()?;
         crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(&mut state);
+        crate::game::restrictions::restore_or_refuse_legacy_assist_payments(&mut state)?;
         // The recovery checkpoint becomes the game when its payment settles,
         // so it must pass the same repair or refusal.
         if let Some(checkpoint) = state
@@ -31098,6 +31091,9 @@ impl PersistedGameState {
             crate::game::casting_costs::restore_legacy_spell_graveyard_replacements(
                 &mut checkpoint.state,
             );
+            crate::game::restrictions::restore_or_refuse_legacy_assist_payments(
+                &mut checkpoint.state,
+            )?;
         }
         state.rehydrate_recovered_checkpoint_rng();
         crate::game::engine_casting::restore_legacy_cast_timing_routes(&mut state)?;

@@ -441,7 +441,6 @@ fn damage_route_evidence() {
         AssistState::Paid {
             helper: P1,
             generic: 1,
-            recorded: 1,
         },
     ] {
         veto!(p, p.assist_state = mode);

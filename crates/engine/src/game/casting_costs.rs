@@ -10352,7 +10352,7 @@ fn spend_locked_spell_mana(
         pending.object_id,
         &pending.cost,
         phyrexian_choices,
-        pending.assist_state.helper_mana().1,
+        pending.assist_state.helper_mana(),
         events,
     )?;
     match payment {
@@ -24739,8 +24739,8 @@ fn finalize_cast_with_phyrexian_choices_inner(
         stamp.fused_split_spell = casting_variant == CastingVariant::Fuse;
     });
 
-    let (helper_mana, helper_recorded) =
-        deferred_life_resume_pending.map_or((0, 0), |pending| pending.assist_state.helper_mana());
+    let helper_mana =
+        deferred_life_resume_pending.map_or(0, |pending| pending.assist_state.helper_mana());
     if prepaid_actual_mana_spent.is_none() {
         let resume_at_resolution_depth = state.resolution_stack.len();
         match super::casting::pay_mana_cost_with_choices_and_resume(
@@ -24749,7 +24749,7 @@ fn finalize_cast_with_phyrexian_choices_inner(
             object_id,
             cost,
             phyrexian_choices,
-            helper_recorded,
+            helper_mana,
             mana_resume,
             events,
         )? {
@@ -24987,16 +24987,10 @@ fn finalize_cast_with_phyrexian_choices_inner(
         );
     }
 
-    // CR 700.14: only the caster's own mana counts toward the caster's expend.
-    let expended = recorded_mana_spent_to_cast(state, object_id).saturating_sub(helper_recorded);
     // CR 601.2h + CR 702.132a: the helper's mana was spent to cast the spell too.
-    let actual_mana_spent = expended + helper_mana;
-    if helper_recorded < helper_mana {
-        crate::game::zones::stamp_cast(state, object_id, |stamp| {
-            stamp.mana_spent_to_cast = true;
-            stamp.mana_spent_to_cast_amount = actual_mana_spent;
-        });
-    }
+    let actual_mana_spent = recorded_mana_spent_to_cast(state, object_id);
+    // CR 700.14: only the caster's own mana counts toward the caster's expend.
+    let expended = actual_mana_spent.saturating_sub(helper_mana);
 
     // CR 603.4 + CR 903.8: `origin_zone` preserves the pre-announcement zone so
     // that "cast from hand/graveyard/exile" conditions evaluate correctly and
@@ -30772,11 +30766,7 @@ pub(super) fn apply_committed_assist(
         _ => return Ok(()),
     };
     if generic == 0 {
-        pending.assist_state = AssistState::Paid {
-            helper,
-            generic,
-            recorded: 0,
-        };
+        pending.assist_state = AssistState::Paid { helper, generic };
         return Ok(());
     }
     // CR 734.1: the helper's mana is a payment for the spell, so it belongs
@@ -30855,11 +30845,7 @@ pub(super) fn apply_committed_assist(
     // CR 702.132a + CR 118.10: A committed Assist contribution pays this
     // cast's generic portion once. Persist that fact before any later caster
     // source can pause, so retrying finalization cannot charge the helper twice.
-    pending.assist_state = AssistState::Paid {
-        helper,
-        generic,
-        recorded: generic,
-    };
+    pending.assist_state = AssistState::Paid { helper, generic };
     Ok(())
 }
 
@@ -31428,7 +31414,7 @@ fn finalize_mana_payment_with_resume(
                     pending.object_id,
                     &pending.cost,
                     None,
-                    pending.assist_state.helper_mana().1,
+                    pending.assist_state.helper_mana(),
                     Some(&mana_resume),
                     events,
                 )? {
@@ -31981,7 +31967,7 @@ pub fn finalize_mana_payment_with_phyrexian_choices(
                     pending.object_id,
                     &pending.cost,
                     Some(phyrexian_choices),
-                    pending.assist_state.helper_mana().1,
+                    pending.assist_state.helper_mana(),
                     Some(&mana_resume),
                     events,
                 )? {

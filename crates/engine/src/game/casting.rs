@@ -32481,8 +32481,8 @@ fn cleanup_unused_convoke_payments(
 /// CR 601.2h + CR 702.132a: records the mana `payer` spent on the spell: whether
 /// mana was spent to cast it, the per-color breakdown for Adamant-style
 /// intervening-if checks (CR 207.2c), and source snapshots for "mana from
-/// <source>" queries. The record already holds `helper_recorded` mana of an
-/// assisting player's; if none, what it holds is from an earlier cast of the card.
+/// <source>" queries. The record already holds `helper_recorded` mana another
+/// player paid; if none, what it holds is from an earlier cast of the card.
 pub(super) fn stamp_mana_spent_to_cast(
     state: &mut GameState,
     payer: PlayerId,
