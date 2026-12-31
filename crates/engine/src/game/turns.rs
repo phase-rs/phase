@@ -1767,7 +1767,7 @@ fn finish_enter_phase(state: &mut GameState, next: Phase, events: &mut Vec<GameE
     // untap step an effect added (CR 500.8–500.10), which begins no turn; a
     // skipped untap step still enters Untap and reaches this completion
     // (CR 500.11). Journaled in the new turn after the journal reset in
-    // `begin_next_turn`.
+    // `start_next_turn`.
     if next == Phase::Untap && !in_added_unit(state) {
         super::layers::prune_until_next_turn_effects(state, state.active_player);
         expire_until_controllers_next_turn_start_delayed_triggers(state);
@@ -2006,9 +2006,10 @@ pub(crate) fn select_next_turn_after_completion(
 
 /// CR 800.4i + CR 800.4m: when turn order passes a departed player's seat, the
 /// turn they would have taken would have begun. Their last-turn attack record
-/// and their transient continuous effects lasting until that turn, or until its
-/// end, expire then. Goad and detain marks, stored restrictions and
-/// replacements, delayed triggers and casting permissions are not covered.
+/// and the transient continuous effects lasting until that turn, its untap,
+/// upkeep or end step, or its end, expire then. Goad and detain marks, stored
+/// restrictions and replacements, delayed triggers and casting permissions are
+/// not covered.
 ///
 /// CR 805.4: on shared team turns a departed member's turn is their team's, so
 /// these expire when that team's next turn begins: not as the walk leaves the
@@ -2256,6 +2257,15 @@ pub fn start_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
         .keys()
         .map(|&seat| (seat, state.records_loops_for(seat)))
         .collect();
+    // P1 retention policy (not a CR rule): the resolved-rules provenance
+    // journal only has consumers within a payment/announcement window, and a
+    // turn transition cannot begin with a payment in flight (the stack is
+    // empty, prompts are settled, and mana pools drained at step end per
+    // CR 106.4). Truncating here bounds journal growth to one turn until the
+    // CR 734 settlement consumer defines the real retention window. Before the
+    // boundary below and once for all the turns it skips, so what ends there
+    // (CR 800.4m) stays journaled.
+    state.reset_resolved_rules_journal();
     begin_next_turn(state, events);
     // CR 102.1 + CR 805.4a + CR 733.2a: a hold scoped to some players' turns opens or closes its
     // window here with no message from its seat, so the window's evidence ends at the boundary.
@@ -2490,19 +2500,12 @@ fn begin_next_turn(state: &mut GameState, events: &mut Vec<GameEvent>) {
     // per-turn record; it resets with the other "this turn" trackers.
     state.triggered_abilities_added_mana_this_turn.clear();
     state.reset_once_per_turn_permissions();
-    // P1 retention policy (not a CR rule): the resolved-rules provenance
-    // journal only has consumers within a payment/announcement window, and a
-    // turn transition cannot begin with a payment in flight (the stack is
-    // empty, prompts are settled, and mana pools drained at step end per
-    // CR 106.4). Truncating here bounds journal growth to one turn until the
-    // CR 734 settlement consumer defines the real retention window.
-    state.reset_resolved_rules_journal();
     // CR 514.2 + CR 500.7 + CR 805.4a: the turn has committed here (both turn-skip
     // gates returned above). Arm "until the end of that player's next turn"
     // prohibitions and casting permissions now, not at the untap step: a skipped
     // untap step (Stasis, SkipNextStep) still begins this turn. Idempotent. After
-    // the journal reset, so the prohibitions' arming is journaled in the turn it
-    // begins.
+    // `start_next_turn`'s journal reset, so the prohibitions' arming is journaled
+    // in the turn it begins.
     arm_next_turn_restrictions(state, state.active_player);
     super::layers::arm_grantee_next_turn_casting_permissions(state, state.active_player);
     // CR 602.2: Reset the per-turn activated-ability journal ("the first

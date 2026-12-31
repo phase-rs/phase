@@ -507,13 +507,13 @@ fn blinding_beams_hold_ends_where_its_departed_targets_turn_would_begin() {
     assert_eq!(runner.state().active_player, P0);
     assert_eq!(holds(&runner), hold);
 
-    let journaled = runner.state().resolved_rules_journal.entries().len();
+    // The journal starts afresh at each turn boundary, so it holds only what ended there or since.
     to_next_upkeep_of(&mut runner, P2);
     assert_eq!(holds(&runner), []);
     let retired = runner
         .state()
         .resolved_rules_journal
-        .entries_since(journaled)
+        .entries()
         .iter()
         .filter_map(|entry| match &entry.command {
             Some(ResolvedRulesCommand::ContinuousEffect(edit)) => match edit.as_ref() {
