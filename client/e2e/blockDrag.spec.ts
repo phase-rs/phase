@@ -73,11 +73,12 @@ function boardObject(key: Key, id: number, owner: PlayerId, zone: Zone, override
   return {
     ...nativeObjectDefaults,
     ...gameObjectFactory.ownedBy(owner).withId(id).named(card.name).params({
-      zone, base_name: card.name, card_types: card.card_type, base_card_types: card.card_type,
-      mana_cost: card.mana_cost, base_mana_cost: card.mana_cost,
-      power: card.power, base_power: card.power, toughness: card.toughness, base_toughness: card.toughness,
+      zone, card_types: card.card_type, mana_cost: card.mana_cost, power: card.power, toughness: card.toughness,
       ...overrides,
     }).build(),
+    // The engine's printed values, which the client's type does not carry.
+    base_name: card.name, base_card_types: card.card_type, base_mana_cost: card.mana_cost,
+    base_power: card.power, base_toughness: card.toughness,
   };
 }
 
