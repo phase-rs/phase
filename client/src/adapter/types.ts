@@ -3992,6 +3992,7 @@ export type DistributionScope =
 export type DistributionUnit =
   | { type: "Damage" }
   | { type: "EvenSplitDamage" }
+  | { type: "Prevention" }
   | { type: "Counters"; data: string }
   | { type: "Life" };
 
