@@ -22656,7 +22656,7 @@ enum KeeperChooserScope {
     /// (Duneblast, Mount Doom).
     Controller,
     /// "each player …" (Single Combat, Razia's Purification, Planetary
-    /// Annihilation, Limited Resources, Promise of Loyalty).
+    /// Annihilation, Limited Resources, Promise of Loyalty, Keldon Firebombers).
     EachPlayer,
     /// "each opponent …" (No One Will Hear Your Cries).
     EachOpponent,
@@ -22670,7 +22670,8 @@ enum KeeperChooserScope {
 /// The head-verb axis: HOW the keeper is nominated.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum KeeperHead {
-    /// "chooses <quantifier> <domain>".
+    /// "chooses <quantifier> <domain>", or the exception order
+    /// "sacrifices all <domain> except for <quantifier>".
     Choose,
     /// CR 122.1: "puts <quantifier> <type> counter[s] on <quantifier> <domain>".
     /// The keeper is nominated BY receiving a counter, so the printed counter
@@ -22729,7 +22730,9 @@ struct KeeperDisposeHead {
     quantifier: KeeperQuantifier,
     filter: TargetFilter,
     verb: KeeperDisposalVerb,
-    connector: KeeperTailConnector,
+    /// `None` for the one-clause "sacrifices all … except for N" order, where
+    /// `keeper_end` and `disposal_span` both cover the whole instruction.
+    connector: Option<KeeperTailConnector>,
     /// Offset at which the keeper phrase ends (the connector's first byte).
     keeper_end: usize,
     /// Span of the disposal tail — "sacrifices the rest".
@@ -22748,70 +22751,29 @@ fn parse_keeper_count(input: &str) -> OracleResult<'_, u32> {
     terminated(nom_primitives::parse_number, space1).parse(input)
 }
 
-/// CR 608.2c + CR 701.8a + CR 701.21a: the whole-instruction head grammar for
-/// the keeper-and-dispose class — "[each player|each opponent|that player] <head>
-/// <quantifier> <domain> [they control](, then| and|. )<dispose> the rest".
-///
-/// Every axis is one `alt()`, chained in printed order. The disposal tail must
-/// follow the control clause IMMEDIATELY; that adjacency is what makes the
-/// declined classes decline at a step a test can name rather than being swept
-/// up by a `take_until` reach for the tail. It is why "Choose a creature at
-/// random, then destroy the rest" (Last One Standing) and "Each player chooses
-/// six lands they control. Destroy all other permanents" (Urza's Sylex) fail
-/// here, at the separator and at `" the rest"` respectively.
-///
-/// The supported-combination gate lives INSIDE this combinator, so the
-/// classifier predicate (`is_keeper_dispose_head`) — which runs this same
-/// grammar to decide whether to route a line here at all — never routes away
-/// a line the gate itself refuses. That does not extend past the head: the
-/// lowering that consumes this head's output (`parse_keeper_dispose_rest_ir`)
-/// has its own post-head `return None` paths (for example the
-/// `TargetFilter::Typed` refutation in the `Controller` scope arm), which this
-/// grammar cannot see and which are fail-soft — a line that reaches one is
-/// declined, not misparsed, and no printed card currently reaches one.
-fn parse_keeper_dispose_head(input: &str) -> OracleResult<'_, KeeperDisposeHead> {
-    let start = input;
-    let offset = |rest: &str| start.len() - rest.len();
+/// Where the keeper phrase stops and the disposal clause starts.
+struct KeeperSplit<'a> {
+    connector: KeeperTailConnector,
+    /// Input remaining after the keeper phrase.
+    after_keeper: &'a str,
+    /// Input remaining at the disposal verb.
+    disposal: &'a str,
+}
 
-    let (rest, scope) = map(
-        opt(alt((
-            value(KeeperChooserScope::EachPlayer, tag("each player ")),
-            value(KeeperChooserScope::EachOpponent, tag("each opponent ")),
-            value(KeeperChooserScope::ThatPlayer, tag("that player ")),
-        ))),
-        |scope| scope.unwrap_or(KeeperChooserScope::Controller),
-    )
-    .parse(input)?;
+/// Everything a keeper-and-dispose instruction prints after its subject, in
+/// either word order.
+struct KeeperBody<'a> {
+    head: KeeperHead,
+    quantifier: KeeperQuantifier,
+    filter: TargetFilter,
+    verb: KeeperDisposalVerb,
+    /// `None` when one clause both names the keepers and disposes of the rest.
+    split: Option<KeeperSplit<'a>>,
+}
 
-    let (rest, head) = alt((
-        value(KeeperHead::Choose, alt((tag("chooses "), tag("choose ")))),
-        map(
-            (
-                alt((tag("puts "), tag("put "))),
-                parse_keeper_count,
-                nom_primitives::parse_counter_type_typed,
-                tag(" counter"),
-                opt(tag("s")),
-                tag(" on "),
-            ),
-            |(_, count, counter_type, ..)| KeeperHead::Counter {
-                counter_type,
-                count,
-            },
-        ),
-    ))
-    .parse(rest)?;
-
-    let (rest, quantifier) = alt((
-        map(
-            preceded(tag("up to "), parse_keeper_count),
-            KeeperQuantifier::UpTo,
-        ),
-        map(parse_keeper_count, KeeperQuantifier::Exact),
-    ))
-    .parse(rest)?;
-
-    let (rest, filter) = nom_target::parse_type_phrase(rest)?;
+/// The domain axis: "<type phrase> [they control]".
+fn parse_keeper_domain(input: &str) -> OracleResult<'_, TargetFilter> {
+    let (rest, filter) = nom_target::parse_type_phrase(input)?;
 
     // CR 607.2d boundary: the type phrase admits "the chosen player controls"
     // (scheme statics), but a keeper head's domain is each nominating seat's
@@ -22854,17 +22816,12 @@ fn parse_keeper_dispose_head(input: &str) -> OracleResult<'_, KeeperDisposeHead>
         ]),
     ))
     .parse(rest)?;
-    let keeper_end = offset(rest);
+    Ok((rest, filter))
+}
 
-    let (rest, connector) = alt((
-        value(KeeperTailConnector::Then, tag(", then ")),
-        value(KeeperTailConnector::And, tag(" and ")),
-        value(KeeperTailConnector::Sentence, tag(". ")),
-    ))
-    .parse(rest)?;
-    let disposal_start = offset(rest);
-
-    let (rest, verb) = alt((
+/// The disposal-verb axis.
+fn parse_keeper_disposal_verb(input: &str) -> OracleResult<'_, KeeperDisposalVerb> {
+    alt((
         value(
             KeeperDisposalVerb::Sacrifice,
             alt((tag("sacrifices"), tag("sacrifice"))),
@@ -22874,9 +22831,149 @@ fn parse_keeper_dispose_head(input: &str) -> OracleResult<'_, KeeperDisposeHead>
             alt((tag("destroys"), tag("destroy"))),
         ),
     ))
+    .parse(input)
+}
+
+/// "<head> <quantifier> <domain> [they control](, then| and|. )<dispose> the rest".
+fn parse_keeper_then_dispose_body(input: &str) -> OracleResult<'_, KeeperBody<'_>> {
+    let (rest, head) = alt((
+        value(KeeperHead::Choose, alt((tag("chooses "), tag("choose ")))),
+        map(
+            (
+                alt((tag("puts "), tag("put "))),
+                parse_keeper_count,
+                nom_primitives::parse_counter_type_typed,
+                tag(" counter"),
+                opt(tag("s")),
+                tag(" on "),
+            ),
+            |(_, count, counter_type, ..)| KeeperHead::Counter {
+                counter_type,
+                count,
+            },
+        ),
+    ))
+    .parse(input)?;
+
+    let (rest, quantifier) = alt((
+        map(
+            preceded(tag("up to "), parse_keeper_count),
+            KeeperQuantifier::UpTo,
+        ),
+        map(parse_keeper_count, KeeperQuantifier::Exact),
+    ))
     .parse(rest)?;
+
+    let (after_keeper, filter) = parse_keeper_domain(rest)?;
+
+    let (disposal, connector) = alt((
+        value(KeeperTailConnector::Then, tag(", then ")),
+        value(KeeperTailConnector::And, tag(" and ")),
+        value(KeeperTailConnector::Sentence, tag(". ")),
+    ))
+    .parse(after_keeper)?;
+
+    let (rest, verb) = parse_keeper_disposal_verb(disposal)?;
     let (rest, _) = tag(" the rest").parse(rest)?;
+
+    Ok((
+        rest,
+        KeeperBody {
+            head,
+            quantifier,
+            filter,
+            verb,
+            split: Some(KeeperSplit {
+                connector,
+                after_keeper,
+                disposal,
+            }),
+        },
+    ))
+}
+
+/// CR 101.4 + CR 701.21a: "<sacrifices> all <domain> [they control] except for
+/// <N>" names the keepers by exception (Keldon Firebombers: "each player
+/// sacrifices all lands they control except for three."). It is the same
+/// instruction as "chooses three lands they control, then sacrifices the rest".
+fn parse_dispose_except_keepers_body(input: &str) -> OracleResult<'_, KeeperBody<'_>> {
+    let (rest, verb) = parse_keeper_disposal_verb(input)?;
+    let (rest, _) = tag(" all ").parse(rest)?;
+    let (rest, filter) = parse_keeper_domain(rest)?;
+    let (rest, _) = tag(" except for ").parse(rest)?;
+    let (rest, quantifier) =
+        map(nom_primitives::parse_number, KeeperQuantifier::Exact).parse(rest)?;
+
+    Ok((
+        rest,
+        KeeperBody {
+            head: KeeperHead::Choose,
+            quantifier,
+            filter,
+            verb,
+            split: None,
+        },
+    ))
+}
+
+/// CR 608.2c + CR 701.8a + CR 701.21a: the whole-instruction head grammar for
+/// the keeper-and-dispose class — "[each player|each opponent|that player] <head>
+/// <quantifier> <domain> [they control](, then| and|. )<dispose> the rest", or
+/// the exception order "[scope] <dispose> all <domain> [they control] except for
+/// <count>".
+///
+/// Every axis is one `alt()`, chained in printed order. In the first order the
+/// disposal tail must follow the control clause IMMEDIATELY; that adjacency is
+/// what makes the declined classes decline at a step a test can name rather than
+/// being swept up by a `take_until` reach for the tail. It is why "Choose a creature at
+/// random, then destroy the rest" (Last One Standing) and "Each player chooses
+/// six lands they control. Destroy all other permanents" (Urza's Sylex) fail
+/// here, at the separator and at `" the rest"` respectively.
+///
+/// The supported-combination gate lives INSIDE this combinator, so the
+/// classifier predicate (`is_keeper_dispose_head`) — which runs this same
+/// grammar to decide whether to route a line here at all — never routes away
+/// a line the gate itself refuses. That does not extend past the head: the
+/// lowering that consumes this head's output (`parse_keeper_dispose_rest_ir`)
+/// has its own post-head `return None` paths (for example the
+/// `TargetFilter::Typed` refutation in the `Controller` scope arm), which this
+/// grammar cannot see and which are fail-soft — a line that reaches one is
+/// declined, not misparsed, and no printed card currently reaches one.
+fn parse_keeper_dispose_head(input: &str) -> OracleResult<'_, KeeperDisposeHead> {
+    let start = input;
+    let offset = |rest: &str| start.len() - rest.len();
+
+    let (rest, scope) = map(
+        opt(alt((
+            value(KeeperChooserScope::EachPlayer, tag("each player ")),
+            value(KeeperChooserScope::EachOpponent, tag("each opponent ")),
+            value(KeeperChooserScope::ThatPlayer, tag("that player ")),
+        ))),
+        |scope| scope.unwrap_or(KeeperChooserScope::Controller),
+    )
+    .parse(input)?;
+
+    let (rest, body) = alt((
+        parse_keeper_then_dispose_body,
+        parse_dispose_except_keepers_body,
+    ))
+    .parse(rest)?;
+    let KeeperBody {
+        head,
+        quantifier,
+        filter,
+        verb,
+        split,
+    } = body;
     let disposal_end = offset(rest);
+    let (connector, keeper_end, disposal_start) = match split {
+        Some(split) => (
+            Some(split.connector),
+            offset(split.after_keeper),
+            offset(split.disposal),
+        ),
+        None => (None, disposal_end, 0),
+    };
 
     // A trailing sentence is admitted only at a real sentence boundary, so a
     // dangling fragment can never be absorbed into the instruction silently.
@@ -23062,8 +23159,9 @@ fn that_player_keeper_scope(ctx: &ParseContext) -> Option<PlayerFilter> {
 }
 
 /// CR 608.2c + CR 701.8a + CR 701.21a + CR 101.4: Whole-body recognizer for the
-/// keeper-and-dispose class — one keeper nomination followed immediately by a
-/// disposal of everything else in the same domain.
+/// keeper-and-dispose class — one keeper nomination and a disposal of everything
+/// else in the same domain. The nomination either precedes the disposal or is
+/// printed as its exception.
 ///
 /// Two lowerings, selected by the chooser axis:
 /// * `Controller` → `ChooseObjectsIntoTrackedSet` + `DestroyAll` over the same
@@ -23157,7 +23255,7 @@ fn parse_keeper_dispose_rest_ir(
                             cardinality: None,
                             eligibility: None,
                         }),
-                        Some(head.connector.boundary()),
+                        head.connector.map(KeeperTailConnector::boundary),
                         ClauseDisposition::Emit {
                             followup: None,
                             intrinsic: None,

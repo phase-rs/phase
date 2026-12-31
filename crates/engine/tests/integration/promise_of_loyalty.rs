@@ -45,6 +45,9 @@ const SINGLE_COMBAT: &str = "Each player chooses a creature or planeswalker they
 const PLANETARY_ANNIHILATION: &str = "Each player chooses six lands they control, then sacrifices the rest. Planetary Annihilation deals 6 damage to each creature.";
 /// Limited Resources' enters-the-battlefield trigger, verbatim.
 const LIMITED_RESOURCES: &str = "When this enchantment enters, each player chooses five lands they control and sacrifices the rest.";
+
+const KELDON_FIREBOMBERS: &str =
+    "When this creature enters, each player sacrifices all lands they control except for three.";
 /// Winding Constrictor, verbatim. Regenerate with
 /// `jq -r '.["winding constrictor"].oracle_text' client/public/card-data.json`.
 /// A real counter-doubling multiplier, controlled by the same player as the
@@ -1057,6 +1060,167 @@ fn planetary_annihilation_deals_six_to_each_surviving_creature() {
         runner.state().objects[&survivor].damage_marked(Reader::Outside),
         6,
         "each creature takes the printed six damage"
+    );
+}
+
+fn add_lands(scenario: &mut GameScenario, player: PlayerId, count: usize) -> Vec<ObjectId> {
+    (0..count)
+        .map(|_| scenario.add_basic_land(player, engine::types::mana::ManaColor::Red))
+        .collect()
+}
+
+fn assert_zone(runner: &GameRunner, ids: &[ObjectId], zone: Zone, why: &str) {
+    for id in ids {
+        assert_eq!(runner.state().objects[id].zone, zone, "{why}");
+    }
+}
+
+/// CR 701.21a + CR 609.3: Keldon Firebombers' player keeps three lands of their
+/// own choice, and a player with fewer than three is not asked.
+#[test]
+fn keldon_firebombers_keeps_three_lands_of_each_players_choice() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let p0_lands = add_lands(&mut scenario, P0, 2);
+    let p1_lands = add_lands(&mut scenario, P1, 5);
+    let bystander = scenario.add_creature(P1, "Bystander", 2, 2).id();
+    // Cast, so the enters trigger genuinely fires.
+    let firebombers = scenario
+        .add_creature_to_hand_from_oracle(P0, "Keldon Firebombers", 3, 3, KELDON_FIREBOMBERS)
+        .id();
+
+    let mut runner = scenario.build();
+    drop(runner.cast(firebombers).resolve());
+    let WaitingFor::KeepExactPermanentsChoice {
+        player,
+        eligible,
+        required_count,
+        minimum_count,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!(
+            "P1 must choose three lands, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P1);
+    assert_eq!(*required_count, 3);
+    assert_eq!(*minimum_count, None);
+    let mut eligible = eligible.clone();
+    eligible.sort_unstable();
+    let mut expected = p1_lands.clone();
+    expected.sort_unstable();
+    assert_eq!(eligible, expected, "exactly P1's own lands are eligible");
+
+    let kept = vec![p1_lands[0], p1_lands[2], p1_lands[4]];
+    runner
+        .act(GameAction::ChooseKeptPermanents { kept: kept.clone() })
+        .expect("P1 keeps three lands");
+    runner.advance_until_stack_empty();
+
+    assert_zone(&runner, &kept, Zone::Battlefield, "the chosen lands stay");
+    assert_zone(
+        &runner,
+        &[p1_lands[1], p1_lands[3]],
+        Zone::Graveyard,
+        "the unchosen lands are sacrificed",
+    );
+    assert_zone(
+        &runner,
+        &p0_lands,
+        Zone::Battlefield,
+        "P0 has fewer than three",
+    );
+    assert_zone(
+        &runner,
+        &[bystander, firebombers],
+        Zone::Battlefield,
+        "only lands are sacrificed",
+    );
+    assert!(runner.state().stack.is_empty());
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+}
+
+/// CR 101.4: choices are made in APNAP order, then every unchosen land is
+/// sacrificed at once. Seats at and below three lands are never prompted.
+#[test]
+fn keldon_firebombers_multiplayer_choices_precede_the_sacrifice() {
+    const P3: PlayerId = PlayerId(3);
+    let mut scenario = GameScenario::new_n_player(4, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let p0_lands = add_lands(&mut scenario, P0, 5);
+    let p1_lands = add_lands(&mut scenario, P1, 3);
+    let p2_lands = add_lands(&mut scenario, P2, 4);
+    let p3_lands = add_lands(&mut scenario, P3, 1);
+    let firebombers = scenario
+        .add_creature_to_hand_from_oracle(P0, "Keldon Firebombers", 3, 3, KELDON_FIREBOMBERS)
+        .id();
+
+    let mut runner = scenario.build();
+    drop(runner.cast(firebombers).resolve());
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::KeepExactPermanentsChoice {
+                player: P0,
+                required_count: 3,
+                ..
+            }
+        ),
+        "the active player chooses first: {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseKeptPermanents {
+            kept: p0_lands[2..].to_vec(),
+        })
+        .expect("P0 keeps three lands");
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::KeepExactPermanentsChoice {
+                player: P2,
+                required_count: 3,
+                ..
+            }
+        ),
+        "P1 has exactly three lands and is skipped: {:?}",
+        runner.state().waiting_for
+    );
+    for lands in [&p0_lands, &p1_lands, &p2_lands, &p3_lands] {
+        assert_zone(
+            &runner,
+            lands,
+            Zone::Battlefield,
+            "nothing is sacrificed while a choice is open",
+        );
+    }
+
+    // No further action between this answer and the checks: one submission
+    // must sweep both seats.
+    runner
+        .act(GameAction::ChooseKeptPermanents {
+            kept: p2_lands[1..].to_vec(),
+        })
+        .expect("P2 keeps three lands");
+    assert_zone(
+        &runner,
+        &[p0_lands[0], p0_lands[1], p2_lands[0]],
+        Zone::Graveyard,
+        "every unchosen land is sacrificed together",
+    );
+    for lands in [&p0_lands[2..], &p1_lands, &p2_lands[1..], &p3_lands] {
+        assert_zone(&runner, lands, Zone::Battlefield, "the kept lands stay");
+    }
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. }),
+        "P3 is never prompted: {:?}",
+        runner.state().waiting_for
     );
 }
 
