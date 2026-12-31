@@ -19,7 +19,6 @@ pub(crate) struct Hooks {
     bootstrap: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
     cutover: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
     terminal_prepare: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
-    reconnect_lock: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
     reconnect_queued: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
     identity_read: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
     quota_flush: Arc<Mutex<Option<Arc<BootstrapGate>>>>,
@@ -316,26 +315,13 @@ impl Hooks {
         gate
     }
 
-    pub(crate) fn arm_reconnect_lock(&self) -> Arc<BootstrapGate> {
-        let gate = Arc::new(BootstrapGate::default());
-        *self.reconnect_lock.lock() = Some(gate.clone());
-        gate
-    }
-
-    pub(crate) async fn before_reconnect_lock(&self) {
-        let gate = self.reconnect_lock.lock().take();
-        if let Some(gate) = gate {
-            gate.entered.notify_one();
-            gate.release.notified().await;
-        }
-    }
-
     pub(crate) fn arm_reconnect_queued(&self) -> Arc<BootstrapGate> {
         let gate = Arc::new(BootstrapGate::default());
         *self.reconnect_queued.lock() = Some(gate.clone());
         gate
     }
 
+    /// Awaits `lock`, reporting an armed gate once the lock is queued for.
     pub(crate) async fn await_reconnect_lock<T>(&self, lock: impl Future<Output = T>) -> T {
         let gate = self.reconnect_queued.lock().take();
         let Some(gate) = gate else {
