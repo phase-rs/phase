@@ -145,7 +145,7 @@ fn player_filter_has_x_mana_value_constraint(player: &PlayerFilter) -> bool {
         PlayerFilter::AllExcept { exclude, .. } => {
             player_filter_has_x_mana_value_constraint(exclude)
         }
-        PlayerFilter::AnyOf { filters } => filters
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .any(player_filter_has_x_mana_value_constraint),
         PlayerFilter::OpponentDealtDamage { source, .. } => source
@@ -165,6 +165,7 @@ fn player_filter_has_x_mana_value_constraint(player: &PlayerFilter) -> bool {
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay
@@ -200,6 +201,12 @@ fn rewrite_x_mana_value_constraint_player(
             relation: *relation,
         },
         PlayerFilter::AnyOf { filters } => PlayerFilter::AnyOf {
+            filters: filters
+                .iter()
+                .map(|f| rewrite_x_mana_value_constraint_player(f, announced_x))
+                .collect(),
+        },
+        PlayerFilter::AllOf { filters } => PlayerFilter::AllOf {
             filters: filters
                 .iter()
                 .map(|f| rewrite_x_mana_value_constraint_player(f, announced_x))

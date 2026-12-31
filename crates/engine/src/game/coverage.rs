@@ -981,7 +981,12 @@ fn fmt_typed_filter(tf: &TypedFilter) -> String {
                 parts.push(format!("controlled by {}", fmt_player_filter(player)))
             }
             FilterProp::WasPlayed => parts.push("was played".into()),
-            FilterProp::CastFromZone { zone } => parts.push(format!("cast from {zone:?}")),
+            FilterProp::CastFromZone { zone, owner } => {
+                parts.push(match owner {
+                    Some(owner) => format!("cast from {zone:?} ({})", fmt_controller(owner)),
+                    None => format!("cast from {zone:?}"),
+                });
+            }
             FilterProp::CastThisTurn { caster } => {
                 parts.push(format!("cast this turn ({})", fmt_controller(caster)))
             }
@@ -1637,6 +1642,7 @@ fn fmt_duration(d: &Duration) -> String {
         Duration::UntilEndOfNextTurnOf { player } => {
             format!("until end of next turn ({})", fmt_player_scope(player))
         }
+        Duration::UntilEndOfAddedCombat { .. } => "until end of added combat".to_string(),
         Duration::UntilEndOfGrantedTurn { .. } => "until end of granted turn".to_string(),
         Duration::UntilHostLeavesPlay => "while on battlefield".to_string(),
         Duration::WhileHostOnBattlefield => "while it remains on the battlefield".to_string(),
@@ -2620,6 +2626,7 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
         PlayerFilter::OpponentAttackingEnchantedPlayer => {
             "each opponent attacking the enchanted player"
         }
+        PlayerFilter::BeingAttacked => "each player being attacked",
         PlayerFilter::All => "each player",
         // CR 109.4: `AllExcept` is a recursive carrier — the excluded player is
         // itself a `PlayerFilter`, so two different exclusions must not render
@@ -2641,6 +2648,14 @@ fn fmt_player_filter(pf: &PlayerFilter) -> String {
                 .map(fmt_player_filter)
                 .collect::<Vec<_>>()
                 .join(" and ");
+        }
+        // `AllOf` is a recursive carrier; it must not render like the union.
+        PlayerFilter::AllOf { filters } => {
+            return filters
+                .iter()
+                .map(fmt_player_filter)
+                .collect::<Vec<_>>()
+                .join(" who are also ");
         }
         PlayerFilter::HighestSpeed => "each player with the highest speed",
         PlayerFilter::ZoneChangedThisWay => "each player who changed a card this way",
@@ -3418,8 +3433,16 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
         | Effect::Suspect { target, .. }
         | Effect::Unsuspect { target, .. }
         | Effect::Connive { target, .. }
-        | Effect::PhaseOut { target }
-        | Effect::PhaseIn { target }
+        // CR 115.10a + CR 702.26a: only Single-scope phase-out/phase-in reports
+        // a `target`; mass All reports a `filter` below.
+        | Effect::PhaseOut {
+            scope: EffectScope::Single,
+            target,
+        }
+        | Effect::PhaseIn {
+            scope: EffectScope::Single,
+            target,
+        }
         // CR 701.27a: single-scope Transform reports its `target` like other
         // single-target effects; mass Transform (scope:All) reports a `filter` below.
         | Effect::Transform {
@@ -3507,6 +3530,16 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             ..
         }
         | Effect::Regenerate {
+            scope: EffectScope::All,
+            target,
+        }
+        // CR 115.10a + CR 702.26a: mass phase-out/phase-in reports its
+        // non-targeting population under `filter`.
+        | Effect::PhaseOut {
+            scope: EffectScope::All,
+            target,
+        }
+        | Effect::PhaseIn {
             scope: EffectScope::All,
             target,
         }
@@ -3616,13 +3649,25 @@ fn effect_details(effect: &Effect) -> Vec<(String, String)> {
             count,
             tapped,
             attack_destination,
+            attack_requirement,
             attach_to,
             enters_blocking,
             additional_members,
             ..
         } => {
             let mut desc = String::new();
-            if !matches!(count, QuantityExpr::Fixed { value: 1 }) {
+            if let Some(req) = attack_requirement {
+                desc.push_str(&format!(
+                    "{} for {} — ",
+                    fmt_quantity(count),
+                    fmt_player_filter(&req.defenders)
+                ));
+                let window = match &req.duration {
+                    Duration::Permanent => "each combat".to_owned(),
+                    other => fmt_duration(other),
+                };
+                d.push(("must attack".into(), format!("that player if able ({window})")));
+            } else if !matches!(count, QuantityExpr::Fixed { value: 1 }) {
                 desc.push_str(&format!("{}× ", fmt_quantity(count)));
             }
             // CR 208.1: only creature tokens have power/toughness; suppress the
@@ -5688,6 +5733,7 @@ fn fmt_trigger_condition(
         TC::SolveConditionMet => "solve condition met".into(),
         TC::ClassLevelGE { level } => format!("class level ≥ {level}"),
         TC::SourceIsHarnessed => "source is harnessed".into(),
+        TC::SourceIsSolved => "source is solved".into(),
         TC::AttractionVisitRoll { min, max } => format!("attraction roll {min}-{max}"),
         TC::WasCast { zone, .. } => match zone {
             Some(z) => format!("cast from {}", fmt_zone(z)),
@@ -12651,6 +12697,7 @@ fn extract_trigger_condition_features(
         | TriggerCondition::SolveConditionMet
         | TriggerCondition::ClassLevelGE { .. }
         | TriggerCondition::SourceIsHarnessed
+        | TriggerCondition::SourceIsSolved
         | TriggerCondition::AttractionVisitRoll { .. }
         | TriggerCondition::WasCast { .. }
         | TriggerCondition::WasPlayed
@@ -12735,15 +12782,8 @@ fn extract_quantity_features(qty: &QuantityExpr, features: &mut HashMap<String, 
             // the same `PlayerCount` key (`record_feature` merges, `Unhandled` winning),
             // so an attr the per-candidate reader fails closed on cannot be advertised
             // as supported. No new published feature key.
-            if let QuantityRef::PlayerCount {
-                filter: PlayerFilter::PlayerAttribute { attr, .. },
-            } = qref
-            {
-                record_feature(
-                    features,
-                    ResolverFeatureFamily::QuantityRef.key("PlayerCount"),
-                    window_attr_support(attr),
-                );
+            if let QuantityRef::PlayerCount { filter } = qref {
+                record_player_count_attr_support(filter, features);
             }
         }
         QuantityExpr::Offset { inner, .. }
@@ -12763,6 +12803,62 @@ fn extract_quantity_features(qty: &QuantityExpr, features: &mut HashMap<String, 
             extract_quantity_features(left, features);
             extract_quantity_features(right, features);
         }
+    }
+}
+
+/// Record the support of every per-candidate `PlayerAttribute` attr under a
+/// `PlayerCount` population, descending through the `AllOf` / `AnyOf` member
+/// combinators (Norn's Decree: `AllOf[BeingAttacked, PlayerAttribute{poison}]`)
+/// and the `AllExcept` exclusion, so a nested attr the per-candidate reader
+/// fails closed on stays visible.
+/// Other player filters carry no per-candidate attr.
+fn record_player_count_attr_support(
+    filter: &PlayerFilter,
+    features: &mut HashMap<String, FeatureSupport>,
+) {
+    match filter {
+        PlayerFilter::PlayerAttribute { attr, .. } => record_feature(
+            features,
+            ResolverFeatureFamily::QuantityRef.key("PlayerCount"),
+            window_attr_support(attr),
+        ),
+        PlayerFilter::AllOf { filters } | PlayerFilter::AnyOf { filters } => {
+            for member in filters {
+                record_player_count_attr_support(member, features);
+            }
+        }
+        PlayerFilter::AllExcept { exclude, .. } => {
+            record_player_count_attr_support(exclude, features);
+        }
+        PlayerFilter::Controller
+        | PlayerFilter::Opponent
+        | PlayerFilter::DefendingPlayer
+        | PlayerFilter::OpponentLostLife
+        | PlayerFilter::OpponentGainedLife
+        | PlayerFilter::HasLostTheGame
+        | PlayerFilter::OpponentDealtDamage { .. }
+        | PlayerFilter::OpponentAttacked { .. }
+        | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
+        | PlayerFilter::All
+        | PlayerFilter::HighestSpeed
+        | PlayerFilter::ZoneChangedThisWay
+        | PlayerFilter::PerformedActionThisWay { .. }
+        | PlayerFilter::OwnersOfCardsExiledBySource
+        | PlayerFilter::TriggeringPlayer
+        | PlayerFilter::TriggeringSourceController
+        | PlayerFilter::OpponentOtherThanTriggering
+        | PlayerFilter::OpponentOfTriggeringPlayer
+        | PlayerFilter::OpponentOfTriggeringPlayerNotAttacked
+        | PlayerFilter::VotedFor { .. }
+        | PlayerFilter::ParentObjectTargetController
+        | PlayerFilter::ControlsCount { .. }
+        | PlayerFilter::ChosenPlayer { .. }
+        | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::GrantingObjectCaster
+        | PlayerFilter::TargetPlayer
+        | PlayerFilter::DeclaredPlayers { .. }
+        | PlayerFilter::TrackedSetPossessor { .. } => {}
     }
 }
 
@@ -12922,7 +13018,16 @@ fn extract_effect_quantity_features(
         Effect::ChangeSpeed { amount, .. } => extract_quantity_features(amount, features),
         Effect::PutCounter { count, .. } => extract_quantity_features(count, features),
         Effect::PutCounterAll { count, .. } => extract_quantity_features(count, features),
-        Effect::Token { count, .. } => extract_quantity_features(count, features),
+        Effect::Token {
+            count,
+            attack_requirement,
+            ..
+        } => {
+            extract_quantity_features(count, features);
+            if let Some(req) = attack_requirement {
+                extract_quantity_features(&req.player_count(), features);
+            }
+        }
         Effect::Pump {
             power, toughness, ..
         } => {
@@ -13560,6 +13665,20 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
                 Unhandled
             },
         ),
+        // CR 102.1 + CR 608.2c: supported only when every member is (the
+        // intersection resolves each member through `players_for_filter` /
+        // `matches_player_scope`).
+        PlayerFilter::AllOf { filters } => (
+            "AllOf",
+            if filters
+                .iter()
+                .all(|member| player_filter_feature(member).1 == Handled)
+            {
+                Handled
+            } else {
+                Unhandled
+            },
+        ),
         PlayerFilter::Opponent => ("Opponent", Handled),
         PlayerFilter::DefendingPlayer => ("DefendingPlayer", Handled),
         PlayerFilter::OpponentLostLife => ("OpponentLostLife", Handled),
@@ -13570,6 +13689,9 @@ fn player_filter_feature(scope: &PlayerFilter) -> (&'static str, FeatureSupport)
         PlayerFilter::OpponentAttackingEnchantedPlayer => {
             ("OpponentAttackingEnchantedPlayer", Handled)
         }
+        // CR 506.3 + CR 508.6 + CR 506.4: resolved live by
+        // `combat::player_is_being_attacked` through `matches_player_scope`.
+        PlayerFilter::BeingAttacked => ("BeingAttacked", Handled),
         PlayerFilter::HighestSpeed => ("HighestSpeed", Handled),
         // CR 109.4: the ability's controller alone. Resolved by
         // `speed_effects::players_for_filter` and `matches_player_scope`.
@@ -13834,10 +13956,18 @@ fn ability_places_counter(def: &AbilityDefinition, counter_type: &CounterType) -
 /// keyword grant instead: the mana ability itself has no duration, and casting
 /// applies the grant's duration when the mana is spent. A `Permanent` grant
 /// (Hall of the Bandit Lord) expresses no duration, so it never satisfies
-/// duration text on the line.
+/// duration text on the line. A token's "attacks that player this turn if able"
+/// requirement carries its own duration under the same rule.
 fn ability_carries_duration(def: &AbilityDefinition) -> bool {
     if def.duration.is_some() {
         return true;
+    }
+    if let Effect::Token {
+        attack_requirement: Some(requirement),
+        ..
+    } = &*def.effect
+    {
+        return requirement.duration != Duration::Permanent;
     }
     let Effect::Mana { grants, .. } = &*def.effect else {
         return false;
@@ -17043,6 +17173,46 @@ mod tests {
         );
     }
 
+    /// CR 115.10a + CR 702.26a: `effect_details` reports Single-scope
+    /// phase-out/phase-in under `target` and All-scope under `filter`.
+    #[test]
+    fn effect_details_phase_out_scope_target_vs_filter() {
+        use crate::types::ability::{EffectScope, TargetFilter, TypedFilter};
+
+        let filter = TargetFilter::Typed(TypedFilter::creature());
+        assert_eq!(
+            effect_details(&Effect::PhaseOut {
+                target: filter.clone(),
+                scope: EffectScope::Single,
+            }),
+            vec![("target".to_string(), fmt_target(&filter))]
+        );
+        assert_eq!(
+            effect_details(&Effect::PhaseOut {
+                target: filter.clone(),
+                scope: EffectScope::All,
+            }),
+            vec![("filter".to_string(), fmt_target(&filter))]
+        );
+        assert_eq!(
+            effect_details(&Effect::PhaseIn {
+                target: filter.clone(),
+                scope: EffectScope::Single,
+            }),
+            vec![("target".to_string(), fmt_target(&filter))]
+        );
+        assert_eq!(
+            effect_details(&Effect::PhaseIn {
+                target: filter,
+                scope: EffectScope::All,
+            }),
+            vec![(
+                "filter".to_string(),
+                fmt_target(&TargetFilter::Typed(TypedFilter::creature()))
+            )]
+        );
+    }
+
     #[test]
     fn sacrifice_details_report_entire_referent_only() {
         use crate::types::ability::SacrificeSelection;
@@ -19146,7 +19316,28 @@ mod tests {
                 "the triggering object's controller",
                 &PlayerFilter::TriggeringSourceController,
             ),
+            // The union and the intersection over the same members
+            // must not render alike.
+            (
+                "players being attacked or opponents",
+                &PlayerFilter::AnyOf {
+                    filters: vec![PlayerFilter::BeingAttacked, PlayerFilter::Opponent],
+                },
+            ),
+            (
+                "players being attacked who are also opponents",
+                &PlayerFilter::AllOf {
+                    filters: vec![PlayerFilter::BeingAttacked, PlayerFilter::Opponent],
+                },
+            ),
         ]);
+        assert!(
+            fmt_player_filter(&PlayerFilter::AllOf {
+                filters: vec![PlayerFilter::BeingAttacked, PlayerFilter::Opponent],
+            })
+            .contains(" who are also "),
+            "the intersection renders its connective"
+        );
     }
 
     /// Assert every rendering in `cases` is pairwise distinct, naming the pair
@@ -19200,6 +19391,8 @@ mod tests {
             PlayerFilter::ChosenPlayer { index: 0 },
             PlayerFilter::ChosenPlayer { index: 1 },
             PlayerFilter::ParentObjectTargetController,
+            // CR 506.3 + CR 508.6: the live "players being attacked" population.
+            PlayerFilter::BeingAttacked,
         ] {
             assert_eq!(
                 player_filter_feature(&with_controller(member.clone())),
@@ -19230,6 +19423,51 @@ mod tests {
             player_filter_feature(&PlayerFilter::TriggeringSourceController),
             ("TriggeringSourceController", FeatureSupport::Handled),
             "the trigger event object's controller is a supported scope"
+        );
+        assert_eq!(
+            player_filter_feature(&PlayerFilter::BeingAttacked),
+            ("BeingAttacked", FeatureSupport::Handled),
+            "the live being-attacked population resolves through matches_player_scope"
+        );
+    }
+
+    /// CR 102.1 + CR 608.2c + CR 122.1f: a `player_scope` intersection is
+    /// supported only when every member is. Norn's Decree's "players being
+    /// attacked [that] are poisoned" is the supported shape; an unsupported
+    /// member makes the intersection unsupported.
+    #[test]
+    fn all_of_player_scope_folds_its_members() {
+        use super::{player_filter_feature, FeatureSupport};
+        use crate::types::ability::{
+            Comparator, CountScope, PlayerFilter, PlayerRelation, QuantityExpr, QuantityRef,
+        };
+        use crate::types::player::PlayerCounterKind;
+
+        let poisoned = PlayerFilter::PlayerAttribute {
+            relation: PlayerRelation::All,
+            attr: Box::new(QuantityRef::PlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                scope: CountScope::ScopedPlayer,
+            }),
+            comparator: Comparator::GE,
+            value: Box::new(QuantityExpr::Fixed { value: 1 }),
+        };
+        assert_eq!(
+            player_filter_feature(&PlayerFilter::AllOf {
+                filters: vec![PlayerFilter::BeingAttacked, poisoned],
+            }),
+            ("AllOf", FeatureSupport::Handled),
+            "every member is supported"
+        );
+        assert_eq!(
+            player_filter_feature(&PlayerFilter::AllOf {
+                filters: vec![
+                    PlayerFilter::BeingAttacked,
+                    PlayerFilter::ZoneChangedThisWay
+                ],
+            }),
+            ("AllOf", FeatureSupport::Unhandled),
+            "an unsupported member makes the intersection unsupported"
         );
     }
 
@@ -20017,6 +20255,7 @@ mod tests {
         };
 
         let spec = |attack_request: TokenAttackRequest| TokenSpec {
+            required_attack: None,
             blocking_attacker: None,
             blocking_attacker_incarnation: None,
             blocking_choice: Default::default(),
@@ -20104,6 +20343,7 @@ mod tests {
         use crate::types::ability::{NamedDefenderScope, TokenAttackDestination};
 
         let token = |attack_destination| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: "Glimmer".to_string(),
             power: PtValue::Fixed(1),
@@ -20149,6 +20389,7 @@ mod tests {
         use crate::types::ability::{TokenAttackDestination, TokenCreationMember};
 
         let token = |name: &str| Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: name.to_string(),
             power: PtValue::Fixed(1),
@@ -23342,6 +23583,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
         AbilityDefinition::new(
             AbilityKind::Spell,
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: "Coverage Token".to_string(),
                 power: PtValue::Fixed(1),
@@ -29135,6 +29377,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Rat".to_string(),
                     power: PtValue::Fixed(1),
@@ -29180,6 +29423,7 @@ have been revealed, Aggressive Detective deals 2 damage to each opponent.";
             AbilityDefinition::new(
                 AbilityKind::Spell,
                 Effect::Token {
+                    attack_requirement: None,
                     enters_blocking: None,
                     name: "Fractal".to_string(),
                     power: PtValue::Fixed(0),
@@ -32916,6 +33160,68 @@ mod cycling_quantity_coverage_tests {
                 assert_eq!(feature(outer, "PlayerCount"), FeatureSupport::Unhandled);
             }
         }
+    }
+
+    /// The per-candidate attr nested under a `PlayerCount` population is found
+    /// through `AllOf` / `AnyOf` members: Norn's Decree's poison attr records
+    /// Handled, while an attr the per-candidate reader fails closed on
+    /// (`CardsCycled`) records Unhandled even when it sits inside the
+    /// intersection or union.
+    #[test]
+    fn player_count_attr_support_descends_through_member_combinators() {
+        use crate::types::ability::PlayerRelation;
+        use crate::types::player::PlayerCounterKind;
+
+        let feature = |filter| {
+            let mut features = HashMap::new();
+            extract_quantity_features(
+                &QuantityExpr::Ref {
+                    qty: QuantityRef::PlayerCount { filter },
+                },
+                &mut features,
+            );
+            features[&ResolverFeatureFamily::QuantityRef.key("PlayerCount")]
+        };
+        let attribute = |attr| PlayerFilter::PlayerAttribute {
+            relation: PlayerRelation::All,
+            attr: Box::new(attr),
+            comparator: Comparator::GE,
+            value: Box::new(QuantityExpr::Fixed { value: 1 }),
+        };
+        let poison = attribute(QuantityRef::PlayerCounter {
+            kind: PlayerCounterKind::Poison,
+            scope: CountScope::ScopedPlayer,
+        });
+        let cycled = attribute(QuantityRef::CardsCycled {
+            scope: CountScope::ScopedPlayer,
+            window: crate::types::ability::HistoryWindow::ThisTurn,
+            name: None,
+        });
+        assert_eq!(
+            feature(PlayerFilter::AllOf {
+                filters: vec![PlayerFilter::BeingAttacked, poison.clone()],
+            }),
+            FeatureSupport::Handled
+        );
+        assert_eq!(
+            feature(PlayerFilter::AllOf {
+                filters: vec![PlayerFilter::BeingAttacked, cycled.clone()],
+            }),
+            FeatureSupport::Unhandled
+        );
+        assert_eq!(
+            feature(PlayerFilter::AnyOf {
+                filters: vec![poison, cycled.clone()],
+            }),
+            FeatureSupport::Unhandled
+        );
+        assert_eq!(
+            feature(PlayerFilter::AllExcept {
+                exclude: Box::new(cycled),
+                relation: PlayerRelation::All,
+            }),
+            FeatureSupport::Unhandled
+        );
     }
 }
 

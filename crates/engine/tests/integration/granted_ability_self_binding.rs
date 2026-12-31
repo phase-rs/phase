@@ -4793,6 +4793,7 @@ mod granter_stamp {
     /// A creature token named `name` with power and toughness `pt`.
     fn creature_token(name: &str, pt: PtValue) -> Effect {
         Effect::Token {
+            attack_requirement: None,
             enters_blocking: None,
             name: name.to_string(),
             power: pt.clone(),

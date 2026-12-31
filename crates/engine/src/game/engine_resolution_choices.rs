@@ -494,6 +494,13 @@ pub(crate) fn settle_dig_choice_after_departure(
 /// edges are checked separately; an ordinary trigger condition on the saved
 /// head has already been evaluated and is not run again on a decline.
 pub(super) fn has_direct_execution(node: &ResolvedAbility) -> bool {
+    has_direct_execution_with_trigger(node, node.triggered_definition())
+}
+
+pub(super) fn has_direct_execution_with_trigger(
+    node: &ResolvedAbility,
+    trigger: Option<&crate::types::ability::TriggerDefinition>,
+) -> bool {
     use crate::types::ability::DetachedRemainder;
 
     node.repeat_for.is_none()
@@ -512,7 +519,7 @@ pub(super) fn has_direct_execution(node: &ResolvedAbility) -> bool {
         && node.reads_chosen_group.is_none()
         && node.declares_return_result.is_none()
         && node.reads_return_result.is_none()
-        && super::triggers::indicated_action_limit(node).is_none()
+        && !trigger.is_some_and(super::triggers::has_indicated_action_limit)
 }
 
 /// CR 608.2h: the saved stack root predates resolution-time referent binding.
@@ -1253,16 +1260,36 @@ pub(crate) fn settle_entry_attack_choice_after_departure(
     let WaitingFor::EntryAttackTargetChoice {
         player,
         object_id,
-        purpose: crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking,
+        purpose,
         ..
     } = state.waiting_for
     else {
         return Ok(DepartureSettlement::NotSettled);
     };
+    match purpose {
+        crate::types::game_state::AttackTargetChoicePurpose::Reselect => {
+            return Ok(DepartureSettlement::NotSettled)
+        }
+        crate::types::game_state::AttackTargetChoicePurpose::MustAttack => {
+            // CR 800.4a + CR 608.2d + CR 608.2m: the spell still finishes, even if
+            // it left with its owner. The cursor skips vanished tokens and rechecks
+            // each remaining token's controller and defenders.
+            set_priority(state, super::engine::living_priority_seat(state));
+            resume_instructions_after_departure(state, events)?;
+            return Ok(match state.waiting_for {
+                WaitingFor::EntryAttackTargetChoice {
+                    purpose: crate::types::game_state::AttackTargetChoicePurpose::MustAttack,
+                    ..
+                } => DepartureSettlement::NotSettled,
+                _ => DepartureSettlement::Settled,
+            });
+        }
+        crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking => {}
+    }
+
     if !super::players::is_alive(state, player) {
         return Ok(DepartureSettlement::NotSettled);
     }
-
     let controller = state
         .objects
         .get(&object_id)
@@ -3771,6 +3798,14 @@ fn finalize_standard_search_selection(
     // before (and instead of stranding) the ordinary rider.
     super::engine::resume_pending_continuation_if_priority(state, events)
         .expect("a settled search choice must resume its continuation");
+    // CR 608.2c: a delivery settles with its ChangeZone. If every move in the
+    // tail was gated off (Transmute Artifact finding nothing), none resolved.
+    if matches!(state.waiting_for, WaitingFor::Priority { .. })
+        && state.active_ability_continuation().is_none()
+        && state.active_change_zone_frame().is_none()
+    {
+        settle_pending_library_search_delivery(state, events);
+    }
     collect_search_observer_triggers(state, events, events_before_drain)
 }
 
@@ -4564,6 +4599,15 @@ pub(super) fn handle_resolution_choice(
             }
             state.set_waiting_for(WaitingFor::Priority { player });
             let reprompted = match purpose {
+                crate::types::game_state::AttackTargetChoicePurpose::MustAttack => {
+                    let crate::game::combat::AttackTarget::Player(defender) = target else {
+                        return Err(EngineError::InvalidAction(
+                            "expected a named player".to_string(),
+                        ));
+                    };
+                    effects::token::answer_required_attack(state, object_id, defender);
+                    false
+                }
                 crate::types::game_state::AttackTargetChoicePurpose::EnterAttacking => {
                     if let Some(defending_player) =
                         crate::game::combat::entry_attack_target_defender(state, player, target)
@@ -5994,20 +6038,12 @@ pub(super) fn handle_resolution_choice(
             } else {
                 LibraryPosition::Bottom
             };
-            // CR 702.34a / CR 702.127a / CR 702.133a / CR 702.180a: a spell on the
-            // stack can be exiled instead, whichever end its owner chose (Aether Gust,
-            // Subtlety, Endless Detour, Sudden Setback, Swat Away).
-            let destination = super::stack::destination_from_stack(state, object_id, Zone::Library);
             let request = crate::game::zone_pipeline::ZoneMoveRequest::effect(
                 object_id,
-                destination,
+                Zone::Library,
                 object_id,
-            );
-            let request = if destination == Zone::Library {
-                request.at_library_position(position)
-            } else {
-                request
-            };
+            )
+            .at_library_position(position);
             crate::game::zone_pipeline::move_objects_simultaneously_then(
                 state,
                 vec![request],
@@ -17443,6 +17479,7 @@ mod tests {
                     target_player: None,
                     selection_constraint: SearchSelectionConstraint::None,
                     split: None,
+                    zone_selection: Default::default(),
                     source_zones: vec![Zone::Library],
                 },
                 Vec::new(),
@@ -17663,6 +17700,7 @@ mod tests {
                 target_player: None,
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Graveyard, Zone::Library],
             },
             Vec::new(),
@@ -18100,6 +18138,7 @@ mod tests {
                 target_player: None,
                 selection_constraint: SearchSelectionConstraint::None,
                 split: None,
+                zone_selection: Default::default(),
                 source_zones: vec![Zone::Graveyard, Zone::Library],
             },
             Vec::new(),

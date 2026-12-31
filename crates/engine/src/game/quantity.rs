@@ -4289,6 +4289,8 @@ pub(crate) fn triggering_event_player_in(
 /// Single authority for `TargetFilter::EventTarget` resolution — `filter.rs`
 /// calls this rather than duplicating the detection/resolution dual-path. Lives
 /// here because this module owns the `DETECTION_TRIGGER_EVENT` thread-local.
+/// The one reading outside it is `FilterProp::DistinctFrom` in a cast trigger's
+/// copy population, which compares against `SpellContext::triggering_spell_target`.
 pub(crate) fn triggering_event_target_object(state: &GameState) -> Option<ObjectId> {
     state
         .current_trigger_event
@@ -5537,6 +5539,8 @@ pub(crate) fn object_count_matching_ids(
     filter_ctx: &FilterContext<'_>,
     source_id: ObjectId,
 ) -> Vec<ObjectId> {
+    let view = crate::game::targeting::original_spell_view(state, filter);
+    let state = view.as_deref().unwrap_or(state);
     // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
     let filter_ctx = &filter_ctx.scoped_to(&pile);
@@ -5563,6 +5567,8 @@ pub(crate) fn object_count_matching_candidate_ids(
     filter_ctx: &FilterContext<'_>,
     source_id: ObjectId,
 ) -> Vec<ObjectId> {
+    let view = crate::game::targeting::original_spell_view(state, filter);
+    let state = view.as_deref().unwrap_or(state);
     // CR 607.2a: a pile filter's direct `ExiledBySource` membership reads the link store once for this scan, not per candidate.
     let pile = crate::game::filter::scan_linked_pile(state, filter, filter_ctx);
     let filter_ctx = &filter_ctx.scoped_to(&pile);
@@ -12065,7 +12071,8 @@ pub(crate) fn player_count_matching_ids(
                 defenders
                     .iter()
                     .copied()
-                    .filter(|pid| *pid != controller)
+                    // CR 102.3: exclude teammates even when reading combat history.
+                    .filter(|&pid| crate::game::players::is_opponent(state, controller, pid))
                     .collect()
             })
             .unwrap_or_default();
@@ -12081,7 +12088,10 @@ pub(crate) fn player_count_matching_ids(
             (!p.is_eliminated || player_filter_reads_life_history(filter))
                 && match filter {
                     PlayerFilter::Controller => p.id == controller,
-                    PlayerFilter::Opponent => p.id != controller,
+                    // CR 102.3: only players on other teams are opponents.
+                    PlayerFilter::Opponent => {
+                        crate::game::players::is_opponent(state, controller, p.id)
+                    }
                     PlayerFilter::DefendingPlayer => {
                         crate::game::targeting::resolve_event_context_target_for_event_or_state(
                             state,
@@ -12114,9 +12124,9 @@ pub(crate) fn player_count_matching_ids(
                     PlayerFilter::OpponentDealtDamage { .. } => {
                         opponent_dealt_damage_matches(state, p.id, controller, filter, source_id)
                     }
-                    // CR 508.6: opponent the subject attacked within scope.
+                    // CR 102.3 + CR 508.6: opponent the subject attacked within scope.
                     PlayerFilter::OpponentAttacked { subject, scope } => {
-                        p.id != controller
+                        crate::game::players::is_opponent(state, controller, p.id)
                             && state
                                 .opponent_attacked(*subject, *scope, controller, source_id, p.id)
                     }
@@ -12124,11 +12134,13 @@ pub(crate) fn player_count_matching_ids(
                     // attacking the enchanted player (live combat membership).
                     // Delegates to the single-authority predicate in
                     // `matches_player_scope`.
-                    PlayerFilter::OpponentAttackingEnchantedPlayer => {
-                        crate::game::effects::matches_player_scope(
-                            state, p.id, filter, controller, source_id,
-                        )
-                    }
+                    // CR 506.3 + CR 508.6 + CR 506.4: each player being
+                    // attacked right now (live, kind-preserving, no opponent
+                    // restriction), through the same authority.
+                    PlayerFilter::OpponentAttackingEnchantedPlayer
+                    | PlayerFilter::BeingAttacked => crate::game::effects::matches_player_scope(
+                        state, p.id, filter, controller, source_id,
+                    ),
                     PlayerFilter::All => true,
                     // CR 608.2c + CR 109.4: all players except the anchor's
                     // set (count context). Uses the generic predicate
@@ -12140,12 +12152,15 @@ pub(crate) fn player_count_matching_ids(
                                 state, p.id, exclude, controller, source_id,
                             )
                     }
-                    // CR 102.1 + CR 608.2c: the union of the members (count
-                    // context). Delegates to the single-authority predicate in
-                    // `matches_player_scope`, which answers any-member.
-                    PlayerFilter::AnyOf { .. } => crate::game::effects::matches_player_scope(
-                        state, p.id, filter, controller, source_id,
-                    ),
+                    // CR 102.1 + CR 608.2c: the union / intersection of the
+                    // members (count context). Delegates to the single-authority
+                    // predicate in `matches_player_scope`, which answers
+                    // any-member / every-member.
+                    PlayerFilter::AnyOf { .. } | PlayerFilter::AllOf { .. } => {
+                        crate::game::effects::matches_player_scope(
+                            state, p.id, filter, controller, source_id,
+                        )
+                    }
                     PlayerFilter::HighestSpeed => {
                         effective_speed(state, p.id) == crate::game::speed::highest_speed(state)
                     }
@@ -22688,6 +22703,7 @@ mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -22706,6 +22722,7 @@ mod tests {
                     has_x_in_cost: false,
                     has_adventure: false,
                     from_zone: Zone::Hand,
+                    from_zone_owner: None,
                     cast_variant: crate::types::game_state::CastingVariant::Normal,
                     was_kicked: false,
                     spell_object_id: None,
@@ -22825,6 +22842,7 @@ mod tests {
                 has_x_in_cost: false,
                 has_adventure: false,
                 from_zone: Zone::Hand,
+                from_zone_owner: None,
                 cast_variant: crate::types::game_state::CastingVariant::Normal,
                 was_kicked: false,
                 spell_object_id: None,
@@ -30937,6 +30955,371 @@ mod tests {
         assert_eq!(count, 0, "every opponent of P1 is attacked → count 0");
     }
 
+    /// CR 506.3 + CR 508.6 + CR 506.4: `PlayerCount { BeingAttacked }` counts the
+    /// players a creature is attacking right now. It is the population Pack
+    /// Attack ("Attacking creatures get +X/+0 until end of turn, where X is the
+    /// number of players being attacked.\nDraw a card.") and Commander Liara
+    /// Portyr ("…cost {X} less to cast, where X is the number of players being
+    /// attacked. …") will read once the quantity parser produces it; Liara's
+    /// ruling reads: "If you attack a planeswalker but don't
+    /// also attack that planeswalker's controller, that player won't count toward
+    /// the value of X."
+    ///
+    /// Discriminating: an OAEP-style opponent conjunct drops P0 (V1); a ledger
+    /// read counts P2 through its planeswalker and battle (V2) and keeps counting
+    /// after the attacker leaves combat (V3, V3b).
+    #[test]
+    fn player_count_being_attacked_counts_only_live_direct_attacks() {
+        use crate::game::combat::{commit_attack_declaration, AttackTarget};
+        use crate::game::effects::remove_from_combat::remove_object_from_combat;
+        use crate::game::effects::speed_effects::players_for_filter;
+
+        let (p0, p1, p2) = (PlayerId(0), PlayerId(1), PlayerId(2));
+        let filter = PlayerFilter::BeingAttacked;
+        let expr = QuantityExpr::Ref {
+            qty: QuantityRef::PlayerCount {
+                filter: filter.clone(),
+            },
+        };
+        let count = |state: &GameState| resolve_quantity(state, &expr, p0, ObjectId(0));
+        let ids = |state: &GameState| {
+            player_count_matching_ids(state, &filter, p0, QuantityContext::new(ObjectId(0)))
+        };
+        let recipients = |state: &GameState, src: ObjectId| {
+            players_for_filter(
+                state,
+                &filter,
+                &ResolvedAbility::new(
+                    Effect::TargetOnly {
+                        target: TargetFilter::Any,
+                    },
+                    vec![],
+                    src,
+                    p2,
+                ),
+            )
+        };
+        let with_core_type = |state: &mut GameState, owner: PlayerId, name: &str, ty: CoreType| {
+            let id = create_object(
+                state,
+                CardId(state.next_object_id),
+                owner,
+                name.to_string(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(ty);
+            id
+        };
+
+        // P1 attacks P0 directly, P2's planeswalker, and a battle P2 protects.
+        let build = || {
+            let mut state = GameState::new(FormatConfig::commander(), 3, 42);
+            state.active_player = p1;
+            state.turn_number = 2;
+            let a1 = with_core_type(&mut state, p1, "A1", CoreType::Creature);
+            let a2 = with_core_type(&mut state, p1, "A2", CoreType::Creature);
+            let a3 = with_core_type(&mut state, p1, "A3", CoreType::Creature);
+            let pw = with_core_type(&mut state, p2, "P2 Walker", CoreType::Planeswalker);
+            let battle = with_core_type(&mut state, p0, "Battle", CoreType::Battle);
+            state
+                .objects
+                .get_mut(&battle)
+                .unwrap()
+                .chosen_attributes
+                .push(crate::types::ability::ChosenAttribute::Player(p2));
+            let mut events = Vec::new();
+            commit_attack_declaration(
+                &mut state,
+                &[
+                    (a1, AttackTarget::Player(p0)),
+                    (a2, AttackTarget::Planeswalker(pw)),
+                    (a3, AttackTarget::Battle(battle)),
+                ],
+                &[],
+                &[],
+                &mut events,
+            );
+            (state, a1)
+        };
+
+        // V4: no combat, nobody is being attacked.
+        let mut idle = GameState::new(FormatConfig::commander(), 3, 42);
+        idle.active_player = p1;
+        idle.turn_number = 2;
+        assert_eq!(count(&idle), 0, "V4: no combat counts nobody");
+
+        // V1: the direct attack counts, and the population ignores the
+        // controller relation (P0 is the controller AND the attacked player).
+        let (mut state, a1) = build();
+        assert_eq!(count(&state), 1, "V1: only P0 is attacked directly");
+        assert_eq!(ids(&state), vec![p0], "V1: the counted player is P0");
+
+        // V2: planeswalker and battle attacks are not attacks on P2 (CR 506.3),
+        // although the declaration ledger collapses both to P2 (CR 508.5).
+        assert!(
+            state.player_attacked_player_this_combat(p1, p2),
+            "V2 precondition: the ledger records P1 attacking P2"
+        );
+        assert!(!ids(&state).contains(&p2), "V2: P2 is not being attacked");
+
+        // V5: recipient routing through `players_for_filter`.
+        let src = ObjectId(0);
+        assert_eq!(recipients(&state, src), vec![p0], "V5: P0 is the recipient");
+
+        // V3: an attacker removed from combat stops counting (CR 506.4).
+        remove_object_from_combat(&mut state, a1);
+        assert_eq!(count(&state), 0, "V3: removed attacker no longer counts");
+        assert!(
+            recipients(&state, src).is_empty(),
+            "V5 after V3: no recipient once the attacker is removed"
+        );
+
+        // V3b: an attacker still listed after leaving the battlefield stops
+        // counting (CR 506.4).
+        let (mut state, a1) = build();
+        assert_eq!(count(&state), 1, "V3b reach guard");
+        state.objects.get_mut(&a1).unwrap().zone = Zone::Graveyard;
+        assert!(
+            state
+                .combat
+                .as_ref()
+                .unwrap()
+                .attackers
+                .iter()
+                .any(|info| info.object_id == a1),
+            "V3b precondition: the departed attacker is still listed"
+        );
+        assert_eq!(count(&state), 0, "V3b: departed attacker no longer counts");
+    }
+
+    /// CR 102.1 + CR 608.2c + CR 122.1f + CR 506.4: `PlayerFilter::AllOf` is the
+    /// intersection of its members. Norn's Decree: "Whenever a player attacks, if
+    /// one or more players being attacked are poisoned, the attacking player
+    /// draws a card." These unit rows build
+    /// `PlayerCount { AllOf[BeingAttacked, poisoned] }`, the population that
+    /// trigger's condition lowers to: the players being attacked (CR 506.3 +
+    /// CR 508.6) who are also poisoned (one or more poison counters, CR 122.1f).
+    /// The intersection is read live, so removing an attacker from combat
+    /// (CR 506.4) changes it — the basis of the CR 603.4 resolution recheck.
+    ///
+    /// Discriminating: an `any` arm counts 3 (A1); dropping a member counts 2
+    /// (A1); a bare `Iterator::all` names every player for an empty member list
+    /// (A7); routing the driver through the generic predicate loses the
+    /// `TargetPlayer` anchor (A6).
+    #[test]
+    fn player_count_all_of_intersects_its_members() {
+        use crate::game::combat::{commit_attack_declaration, AttackTarget};
+        use crate::game::effects::remove_from_combat::remove_object_from_combat;
+        use crate::game::effects::speed_effects::players_for_filter;
+        use crate::game::effects::{matches_player_scope, player_scope_members};
+        use crate::game::players::apnap_order;
+        use crate::types::player::PlayerCounterKind;
+
+        let (p0, p1, p2) = (PlayerId(0), PlayerId(1), PlayerId(2));
+        let src = ObjectId(0);
+        let poisoned = |n: i32| PlayerFilter::PlayerAttribute {
+            relation: PlayerRelation::All,
+            attr: Box::new(QuantityRef::PlayerCounter {
+                kind: PlayerCounterKind::Poison,
+                scope: CountScope::ScopedPlayer,
+            }),
+            comparator: Comparator::GE,
+            value: Box::new(QuantityExpr::Fixed { value: n }),
+        };
+        let all_of = |filters: Vec<PlayerFilter>| PlayerFilter::AllOf { filters };
+        let intersection = all_of(vec![PlayerFilter::BeingAttacked, poisoned(1)]);
+        let count = |state: &GameState, filter: &PlayerFilter| {
+            resolve_quantity(
+                state,
+                &QuantityExpr::Ref {
+                    qty: QuantityRef::PlayerCount {
+                        filter: filter.clone(),
+                    },
+                },
+                p0,
+                src,
+            )
+        };
+        let ids = |state: &GameState, filter: &PlayerFilter| {
+            player_count_matching_ids(state, filter, p0, QuantityContext::new(src))
+        };
+        let ability = |controller: PlayerId, targets: Vec<TargetRef>| {
+            ResolvedAbility::new(
+                Effect::TargetOnly {
+                    target: TargetFilter::Any,
+                },
+                targets,
+                src,
+                controller,
+            )
+        };
+        let with_core_type = |state: &mut GameState, owner: PlayerId, name: &str, ty: CoreType| {
+            let id = create_object(
+                state,
+                CardId(state.next_object_id),
+                owner,
+                name.to_string(),
+                Zone::Battlefield,
+            );
+            state
+                .objects
+                .get_mut(&id)
+                .unwrap()
+                .card_types
+                .core_types
+                .push(ty);
+            id
+        };
+
+        // P1 attacks P0 and P2. Poison: P0 = 1, P1 = 2, P2 = 0.
+        let mut state = GameState::new(FormatConfig::commander(), 3, 42);
+        state.active_player = p1;
+        state.turn_number = 2;
+        let a1 = with_core_type(&mut state, p1, "A1", CoreType::Creature);
+        let a2 = with_core_type(&mut state, p1, "A2", CoreType::Creature);
+        let mut events = Vec::new();
+        commit_attack_declaration(
+            &mut state,
+            &[
+                (a1, AttackTarget::Player(p0)),
+                (a2, AttackTarget::Player(p2)),
+            ],
+            &[],
+            &[],
+            &mut events,
+        );
+        for (player, poison) in [(p0, 1), (p1, 2), (p2, 0)] {
+            state
+                .players
+                .iter_mut()
+                .find(|p| p.id == player)
+                .unwrap()
+                .poison_counters = poison;
+        }
+
+        // A0: member preconditions (reach guard for A1–A3).
+        assert_eq!(
+            ids(&state, &PlayerFilter::BeingAttacked),
+            vec![p0, p2],
+            "A0: P0 and P2 are being attacked"
+        );
+        assert_eq!(
+            ids(&state, &poisoned(1)),
+            vec![p0, p1],
+            "A0: P0 and P1 are poisoned"
+        );
+
+        // A1: the intersection names only P0.
+        assert_eq!(count(&state, &intersection), 1, "A1: only P0 is in both");
+        assert_eq!(
+            ids(&state, &intersection),
+            vec![p0],
+            "A1: the counted player"
+        );
+
+        // A2: the union over the same members names all three (contrast).
+        let union = PlayerFilter::AnyOf {
+            filters: vec![PlayerFilter::BeingAttacked, poisoned(1)],
+        };
+        assert_eq!(count(&state, &union), 3, "A2: the union names everyone");
+
+        // A3: disjoint members intersect to nobody.
+        assert_eq!(
+            ids(&state, &poisoned(2)),
+            vec![p1],
+            "A3 precondition: only P1 has two poison counters"
+        );
+        let disjoint = all_of(vec![PlayerFilter::BeingAttacked, poisoned(2)]);
+        assert_eq!(count(&state, &disjoint), 0, "A3: empty intersection");
+        assert!(
+            players_for_filter(&state, &disjoint, &ability(p2, vec![])).is_empty(),
+            "A3: no recipient for an empty intersection"
+        );
+
+        // A4: recipient routing through the ability-aware resolver.
+        assert_eq!(
+            players_for_filter(&state, &intersection, &ability(p2, vec![])),
+            vec![p0],
+            "A4: P0 is the only recipient"
+        );
+
+        // A5: the first member's first-seen order is kept.
+        let controller_or_all = PlayerFilter::AnyOf {
+            filters: vec![PlayerFilter::Controller, PlayerFilter::All],
+        };
+        assert_eq!(
+            players_for_filter(
+                &state,
+                &all_of(vec![controller_or_all.clone(), PlayerFilter::BeingAttacked]),
+                &ability(p2, vec![]),
+            ),
+            vec![p2, p0],
+            "A5: the AnyOf member's first-seen order (controller P2 first)"
+        );
+        assert_eq!(
+            players_for_filter(
+                &state,
+                &all_of(vec![PlayerFilter::BeingAttacked, controller_or_all]),
+                &ability(p2, vec![]),
+            ),
+            vec![p0, p2],
+            "A5: the BeingAttacked member's order"
+        );
+
+        // A6: the player_scope driver resolves the members ability-aware.
+        let anchored = all_of(vec![
+            PlayerFilter::TargetPlayer,
+            PlayerFilter::BeingAttacked,
+        ]);
+        let targeted = ability(p1, vec![TargetRef::Player(p2)]);
+        assert_eq!(
+            players_for_filter(&state, &anchored, &targeted),
+            vec![p2],
+            "A6: the targeted, attacked player"
+        );
+        assert_eq!(
+            player_scope_members(&state, &anchored, &targeted, apnap_order(&state)),
+            vec![p2],
+            "A6: the driver routes AllOf through the ability-aware resolver"
+        );
+        assert!(
+            !matches_player_scope(&state, p2, &anchored, p1, src),
+            "A6 contrast: the generic predicate cannot resolve the target anchor"
+        );
+
+        // A7: an empty member list names nobody, in every authority.
+        let empty = all_of(vec![]);
+        assert_eq!(
+            count(&state, &all_of(vec![PlayerFilter::All])),
+            3,
+            "A7 positive: a single All member names everyone"
+        );
+        assert_eq!(count(&state, &empty), 0, "A7: empty AllOf counts nobody");
+        assert!(
+            players_for_filter(&state, &empty, &ability(p2, vec![])).is_empty(),
+            "A7: empty AllOf has no recipient"
+        );
+        assert!(
+            !matches_player_scope(&state, p0, &empty, p0, src),
+            "A7: empty AllOf matches nobody"
+        );
+
+        // A8: the intersection is read live (CR 506.4).
+        assert_eq!(count(&state, &intersection), 1, "A8 reach guard");
+        remove_object_from_combat(&mut state, a1);
+        assert_eq!(
+            count(&state, &intersection),
+            0,
+            "A8: P0 stops being attacked once A1 leaves combat"
+        );
+    }
+
     /// CR 608.2c + CR 614.6: A merged chain tracked set whose members were
     /// produced by different actions must partition by `caused_by`, NOT by final
     /// zone. The decisive case: a `Sacrificed` member and a `Milled` member that
@@ -33107,6 +33490,32 @@ mod player_count_list_tests {
             2,
             "the count is the list's length"
         );
+    }
+
+    /// CR 102.3: a teammate is not an opponent, so "each opponent you attacked"
+    /// skips one that an attack was declared against, in either window.
+    /// Revert-probe: compare with `!= controller` in either path ⇒ P1 is listed.
+    #[test]
+    fn an_attacked_teammate_is_not_an_attacked_opponent() {
+        let mut state = GameState::new(FormatConfig::two_headed_giant(), 4, 1);
+        let attacked: HashSet<PlayerId> = [P1, P2].into_iter().collect();
+        let mut combat = CombatState::default();
+        combat
+            .attacked_defenders_this_combat
+            .insert(P0, attacked.clone());
+        state.combat = Some(combat);
+        state.attacked_defenders_this_turn.insert(P0, attacked);
+        for scope in [CombatHistoryScope::ThisCombat, CombatHistoryScope::ThisTurn] {
+            let filter = PlayerFilter::OpponentAttacked {
+                subject: AttackSubject::You,
+                scope,
+            };
+            assert_eq!(
+                player_count_matching_ids(&state, &filter, P0, ctx()),
+                vec![P2],
+                "{scope:?}"
+            );
+        }
     }
 
     fn draw_ability(controller: PlayerId, source: ObjectId) -> ResolvedAbility {
