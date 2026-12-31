@@ -33,6 +33,7 @@ use engine::types::log::{GameLogEntry, LogSegment, LogVisibility};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::resolved_commands::ResolvedRulesCommand;
 use engine::types::statics::CastFrequency;
 use engine::types::zones::{EtbTapState, Zone};
 use engine::types::ActionRejectionCode;
@@ -3012,8 +3013,25 @@ fn departure_face(events: &[GameEvent], id: ObjectId, from: Zone, to: Zone) -> O
     })
 }
 
+/// Whether the rules journal, from `journal_start` on, says `id` was shown to every
+/// player while it was face down.
+fn journals_face_down_disclosure(state: &GameState, journal_start: usize, id: ObjectId) -> bool {
+    state
+        .resolved_rules_journal
+        .entries_since(journal_start)
+        .iter()
+        .any(|entry| {
+            matches!(
+                &entry.command,
+                Some(ResolvedRulesCommand::FaceDownDisclosure(disclosure))
+                    if disclosure.object_id == id
+            )
+        })
+}
+
 /// CR 406.3 + CR 701.24a: a card that went through a shuffled face-down pile onto
-/// the battlefield face down left exile face down, and the log of that action has no
+/// the battlefield face down left exile face down, the journal records no public
+/// disclosure of it, and the log of that action has no
 /// row naming it as that permanent. A face-up departure into the pile
 /// (`public_origin`, CR 400.2) keeps its row, with the name cleared; a hidden one
 /// (a library card) has no row at all.
@@ -3038,6 +3056,10 @@ fn assert_pile_move_concealment(
         departure_face(&result.events, id, Zone::Exile, Zone::Battlefield),
         Some(FaceState::FaceDown),
         "{name} must have been exiled face down in the pile"
+    );
+    assert!(
+        !journals_face_down_disclosure(state, 0, id),
+        "{name} was never shown, so the journal records no disclosure"
     );
     if let Some(origin) = public_origin {
         assert!(
@@ -3275,6 +3297,7 @@ fn shorecrasher_elemental_face_up_exile_return_stays_named_in_log() {
                 payment_mode: CastPaymentMode::default(),
             })
             .expect("activating Shorecrasher Elemental must succeed");
+        let journal_start = runner.state().resolved_rules_journal.entries().len();
         let resolved = pass_until_stack_empty_or_prompt(&mut runner);
         let state = runner.state();
         assert!(
@@ -3290,6 +3313,10 @@ fn shorecrasher_elemental_face_up_exile_return_stays_named_in_log() {
             departure_face(&resolved.events, elemental, Zone::Exile, Zone::Battlefield),
             Some(FaceState::FaceUp),
             "activation {activation}: it left a face-up exile"
+        );
+        assert!(
+            !journals_face_down_disclosure(state, journal_start, elemental),
+            "activation {activation}: turning a face-up card face down discloses nothing"
         );
         let entries = &resolved.log_entries;
         for (from, to) in [

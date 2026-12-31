@@ -73,6 +73,9 @@ const CRYPTIC_ANNELID: &str = "When this creature enters, scry 1, then scry 2, t
 /// Soul Summons, verbatim Oracle text (Scryfall).
 const SOUL_SUMMONS: &str = "Manifest the top card of your library. (Put it onto the battlefield face down as a 2/2 creature. Turn it face up any time for its mana cost if it's a creature card.)";
 
+/// Disenchant, verbatim Oracle text (MTGJSON).
+const DISENCHANT: &str = "Destroy target artifact or enchantment.";
+
 /// Ashnod's Altar, verbatim Oracle text (Scryfall).
 const ASHNODS_ALTAR: &str = "Sacrifice a creature: Add {C}{C}.";
 
@@ -1657,54 +1660,127 @@ fn effect_turn_face_up_journals_disclosure_closes_undo_and_redacts_on_later_boun
     );
 }
 
-/// CR 406.3: A face-down exiled card entering a public non-stack zone
-/// (graveyard) becomes face up and visible to all players, journaling a
-/// transient `FaceDownDisclosure` and closing local Undo.
-#[test]
-fn face_down_exiled_card_entering_graveyard_journals_disclosure_and_closes_undo() {
-    let mut scenario = main_phase();
-    let exiled = scenario.add_creature(P0, "Grizzly Bears", 2, 2).id();
-    let mut runner = scenario.build();
-
-    let mut setup_events = Vec::new();
-    engine::game::zones::move_to_zone(runner.state_mut(), exiled, Zone::Exile, &mut setup_events);
-    runner
-        .state_mut()
-        .objects
-        .get_mut(&exiled)
-        .unwrap()
-        .face_down = true;
-    assert_eq!(
-        filter_state_for_viewer(runner.state(), P1).objects[&exiled].name,
-        HIDDEN_CARD_NAME,
-        "reach guard: face-down exiled card is hidden before departure"
-    );
-
-    let before = runner.state().clone();
-    let journal_before = before.resolved_rules_journal.entries().len();
-    let mut events = Vec::new();
-    engine::game::zones::move_to_zone(runner.state_mut(), exiled, Zone::Graveyard, &mut events);
-
-    assert!(!runner.state().objects[&exiled].face_down);
-    assert!(
-        !runner.state().public_revealed_cards.contains(&exiled),
-        "face-down exile departure does not install a persistent reveal marker"
-    );
-    assert!(
-        runner
-            .state()
-            .resolved_rules_journal
-            .entries_since(journal_before)
-            .iter()
-            .any(|entry| matches!(
+/// Whether the rules journal, from `journal_start` on, records a public
+/// disclosure of the face-down `card`.
+fn journals_disclosure(state: &GameState, journal_start: usize, card: ObjectId) -> bool {
+    state
+        .resolved_rules_journal
+        .entries_since(journal_start)
+        .iter()
+        .any(|entry| {
+            matches!(
                 &entry.command,
-                Some(ResolvedRulesCommand::FaceDownDisclosure(cmd)) if cmd.object_id == exiled
-            )),
-        "moving a face-down exiled card to graveyard journals FaceDownDisclosure"
+                Some(ResolvedRulesCommand::FaceDownDisclosure(cmd)) if cmd.object_id == card
+            )
+        })
+}
+
+/// CR 406.3 + CR 406.3a: a land played from a face-down exile (Praetor's Grasp) is
+/// shown to every player as it enters the battlefield face up. The player keeps
+/// priority and nothing uses the stack, so this disclosure alone closes the window.
+/// The counterpart of a manifested pile, which enters face down and shows nothing
+/// (`game_log_correctness`).
+#[test]
+fn playing_a_land_from_face_down_exile_closes_undo() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scenario = main_phase();
+    let forest = scenario.add_real_card(P1, "Forest", Zone::Library, db);
+    let grasp = scenario.add_real_card(P0, "Praetor's Grasp", Zone::Hand, db);
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::Black, 3);
+    runner
+        .cast(grasp)
+        .target_player(P1)
+        .search_first_legal()
+        .accept_optional()
+        .resolve();
+    assert_priority(&runner, P0);
+    let exiled = &runner.state().objects[&forest];
+    assert!(
+        exiled.zone == Zone::Exile && exiled.face_down,
+        "reach guard: Praetor's Grasp exiled the Forest face down"
     );
     assert_eq!(
-        crossed_boundary(&before, runner.state(), journal_before),
-        Some(UndoBoundary::HiddenInformation)
+        filter_state_for_viewer(runner.state(), P1).objects[&forest].name,
+        HIDDEN_CARD_NAME,
+        "reach guard: P1 does not know which card was exiled"
+    );
+    assert!(
+        !journals_disclosure(runner.state(), 0, forest),
+        "exiling the Forest face down shows it to nobody else"
+    );
+
+    let checkpoint = runner.state().clone();
+    let journal_start = checkpoint.resolved_rules_journal.entries().len();
+    let card_id = checkpoint.objects[&forest].card_id;
+    assert_eq!(
+        act(
+            &mut runner,
+            GameAction::PlayLand {
+                object_id: forest,
+                card_id,
+            },
+        ),
+        Some(UndoBoundary::HiddenInformation),
+        "playing the face-down exiled land shows it to every player"
+    );
+    assert_priority(&runner, P0);
+    let played = &runner.state().objects[&forest];
+    assert!(played.zone == Zone::Battlefield && !played.face_down);
+    assert!(journals_disclosure(runner.state(), journal_start, forest));
+    assert_eq!(
+        admit(&runner, &checkpoint),
+        Err(UndoCheckpointRefusal::WindowClosed)
+    );
+}
+
+/// CR 406.3: Knowledge Vault exiles the top card of a library face down. Destroying
+/// the Vault puts that card into its owner's graveyard, where every player sees it:
+/// the disclosure is recorded at that move and not before, and it installs no
+/// persistent reveal marker.
+#[test]
+fn a_face_down_exiled_card_put_into_a_graveyard_is_disclosed() {
+    let db = crate::support::shared_card_db().expect("printed card fixture");
+    let mut scenario = main_phase();
+    let vault = scenario.add_real_card(P0, "Knowledge Vault", Zone::Battlefield, db);
+    let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Library, db);
+    let disenchant = scenario
+        .add_spell_to_hand_from_oracle(P0, "Disenchant", true, DISENCHANT)
+        .id();
+    let mut runner = scenario.build();
+    add_mana(&mut runner, P0, ManaType::Colorless, 2);
+    act(
+        &mut runner,
+        GameAction::ActivateAbility {
+            source_id: vault,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        },
+    );
+    runner.advance_until_stack_empty();
+    let exiled = &runner.state().objects[&bears];
+    assert!(
+        exiled.zone == Zone::Exile && exiled.face_down,
+        "reach guard: Knowledge Vault exiled the top card face down"
+    );
+    assert!(
+        !journals_disclosure(runner.state(), 0, bears),
+        "exiling a card face down shows it to nobody"
+    );
+
+    let journal_start = runner.state().resolved_rules_journal.entries().len();
+    runner.cast(disenchant).target_object(vault).resolve();
+    runner.advance_until_stack_empty();
+    let state = runner.state();
+    let arrived = &state.objects[&bears];
+    assert!(
+        arrived.zone == Zone::Graveyard && !arrived.face_down,
+        "reach guard: the leaving Vault put its card into the graveyard"
+    );
+    assert!(journals_disclosure(state, journal_start, bears));
+    assert!(
+        !state.public_revealed_cards.contains(&bears),
+        "the disclosure installs no persistent reveal marker"
     );
 }
 
