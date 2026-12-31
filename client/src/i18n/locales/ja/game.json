@@ -753,8 +753,12 @@
   },
   "badges": {
     "monarch": "統治者",
+    "monarchAnnouncement": "現在の統治者は{{name}}です。",
+    "monarchAnnouncementSelf": "現在の統治者はあなたです。",
     "monarchTooltip": "統治者 — ターン終了時に追加のカードを1枚引く",
     "initiative": "イニシアチブ",
+    "initiativeAnnouncement": "{{name}}がイニシアチブを持っています。",
+    "initiativeAnnouncementSelf": "あなたがイニシアチブを持っています。",
     "initiativeTooltip": "イニシアチブを持つ — アップキープ開始時に地下街へ踏み入れる",
     "cityBlessing": "都市の祝福",
     "cityBlessingTooltip": "都市の祝福 — パーマネントを10個以上コントロール（昇殿）",
@@ -1815,6 +1819,10 @@
       "subtitleReveal": "公開するカードを選択するか、断る",
       "subtitleChoose": "カードを選択",
       "subtitleRevealAnyNumber": "公開するカードを好きな枚数選択",
+      "subtitleRevealCount_one": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_few": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_many": "公開するカードを{{count}}枚選択",
+      "subtitleRevealCount_other": "公開するカードを{{count}}枚選択",
       "subtitleChooseCount": "{{count}}枚のカードを選択"
     },
     "search": {
@@ -3016,6 +3024,13 @@
       "lookAtTopPlayer_many": "{{player}}のライブラリーの一番上から{{count}}枚を見る",
       "lookAtTopPlayer_other": "{{player}}のライブラリーの一番上から{{count}}枚を見る"
     },
+    "searchQuestion": "あなたのライブラリーを探しますか？",
+    "searchPlayerQuestion": "{{player}}のライブラリーを探しますか？",
+    "searchBasicQuestion": "あなたのライブラリーから基本土地を探しますか？",
+    "searchBasicPlayerQuestion": "{{player}}のライブラリーから基本土地を探しますか？",
+    "search": "あなたのライブラリーを探す",
+    "searchPlayer": "{{player}}のライブラリーを探す",
+    "dontSearch": "探さない",
     "shuffleQuestion": "あなたのライブラリーを切り直しますか？",
     "shufflePlayerQuestion": "{{player}}のライブラリーを切り直しますか？",
     "keepOrder": "この順番を維持する",

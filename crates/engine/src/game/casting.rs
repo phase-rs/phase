@@ -44283,7 +44283,8 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         | QuantityRef::LandsPlayedThisTurn { player, .. }
         | QuantityRef::PlayerChosenNumber { player }
         | QuantityRef::CardsDiscardedThisTurn { player }
-        | QuantityRef::PlayerActionsThisTurn { player, .. } => {
+        | QuantityRef::PlayerActionsThisTurn { player, .. }
+        | QuantityRef::SinglePlayerCounter { player, .. } => {
             player_scope_reads_chosen_target(player, read)
         }
         QuantityRef::LoyaltyAbilitiesActivatedThisTurn { player, source } => {
@@ -44300,7 +44301,6 @@ fn quantity_ref_reads_target_object(qty: &QuantityRef, read: TargetRead) -> bool
         }
         // Named for a target outright.
         QuantityRef::TargetObjectManaValue { .. }
-        | QuantityRef::TargetControllerCounter { .. }
         | QuantityRef::TargetZoneCardCount { .. } => read.includes_bindable(),
         // CR 601.2h: "mana spent to cast" the ability's target.
         QuantityRef::ManaSpentToCast { scope, .. } => {
@@ -44487,7 +44487,7 @@ fn player_filter_reads_chosen_target(filter: &PlayerFilter, read: TargetRead) ->
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. } => true,
         PlayerFilter::AllExcept { exclude, .. } => player_filter_reads_chosen_target(exclude, read),
-        PlayerFilter::AnyOf { filters } => filters
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .any(|f| player_filter_reads_chosen_target(f, read)),
         PlayerFilter::OpponentDealtDamage { source, .. } => source
@@ -44512,6 +44512,7 @@ fn player_filter_reads_chosen_target(filter: &PlayerFilter, read: TargetRead) ->
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay

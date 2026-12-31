@@ -715,8 +715,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Reglas del mazo de la Horda",
     "monarch": "Monarca",
+    "monarchAnnouncement": "{{name}} es ahora el monarca.",
+    "monarchAnnouncementSelf": "Ahora eres el monarca.",
     "monarchTooltip": "El Monarca — roba una carta extra al final del turno",
     "initiative": "Iniciativa",
+    "initiativeAnnouncement": "{{name}} tiene la iniciativa.",
+    "initiativeAnnouncementSelf": "Tienes la iniciativa.",
     "initiativeTooltip": "Tiene la Iniciativa — se aventura en la Ciudad Baja al inicio del mantenimiento",
     "cityBlessing": "Bendición de la ciudad",
     "cityBlessingTooltip": "Bendición de la ciudad — controla diez o más permanentes (Ascender)",
@@ -1771,6 +1775,10 @@
       "subtitleReveal": "Elige una carta para revelar, o rechaza",
       "subtitleChoose": "Elige una carta",
       "subtitleRevealAnyNumber": "Elige cualquier cantidad de cartas para revelar",
+      "subtitleRevealCount_one": "Elige {{count}} carta para revelar",
+      "subtitleRevealCount_few": "Elige {{count}} cartas para revelar",
+      "subtitleRevealCount_many": "Elige {{count}} cartas para revelar",
+      "subtitleRevealCount_other": "Elige {{count}} cartas para revelar",
       "subtitleChooseCount": "Elige {{count}} cartas"
     },
     "search": {
@@ -2972,6 +2980,13 @@
       "lookAtTopPlayer_many": "Mirar {{count}} cartas superiores de la biblioteca de {{player}}",
       "lookAtTopPlayer_other": "Mirar {{count}} cartas superiores de la biblioteca de {{player}}"
     },
+    "searchQuestion": "¿Buscar en tu biblioteca?",
+    "searchPlayerQuestion": "¿Buscar en la biblioteca de {{player}}?",
+    "searchBasicQuestion": "¿Buscar una tierra básica en tu biblioteca?",
+    "searchBasicPlayerQuestion": "¿Buscar una tierra básica en la biblioteca de {{player}}?",
+    "search": "Buscar en tu biblioteca",
+    "searchPlayer": "Buscar en la biblioteca de {{player}}",
+    "dontSearch": "No buscar",
     "shuffleQuestion": "¿Barajar tu biblioteca?",
     "shufflePlayerQuestion": "¿Barajar la biblioteca de {{player}}?",
     "keepOrder": "Mantener este orden",
