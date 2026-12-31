@@ -1675,9 +1675,9 @@ fn journals_disclosure(state: &GameState, journal_start: usize, card: ObjectId) 
         })
 }
 
-/// CR 406.3 + CR 406.3a: a land played from a face-down exile (Praetor's Grasp) is
-/// shown to every player as it enters the battlefield face up. The player keeps
-/// priority and nothing uses the stack, so this disclosure alone closes the window.
+/// CR 406.3 + CR 406.3a: the player turns the land exiled face down by Praetor's
+/// Grasp face up before announcing the land play. The player keeps priority and
+/// nothing uses the stack, so this disclosure alone closes the window.
 /// The counterpart of a manifested pile, which enters face down and shows nothing
 /// (`game_log_correctness`).
 #[test]
