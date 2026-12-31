@@ -46,10 +46,7 @@ const LONGEST_BOW = 80;
  *  0 on the other side. The last two go past the full bend. A later choice wins only where it
  *  leaves less in the way than every earlier one. */
 const BOW_CHOICES = [0, 0.3, -0.3, 0.6, -0.6, 0.8, -0.8, 1, -1, 1.2, -1.2];
-/** The screen's edge is looked for in at least this many points of a curve, and on a long one
- *  every few pixels. */
 const BOW_SAMPLES = 60;
-const BOW_SAMPLE_GAP = 8;
 const CROSSING_SAMPLES = 10;
 /** What a bow costs, next to crossing one name: leaving the screen and crossing another arrow. */
 const COST = { edge: 100, arrow: 1.5 };
@@ -429,14 +426,13 @@ export function chooseBow(
       && !ids.some((id) => ownIds.includes(id));
   });
   const side = tip.x >= from.x ? 1 : -1;
-  const samples = Math.max(BOW_SAMPLES, Math.ceil(length / BOW_SAMPLE_GAP));
   let best = { bow: 0, cost: Infinity };
   for (const choice of BOW_CHOICES) {
     const bow = choice * full * side;
     const curve = curveOf(from, tip, bow);
     let leaves = false;
-    for (let i = 1; i < samples; i++) {
-      const point = pointOn(curve, i / samples);
+    for (let i = 1; i < BOW_SAMPLES; i++) {
+      const point = pointOn(curve, i / BOW_SAMPLES);
       if (point.x < SCREEN_MARGIN || point.y < SCREEN_MARGIN
         || point.x > window.innerWidth - SCREEN_MARGIN || point.y > window.innerHeight - SCREEN_MARGIN) {
         leaves = true;

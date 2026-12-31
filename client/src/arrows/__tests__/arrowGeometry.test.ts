@@ -280,6 +280,15 @@ describe("chooseBow", () => {
     expect(chooseBow({ x: 200, y: 300 }, { x: 200, y: 400 }, [label], [], [])).toBeCloseTo(-0.3 * fullBow(100));
   });
 
+  it("keeps a clear bend that only comes near the screen's edge between two of its points", () => {
+    // The 60% bend dips 0.004 px into the edge's margin halfway between the points looked at.
+    const [start, end] = [{ x: 24.937645, y: 700 }, { x: 26.35698926229508, y: 219 }];
+    const label: Label = { x: 105, y: 400, width: 190, height: 10, turn: 0, ids: ["7"] };
+    const chosen = chooseBow(start, end, [label], [], []);
+    expect(chosen).toBeCloseTo(0.6 * fullBow(481));
+    expect(crossed(chosen, [label], start, end)).toHaveLength(0);
+  });
+
   it("takes a bend that only just clears a name", () => {
     const narrow: Label = { x: 200, y: 400, width: 10, height: 10, turn: 0, ids: ["7"] };
     // The 30% bend passes 0.02 px left of this one, on the side the straight line is on:
@@ -325,7 +334,7 @@ describe("chooseBow", () => {
   });
 
   it("bends two arrows apart when their straight routes would cross", () => {
-    const [aFrom, aTip] = [{ x: 200, y: 300 }, { x: 350, y: 300 }];
+    const [aFrom, aTip] = [{ x: 200, y: 300 }, { x: 330, y: 300 }];
     const [bFrom, bTip] = [{ x: 100, y: 500 }, { x: 500, y: 100 }];
     expect(chooseBow(aFrom, aTip, [], [], [])).toBe(0);
     expect(chooseBow(bFrom, bTip, [], [], [])).toBe(0);
@@ -336,7 +345,7 @@ describe("chooseBow", () => {
     expect(at(straight, 300), "the straight route crosses the first").toBeGreaterThan(aFrom.x);
     expect(at(straight, 300), "the straight route crosses the first").toBeLessThan(aTip.x);
     const bow = chooseBow(bFrom, bTip, [], [], [first]);
-    expect(bow).toBeCloseTo(-fullBow(Math.hypot(400, 400)));
+    expect(bow).toBeCloseTo(-0.6 * fullBow(Math.hypot(400, 400)));
     const second = curveOf(bFrom, bTip, bow);
     expect(at(second, 300), "the second bends past the end of the first").toBeGreaterThan(aTip.x);
   });
