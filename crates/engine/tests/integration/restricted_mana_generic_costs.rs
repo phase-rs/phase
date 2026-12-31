@@ -17,6 +17,7 @@ use engine::game::casting::{can_activate_ability_now, can_cast_object_now};
 use engine::game::companion::can_activate_companion;
 use engine::game::deck_loading::DeckEntry;
 use engine::game::derived_views::derive_views;
+use engine::game::mana_sources::activatable_mana_source_selections;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -24,7 +25,9 @@ use engine::types::ability::{is_mana_ability, AbilityKind, TargetRef};
 use engine::types::actions::GameAction;
 use engine::types::counter::parse_counter_type;
 use engine::types::display_only::DisplayOnly;
-use engine::types::game_state::{CastPaymentMode, ManaChoice, ShardChoice, WaitingFor};
+use engine::types::game_state::{
+    CastPaymentMode, ManaChoice, ShardChoice, ShardOptions, WaitingFor,
+};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
     ManaCost, ManaPipId, ManaRestriction, ManaSupertype, ManaType, ManaUnit,
@@ -215,6 +218,21 @@ impl Table {
             before + 5,
             "{name}'s mana must carry the generic-cost restriction"
         );
+    }
+
+    /// Tap `count` Forests for mana, one player action each.
+    fn tap_forests(&mut self, count: usize) {
+        for n in 0..count {
+            let land = self.nth("Forest", n);
+            let selection = activatable_mana_source_selections(self.r.state(), P0)
+                .into_iter()
+                .find(|selection| selection.source.object_id == land)
+                .expect("an untapped Forest");
+            self.act(GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            });
+        }
     }
 
     /// The activated ability whose printed text starts with `cost`.
@@ -874,8 +892,8 @@ fn pay_gained_ability(
     panic!("payment did not finish: {:?}", t.r.state().waiting_for)
 }
 
-/// CR 107.4f + CR 609.4b + CR 106.6: a Phyrexian symbol paid with mana shares
-/// the search, so Jegantha's {U} pays one {R/P} of Solphim's {1}{R/P}{R/P} and
+/// CR 107.4f + CR 609.4b + CR 106.6: a Phyrexian symbol paid with mana is
+/// matched with the rest of the cost, so Jegantha's {U} pays one {R/P} of Solphim's {1}{R/P}{R/P} and
 /// a Mountain's {R} is left for {1}.
 #[test]
 fn phyrexian_symbols_paid_with_mana_share_the_search() {
@@ -1501,4 +1519,259 @@ fn unrestricted_pins_follow_the_same_rule() {
     t.act(GameAction::PassPriority);
     t.assert_cast("Thopter Foundry");
     assert_eq!(t.pool(), (vec![], vec![White, Red, Green]));
+}
+
+/// Sowing Mycospawn ({3}{G}, "Kicker {1}{C}") with Chromatic Orrery, after `source`'s
+/// mana outlived its upkeep through Horizon Stone and paid for Mantis Rider and
+/// Llanowar Elves. One colorless unit is left beside `forests` untapped Forests.
+fn mycospawn(source: &'static str, forests: usize) -> Table {
+    let mut cards = vec![
+        (P0, source, B),
+        (P0, "Horizon Stone", B),
+        (P0, "Chromatic Orrery", B),
+        (P0, "Mantis Rider", H),
+        (P0, "Llanowar Elves", H),
+        (P0, "Sowing Mycospawn", H),
+    ];
+    cards.extend(std::iter::repeat_n((P0, "Forest", B), forests));
+    let mut t = table_for(Phase::Upkeep, &cards);
+    let orrery = t.id("Chromatic Orrery");
+    t.r.state_mut().objects.get_mut(&orrery).unwrap().tapped = true;
+    t.act(GameAction::ActivateAbility {
+        source_id: t.id(source),
+        ability_index: t.ability(source, "{T}"),
+        payment_mode: CastPaymentMode::Auto,
+    });
+    t.r.advance_to_phase(Phase::PreCombatMain);
+    for spell in ["Mantis Rider", "Llanowar Elves"] {
+        t.cast(spell, &[]);
+        t.resolve_stack();
+    }
+    let left = t.units(P0);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].color, Colorless);
+    assert_eq!(left[0].restrictions.is_empty(), source != JEGANTHA);
+    t
+}
+
+/// CR 107.4c + CR 609.4b + CR 601.2h: any mana pays {G} under Chromatic Orrery, but
+/// only colorless mana pays {C}, so the one colorless unit has to be kept for the
+/// kicker. It is offered and paid whether the {G} floats or is still to be tapped for,
+/// and whether or not the colorless unit is barred from generic costs.
+#[test]
+fn the_only_colorless_mana_is_kept_for_the_colorless_symbol() {
+    for source in [JEGANTHA, "Timeless Lotus"] {
+        for (mode, tapped_first) in [
+            (CastPaymentMode::Auto, false),
+            (CastPaymentMode::Auto, true),
+            (CastPaymentMode::Manual, true),
+        ] {
+            if source != JEGANTHA && !tapped_first {
+                // Automatic payment doesn't look for this division of unrestricted mana.
+                continue;
+            }
+            let mut t = mycospawn(source, 5);
+            if tapped_first {
+                t.tap_forests(5);
+            }
+            let board = format!("{source}, {mode:?}, floating {tapped_first}");
+            t.try_cast("Sowing Mycospawn", mode, None, &[]).unwrap();
+            assert!(
+                matches!(
+                    t.r.state().waiting_for,
+                    WaitingFor::OptionalCostChoice { .. }
+                ),
+                "{board}: the kicker must be offered, got {:?}",
+                t.r.state().waiting_for
+            );
+            t.act(GameAction::DecideOptionalCost { index: 0 });
+            if mode == CastPaymentMode::Manual {
+                t.act(GameAction::PassPriority);
+            }
+            assert_eq!(t.zone("Sowing Mycospawn"), Zone::Stack, "{board}");
+            assert_eq!(t.pool(), (vec![], vec![]), "{board}");
+            assert_eq!(t.tapped_of(&["Forest"; 5]), 5, "{board}");
+        }
+    }
+
+    // The same mana with no colorless unit among it can't pay {C}, and four Forests
+    // leave {4} short. Both still pay the unkicked cost.
+    let mut colored = table(&[
+        (JEGANTHA, B),
+        ("Chromatic Orrery", B),
+        ("Sowing Mycospawn", H),
+    ]);
+    let orrery = colored.id("Chromatic Orrery");
+    colored
+        .r
+        .state_mut()
+        .objects
+        .get_mut(&orrery)
+        .unwrap()
+        .tapped = true;
+    colored.tap(JEGANTHA);
+    colored.keep_typed(&[White]);
+    colored.float("Forest", 5);
+    for mut t in [colored, mycospawn(JEGANTHA, 4)] {
+        t.try_cast("Sowing Mycospawn", CastPaymentMode::Auto, None, &[])
+            .unwrap();
+        assert!(!matches!(
+            t.r.state().waiting_for,
+            WaitingFor::OptionalCostChoice { .. }
+        ));
+        assert_eq!(t.zone("Sowing Mycospawn"), Zone::Stack);
+    }
+}
+
+/// CR 107.4e + CR 601.2h: with one black mana that can't pay generic costs, {W}{W} and
+/// {G}, only one division pays {2/B}{2/R}{2/G}: {B}, then {W}{W} as {2}, then {G}.
+#[test]
+fn hybrid_symbols_share_out_mana_that_cannot_pay_generic() {
+    const REAPER: &str = "The Reaper, King No More";
+    let board = |lands: &[&'static str]| {
+        let mut cards = vec![(JEGANTHA, B), (REAPER, H)];
+        cards.extend(lands.iter().map(|&land| (land, B)));
+        let mut t = table(&cards);
+        t.tap(JEGANTHA);
+        t.keep_typed(&[Black]);
+        t
+    };
+
+    for mode in [CastPaymentMode::Auto, CastPaymentMode::Manual] {
+        let mut t = board(&[]);
+        t.float("Plains", 2);
+        t.assert_cast_refused(REAPER);
+        t.float("Forest", 1);
+        assert!(t.can_cast(REAPER));
+        t.try_cast(REAPER, mode, None, &[]).unwrap();
+        if mode == CastPaymentMode::Manual {
+            t.act(GameAction::PassPriority);
+        }
+        t.assert_cast(REAPER);
+        assert_eq!(t.pool(), (vec![], vec![]));
+    }
+
+    // CR 601.2g: the same division when part of the mana is still to be tapped for.
+    let lands = ["Plains", "Plains", "Forest"];
+    let mut t = board(&lands);
+    t.try_cast(REAPER, CastPaymentMode::Auto, None, &[])
+        .unwrap();
+    t.assert_cast(REAPER);
+    assert_eq!(t.pool(), (vec![], vec![]));
+    assert_eq!(t.tapped_of(&lands), 3);
+}
+
+/// CR 107.3 + CR 601.2h: with Chromatic Orrery and K'rrik, Son of Yawgmoth, 2 life
+/// pays Grenzo's {B} and Jegantha's {W} its {R}, which leaves the Plains for {X}.
+/// Spending the {W} on {B} would leave nothing but the Plains for {R}.
+#[test]
+fn x_is_capped_by_the_best_use_of_restricted_mana() {
+    let mut t = table(&[
+        (JEGANTHA, B),
+        ("Chromatic Orrery", B),
+        ("K'rrik, Son of Yawgmoth", B),
+        ("Grenzo, Dungeon Warden", H),
+    ]);
+    let orrery = t.id("Chromatic Orrery");
+    t.r.state_mut().objects.get_mut(&orrery).unwrap().tapped = true;
+    t.tap(JEGANTHA);
+    t.keep_typed(&[White]);
+    t.float("Plains", 1);
+    assert_eq!(t.max_x("Grenzo, Dungeon Warden"), 1);
+    t.act(GameAction::ChooseX { value: 1 });
+    if let WaitingFor::PhyrexianPayment { shards, .. } = &t.r.state().waiting_for {
+        let choices = vec![ShardChoice::PayLife; shards.len()];
+        t.act(GameAction::SubmitPhyrexianChoices { choices });
+    }
+    t.assert_cast("Grenzo, Dungeon Warden");
+    assert_eq!(t.r.state().players[0].life, 18);
+    assert_eq!(t.pool(), (vec![], vec![]));
+}
+
+/// CR 107.4f + CR 106.6: K'rrik's {4} needs all four unrestricted mana, because
+/// Jegantha's {W}{U}{R} can't pay any of it. The {B} is one of them, so it can't be
+/// offered for a {B/P}.
+#[test]
+fn a_phyrexian_prompt_does_not_offer_mana_the_generic_part_needs() {
+    const KRRIK: &str = "K'rrik, Son of Yawgmoth";
+    for (mountains, life) in [(3, 14), (4, 16)] {
+        let mut t = table(&[(JEGANTHA, B), (KRRIK, H)]);
+        t.tap(JEGANTHA);
+        t.keep_typed(&[White, Blue, Red]);
+        t.float("Swamp", 1);
+        t.float("Mountain", mountains);
+        t.try_cast(KRRIK, CastPaymentMode::Auto, None, &[]).unwrap();
+        let offers_mana = matches!(
+            &t.r.state().waiting_for,
+            WaitingFor::PhyrexianPayment { shards, .. }
+                if shards.iter().any(|shard| shard.options != ShardOptions::LifeOnly)
+        );
+        assert_eq!(offers_mana, mountains == 4);
+        if let WaitingFor::PhyrexianPayment { shards, .. } = &t.r.state().waiting_for {
+            let mut choices = vec![ShardChoice::PayLife; shards.len()];
+            if offers_mana {
+                choices[0] = ShardChoice::PayMana;
+            }
+            t.act(GameAction::SubmitPhyrexianChoices { choices });
+        }
+        t.assert_cast(KRRIK);
+        assert_eq!(t.r.state().players[0].life, life);
+        assert_eq!(t.pool(), (vec![White, Blue, Red], vec![]));
+    }
+
+    // CR 601.2g: the prompt comes before the lands are tapped, when the pool alone
+    // can't pay the cost. The life it offers is still accepted.
+    let mut t = table(&[
+        (JEGANTHA, B),
+        (KRRIK, H),
+        ("Plains", B),
+        ("Plains", B),
+        ("Plains", B),
+    ]);
+    t.tap(JEGANTHA);
+    t.keep_typed(&[Blue, Green]);
+    t.float("Swamp", 1);
+    t.try_cast(KRRIK, CastPaymentMode::Auto, None, &[]).unwrap();
+    t.act(GameAction::SubmitPhyrexianChoices {
+        choices: vec![ShardChoice::PayLife; 3],
+    });
+    t.assert_cast(KRRIK);
+    assert_eq!(t.r.state().players[0].life, 14);
+    assert_eq!(t.tapped_of(&["Plains"; 3]), 3);
+}
+
+/// CR 107.4e + CR 601.2g: {U}{U} and the Forest pay Wildgrowth Archaic's {2/G}{2/G}. The
+/// third {U} would save no land, so it stays in the pool.
+#[test]
+fn automatic_payment_keeps_floating_mana_that_saves_no_land() {
+    const ARCHAIC: &str = "Wildgrowth Archaic";
+    let mut t = table(&[(JEGANTHA, B), (ARCHAIC, H), ("Island", B), ("Forest", B)]);
+    t.tap(JEGANTHA);
+    t.keep_typed(&[Black]);
+    t.float("Island", 3);
+    t.cast(ARCHAIC, &[]);
+    assert_eq!(t.tapped_of(&["Forest", "Island"]), 1);
+    assert_eq!(t.pool(), (vec![Black], vec![Blue]));
+}
+
+/// CR 601.2g + CR 609.4b: with Chromatic Orrery, three floating mana pay Depth
+/// Defiler's {3} and Jegantha its {U}{U}. Paying a {U} with floating mana would take
+/// the Mountain as well.
+#[test]
+fn automatic_payment_takes_the_fewest_sources() {
+    let mut t = table(&[
+        (JEGANTHA, B),
+        ("Chromatic Orrery", B),
+        ("Mountain", B),
+        ("Depth Defiler", H),
+    ]);
+    let orrery = t.id("Chromatic Orrery");
+    t.r.state_mut().objects.get_mut(&orrery).unwrap().tapped = true;
+    t.float("Mountain", 2);
+    t.float("Forest", 1);
+    t.try_cast("Depth Defiler", CastPaymentMode::Auto, None, &[])
+        .unwrap();
+    assert_eq!(t.zone("Depth Defiler"), Zone::Stack);
+    assert!(t.tapped(JEGANTHA));
+    assert!(!t.tapped("Mountain"));
 }

@@ -27719,12 +27719,22 @@ fn auto_tap_mana_sources_inner(
         residual_plans.borrow_mut().push((candidate.clone(), plan));
         covers_cost
     };
+    // How many sources that plan activates.
+    let sources_to_fund = |candidate: &ManaCost| {
+        fundable(candidate).then(|| {
+            residual_plans
+                .borrow()
+                .iter()
+                .find(|(saved, _)| saved == candidate)
+                .map_or(0, |(_, (plan, _))| plan.to_tap.len())
+        })
+    };
     let floating_pool = state
         .players
         .iter()
         .find(|p| p.id == player)
         .map(|p| &p.mana_pool);
-    let least_owed = pool_residual.mana_value();
+    let floats_typed_only = floating_pool.is_some_and(mana_payment::holds_typed_only);
     // CR 107.4e + CR 609.4b: pool allocations are scratch continuations;
     // the same source planner decides which complete residual it can fund.
     let alternate_pool_assignment = if let ManaCost::Cost { shards, .. } = cost {
@@ -27736,16 +27746,13 @@ fn auto_tap_mana_sources_inner(
                 ShardRequirement::Hybrid(..)
                     | ShardRequirement::HybridPhyrexian(..)
                     | ShardRequirement::ColorlessHybrid(..)
-            ) || floating_pool.is_some_and(|pool| {
-                mana_payment::residual_searched_symbol(&requirement, mana_spend_permission, pool)
-                    .is_some()
-            })
+            ) || mana_payment::filtered_single_policy(&requirement, mana_spend_permission).is_some()
         })
     } else {
         false
     };
-    let alternate_pool =
-        floating_pool.filter(|_| alternate_pool_assignment && pool_residual != *cost);
+    let alternate_pool = floating_pool
+        .filter(|_| alternate_pool_assignment && !floats_typed_only && pool_residual != *cost);
     let residual = if let Some(pool) = alternate_pool {
         #[cfg(test)]
         PHASE_ONE_RESIDUAL_PLAN_WORK.with_borrow_mut(|counts| {
@@ -27753,52 +27760,71 @@ fn auto_tap_mana_sources_inner(
                 counts.alternatives.push(invocation);
             }
         });
-        let search = |accepts: &dyn Fn(&ManaCost) -> bool| {
-            mana_payment::reduce_cost_by_pool_with_fundability(
-                pool,
-                cost,
-                effective_ctx,
-                mana_spend_permission,
-                sub_cost_demand,
-                Some(mana_payment::ResidualSearch {
-                    accepts,
-                    defer: mana_payment::SymbolDeferral::FlexibleSymbols,
-                }),
-            )
-        };
-        if mana_payment::holds_typed_only(pool) {
-            // CR 106.6: the first fundable split can strand floating mana that
-            // can't pay generic costs and tap a source in its place.
-            mana_payment::least_residual(least_owed, fundable, search).unwrap_or(pool_residual)
-        } else {
-            search(&fundable)
-        }
+        mana_payment::reduce_cost_by_pool_with_fundability(
+            pool,
+            cost,
+            effective_ctx,
+            mana_spend_permission,
+            sub_cost_demand,
+            Some(&fundable),
+        )
     } else {
         pool_residual
     };
-    // CR 106.6 + CR 601.2g: a floating unit spent on a symbol can leave the
-    // generic portion to a source whose mana can't pay it. Leave symbols to that
-    // source only when the ordinary residual can't be funded, and no more of
-    // them than it takes.
+    // CR 106.6 + CR 601.2g: where some mana can't pay generic costs, which part of the
+    // cost the pool pays decides whether the sources can pay the rest. When they
+    // can't, use the division that owes least among those they can, and of equal ones
+    // the one that takes the fewest sources.
     let residual = if residual != *cost
-        && available
-            .iter()
-            .any(|option| option_adds_typed_only_mana(option, output_projection))
+        && (floats_typed_only
+            || available
+                .iter()
+                .any(|option| option_adds_typed_only_mana(option, output_projection)))
         && !fundable(&residual)
     {
         floating_pool
             .and_then(|pool| {
-                mana_payment::least_residual(least_owed, fundable, |accepts| {
-                    mana_payment::reduce_cost_deferring_typed_symbols(
-                        pool,
-                        cost,
-                        effective_ctx,
-                        mana_spend_permission,
-                        sub_cost_demand,
-                        accepts,
-                    )
-                    .unwrap_or_else(|| residual.clone())
-                })
+                let candidates = mana_payment::least_residuals(
+                    pool,
+                    cost,
+                    effective_ctx,
+                    mana_spend_permission,
+                    sub_cost_demand,
+                );
+                candidates
+                    .chunk_by(|a, b| a.mana_value() == b.mana_value())
+                    .find_map(|equal| {
+                        let funded = equal
+                            .iter()
+                            .filter_map(|candidate| Some((sources_to_fund(candidate)?, candidate)));
+                        super::extremum::least_by_key(funded, |(sources, _)| *sources)
+                    })
+                    .map(|(_, candidate)| candidate.clone())
+            })
+            .unwrap_or(residual)
+    } else {
+        residual
+    };
+    // CR 107.4e: one source can pay a whole {2/C} symbol, so paying part of its {2} from
+    // the pool can spend floating mana and save no source. Keep the division that pays
+    // one symbol at a time when it takes no more sources.
+    let residual = if floats_typed_only {
+        floating_pool
+            .map(|pool| {
+                mana_payment::reduce_cost_by_pool_with_fundability(
+                    pool,
+                    cost,
+                    effective_ctx,
+                    mana_spend_permission,
+                    sub_cost_demand,
+                    None,
+                )
+            })
+            .filter(|by_symbol| {
+                by_symbol.mana_value() > residual.mana_value()
+                    && sources_to_fund(by_symbol).is_some_and(|sources| {
+                        sources_to_fund(&residual).is_none_or(|least| sources <= least)
+                    })
             })
             .unwrap_or(residual)
     } else {
@@ -30268,22 +30294,12 @@ fn counted_max_x_value(
                     .flat_map(|source| source.units.iter().cloned()),
             )
             .collect();
-        // CR 601.2h: the part of a total the credited mana leaves owed.
-        let credit = |total: &ManaCost| {
-            if typed_pool.is_empty() {
-                return total.clone();
-            }
-            mana_payment::reduce_cost_by_pool(
+        let least_mana = |total: &ManaCost, by_life: u32| {
+            mana_payment::least_mana_beside_pool(
                 &typed_pool,
                 total,
                 payment_ctx.as_ref(),
                 mana_spend_permission,
-                None,
-            )
-        };
-        let least_mana = |total: &ManaCost, by_life: u32| {
-            mana_payment::least_mana_with_life(
-                &credit(total),
                 life_colors,
                 payable_symbols(by_life),
             )
@@ -30375,9 +30391,8 @@ fn counted_max_x_value(
                     super::casting::deferred_activation_least_mana(
                         pending,
                         x,
-                        life_colors,
                         payable_symbols(by_life),
-                        credit,
+                        least_mana,
                     )
                 })
             });

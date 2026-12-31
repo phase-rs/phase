@@ -31403,33 +31403,32 @@ fn manual_mana_payment_route(
         return ManualPaymentRoute::Feasible;
     }
 
-    // CR 106.6 + CR 601.2g: the floating mana may be needed for the generic
-    // portion while a source whose mana can't pay generic costs pays the symbols.
-    let has_typed_only_source = state.battlefield.iter().any(|&id| {
-        Some(id) != source_id
-            && super::mana_sources::typed_only_mana(state, id, player, spell_ctx.as_ref()).is_some()
+    // CR 106.6 + CR 601.2g: where some mana can't pay generic costs, which part of the
+    // cost the floating mana pays decides whether the sources can pay the rest.
+    let Some(payer) = state.players.iter().find(|p| p.id == player) else {
+        return ManualPaymentRoute::Infeasible;
+    };
+    let divides = mana_payment::holds_typed_only(&payer.mana_pool)
+        || !payer.mana_pool.is_empty()
+            && state.battlefield.iter().any(|&id| {
+                Some(id) != source_id
+                    && super::mana_sources::typed_only_mana(state, id, player, spell_ctx.as_ref())
+                        .is_some()
+            });
+    let permission = source_id.and_then(|sid| {
+        player_mana_spend_permission_for_payment(state, player, Some(sid), spell_ctx.as_ref())
     });
-    let deferred = has_typed_only_source
-        .then(|| state.players.iter().find(|p| p.id == player))
-        .flatten()
-        .and_then(|p| {
-            mana_payment::reduce_cost_deferring_typed_symbols(
-                &p.mana_pool,
-                cost,
-                spell_ctx.as_ref(),
-                source_id.and_then(|sid| {
-                    player_mana_spend_permission_for_payment(
-                        state,
-                        player,
-                        Some(sid),
-                        spell_ctx.as_ref(),
-                    )
-                }),
-                None,
-                &board_pays,
-            )
-        });
-    if deferred.is_some() {
+    if divides
+        && mana_payment::least_residuals(
+            &payer.mana_pool,
+            cost,
+            spell_ctx.as_ref(),
+            permission,
+            None,
+        )
+        .iter()
+        .any(board_pays)
+    {
         ManualPaymentRoute::Feasible
     } else {
         ManualPaymentRoute::Infeasible
@@ -41179,13 +41178,12 @@ pub(super) fn deferred_activation_mana_for_x(pending: &PendingCast, x: u32) -> O
 /// bound and never a price, takes as many of them as that allows as announced with life:
 /// the total is folded under that announcement, so a floor counts only the mana left
 /// (CR 601.2f). None are taken once an announcement is bound (it is the selected total then).
-/// `credit` leaves of a total what mana already set aside for its symbols doesn't pay.
+/// `least_mana` is the mana a total still needs beside a number of life payments.
 pub(super) fn deferred_activation_least_mana(
     pending: &PendingCast,
     x: u32,
-    life_colors: crate::types::mana::LifePaymentColors,
     life_payments: u32,
-    credit: impl Fn(&ManaCost) -> ManaCost,
+    least_mana: impl Fn(&ManaCost, u32) -> u32,
 ) -> Option<u32> {
     let printed = deferred_activation_mana_for_x(pending, x)?;
     let announced: Vec<ActivationShardChoice> = if pending.activation_phyrexian_intent.is_some() {
@@ -41197,16 +41195,11 @@ pub(super) fn deferred_activation_least_mana(
             .collect()
     };
     if announced.is_empty() {
-        return Some(mana_payment::least_mana_with_life(
-            &credit(&printed),
-            life_colors,
-            life_payments,
-        ));
+        return Some(least_mana(&printed, life_payments));
     }
     let total = deferred_activation_mana_for_x_announcing(pending, x, Some(&announced))?;
-    Some(mana_payment::least_mana_with_life(
-        &credit(&mana_payment::native_selected_mana(&total, &announced)),
-        life_colors,
+    Some(least_mana(
+        &mana_payment::native_selected_mana(&total, &announced),
         life_payments.saturating_sub(u32::try_from(announced.len()).unwrap_or(u32::MAX)),
     ))
 }
