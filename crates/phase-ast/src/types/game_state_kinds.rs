@@ -122,7 +122,7 @@ fn default_legacy_object_controllers_relation() -> SharedQualityRelation {
     SharedQualityRelation::DoesNotShare
 }
 
-/// CR 601.2d: What is being distributed (damage, counters, life).
+/// CR 601.2d: What is being distributed (damage, damage prevention, counters, life).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", content = "data")]
 pub enum DistributionUnit {
@@ -139,6 +139,8 @@ pub enum DistributionUnit {
     ///   automatic, but the pause is needed so cost (CR 601.2f) and target legality
     ///   can re-resolve once targets are known.
     EvenSplitDamage,
+    /// CR 615.7: shares of a counted prevention, each a shield for its target (Remedy).
+    Prevention,
     Counters(String),
     Life,
 }

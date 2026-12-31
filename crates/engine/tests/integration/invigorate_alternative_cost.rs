@@ -5,22 +5,29 @@
 //!
 //! Every fixture Oracle text below is verbatim from the local Scryfall-derived
 //! dataset, except "Lifegain Negator" and "Self Lifelock", which are only the
-//! clauses the engine's own parser tests pin (not a real card's full text).
+//! clauses the engine's own parser tests pin (not a real card's full text), and
+//! the hypothetical `TARGETED_RECIPIENT`.
 //!
-//! All tests drive the real cast pipeline through public APIs: `GameAction`s via
-//! `GameRunner::act`, recording whether the `OptionalCostChoice` offer appeared.
+//! All tests but the coverage tests at the end drive the real cast pipeline through
+//! public APIs: `GameAction`s via `GameRunner::act`, recording whether the
+//! `OptionalCostChoice` offer appeared. The coverage tests build each face as the
+//! card-data build does.
 
 use engine::ai_support::{
     classify_payment_continuation, legal_actions, witness_payment_continuations,
     PaymentContinuationBatchStatus, PaymentContinuationRoot, PaymentContinuationState,
 };
+use engine::database::mtgjson::AtomicCard;
+use engine::database::synthesis::build_oracle_face;
 use engine::game::casting::can_cast_object_now;
+use engine::game::coverage::card_face_gaps;
 use engine::game::object_reads::Reader;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::turn_control::authorized_submitter;
-use engine::types::ability::TargetRef;
+use engine::types::ability::{AbilityCost, TargetRef};
 use engine::types::actions::GameAction;
+use engine::types::card::CardFace;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{
@@ -2050,4 +2057,96 @@ fn v28_answered_substitute_does_not_change_the_life_later_recipients_read() {
     assert_eq!(runner.life(P2) + runner.life(P3), -2);
     assert_eq!(runner.life(P0), p0_before, "the caster gains nothing");
     assert!(!tapped(&runner, forest), "no mana spent");
+}
+
+// ---------------------------------------------------------------------------
+// Coverage of the "you may have <player> gain N life" alternative cost.
+// ---------------------------------------------------------------------------
+
+/// Invigorate's line with a targeted recipient. No printed card has it.
+const TARGETED_RECIPIENT: &str = "If you control a Forest, rather than pay this spell's mana cost, you may have target opponent gain 3 life.\nTarget creature gets +4/+4 until end of turn.";
+
+/// The face the card-data build makes from a green card's MTGJSON fields.
+fn built_face(mut card: serde_json::Value, oracle: &str) -> CardFace {
+    card["text"] = serde_json::json!(oracle);
+    card["layout"] = serde_json::json!("normal");
+    card["colors"] = serde_json::json!(["G"]);
+    card["colorIdentity"] = serde_json::json!(["G"]);
+    card["identifiers"] = serde_json::json!({});
+    let atomic: AtomicCard = serde_json::from_value(card).expect("MTGJSON-shaped card");
+    build_oracle_face(&atomic, None)
+}
+
+/// The cost of the face's only casting option.
+fn only_casting_option_cost(face: &CardFace) -> &AbilityCost {
+    let [option] = face.casting_options.as_slice() else {
+        panic!("{}: {:?}", face.name, face.casting_options);
+    };
+    option.cost.as_ref().expect("the option has a cost")
+}
+
+/// CR 118.9: the "you may have ..." clause is the alternative cost these cards offer, so
+/// coverage reports nothing missing.
+#[test]
+fn forest_alternative_cost_cards_have_no_coverage_gaps() {
+    let cards = [
+        (
+            serde_json::json!({
+                "name": "Invigorate", "manaCost": "{2}{G}", "manaValue": 3,
+                "type": "Instant", "types": ["Instant"]
+            }),
+            INVIGORATE,
+        ),
+        (
+            serde_json::json!({
+                "name": "Reverent Silence", "manaCost": "{3}{G}", "manaValue": 4,
+                "type": "Sorcery", "types": ["Sorcery"]
+            }),
+            REVERENT_SILENCE,
+        ),
+        (
+            serde_json::json!({
+                "name": "Skyshroud Cutter", "manaCost": "{3}{G}", "manaValue": 4,
+                "type": "Creature — Beast", "types": ["Creature"], "subtypes": ["Beast"],
+                "power": "2", "toughness": "2"
+            }),
+            SKYSHROUD_CUTTER,
+        ),
+    ];
+    for (card, oracle) in cards {
+        let face = built_face(card, oracle);
+        assert!(
+            only_casting_option_cost(&face)
+                .player_recipient_cost()
+                .is_some(),
+            "reach guard: {} offers the life-gain cost",
+            face.name
+        );
+        assert_eq!(card_face_gaps(&face), Vec::<String>::new(), "{}", face.name);
+    }
+}
+
+/// CR 115.10a: "target opponent" is a target, not the payer's choice, so the parser refuses the
+/// cost. The casting option alone must not hide the dropped "may have" clause.
+#[test]
+fn refused_recipient_cost_still_reports_the_may_have_clause() {
+    let face = built_face(
+        serde_json::json!({
+            "name": "Targeted Recipient", "manaCost": "{2}{G}", "manaValue": 3,
+            "type": "Instant", "types": ["Instant"]
+        }),
+        TARGETED_RECIPIENT,
+    );
+    assert!(
+        matches!(
+            only_casting_option_cost(&face),
+            AbilityCost::Unimplemented { .. }
+        ),
+        "reach guard: the option exists and its cost is refused"
+    );
+    let gaps = card_face_gaps(&face);
+    assert!(
+        gaps.iter().any(|gap| gap == "Swallow:Optional_MayHave"),
+        "{gaps:?}"
+    );
 }
