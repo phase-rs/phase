@@ -609,6 +609,8 @@
     "splitAttacks": "Split Attacks",
     "confirmSplitAttacks": "Confirm Split Attacks",
     "attackWith_one": "Attack <name/> with {{count}} creature",
+    "attackWith_few": "Attack <name/> with {{count}} creatures",
+    "attackWith_many": "Attack <name/> with {{count}} creatures",
     "attackWith_other": "Attack <name/> with {{count}} creatures",
     "allTo": "All → <name>{{label}}</name>",
     "creatureFallback": "Creature #{{id}}",
@@ -752,8 +754,12 @@
   "badges": {
     "hordeRulesAriaLabel": "Horde deck rules",
     "monarch": "Monarch",
+    "monarchAnnouncement": "{{name}} is now the monarch.",
+    "monarchAnnouncementSelf": "You are now the monarch.",
     "monarchTooltip": "The Monarch — draws an extra card at end of turn",
     "initiative": "Initiative",
+    "initiativeAnnouncement": "{{name}} has the initiative.",
+    "initiativeAnnouncementSelf": "You have the initiative.",
     "initiativeTooltip": "Has the Initiative — ventures into Undercity at start of upkeep",
     "cityBlessing": "City's Blessing",
     "cityBlessingTooltip": "City's Blessing — controls ten or more permanents (Ascend)",
@@ -2852,7 +2858,9 @@
     "confirm": "Confirm ({{selected}}/{{count}})",
     "confirmBudget": "Confirm ({{spent}}/{{budget}} {P})",
     "clear": "Clear",
-    "alreadyChosen": "(already chosen)"
+    "alreadyChosen": "(already chosen)",
+    "noLegalTargets": "(no legal targets)",
+    "unavailable": "(unavailable)"
   },
   "namedChoice": {
     "title": {

@@ -20249,7 +20249,14 @@ fn trial_resolution_required_cost(
         } => used.any(
             super::ability_utils::generate_modal_index_sequences(modal)
                 .into_iter()
-                .filter(|indices| indices.iter().all(|idx| !unavailable_modes.contains(idx))),
+                .filter(|indices| {
+                    indices.iter().all(|&idx| {
+                        !crate::types::game_state::UnavailableMode::contains_index(
+                            unavailable_modes,
+                            idx,
+                        )
+                    })
+                }),
             |indices| {
                 #[cfg(test)]
                 record_resolution_cast_projection_measurement(|measurements| {
@@ -27263,9 +27270,9 @@ pub(super) struct SpellModeChoice {
     pub(super) modal: crate::types::ability::ModalChoice,
     /// The spell's modes, one ability per printed mode.
     pub(super) mode_abilities: Vec<crate::types::ability::AbilityDefinition>,
-    /// Modes that can't be chosen: repeat constraints and, CR 700.2a, modes
-    /// with no legal target assignment.
-    pub(super) unavailable_modes: Vec<usize>,
+    /// Modes that can't be chosen and why: repeat constraints and, CR 700.2a,
+    /// modes with no legal target assignment.
+    pub(super) unavailable_modes: Vec<crate::types::game_state::UnavailableMode>,
 }
 
 /// CR 700.2a + CR 601.2b: The mode choice a modal spell presents when cast,
@@ -27400,7 +27407,9 @@ fn castable_spell_modes_in_flushed_state(
     )
     .then(|| {
         (0..modal.mode_count)
-            .filter(|idx| !unavailable_modes.contains(idx))
+            .filter(|&idx| {
+                !crate::types::game_state::UnavailableMode::contains_index(&unavailable_modes, idx)
+            })
             .collect()
     })
 }
@@ -29216,7 +29225,11 @@ fn target_pricing_chains(
     let constraints = target_constraints_from_modal(&modal);
     super::ability_utils::generate_modal_index_sequences(&modal)
         .into_iter()
-        .filter(|indices| indices.iter().all(|idx| !unavailable_modes.contains(idx)))
+        .filter(|indices| {
+            indices.iter().all(|&idx| {
+                !crate::types::game_state::UnavailableMode::contains_index(&unavailable_modes, idx)
+            })
+        })
         .filter_map(|indices| {
             let chain = super::ability_utils::build_chained_resolved(
                 &mode_abilities,
@@ -44470,7 +44483,7 @@ fn player_filter_reads_chosen_target(filter: &PlayerFilter, read: TargetRead) ->
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. } => true,
         PlayerFilter::AllExcept { exclude, .. } => player_filter_reads_chosen_target(exclude, read),
-        PlayerFilter::AnyOf { filters } => filters
+        PlayerFilter::AnyOf { filters } | PlayerFilter::AllOf { filters } => filters
             .iter()
             .any(|f| player_filter_reads_chosen_target(f, read)),
         PlayerFilter::OpponentDealtDamage { source, .. } => source
@@ -44495,6 +44508,7 @@ fn player_filter_reads_chosen_target(filter: &PlayerFilter, read: TargetRead) ->
         | PlayerFilter::HasLostTheGame
         | PlayerFilter::OpponentAttacked { .. }
         | PlayerFilter::OpponentAttackingEnchantedPlayer
+        | PlayerFilter::BeingAttacked
         | PlayerFilter::All
         | PlayerFilter::HighestSpeed
         | PlayerFilter::ZoneChangedThisWay

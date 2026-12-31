@@ -609,6 +609,8 @@
     "splitAttacks": "攻撃を分配",
     "confirmSplitAttacks": "攻撃分配を確定",
     "attackWith_one": "<name/>に{{count}}体で攻撃",
+    "attackWith_few": "<name/>に{{count}}体で攻撃",
+    "attackWith_many": "<name/>に{{count}}体で攻撃",
     "attackWith_other": "<name/>に{{count}}体で攻撃",
     "allTo": "すべて → <name>{{label}}</name>",
     "creatureFallback": "クリーチャー #{{id}}",
@@ -751,8 +753,12 @@
   },
   "badges": {
     "monarch": "統治者",
+    "monarchAnnouncement": "現在の統治者は{{name}}です。",
+    "monarchAnnouncementSelf": "現在の統治者はあなたです。",
     "monarchTooltip": "統治者 — ターン終了時に追加のカードを1枚引く",
     "initiative": "イニシアチブ",
+    "initiativeAnnouncement": "{{name}}がイニシアチブを持っています。",
+    "initiativeAnnouncementSelf": "あなたがイニシアチブを持っています。",
     "initiativeTooltip": "イニシアチブを持つ — アップキープ開始時に地下街へ踏み入れる",
     "cityBlessing": "都市の祝福",
     "cityBlessingTooltip": "都市の祝福 — パーマネントを10個以上コントロール（昇殿）",
@@ -2852,7 +2858,9 @@
     "confirm": "確認（{{selected}}/{{count}}）",
     "confirmBudget": "確認（{{spent}}/{{budget}} {P}）",
     "clear": "解除",
-    "alreadyChosen": "（選択済み）"
+    "alreadyChosen": "（選択済み）",
+    "noLegalTargets": "（適正な対象なし）",
+    "unavailable": "（選択不可）"
   },
   "namedChoice": {
     "title": {
