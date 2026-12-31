@@ -86,10 +86,6 @@ export const database = {
   counterspell: spell("Counterspell", "Instant", 0, ["Blue", "Blue"], "Counter target spell."),
   "cryptic command": spell("Cryptic Command", "Instant", 1, ["Blue", "Blue", "Blue"], "Choose two —\n• Counter target spell.\n• Return target permanent to its owner's hand.\n• Tap all creatures your opponents control.\n• Draw a card."),
   "sol ring": spell("Sol Ring", "Artifact", 1, [], "{T}: Add {C}{C}."),
-  "curse of opulence": {
-    ...spell("Curse of Opulence", "Enchantment", 0, ["Red"], "Enchant player\nWhenever enchanted player is attacked, create a Gold token. Each opponent attacking that player does the same."),
-    card_type: { supertypes: [], core_types: ["Enchantment"], subtypes: ["Aura", "Curse"] },
-  },
   "courser of kruphix": courser,
   "murderous redcap": creatureWithTriggers("murderous redcap"),
   "ravenous chupacabra": creatureWithTriggers("ravenous chupacabra"),
@@ -146,7 +142,7 @@ function buildState(seats: number) {
 const waiting = (state: Record<string, unknown>, type: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) =>
   ({ ...state, waiting_for: { type, data }, ...extra });
 
-export type PhoneScene = "board" | "yields" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "blockers" | "target" | "target-with-curse" | "cost";
+export type PhoneScene = "board" | "yields" | "library" | "mulligan" | "bottom" | "gameover" | "mode" | "stack" | "scry" | "surveil" | "attackers" | "blockers" | "target" | "cost";
 
 /** Cryptic Command's mode picker. */
 function modeChoice(state: Record<string, unknown>) {
@@ -226,14 +222,7 @@ export function sceneState(scene: PhoneScene, seats: number): Record<string, unk
         },
       });
     }
-    case "target-with-curse":
     case "target": {
-      if (scene === "target-with-curse") {
-        const id = 940;
-        const objects = state.objects as Record<number, ReturnType<typeof objectFor>>;
-        objects[id] = objectFor("curse of opulence", id, 1, "Battlefield", { attached_to: { type: "Player", data: 0 } });
-        (state.battlefield as number[]).push(id);
-      }
       const legal = [...Array.from({ length: seats }, (_, p) => ({ Player: p })), ...[100, 101, 102].map((id) => ({ Object: id }))];
       const slot = { effect_detail: { type: "None" }, effect_kind: "DealDamage", legal_targets: legal, optional: false };
       return waiting(state, "TargetSelection", { player: 0, pending_cast: pendingCast, target_slots: [slot], selection: { current_legal_targets: legal, current_slot: 0 } });
