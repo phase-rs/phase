@@ -257,9 +257,11 @@ fn has_recursion(card: &CardFace) -> bool {
 
 fn has_spellcast_trigger(card: &CardFace) -> bool {
     card.triggers.iter().any(|trigger| {
+        // CR 601.1a: "playing a card" includes casting it as a spell, so a
+        // `PlayCard` trigger ("play a land or cast a spell") fires on casts too.
         matches!(
             trigger.mode,
-            TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy
+            TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy | TriggerMode::PlayCard
         )
     })
 }
@@ -517,5 +519,56 @@ mod tests {
             bonus_2 > bonus_1,
             "More synergy partners should increase bonus: {bonus_2} > {bonus_1}"
         );
+    }
+
+    /// CR 601.1a: "playing a card" includes casting it as a spell, so The
+    /// Endstone's parsed `PlayCard` trigger ("play a land or cast a spell") is a
+    /// spellcast trigger, like Inexorable Tide's parsed `SpellCast` trigger.
+    #[test]
+    fn parsed_play_card_trigger_is_spellcast_trigger() {
+        use engine::parser::oracle::parse_oracle_text;
+
+        let face = |oracle: &str, name: &str, card_type: &str| {
+            let parsed = parse_oracle_text(oracle, name, &[], &[card_type.to_string()], &[]);
+            CardFace {
+                name: name.to_string(),
+                triggers: parsed.triggers,
+                ..Default::default()
+            }
+        };
+
+        let tide = face(
+            "Whenever you cast a spell, proliferate. (Choose any number of permanents and/or players, then give each another counter of each kind already there.)",
+            "Inexorable Tide",
+            "Enchantment",
+        );
+        assert!(tide
+            .triggers
+            .iter()
+            .any(|t| t.mode == TriggerMode::SpellCast));
+        assert!(has_spellcast_trigger(&tide));
+
+        let endstone = face(
+            "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
+            "The Endstone",
+            "Artifact",
+        );
+        assert!(
+            endstone
+                .triggers
+                .iter()
+                .any(|t| t.mode == TriggerMode::PlayCard),
+            "got {:?}",
+            endstone.triggers
+        );
+        assert!(
+            !endstone.triggers.iter().any(|t| matches!(
+                t.mode,
+                TriggerMode::SpellCast | TriggerMode::SpellCastOrCopy
+            )),
+            "the cast half must come only from PlayCard: {:?}",
+            endstone.triggers
+        );
+        assert!(has_spellcast_trigger(&endstone));
     }
 }

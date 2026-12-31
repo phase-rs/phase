@@ -253,7 +253,8 @@ pub(crate) fn has_prowess_parts(keywords: &[Keyword]) -> bool {
 /// Parts-based cast-payoff classifier. CR 601.2i + CR 603.1 + CR 707.10.
 ///
 /// Qualifies when ALL of:
-/// 1. `mode` is in `{SpellCast, SpellCastOrCopy, SpellAbilityCast, SpellAbilityCopy}`.
+/// 1. `mode` is in `{SpellCast, SpellCastOrCopy, SpellAbilityCast, SpellAbilityCopy, PlayCard}`
+///    (CR 601.1a: playing a card includes casting it).
 /// 2. `valid_target` is `None` or `Some(Controller)` — caster-scoped only.
 ///    Opponent-scoped triggers (Esper Sentinel shape) are NOT your payoffs.
 /// 3. `valid_card` is `None` (any spell) OR matches Instant/Sorcery via filter walk.
@@ -265,12 +266,15 @@ pub(crate) fn is_cast_payoff_parts<'a>(
 
 fn trigger_is_cast_payoff(t: &TriggerDefinition) -> bool {
     // 1. Mode must be a spell-cast trigger shape.
+    // CR 601.1a: "playing a card" includes casting it as a spell, so a
+    // `PlayCard` trigger ("play a land or cast a spell") pays off casts too.
     let mode_ok = matches!(
         t.mode,
         TriggerMode::SpellCast
             | TriggerMode::SpellCastOrCopy
             | TriggerMode::SpellAbilityCast
             | TriggerMode::SpellAbilityCopy
+            | TriggerMode::PlayCard
     );
     if !mode_ok {
         return false;
@@ -678,6 +682,42 @@ mod tests {
         let f = detect(&[entry(c, 2)]);
         assert_eq!(f.cast_payoff_count, 0);
         assert!(!f.payoff_names.iter().any(|i| i == "Esper Sentinel Shape"));
+    }
+
+    /// CR 601.1a: "playing a card" includes casting it as a spell, so The
+    /// Endstone's parsed `PlayCard` trigger ("play a land or cast a spell") is a
+    /// cast payoff, like Inexorable Tide's parsed `SpellCast` trigger.
+    #[test]
+    fn parsed_play_card_trigger_is_cast_payoff() {
+        use engine::parser::oracle::parse_oracle_text;
+
+        let tide = parse_oracle_text(
+            "Whenever you cast a spell, proliferate. (Choose any number of permanents and/or players, then give each another counter of each kind already there.)",
+            "Inexorable Tide",
+            &[],
+            &["Enchantment".to_string()],
+            &[],
+        );
+        assert!(tide
+            .triggers
+            .iter()
+            .any(|t| t.mode == TriggerMode::SpellCast));
+        assert!(is_cast_payoff_parts(&tide.triggers));
+
+        let endstone = parse_oracle_text(
+            "Whenever you play a land or cast a spell, draw a card.\nAt the beginning of your end step, your life total becomes half your starting life total, rounded up.",
+            "The Endstone",
+            &[],
+            &["Artifact".to_string()],
+            &[],
+        );
+        let play_card: Vec<_> = endstone
+            .triggers
+            .iter()
+            .filter(|t| t.mode == TriggerMode::PlayCard)
+            .collect();
+        assert_eq!(play_card.len(), 1, "got {:?}", endstone.triggers);
+        assert!(is_cast_payoff_parts(play_card));
     }
 
     #[test]

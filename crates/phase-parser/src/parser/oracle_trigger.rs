@@ -1081,7 +1081,7 @@ pub(crate) fn parse_trigger_lines_at_index_ir(
     }
 
     // CR 601.1a + CR 603.2: "play a land or cast a spell" is one trigger event ("playing a card"),
-    // so a condition the PlayCard subject parser reads in full is one definition. The or-event
+    // so a condition the PlayCard subject parser claims is one definition. The or-event
     // splitter would otherwise cut it at " or cast", and the land half would lose any shared tail
     // (Shadow of the Goblin's "from anywhere other than your hand", #13260). An owner-named origin
     // (`Err`) also stays whole, so the single-line route reports it as Unknown.
