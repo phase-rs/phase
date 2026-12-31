@@ -680,17 +680,7 @@ for (const { width, height } of PHONES) {
         const sheet = page.getByRole("dialog", { name: "Turn phases" });
         await expect(chip).toHaveCSS("visibility", "hidden");
 
-        const button = row.getByRole("button", { name: action, exact: true });
-        if (width === 568 && action === "Cancel") {
-          // Here Cancel lies over part of the hidden phase button: a tap on that part is Cancel's.
-          await settled(page);
-          const [over, under] = [(await button.boundingBox())!, (await chip.boundingBox())!];
-          const [left, right] = [Math.max(over.x, under.x), Math.min(over.x + over.width, under.x + under.width)];
-          const [top, bottom] = [Math.max(over.y, under.y), Math.min(over.y + over.height, under.y + under.height)];
-          expect(right - left).toBeGreaterThan(0);
-          expect(bottom - top).toBeGreaterThan(0);
-          await page.touchscreen.tap((left + right) / 2, (top + bottom) / 2);
-        } else await button.tap();
+        await row.getByRole("button", { name: action, exact: true }).tap();
         await expect(choices).toHaveCount(0);
         await expect.poll(async () => (await savedGame(page)).stack.map((entry) =>
           entry.kind.type === "Spell" ? entry.kind.data.ability?.targets : undefined)).toEqual(targets);
@@ -708,6 +698,25 @@ for (const { width, height } of PHONES) {
     });
   });
 }
+
+test.describe("phone 568x320: a choice over the phase button", () => {
+  test.use({ viewport: { width: 568, height: 320 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
+
+  test("a tap where Cancel lies over the hidden phase button cancels", async ({ page }) => {
+    await openScene(page, "target", 4);
+    await settled(page);
+    const chip = page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
+    await expect(chip).toHaveCSS("visibility", "hidden");
+    const cancel = page.locator("[data-board-choice-actions]").getByRole("button", { name: "Cancel", exact: true });
+    const [over, under] = [(await cancel.boundingBox())!, (await chip.boundingBox())!];
+    const [left, right] = [Math.max(over.x, under.x), Math.min(over.x + over.width, under.x + under.width)];
+    const [top, bottom] = [Math.max(over.y, under.y), Math.min(over.y + over.height, under.y + under.height)];
+    expect(right - left).toBeGreaterThan(0);
+    expect(bottom - top).toBeGreaterThan(0);
+    await page.touchscreen.tap((left + right) / 2, (top + bottom) / 2);
+    await expect.poll(async () => (await savedGame(page)).waiting_for.type).toBe("Priority");
+  });
+});
 
 test.describe("phone 812x375: board choices", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
