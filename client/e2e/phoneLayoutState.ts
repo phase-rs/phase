@@ -1,7 +1,8 @@
 /// <reference lib="dom" />
-// Layout-only scenes use serialized adapter contracts and mostly omit parsed abilities; Courser of Kruphix
-// uses its exported static abilities. Played scenes use engine saves for Lightning Bolt and Susan Foreman,
-// or exported triggers and keywords for Murderous Redcap and Ravenous Chupacabra. All load into WASM.
+// Game states for the phone-layout spec, built from the serialized adapter contracts and loaded through the
+// shipped "Load Game State" UI into the real WASM engine. Names, costs, types, stats and Oracle text are the
+// printed ones; the typed ability arrays are left empty because these states exist to be laid out, not played.
+// The exceptions are Courser of Kruphix and Ravenous Chupacabra, taken from the engine's committed card export.
 import { readFileSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import { type CardType, type GameState, type ManaCost, type PersistedGameState, persistedGameStateView } from "../src/adapter/types";
@@ -31,16 +32,6 @@ const courser = (JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixt
   };
 }).card;
 
-/** One card from the engine's committed card export. */
-function exportedCard(key: string): object {
-  const file = new URL(`../../crates/engine/tests/fixtures/integration_cards/${key[0]}.jsonl`, import.meta.url);
-  const line = readFileSync(file, "utf8").split("\n").find((entry) => entry.startsWith(`{"key":${JSON.stringify(key)},`))!;
-  return (JSON.parse(line) as { card: object }).card;
-}
-
-/** The cards of conspire.state.json: without them the engine cannot rebuild the Conspire cost. */
-const conspireCards = Object.fromEntries(["ghastly discovery", "merfolk of the pearl trident", "storm crow"].map((key) => [key, exportedCard(key)]));
-
 const noAbilities = { abilities: [], triggers: [], static_abilities: [], replacements: [], keywords: [] };
 const land = (name: string, subtypes: string[], oracle_text: string) => ({
   name, mana_cost: { type: "NoCost" }, card_type: { supertypes: ["Basic"], core_types: ["Land"], subtypes },
@@ -55,19 +46,12 @@ const spell = (name: string, core: string, generic: number, shards: string[], or
   power: null, toughness: null, loyalty: null, defense: null, oracle_text, ...noAbilities,
 });
 
-type EntersTargetCard = "murderous redcap" | "ravenous chupacabra";
-interface TargetCreatureExport {
-  name: string;
-  mana_cost: ManaCost;
-  card_type: CardType;
-  power: { value: number };
-  toughness: { value: number };
-  triggers: object[];
-  keywords: string[];
-}
-
-// The committed export supplies fixed stats and parsed triggers for both cards.
-const creatureWithTriggers = (key: EntersTargetCard) => exportedCard(key) as TargetCreatureExport;
+/** Taken whole from the engine's committed card export, for its parsed entrance trigger. */
+const chupacabra = JSON.parse(readFileSync(new URL("../../crates/engine/tests/fixtures/integration_cards/r.jsonl", import.meta.url), "utf8")
+  .split("\n").find((line) => line.startsWith('{"key":"ravenous chupacabra",'))!).card as {
+  name: string; mana_cost: ManaCost; card_type: CardType; power: { value: number }; toughness: { value: number };
+  triggers: object[]; keywords: string[];
+};
 
 export const database = {
   island: land("Island", ["Island"], "({T}: Add {U}.)"),
@@ -85,8 +69,7 @@ export const database = {
   "cryptic command": spell("Cryptic Command", "Instant", 1, ["Blue", "Blue", "Blue"], "Choose two —\n• Counter target spell.\n• Return target permanent to its owner's hand.\n• Tap all creatures your opponents control.\n• Draw a card."),
   "sol ring": spell("Sol Ring", "Artifact", 1, [], "{T}: Add {C}{C}."),
   "courser of kruphix": courser,
-  "murderous redcap": creatureWithTriggers("murderous redcap"),
-  "ravenous chupacabra": creatureWithTriggers("ravenous chupacabra"),
+  "ravenous chupacabra": chupacabra,
 };
 type Key = keyof typeof database;
 const BOARD_CREATURES: Key[] = ["serra angel", "grizzly bears", "llanowar elves", "savannah lions", "mother of runes", "birds of paradise"];
@@ -234,11 +217,11 @@ export async function openScene(page: Page, scene: PhoneScene, seats: number, la
 }
 
 /** One pass from resolving a real creature spell whose entrance asks for a target. */
-export async function openEntersTargetScene(page: Page, key: EntersTargetCard): Promise<void> {
+export async function openChupacabraScene(page: Page): Promise<void> {
   const { state } = buildState(2);
   const id = 940;
-  const { keywords, triggers } = database[key];
-  const source = objectFor(key, id, 0, "Stack", {
+  const { keywords, triggers } = chupacabra;
+  const source = objectFor("ravenous chupacabra", id, 0, "Stack", {
     keywords, base_keywords: keywords, trigger_definitions: triggers, base_trigger_definitions: triggers,
   });
   const stack = [{ id, source_id: id, controller: 0, kind: { type: "Spell", data: { card_id: id, actual_mana_spent: 4, casting_variant: "Normal" } } }];
@@ -251,7 +234,7 @@ export async function openEntersTargetScene(page: Page, key: EntersTargetCard): 
 /** Load a saved game through the same UI. */
 export async function openSave(page: Page, save: string, layout: "auto" | "split" = "auto", preferences: object = {}): Promise<void> {
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await page.route("**/card-data.json", (route) => route.fulfill({ json: { ...database, ...conspireCards } }));
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: database }));
   await page.route("**/scryfall-data.json", (route) => route.fulfill({ json: {} }));
   await page.route("**/scryfall-sets.json", (route) => route.fulfill({ json: {} }));
   await page.route("https://api.scryfall.com/**", (route) => route.fulfill({ json: { object: "list", total_cards: 0, has_more: false, data: [] } }));

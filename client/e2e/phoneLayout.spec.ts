@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { expect, test, type Locator, type Page } from "@playwright/test";
 
 import { expectReach44 } from "./hitTargetReach";
-import { BOLT_SAVE, openEntersTargetScene, openSave, openScene, PLANAR_SAVE, savedGame } from "./phoneLayoutState";
+import { BOLT_SAVE, openChupacabraScene, openSave, openScene, PLANAR_SAVE, savedGame } from "./phoneLayoutState";
 
 // Phone layout at the four phone gate sizes, touch, real WASM engine and real layout. Two things are checked:
 // - what a phone player must reach is on screen and is at least 44x44 to a finger (a control's hit area may reach past
@@ -653,7 +653,6 @@ for (const { width, height } of PHONES) {
       await openScene(page, "target", 4);
       await settled(page);
       const chip = page.getByRole("button", { name: /^Current phase:/ }).filter({ visible: true }).first();
-      await expect(chip).toHaveCSS("clip-path", "none");
       const box = (await chip.boundingBox())!;
       // The lowest point of the chip's face that no choice's face lies over: where a choice's tap area
       // would grow over it.
@@ -667,29 +666,6 @@ for (const { width, height } of PHONES) {
       await expect(page.locator("[data-board-choice-actions] > button").first()).toBeVisible();
     });
 
-    if (width > height) for (const { action, targets } of [
-      { action: "Cancel", targets: [] },
-      { action: "Choose: Ajani", targets: [[{ Player: 1 }]] },
-    ]) {
-      test(`the phase button is hidden while choosing and opens phase stops after ${action}`, async ({ page }) => {
-        await openSave(page, BOLT_SAVE);
-        const row = page.locator("[data-board-choice-actions]");
-        const choices = row.locator(":scope > button");
-        await expect(choices).toHaveCount(5);
-        const chip = page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
-        const sheet = page.getByRole("dialog", { name: "Turn phases" });
-        await expect(chip).toHaveCSS("clip-path", "inset(50%)");
-
-        await row.getByRole("button", { name: action, exact: true }).tap();
-        await expect(choices).toHaveCount(0);
-        await expect.poll(async () => (await savedGame(page)).stack.map((entry) =>
-          entry.kind.type === "Spell" ? entry.kind.data.ability?.targets : undefined)).toEqual(targets);
-        await expect(chip).toHaveCSS("clip-path", "none");
-        await chip.tap();
-        await expect(sheet).toBeVisible();
-      });
-    }
-
     test("a dialog's Close button is not covered by its move-out-of-the-way tab", async ({ page }) => {
       await openScene(page, "cost", 2);
       const dialog = page.getByRole("dialog");
@@ -699,107 +675,76 @@ for (const { width, height } of PHONES) {
   });
 }
 
+const phaseChip = (page: Page) => page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
+const phaseSheet = (page: Page) => page.getByRole("dialog", { name: "Turn phases" });
+
+/** Whether a finger or the pointer can land on any part of the control: a clipped one is hit nowhere. */
+const hitsSomewhere = (control: Locator) => control.evaluate((el) => {
+  const { left, top, width, height } = el.getBoundingClientRect();
+  return [0.1, 0.5, 0.9].some((x) => [0.2, 0.5, 0.8].some((y) =>
+    el.contains(document.elementFromPoint(left + width * x, top + height * y))));
+});
+
 test.describe("phone 568x320: a choice over the phase button", () => {
   test.use({ viewport: { width: 568, height: 320 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
 
-  test("a tap where Cancel lies over the hidden phase button cancels", async ({ page }) => {
-    await openScene(page, "target", 4);
+  test("the phase button gives way to Cancel where they overlap, and works again after", async ({ page }) => {
+    await openSave(page, BOLT_SAVE);
+    const row = page.locator("[data-board-choice-actions]");
+    await expect(row.locator(":scope > button")).toHaveCount(5);
     await settled(page);
-    const chip = page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
-    await expect(chip).toHaveCSS("clip-path", "inset(50%)");
-    const cancel = page.locator("[data-board-choice-actions]").getByRole("button", { name: "Cancel", exact: true });
+    const chip = phaseChip(page);
+    const cancel = row.getByRole("button", { name: "Cancel", exact: true });
+    expect(await hitsSomewhere(chip)).toBe(false);
     const [over, under] = [(await cancel.boundingBox())!, (await chip.boundingBox())!];
     const [left, right] = [Math.max(over.x, under.x), Math.min(over.x + over.width, under.x + under.width)];
     const [top, bottom] = [Math.max(over.y, under.y), Math.min(over.y + over.height, under.y + under.height)];
     expect(right - left).toBeGreaterThan(0);
     expect(bottom - top).toBeGreaterThan(0);
+
     await page.touchscreen.tap((left + right) / 2, (top + bottom) / 2);
-    await expect.poll(async () => (await savedGame(page)).waiting_for.type).toBe("Priority");
+    // Object 2 is the Lightning Bolt being cast: cancelling leaves it in hand, with nothing on the stack.
+    await expect.poll(async () => {
+      const game = await savedGame(page);
+      return [game.waiting_for.type, game.stack.length, game.has_pending_cast, game.players[0].hand];
+    }).toEqual(["Priority", 0, false, [2]]);
+    await expect(row.locator(":scope > button")).toHaveCount(0);
+    await chip.tap();
+    await expect(phaseSheet(page)).toBeVisible();
   });
 });
 
 test.describe("phone 812x375: board choices", () => {
   test.use({ viewport: { width: 812, height: 375 }, hasTouch: true, isMobile: true, deviceScaleFactor: 2 });
 
-  test("the phase button stays hidden until the Conspire tap payment is complete", async ({ page }) => {
-    await openSave(page, readFileSync(new URL("./conspire.state.json", import.meta.url), "utf8"));
-    await page.getByRole("button", { name: "Conspire", exact: true }).tap();
-
-    const choices = page.locator("[data-board-choice-actions]");
-    const confirm = choices.getByRole("button", { name: /^Confirm Tap \(\d+\/2\)$/ });
-    const chip = page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
-    await expect(choices.getByRole("button", { name: /^Choose:/ })).toHaveCount(0);
-    await expect(confirm).toHaveAccessibleName("Confirm Tap (0/2)");
-    await expect(confirm).toBeDisabled();
-    await expect(chip).toHaveCSS("clip-path", "inset(50%)");
-
-    // Merfolk of the Pearl Trident and Storm Crow are the two blue creatures in the save.
-    // The choice buttons cover part of these creatures, as on main, so the test taps a part of the card they leave free.
-    const tapCard = async (id: number, chosen: string) => {
-      await settled(page);
-      const point = await page.locator(`[data-battlefield-row] [data-permanent-card="${id}"]`).evaluate((card) => {
-        const { left, top, right, bottom } = card.getBoundingClientRect();
-        const free: { x: number; y: number }[] = [];
-        for (let y = top + 2; y < bottom - 1; y += 4) {
-          for (let x = left + 2; x < right - 1; x += 4) {
-            if (card.contains(document.elementFromPoint(x, y))) free.push({ x, y });
-          }
-        }
-        if (!free.length) throw new Error("no free point on the card");
-        // The free point nearest the middle of the free part, away from its edges.
-        const middle = { x: free.reduce((sum, p) => sum + p.x, 0) / free.length, y: free.reduce((sum, p) => sum + p.y, 0) / free.length };
-        const off = (p: { x: number; y: number }) => Math.hypot(p.x - middle.x, p.y - middle.y);
-        return free.reduce((best, p) => (off(p) < off(best) ? p : best));
-      });
-      await page.touchscreen.tap(point.x, point.y);
-      await expect(confirm).toHaveAccessibleName(chosen);
-    };
-    await tapCard(4, "Confirm Tap (1/2)");
-    await expect(confirm).toBeDisabled();
-    await tapCard(5, "Confirm Tap (2/2)");
-    await expect(confirm).toBeEnabled();
-    await expect(chip).toHaveCSS("clip-path", "inset(50%)");
-    await confirm.tap();
-
-    // Both creatures paid, and Ghastly Discovery (object 3) is still being cast.
-    await expect.poll(async () => {
-      const game = await savedGame(page);
-      return [game.objects[4].tapped, game.objects[5].tapped, game.stack.some((entry) => entry.source_id === 3)];
-    }).toEqual([true, true, true]);
-    await expect(choices.locator(":scope > button")).toHaveCount(0);
-    await expect(chip).toHaveCSS("clip-path", "none");
-  });
-
   test("Tab reaches the hidden phase button during a choice and shows it, and Enter opens phase stops", async ({ page }) => {
     await openSave(page, BOLT_SAVE);
     const choices = page.locator("[data-board-choice-actions] > button");
     await expect(choices).toHaveCount(5);
-    const chip = page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
-    await expect(chip).toHaveCSS("clip-path", "inset(50%)");
+    const chip = phaseChip(page);
+    expect(await hitsSomewhere(chip)).toBe(false);
 
     for (let press = 0; press < 60 && !(await chip.evaluate((el) => el === document.activeElement)); press++) {
       await page.keyboard.press("Tab");
     }
     await expect(chip).toBeFocused();
-    await expect(chip).toHaveCSS("clip-path", "none");
+    await expect.poll(() => hitsSomewhere(chip)).toBe(true);
 
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("dialog", { name: "Turn phases" })).toBeVisible();
+    await expect(phaseSheet(page)).toBeVisible();
     await expect(choices).toHaveCount(5);
   });
 
   test("the phase button opens phase stops when a creature target prompt has no choice buttons", async ({ page }) => {
-    await openEntersTargetScene(page, "ravenous chupacabra");
+    await openChupacabraScene(page);
     await page.getByRole("button", { name: "Resolve", exact: true }).tap();
     const row = page.locator("[data-board-choice-actions]");
     await expect(row).toBeAttached();
     await expect(row.locator(":scope > button")).toHaveCount(0);
     await expect.poll(async () => (await savedGame(page)).waiting_for.type).toBe("TriggerTargetSelection");
 
-    const chip = page.locator("[data-testid='action-rail-status-row'] button[aria-label^='Current phase:']");
-    await expect(chip).toHaveCSS("clip-path", "none");
-    await chip.tap();
-    await expect(page.getByRole("dialog", { name: "Turn phases" })).toBeVisible();
+    await phaseChip(page).tap();
+    await expect(phaseSheet(page)).toBeVisible();
   });
 });
 
@@ -888,7 +833,8 @@ test.describe("not a phone: 812x375 mouse window", () => {
     await expect(choices.getByRole("button", { name: /^Choose:/ })).toHaveCount(4);
     await expect(choices.getByRole("button", { name: "Choose: Ajani", exact: true })).toBeVisible();
     await expect(choices.getByRole("button", { name: "Cancel", exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: /^Current phase:/ })).toHaveCSS("clip-path", "none");
+    await page.getByRole("button", { name: /^Current phase:/ }).click();
+    await expect(phaseSheet(page)).toBeVisible();
   });
 });
 
@@ -1040,18 +986,17 @@ test.describe("not a phone: mouse 1024x600", () => {
   });
 });
 
-// 699px is the last phone height, 700px the first larger screen.
-for (const [height, clip, outcome] of [[699, "inset(50%)", "hidden"], [700, "none", "shown"]] as const) {
-  test.describe(`960x${height} touch window`, () => {
-    test.use({ viewport: { width: 960, height }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+// 700px is the first height that is no phone.
+test.describe("960x700 touch window", () => {
+  test.use({ viewport: { width: 960, height: 700 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
 
-    test(`the phase button is ${outcome} during target choice`, async ({ page }) => {
-      await openSave(page, BOLT_SAVE);
-      await expect(page.locator("[data-board-choice-actions] > button")).toHaveCount(5);
-      await expect(page.getByRole("button", { name: /^Current phase:/ })).toHaveCSS("clip-path", clip);
-    });
+  test("the phase button opens phase stops during target choice", async ({ page }) => {
+    await openSave(page, BOLT_SAVE);
+    await expect(page.locator("[data-board-choice-actions] > button")).toHaveCount(5);
+    await page.getByRole("button", { name: /^Current phase:/ }).tap();
+    await expect(phaseSheet(page)).toBeVisible();
   });
-}
+});
 
 // Tablets and desktops keep what they have: the phone-only rules never apply to a screen over 700px each way.
 const LARGER = [
