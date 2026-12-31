@@ -21490,6 +21490,7 @@ fn apply_non_priority_pass_action(
                             .map_err(|err| EngineError::InvalidAction(err.to_string()))?;
                         }
                         DistributionUnit::EvenSplitDamage
+                        | DistributionUnit::Prevention
                         | DistributionUnit::Counters(_)
                         | DistributionUnit::Life => {
                             return Err(EngineError::InvalidAction(
@@ -21502,11 +21503,12 @@ fn apply_non_priority_pass_action(
                     state.waiting_for.clone()
                 }
                 DistributionScope::AnnouncedTargets => {
-                    // Store on the pending cast's resolved ability if we're mid-casting.
-                    // The distribution will be read during effect resolution.
+                    // Store on the pending cast's dividing node if we're mid-casting.
                     if let Some(pending) = state.pending_cast.as_mut() {
-                        pending.ability.distribution =
-                            Some(distribution.iter().map(|(t, a)| (t.clone(), *a)).collect());
+                        ability_utils::record_announced_division(
+                            &mut pending.ability,
+                            distribution.clone(),
+                        );
                     }
 
                     // CR 601.2d: Resume casting pipeline after distribution.
@@ -21591,8 +21593,10 @@ fn apply_non_priority_pass_action(
                         // already on the stack (pushed at distribute-among pause time);
                         // mutate its ability with the distribution and release the
                         // construction cursors so the resolver may now fire it.
-                        pending_trigger.ability.distribution =
-                            Some(distribution.iter().map(|(t, a)| (t.clone(), *a)).collect());
+                        ability_utils::record_announced_division(
+                            &mut pending_trigger.ability,
+                            distribution.clone(),
+                        );
                         let produced = if !triggers::finalize_pending_trigger_entry(
                             state,
                             &pending_trigger.ability,

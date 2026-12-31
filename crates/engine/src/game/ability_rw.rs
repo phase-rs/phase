@@ -4941,6 +4941,7 @@ fn walk_ability(
         controller: _,
         original_controller: _,
         scoped_player: _,
+        scoped_player_target_slot: _, // CR 608.2b which declared slot named the bound player
         kind: _,
         context: _,
         optional_targeting: _,
@@ -4969,6 +4970,7 @@ fn walk_ability(
         copy_count_status: _,
         forward_result: _,
         distribution: _,
+        distribution_order: _,
         distribute: _, // announcement unit, no state read/write axis
         chosen_x: _,
         cost_paid_object: _,

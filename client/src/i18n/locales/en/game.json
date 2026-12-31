@@ -1826,6 +1826,10 @@
       "titleOpponentHand": "Opponent's Hand",
       "subtitleReveal": "Choose a card to reveal, or decline",
       "subtitleRevealAnyNumber": "Choose any number of cards to reveal",
+      "subtitleRevealCount_one": "Choose {{count}} card to reveal",
+      "subtitleRevealCount_few": "Choose {{count}} cards to reveal",
+      "subtitleRevealCount_many": "Choose {{count}} cards to reveal",
+      "subtitleRevealCount_other": "Choose {{count}} cards to reveal",
       "subtitleChoose": "Choose a card",
       "subtitleChooseCount": "Choose {{count}} cards"
     },
@@ -2793,6 +2797,7 @@
     "unitCounter": "{{counter}} counter",
     "unitDamage": "damage",
     "unitLife": "life",
+    "unitPrevention": "damage prevention",
     "title": "Distribute {{total}} {{unit}}",
     "subtitle": "Assign at least 1 {{unit}} to each target. Remaining: {{remaining}}",
     "subtitleAnyNumber": "Assign at least 1 {{unit}} to each one you choose, among any number of them. Remaining: {{remaining}}"
