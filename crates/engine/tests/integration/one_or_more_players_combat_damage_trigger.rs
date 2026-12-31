@@ -699,7 +699,13 @@ fn destined_thief_makes_another_creature_unblockable() {
     let mut runner = scenario.build();
     let p1_life = runner.life(P1);
 
+    assert_eq!(runner.state().players[0].mana_pool.total(), 1);
     runner.activate(thief, 0).target_object(bears).resolve();
+    assert_eq!(
+        runner.state().players[0].mana_pool.total(),
+        0,
+        "{{U}} was paid",
+    );
     assert!(runner.state().objects[&thief].tapped, "{{T}} was paid");
     assert!(runner.state().stack.is_empty());
 
