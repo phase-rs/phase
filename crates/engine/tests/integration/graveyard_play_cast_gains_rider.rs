@@ -4,6 +4,7 @@
 
 use super::blitz_em_dash_graveyard_cast::{add_mana, offered_cast};
 use engine::game::scenario::{CardBuilder, GameRunner, GameScenario, P0};
+use engine::types::ability::TargetFilter;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -203,6 +204,14 @@ fn bounced_permanent_loses_the_grant() {
     assert_eq!(runner.life(P0), life);
 }
 
+fn has_transient_effect_on(runner: &GameRunner, id: ObjectId) -> bool {
+    runner
+        .state()
+        .transient_continuous_effects
+        .iter()
+        .any(|effect| effect.affected == TargetFilter::SpecificObject { id })
+}
+
 #[test]
 fn countered_spell_loses_the_grant() {
     let mut scenario = scenario();
@@ -212,8 +221,10 @@ fn countered_spell_loses_the_grant() {
     let destroy = spell(&mut scenario, "Vindicate", DESTROY);
     let mut runner = build(scenario);
     runner.cast(bear).commit();
+    assert!(has_transient_effect_on(&runner, bear));
     cast_at(&mut runner, counter, bear);
     assert_eq!(zone(&runner, bear), Zone::Graveyard);
+    assert!(!has_transient_effect_on(&runner, bear));
     // Put the card in hand: the recast uses no graveyard permission.
     let mut events = Vec::new();
     engine::game::zones::move_to_zone(runner.state_mut(), bear, Zone::Hand, &mut events);
@@ -238,6 +249,7 @@ fn use_resets_on_your_next_turn_and_is_off_on_theirs() {
             .flash(),
         2,
     );
+    let hand_flash = mv(scenario.add_creature_to_hand(P0, "Lurker", 2, 2).flash(), 2);
     scenario.with_library_top(engine::game::scenario::P1, &["Card E", "Card F"]);
     let mut runner = build(scenario);
     play_land(&mut runner, first);
@@ -248,6 +260,7 @@ fn use_resets_on_your_next_turn_and_is_off_on_theirs() {
         .act(GameAction::PassPriority)
         .expect("the opponent passes");
     add_mana(&mut runner, ManaType::Colorless, 2);
+    assert!(offered_cast(&runner, hand_flash).is_some());
     assert!(offered_cast(&runner, flash).is_none(), "opponent's turn");
 
     runner.advance_to_phase(Phase::PreCombatMain);
