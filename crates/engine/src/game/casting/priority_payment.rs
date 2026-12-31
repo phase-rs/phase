@@ -20,6 +20,7 @@ thread_local! {
 }
 
 thread_local! {
+    static RESPONSE: RefCell<Option<Offers>> = const { RefCell::new(None) };
     static OFFER: RefCell<Option<Budget>> = const { RefCell::new(None) };
 }
 
@@ -49,37 +50,117 @@ impl Budget {
     }
 }
 
-/// One offer of one spell face. Every grant it tries shares the outermost
-/// scope's budget and answers, which hold only while `state` stays borrowed.
+// CR 709.3a: different faces of the same object are separate offers.
+type Face = (PlayerId, ObjectId, String);
+
+struct Offers {
+    state: *const GameState,
+    budgets: HashMap<Face, Budget>,
+    derived: Option<ObjectId>,
+}
+
+impl Offers {
+    fn includes(&self, state: &GameState, id: ObjectId) -> bool {
+        std::ptr::eq(self.state, state) || self.derived == Some(id)
+    }
+}
+
+/// Keep the prepared board borrowed while its address identifies this response.
+/// Nested validation on that same board leaves the enclosing response in place.
+pub(crate) struct Response<'a> {
+    _state: &'a GameState,
+    previous: Option<Offers>,
+}
+
+impl<'a> Response<'a> {
+    pub(crate) fn enter(state: &'a GameState) -> Option<Self> {
+        RESPONSE.with_borrow_mut(|slot| {
+            if slot.as_ref().is_some_and(|r| std::ptr::eq(r.state, state)) {
+                return None;
+            }
+            Some(Self {
+                _state: state,
+                previous: slot.replace(Offers {
+                    state,
+                    budgets: HashMap::new(),
+                    derived: None,
+                }),
+            })
+        })
+    }
+}
+
+impl Drop for Response<'_> {
+    fn drop(&mut self) {
+        RESPONSE.set(self.previous.take());
+    }
+}
+
+pub(crate) struct Derived(Option<ObjectId>);
+
+/// Only a face projection or the reducer validating this very offer may
+/// carry its budget onto a copy. Trial boards stay inside the active OFFER.
+pub(crate) fn derived_from(state: &GameState, id: ObjectId) -> Option<Derived> {
+    if OFFER.with_borrow(Option::is_some) {
+        return None;
+    }
+    RESPONSE.with_borrow_mut(|slot| {
+        let response = slot.as_mut().filter(|r| r.includes(state, id))?;
+        Some(Derived(response.derived.replace(id)))
+    })
+}
+
+impl Drop for Derived {
+    fn drop(&mut self) {
+        RESPONSE.with_borrow_mut(|slot| slot.as_mut().unwrap().derived = self.0);
+    }
+}
+
+/// Nested grant checks and trial searches always use the active budget.
 pub(super) struct Scope<'a> {
     _state: &'a GameState,
-    outer: bool,
+    face: Option<Face>,
 }
 
 impl<'a> Scope<'a> {
-    pub(super) fn enter(state: &'a GameState) -> Self {
-        let outer = OFFER.with_borrow_mut(|slot| {
-            let outer = slot.is_none();
-            slot.get_or_insert_with(|| Budget {
-                spent: 0,
-                running_from: None,
-                limit: TOTAL_WORK,
-                exhausted: false,
-                results: Vec::new(),
+    pub(super) fn enter(state: &'a GameState, player: PlayerId, id: ObjectId) -> Option<Self> {
+        OFFER.with_borrow_mut(|slot| {
+            if slot.is_some() {
+                return None;
+            }
+            let face = RESPONSE.with_borrow(|slot| {
+                let obj = state.objects.get(&id)?;
+                (obj.zone == Zone::Library && slot.as_ref()?.includes(state, id))
+                    .then(|| (player, id, obj.name.clone()))
             });
-            outer
-        });
-        Self {
-            _state: state,
-            outer,
-        }
+            *slot = Some(
+                face.as_ref()
+                    .and_then(|key| {
+                        RESPONSE.with_borrow_mut(|slot| slot.as_mut()?.budgets.remove(key))
+                    })
+                    .unwrap_or_else(|| Budget {
+                        spent: 0,
+                        running_from: None,
+                        limit: TOTAL_WORK,
+                        exhausted: false,
+                        results: Vec::new(),
+                    }),
+            );
+            Some(Self {
+                _state: state,
+                face,
+            })
+        })
     }
 }
 
 impl Drop for Scope<'_> {
     fn drop(&mut self) {
-        if self.outer {
-            OFFER.take();
+        let budget = OFFER.take().unwrap();
+        if let Some(face) = self.face.take() {
+            RESPONSE.with_borrow_mut(|slot| {
+                slot.as_mut().unwrap().budgets.insert(face, budget);
+            });
         }
     }
 }
@@ -177,7 +258,7 @@ pub(super) fn evaluate(
     prepared: &PreparedSpellCast,
 ) -> Verdict {
     prepared.top_of_library_cast_latch.as_ref()?;
-    let _scope = Scope::enter(state);
+    let _scope = Scope::enter(state, player, prepared.object_id);
     // Successful nested actions merge their observations into this frame.
     // Dropping it discards them on every exit, including an early witness.
     let _frame = crate::game::lifecycle::enter_action_frame();
@@ -200,11 +281,18 @@ pub(super) fn evaluate(
     if price.is_payable_for_spell(state, player, prepared.object_id) {
         return None;
     }
+    let mut manual = prepared.clone();
+    manual.payment_mode = CastPaymentMode::Manual;
+    // Two fields change no payment, so they don't tell proposals apart: the
+    // displayed price skips the timing check (CR 702.8a), and an Adventure or
+    // Omen is offered as its face before the cast names the variant (CR 716.3a,
+    // CR 721.3a).
     let mut proposal = Proposal {
         player,
-        prepared: prepared.clone(),
+        prepared: manual.clone(),
     };
-    proposal.prepared.payment_mode = CastPaymentMode::Manual;
+    proposal.prepared.cast_timing_permission = None;
+    proposal.prepared.casting_variant = CastingVariant::Normal;
     let verdict = |mode: Option<CastPaymentMode>| {
         Some(mode.ok_or_else(|| {
             EngineError::ActionNotAllowed("Cannot pay the spell's total cost".into())
@@ -228,7 +316,7 @@ pub(super) fn evaluate(
         let _running = Running::enter();
         let mut search = Search {
             player,
-            prepared: &proposal.prepared,
+            prepared: &manual,
             fallback: None,
         };
         #[cfg(all(test, feature = "test-support"))]

@@ -154,6 +154,7 @@ pub fn validated_candidate_actions_for_semantic_owner(
     semantic_owner: PlayerId,
 ) -> Vec<CandidateAction> {
     crate::game::casting::with_untap_witness_search_scope(|| {
+        let _response = crate::game::casting::priority_payment::Response::enter(state);
         let pipeline = FilterPipeline::default_pipeline();
         let mut actions = pipeline.apply(
             state,
@@ -173,6 +174,7 @@ pub fn validated_candidate_actions_with_probe(
     probe: Option<&crate::game::casting::PriorityCastProbe>,
 ) -> Vec<CandidateAction> {
     crate::game::casting::with_untap_witness_search_scope(|| {
+        let _response = crate::game::casting::priority_payment::Response::enter(state);
         let pipeline = FilterPipeline::default_pipeline();
         let candidates = {
             let _phase = crate::game::perf_counters::LegalityClonePhaseGuard::enter(
@@ -3084,6 +3086,7 @@ fn with_flat_legal_actions_inner<R>(
         _ => (state, None),
     };
 
+    let _response = crate::game::casting::priority_payment::Response::enter(state);
     let mut actions: Vec<GameAction> =
         if context::target_selection_requires_reducer_validation(state) {
             target_selection_actions_with_nonterminal_fast_path(state).unwrap_or_else(|| {

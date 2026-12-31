@@ -1,4 +1,4 @@
-pub(super) mod priority_payment;
+pub(crate) mod priority_payment;
 
 use crate::game::cost_payability::AbilityCostPayability;
 use crate::game::object_reads::Reader;
@@ -10763,7 +10763,7 @@ fn casting_variant_choice_set(
     object_id: ObjectId,
     probe: Option<&PriorityCastProbe>,
 ) -> CastingVariantChoiceSet {
-    let _scope = priority_payment::Scope::enter(state);
+    let _scope = priority_payment::Scope::enter(state, player, object_id);
     choice_set_from_candidates(
         state,
         player,
@@ -12152,7 +12152,7 @@ fn prepare_spell_cast_announced(
                 variant_override,
             );
             if let (Some(first), Some(second)) = (eligible.next(), eligible.next()) {
-                let _scope = priority_payment::Scope::enter(state);
+                let _scope = priority_payment::Scope::enter(state, player, object_id);
                 // CR 601.2b + CR 601.2f: price each cast with the terms of its own
                 // grant, unlimited grants first. A grant that only pays through the
                 // mana window comes last, so the offer stays automatic without it.
@@ -22359,7 +22359,7 @@ fn prepare_and_judge_cast(
     object_id: ObjectId,
     variant: Option<CastingVariant>,
 ) -> Result<(PreparedSpellCast, priority_payment::Verdict), EngineError> {
-    let _scope = priority_payment::Scope::enter(state);
+    let _scope = priority_payment::Scope::enter(state, player, object_id);
     let prepared = prepare_spell_cast_with_variant_override(state, player, object_id, variant)?;
     let verdict = priority_payment::evaluate(state, player, &prepared);
     Ok((prepared, verdict))
@@ -27593,6 +27593,7 @@ pub fn can_cast_adventure_face_now(
                 )
             });
     }
+    let _derived = priority_payment::derived_from(state, object_id);
     let mut sim = state.clone();
     let Some(obj) = sim.objects.get_mut(&object_id) else {
         return false;
@@ -27612,6 +27613,7 @@ pub fn can_cast_modal_face_now(
     object_id: ObjectId,
     back_face: bool,
 ) -> bool {
+    let _derived = priority_payment::derived_from(state, object_id);
     let mut sim = state.clone();
     let Some(obj) = sim.objects.get_mut(&object_id) else {
         return false;
@@ -27699,6 +27701,7 @@ fn castable_alternative_spell_face_verdict(
     if !adventure_offered && !cast_spell_face_choice_offered_from_zone(state, player, obj) {
         return None;
     }
+    let _derived = priority_payment::derived_from(state, object_id);
     let mut transformed_state = state.clone();
     let transformed = transformed_state.objects.get_mut(&object_id)?;
     if adventure_offered {
@@ -27749,7 +27752,7 @@ fn castable_spell_verdict(
     probe: Option<&PriorityCastProbe>,
     printed_face_fallback: PrintedFaceFallback,
 ) -> Option<CastableSpellVerdict> {
-    let scope = priority_payment::Scope::enter(state);
+    let scope = priority_payment::Scope::enter(state, player, object_id);
     // CR 702.61a: While a spell with split second is on the stack, players can't
     // cast spells (mana abilities are exempt per CR 702.61b, but spells are not).
     if super::keywords::stack_has_split_second(state) {
@@ -51151,19 +51154,42 @@ mod library_payment_tests {
         assert!(!state.stack_paid_facts.contains_key(&spell));
     }
 
+    // Count the whole public response, including reducer probes, display and
+    // grouping. Allow fixed overhead for those copies regardless of grant count.
+    fn full_offer(r: &GameRunner, spell: ObjectId, searches: usize) -> Vec<GameAction> {
+        let copies = || perf_counters::take_cost_snapshot().state_copies;
+        WORK.set((0, 0, 0));
+        let before = copies();
+        let (actions, costs, _) = legal_actions_full(r.state());
+        let copies = copies() - before;
+        let (runs, charged, _) = WORK.get();
+        assert!(
+            runs > 0 && runs <= searches,
+            "{runs} searches vs {searches}"
+        );
+        assert!(charged <= LIMIT, "{charged} charged");
+        assert!(
+            copies <= charged as u64 + 32,
+            "{copies} copies, {charged} charged"
+        );
+        assert_eq!(costs.get(&spell), Some(&ManaCost::generic(1)));
+        actions
+    }
+
     fn check(life: i32, sources: &[Card], expected: ReservationVerdict, limit: usize) {
         let (mut runner, spell) = setup(Library, life, TAX, sources);
-        WORK.set((0, 0, 0));
-        let actions = legal_actions_full(runner.state()).0;
+        let (offered, _) = offer_copies(&runner, spell);
+        let actions = full_offer(&runner, spell, WORK.get().0);
         let action = cast(&runner, spell, CastPaymentMode::Manual);
         let admitted = expected != Rejected;
+        assert_eq!(offered, admitted);
         assert_eq!(actions.contains(&action), admitted);
         let (runs, charged, cutoffs) = WORK.get();
-        assert!(runs > 0 && charged <= runs * limit);
+        assert!(charged <= limit);
         let exhausted = expected == Exhausted;
         assert_eq!(cutoffs, runs * usize::from(exhausted));
         if exhausted {
-            assert_eq!(charged, LIMIT * runs);
+            assert_eq!(charged, LIMIT);
             opens_and_cancels(&mut runner, spell);
         } else {
             assert_eq!(runner.act(action).is_ok(), admitted);
@@ -51280,6 +51306,12 @@ mod library_payment_tests {
             assert!(charged <= LIMIT && copies <= charged as u64 + PREPARATION);
             assert_eq!(cutoffs, usize::from(exhausted));
             assert!(runs < count || !exhausted);
+            let actions = full_offer(&r, spell, runs);
+            assert_eq!(
+                actions.contains(&cast(&r, spell, CastPaymentMode::Manual)),
+                exhausted
+            );
+            assert_eq!(WORK.get().2, cutoffs);
             // The cast shares that budget too, so it does what the offer said.
             if exhausted {
                 opens_and_cancels(&mut r, spell);
@@ -51302,6 +51334,12 @@ mod library_payment_tests {
         let (runs, charged, cutoffs) = WORK.get();
         assert_eq!((runs, cutoffs), (4, 0));
         assert!(charged > LIMIT && charged <= 2 * LIMIT);
+        WORK.set((0, 0, 0));
+        let actions = legal_actions_full(r.state()).0;
+        assert_eq!(WORK.get(), (runs, charged, cutoffs));
+        assert!(!actions
+            .iter()
+            .any(|a| matches!(a, GameAction::CastSpell { .. })));
         assert!(r.act(cast(&r, spell, CastPaymentMode::Manual)).is_err());
     }
 
@@ -51354,20 +51392,25 @@ mod library_payment_tests {
 
     #[test]
     fn competing_grants_reuse_proven_refusals() {
-        let (mut r, spell) = citadels(2, &[TALISMAN]);
-        untap_only(&mut r, |name| {
-            matches!(name, "Pristine Talisman" | "Plains")
-        });
-        WORK.set((0, 0, 0));
-        // The permission choice, the default and the option list ask again.
-        assert!(!can_cast_object_now(r.state(), P0, spell));
-        let (runs, _, cutoffs) = WORK.get();
-        assert_eq!((runs, cutoffs), (2, 0));
-        let actions = legal_actions_full(r.state()).0;
-        assert!(!actions
-            .iter()
-            .any(|a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == spell)));
-        assert!(r.act(cast(&r, spell, CastPaymentMode::Manual)).is_err());
+        // CR 702.8a: on another player's turn the cast uses Vedalken Orrery's flash.
+        for active in [P0, P1] {
+            let orrery = ("Vedalken Orrery", Battlefield);
+            let (mut r, spell) = citadels(2, &[TALISMAN, orrery]);
+            r.state_mut().active_player = active;
+            untap_only(&mut r, |name| {
+                matches!(name, "Pristine Talisman" | "Plains")
+            });
+            WORK.set((0, 0, 0));
+            // The permission choice, the default and the option list ask again.
+            assert!(!can_cast_object_now(r.state(), P0, spell));
+            let (runs, _, cutoffs) = WORK.get();
+            assert_eq!((runs, cutoffs), (2, 0));
+            let actions = full_offer(&r, spell, runs);
+            assert!(!actions.iter().any(
+                |a| matches!(a, GameAction::CastSpell { object_id, .. } if *object_id == spell)
+            ));
+            assert!(r.act(cast(&r, spell, CastPaymentMode::Manual)).is_err());
+        }
     }
 
     // CR 601.2g + CR 702.51a: convoke pays mana, so a total cost without any has no use for it.
@@ -51400,6 +51443,141 @@ mod library_payment_tests {
     fn exhausted_filter_offer_can_be_cancelled() {
         let sources = [TALISMAN, ("Sungrass Prairie", Battlefield)];
         check(3, &sources, Exhausted, LIMIT);
+    }
+
+    #[test]
+    fn standalone_validation_shares_the_offer_with_simulation() {
+        let (r, spell) = setup(
+            Library,
+            3,
+            TAX,
+            &[TALISMAN, ("Sungrass Prairie", Battlefield)],
+        );
+        let probe = PriorityCastProbe::new(r.state(), P0);
+        WORK.set((0, 0, 0));
+        let candidates =
+            crate::ai_support::validated_candidate_actions_with_probe(probe.state(), Some(&probe));
+        let action = cast(&r, spell, CastPaymentMode::Manual);
+        assert!(candidates.iter().any(|c| c.action == action));
+        assert_eq!(WORK.get(), (1, LIMIT, 1));
+
+        WORK.set((0, 0, 0));
+        let owned =
+            crate::ai_support::validated_candidate_actions_for_semantic_owner(probe.state(), P0);
+        assert!(owned.iter().any(|c| c.action == action));
+        assert_eq!(WORK.get(), (1, LIMIT, 1));
+    }
+
+    // CR 709.3a + CR 716.3a: each face gets a fresh budget at the prompt,
+    // shared between enumeration and the reducer validating that choice.
+    #[test]
+    fn face_choices_share_only_their_own_search() {
+        let assert_searches = |faces| {
+            let (runs, charged, cutoffs) = WORK.get();
+            assert_eq!((runs, cutoffs), (faces, faces));
+            assert!(charged <= faces * LIMIT);
+        };
+        for (name, choices) in [
+            (
+                "Bother",
+                vec![
+                    GameAction::ChooseModalFace { back_face: false },
+                    GameAction::ChooseModalFace { back_face: true },
+                ],
+            ),
+            (
+                "Beanstalk Giant",
+                vec![GameAction::ChooseAdventureFace { creature: false }],
+            ),
+        ] {
+            let (mut r, spell) = citadels_under(name, 1, 2, &[TALISMAN]);
+            let action = cast(&r, spell, CastPaymentMode::Manual);
+            WORK.set((0, 0, 0));
+            assert!(legal_actions_full(r.state()).0.contains(&action));
+            assert_searches(1);
+            r.act(action).unwrap();
+            WORK.set((0, 0, 0));
+            let actions = legal_actions_full(r.state()).0;
+            let faces = choices.len();
+            assert_searches(faces);
+            for choice in choices {
+                assert!(actions.contains(&choice), "{name}: {choice:?}");
+            }
+        }
+    }
+
+    // CR 716.3a + CR 721.3a: a search that finds a payment leaves work over, so
+    // only the remembered answer keeps the prompt from searching again.
+    #[test]
+    fn an_adventure_or_omen_prompt_searches_once() {
+        for (name, life) in [("Beanstalk Giant", 2), ("Marang River Regent", 3)] {
+            let henge = [("The Great Henge", Battlefield)];
+            let (mut r, spell) = setup_spell(name, Library, life, TAX, &henge);
+            let action = cast(&r, spell, CastPaymentMode::Manual);
+            r.act(action).unwrap();
+            let choice = GameAction::ChooseAdventureFace { creature: false };
+            let check = |actions: Vec<GameAction>| {
+                assert!(actions.contains(&choice), "{name}");
+                let (runs, charged, cutoffs) = WORK.replace((0, 0, 0));
+                assert_eq!((runs, cutoffs), (1, 0), "{name}");
+                assert!(charged < LIMIT);
+            };
+            WORK.set((0, 0, 0));
+            check(legal_actions_full(r.state()).0);
+            let own =
+                crate::ai_support::validated_candidate_actions_for_semantic_owner(r.state(), P0);
+            check(own.into_iter().map(|c| c.action).collect());
+        }
+    }
+
+    // CR 716.3a + CR 721.3a: with a second kind of permission the card's other
+    // checks meet the same refusal, so the prompt never opens for nothing.
+    #[test]
+    fn a_refused_adventure_or_omen_stays_refused() {
+        for (name, life) in [("Beanstalk Giant", 1), ("Marang River Regent", 2)] {
+            let cards = [
+                "Pristine Talisman",
+                "Future Sight",
+                "Mirror Gallery",
+                "Bolas's Citadel",
+            ]
+            .map(|card| (card, Battlefield));
+            let (mut r, spell) = setup_spell(name, Library, life, TAX, &cards);
+            untap_only(&mut r, |name| {
+                matches!(name, "Pristine Talisman" | "Island")
+            });
+            let action = cast(&r, spell, CastPaymentMode::Manual);
+            assert!(!legal_actions_full(r.state()).0.contains(&action), "{name}");
+            let own =
+                crate::ai_support::validated_candidate_actions_for_semantic_owner(r.state(), P0);
+            assert!(!own.iter().any(|c| c.action == action), "{name}");
+            assert!(r.act(action).is_err(), "{name}");
+        }
+    }
+
+    // CR 805.5a + CR 810.9a: the teammate casts with the team's three life.
+    #[test]
+    fn teammate_library_cast_shares_the_priority_budget() {
+        use crate::types::format::FormatConfig;
+        let db = crate::test_support::shared_card_db();
+        let mut s = GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 42);
+        s.at_phase(Phase::PreCombatMain)
+            .with_life(P0, 1)
+            .with_life(P1, 2);
+        s.add_real_card(P0, "Thalia, Guardian of Thraben", Battlefield, db);
+        let spell = s.add_real_card(P1, "Fumigate", Library, db);
+        for name in ["Bolas's Citadel", "Pristine Talisman", "Sungrass Prairie"] {
+            s.add_real_card(P1, name, Battlefield, db);
+        }
+        for _ in 0..8 {
+            s.add_real_card(P1, "Island", Battlefield, db);
+        }
+        let mut r = s.build();
+        crate::game::rehydrate_game_from_card_db(r.state_mut(), db);
+        assert!(matches!(r.state().waiting_for, Priority { player: P0 }));
+        let actions = full_offer(&r, spell, 1);
+        assert!(actions.contains(&cast(&r, spell, CastPaymentMode::Manual)));
+        assert_eq!(WORK.get(), (1, LIMIT, 1));
     }
 
     #[test]
