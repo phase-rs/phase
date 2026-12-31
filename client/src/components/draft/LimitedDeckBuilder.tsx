@@ -1576,7 +1576,9 @@ function WorkspaceDeckBuilder({
       disabled={!suggestDeckEnabled}
       className={menuButtonClass({
         tone: "emerald",
-        size: "sm",
+        // The desktop rail wraps its controls: one height keeps them inside a
+        // 720px window, where Submit must stay in view.
+        size: responsiveLayout === "desktop" ? "xs" : "sm",
         disabled: !suggestDeckEnabled,
         className: phoneLayout ? "min-h-11" : undefined,
       })}
