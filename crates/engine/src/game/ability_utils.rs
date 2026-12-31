@@ -1284,9 +1284,8 @@ pub fn parent_target_controller(ability: &ResolvedAbility, state: &GameState) ->
 ///
 /// Mirrors `parent_target_controller` but returns the *owner* of an object target
 /// per CR 108.3 (owner is the player who started the game with the card in their
-/// deck). Used by `TargetFilter::ParentTargetOwner` for "its owner" anaphors —
-/// e.g., Enslave's "enchanted creature deals 1 damage to its owner" once a
-/// parent-target slot has been bound. Falls back to last-known information (CR
+/// deck). Used by `TargetFilter::ParentTargetOwner` for "its owner" anaphors
+/// once a parent-target slot has been bound. Falls back to last-known information (CR
 /// 608.2h) when the object has ceased to exist. CR 608.2b: an authoritatively
 /// unavailable announcement returns `None` before any snapshot fallback.
 /// Otherwise, an unassigned reference may still read its effect-context snapshot.

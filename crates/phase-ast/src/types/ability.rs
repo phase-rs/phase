@@ -10078,6 +10078,7 @@ pub enum TargetFilter {
     /// its owner". Resolution mirrors `ParentTargetController` (parent target slot →
     /// trigger-event source → AttachedTo host on source for Aura phase triggers), but
     /// returns the resolved object's `owner` rather than `controller` per CR 108.3.
+    /// In a `DamageSource::AttachedHost` clause (Enslave) "its" is the dealer instead.
     ///
     /// Distinct from `Owner` (which always reads the source object's owner) and
     /// `ParentTargetController` (which returns the controller per CR 109.4).

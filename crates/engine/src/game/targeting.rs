@@ -3848,10 +3848,10 @@ pub(crate) fn resolve_event_context_target_for_event_or_state(
         // mirrors `ParentTargetController` but returns the *owner* of the
         // resolved object. Zone-change triggers prefer the record/LKI owner,
         // because the departing object may already be a new object by the time
-        // the ability resolves. When no trigger event supplies a source object
-        // (Enslave's phase trigger), fall back to the ability source's
-        // AttachedTo host — the Aura/Equipment context where "its owner"
-        // anaphorically refers to the equipped/enchanted permanent.
+        // the ability resolves. When no trigger event supplies a source object,
+        // fall back to the ability source's AttachedTo host — the Aura/Equipment
+        // context where "its owner" anaphorically refers to the equipped/enchanted
+        // permanent.
         TargetFilter::ParentTargetOwner => {
             if let Some(GameEvent::ZoneChanged { record, .. }) = event {
                 return Some(TargetRef::Player(record.arrival.owner));
