@@ -7486,7 +7486,10 @@ fn keeps_manual_automaton(actions: &[CandidateAction], automaton: ObjectId, inde
 /// "Sacrifice a creature: Add {C}{C}." first; forty Azure Mages then spend the
 /// whole budget, so validation's candidate batch opens on a spent snapshot,
 /// where a second search for the Automaton could not run at all. The validated
-/// list still keeps the Automaton's manual activation, and drops every Mage.
+/// list still keeps the Automaton's manual activation on the structural
+/// validation path (zero `RawValidation` clone-and-apply fallback clones, which
+/// would otherwise still admit the pending manual window without proof reuse),
+/// and drops every Mage.
 #[test]
 fn snapshot_validation_keeps_a_proven_manual_offer_after_the_budget_is_spent() {
     let (runner, automaton, index, mages) = spent_snapshot_board(40);
@@ -7494,6 +7497,7 @@ fn snapshot_validation_keeps_a_proven_manual_offer_after_the_budget_is_spent() {
     perf_counters::reset();
     let validated = engine::ai_support::validated_candidate_actions(runner.state());
     let counters = perf_counters::window_witness_search_snapshot();
+    let raw_validation_clones = perf_counters::snapshot().raw_validation_state_clones;
 
     assert_eq!(
         counters.charged(),
@@ -7507,7 +7511,12 @@ fn snapshot_validation_keeps_a_proven_manual_offer_after_the_budget_is_spent() {
     );
     assert!(
         keeps_manual_automaton(&validated, automaton, index),
-        "validation reused generation's proof of the Altar route"
+        "validation kept the Automaton's manual offer"
+    );
+    assert_eq!(
+        raw_validation_clones, 0,
+        "validation accepted the proved manual offer structurally via proof reuse \
+         instead of falling back to RawValidation clone-and-apply simulation"
     );
     assert!(
         !validated.iter().any(|candidate| matches!(
@@ -7525,7 +7534,7 @@ fn snapshot_validation_keeps_a_proven_manual_offer_after_the_budget_is_spent() {
 /// budget runs out. Doubling the Azure Mages that come after that point adds
 /// only refusals: the later offers are turned away at their first screen, with
 /// no further witness setup, readiness pass, board or probe, and the
-/// Automaton's earlier proof is still reused by validation.
+/// Automaton's earlier proof is still reused structurally by validation.
 #[test]
 fn a_spent_snapshot_turns_later_offers_away_before_any_window_work() {
     let measure = |mages: usize| {
@@ -7535,10 +7544,11 @@ fn a_spent_snapshot_turns_later_offers_away_before_any_window_work() {
         (
             perf_counters::window_witness_search_snapshot(),
             keeps_manual_automaton(&validated, automaton, index),
+            perf_counters::snapshot().raw_validation_state_clones,
         )
     };
-    let (fewer, kept_fewer) = measure(40);
-    let (more, kept_more) = measure(80);
+    let (fewer, kept_fewer, raw_fewer) = measure(40);
+    let (more, kept_more, raw_more) = measure(80);
 
     assert!(
         fewer.boards > 0
@@ -7582,7 +7592,13 @@ fn a_spent_snapshot_turns_later_offers_away_before_any_window_work() {
     );
     assert!(
         kept_fewer && kept_more,
-        "the Automaton's proof made before the budget ran out is reused"
+        "the Automaton's manual offer is kept"
+    );
+    assert_eq!(
+        (raw_fewer, raw_more),
+        (0, 0),
+        "validation reused the Automaton's proof structurally without falling back \
+         to RawValidation clone-and-apply simulation"
     );
 }
 
