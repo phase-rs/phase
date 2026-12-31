@@ -1525,7 +1525,10 @@ describe("WasmAdapter", () => {
         return { priorityPassingMode: "Standard", phaseStops: [] };
       }, observer);
       if (cancelled) await expect(result).resolves.toEqual({ kind: "superseded" });
-      else await expect(result).rejects.toMatchObject({ code: AdapterErrorCode.ENGINE_OCCUPIED, message: refusal });
+      else {
+        const failure: unknown = await result.catch((error: unknown) => error);
+        expect(failure).toMatchObject({ code: AdapterErrorCode.ENGINE_OCCUPIED, message: refusal });
+      }
       expect(trace).toEqual(["preferences", "admitted", "restore"]);
       expect(observer.settled).toHaveBeenCalledExactlyOnceWith({ kind: "occupied" });
       expect(clearGameStateJs).not.toHaveBeenCalled();
