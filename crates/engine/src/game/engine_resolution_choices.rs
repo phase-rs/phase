@@ -4190,9 +4190,10 @@ impl VoteRoundState {
         self.ballots.iter().any(|(voter, _)| *voter == self.player)
     }
 
-    /// CR 701.38d + CR 608.2d: only additional votes are optional.
+    /// CR 701.38d + CR 608.2d: only additional votes are optional. A label or an
+    /// "opponent chooses" pick never has one (`effects::vote::votes_due`).
     pub(crate) fn may_decline_votes(&self) -> bool {
-        self.voter_scope.is_vote() && self.current_voter_has_voted() && self.remaining_votes > 0
+        self.current_voter_has_voted() && self.remaining_votes > 0
     }
 
     fn voters(&self) -> Vec<PlayerId> {
