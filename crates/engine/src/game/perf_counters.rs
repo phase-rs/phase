@@ -275,9 +275,6 @@ pub struct PerfCounterSnapshot {
     pub layers_full_eval: u64,
     pub layers_incremental: u64,
     pub layers_escalated: u64,
-    /// CR 613.1: copies of the game made to read dungeon cards under an effect that reaches
-    /// the command zone (`dungeon::room_ability_sources`).
-    pub dungeon_card_projections: u64,
     pub mana_display_sweeps: u64,
     pub mana_display_swept_objects: u64,
     /// CR 602.5 + CR 118.3: how many times the shared activation-legality core
@@ -992,7 +989,6 @@ thread_local! {
         layers_full_eval: 0,
         layers_incremental: 0,
         layers_escalated: 0,
-        dungeon_card_projections: 0,
         mana_display_sweeps: 0,
         mana_display_swept_objects: 0,
         activation_verdict_passes: 0,
@@ -1626,10 +1622,6 @@ pub fn record_layers_incremental() {
 
 pub fn record_layers_escalated() {
     with_mut(|s| s.layers_escalated += 1);
-}
-
-pub fn record_dungeon_card_projection() {
-    with_mut(|s| s.dungeon_card_projections += 1);
 }
 
 pub fn record_activation_verdict_pass() {

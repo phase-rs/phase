@@ -569,7 +569,6 @@ fn room_ability_sources(state: &GameState, cards: Vec<GameObject>) -> Vec<Trigge
             .map(|card| trigger_source_context_for_latch(state, card))
             .collect();
     }
-    crate::game::perf_counters::record_dungeon_card_projection();
     let ids: Vec<ObjectId> = cards.iter().map(|card| card.id).collect();
     let mut with_cards = state.clone();
     // The copy needs no records of its own.

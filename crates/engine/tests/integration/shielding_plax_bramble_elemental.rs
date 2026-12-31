@@ -3606,29 +3606,32 @@ fn a_waiting_dungeon_room_keeps_its_own_card_when_the_dungeon_is_entered_again()
     assert_eq!(room.counters_after_resolving(room.revenge), 1);
 }
 
-/// Two room abilities wait while Acererak enters. The game is copied to read their card
-/// only with an effect that reaches the command zone, and then once each time continuous
-/// effects are applied, not once for each ability.
+/// How often continuous effects are applied, in the game or a copy of it, while Acererak
+/// enters and `waiting` of P0's room abilities are on the stack.
+fn layer_passes_with_waiting_rooms(waiting: usize, paint_green: bool) -> u64 {
+    let mut room = venture_to_storeroom(paint_green);
+    room.choose(room.goblin).unwrap();
+    match waiting {
+        0 => room.runner.pass_both_players(),
+        1 => {}
+        _ => venture(&mut room.runner, room.acererak),
+    }
+    assert_eq!(room.runner.state().stack.len(), waiting);
+    perf_counters::reset();
+    cast_acererak(&mut room.runner, room.acererak);
+    let counted = perf_counters::snapshot();
+    counted.layers_full_eval + counted.layers_incremental
+}
+
+/// Waiting room abilities cost no extra pass unless an effect reaches the command zone.
+/// Then their card is read in one pass over a copy of the game, however many there are.
 #[test]
 fn waiting_dungeon_rooms_read_their_card_once() {
-    for paint_green in [false, true] {
-        let mut room = venture_to_storeroom(paint_green);
-        room.choose(room.goblin).unwrap();
-        venture(&mut room.runner, room.acererak);
-        assert_eq!(room.runner.state().stack.len(), 2);
+    let unpainted = [0, 1, 2].map(|waiting| layer_passes_with_waiting_rooms(waiting, false));
+    assert!(unpainted[0] > 0);
+    assert_eq!(unpainted, [unpainted[0]; 3]);
 
-        perf_counters::reset();
-        cast_acererak(&mut room.runner, room.acererak);
-        let counted = perf_counters::snapshot();
-        assert_eq!(room.runner.state().stack.len(), 3);
-        let copies = counted.dungeon_card_projections;
-        // Each copy applies continuous effects once itself.
-        let settles = counted.layers_full_eval + counted.layers_incremental - copies;
-        assert!(settles > 0);
-        if paint_green {
-            assert!(copies > 0 && copies <= settles, "{copies} of {settles}");
-        } else {
-            assert_eq!(copies, 0);
-        }
-    }
+    let [none, one, two] = [0, 1, 2].map(|waiting| layer_passes_with_waiting_rooms(waiting, true));
+    assert!(one > none, "{one} {none}");
+    assert_eq!(one, two);
 }
