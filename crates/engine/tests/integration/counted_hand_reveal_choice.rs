@@ -11,10 +11,12 @@
 use engine::game::interaction::{
     bind_interaction_authority, derive_viewer_interaction, submit_interaction,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::visibility::{filter_state_for_viewer, HIDDEN_CARD_NAME};
 use engine::types::ability::ObjectSelectionCardinality;
 use engine::types::actions::GameAction;
+use engine::types::counter::CounterType;
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
     PersistedGameState, PersistedRestoreFinalization, RevealChoicePurpose, WaitingFor,
@@ -931,7 +933,10 @@ fn cannibalize_names_a_substitute_when_its_caster_leaves_during_the_pick() {
     assert_eq!(times_resolved(&result.events, cannibalize), 1);
     assert_eq!(zone(&runner, targets[1]), Zone::Exile);
     let kept = &runner.state().objects[&targets[0]];
-    assert_eq!((kept.power, kept.toughness), (Some(5), Some(5)));
+    assert_eq!(
+        kept.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+        Some(&2)
+    );
 }
 
 /// CR 800.4a + CR 608.2d + CR 609.3: Wingbright Thief's target leaves while its
