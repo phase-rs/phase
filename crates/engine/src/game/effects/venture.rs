@@ -142,9 +142,11 @@ fn start_dungeon_and_enter(
     dungeon: DungeonId,
     events: &mut Vec<GameEvent>,
 ) {
+    let card_incarnation = dungeon::next_dungeon_card_incarnation(state, player);
     let progress = state.dungeon_progress.entry(player).or_default();
     progress.current_dungeon = Some(dungeon);
     progress.current_room = 0;
+    progress.card_incarnation = card_incarnation;
 
     events.push(GameEvent::RoomEntered {
         player_id: player,

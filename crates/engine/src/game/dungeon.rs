@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -23,6 +23,10 @@ pub enum VentureSource {
 
 // ─── Per-Player Progress ─────────────────────────────────────────────────────
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 /// CR 309 / CR 701.49: Per-player dungeon venture progress.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct DungeonProgress {
@@ -35,6 +39,10 @@ pub struct DungeonProgress {
     /// - "completed Tomb of Annihilation" → `completed.contains(&TombOfAnnihilation)`
     /// - dungeon count quantity → `completed.len()`
     pub completed: BTreeSet<DungeonId>,
+    /// CR 400.7: tells this dungeon card apart from the player's earlier ones that were
+    /// still the source of a room ability on the stack when it came in. Usually zero.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub card_incarnation: u64,
 }
 
 // ─── Static Dungeon Definitions ──────────────────────────────────────────────
@@ -515,15 +523,19 @@ pub fn dungeon_sentinel_id(player: PlayerId) -> crate::types::identifiers::Objec
 
 /// CR 309.4c + CR 113.7: the dungeon card `owner` owns in the command zone, as the
 /// source of its room abilities. The engine keeps no object for that card, so each
-/// room ability carries this record of it. With no mana cost, the card is by itself
-/// colorless (CR 202.2b) and has mana value 0 (CR 202.3a). CR 613.1: continuous effects
-/// that reach the command zone (Painter's Servant) apply to it like to any other card,
-/// so the record is read off a copy of the game that has the card in that zone.
+/// room ability carries this record of it.
 pub(crate) fn room_ability_source(
     state: &GameState,
     dungeon: DungeonId,
     owner: PlayerId,
 ) -> TriggerSourceContext {
+    let card = dungeon_card(state, dungeon, owner);
+    room_ability_sources(state, vec![card]).remove(0)
+}
+
+/// The dungeon card by itself. With no mana cost, it is colorless (CR 202.2b) and has mana
+/// value 0 (CR 202.3a).
+fn dungeon_card(state: &GameState, dungeon: DungeonId, owner: PlayerId) -> GameObject {
     let definition = get_definition(dungeon);
     let mut card = GameObject::new(
         dungeon_sentinel_id(owner),
@@ -532,51 +544,113 @@ pub(crate) fn room_ability_source(
         definition.name.to_string(),
         Zone::Command,
     );
+    card.incarnation = state
+        .dungeon_progress
+        .get(&owner)
+        .map_or(0, |progress| progress.card_incarnation);
     card.card_types.core_types.push(CoreType::Dungeon);
     card.card_types
         .subtypes
         .extend(definition.subtypes.iter().map(|name| name.to_string()));
     card.sync_missing_base_characteristics();
+    card
+}
 
-    let id = card.id;
-    let mut with_card = state.clone();
-    with_card.objects.insert(id, card);
-    // allow-raw-zone: a copy made to read the dungeon card; nothing moves in the game.
-    with_card.command_zone.push_back(id);
+/// CR 613.1: the records of `cards` as they are in the command zone. Continuous effects that
+/// reach that zone (Painter's Servant) apply to a dungeon card like to any other, so with
+/// one in play all the cards are read off one copy of the game that has them there.
+fn room_ability_sources(state: &GameState, cards: Vec<GameObject>) -> Vec<TriggerSourceContext> {
+    use crate::game::layers;
+    use crate::game::triggers::trigger_source_context_for_latch;
+
+    if !layers::continuous_effects_may_reach_zone(state, Zone::Command) {
+        return cards
+            .iter()
+            .map(|card| trigger_source_context_for_latch(state, card))
+            .collect();
+    }
+    crate::game::perf_counters::record_dungeon_card_projection();
+    let ids: Vec<ObjectId> = cards.iter().map(|card| card.id).collect();
+    let mut with_cards = state.clone();
     // The copy needs no records of its own.
-    with_card.stack.retain(|entry| room_of(entry).is_none());
-    crate::game::layers::mark_layers_full(&mut with_card);
-    crate::game::layers::flush_layers(&mut with_card);
-    crate::game::triggers::trigger_source_context_for_latch(&with_card, &with_card.objects[&id])
+    with_cards.stack.retain(|entry| room_of(entry).is_none());
+    for card in cards {
+        // allow-raw-zone: a copy made to read the dungeon card; nothing moves in the game.
+        with_cards.command_zone.push_back(card.id);
+        with_cards.objects.insert(card.id, card);
+    }
+    layers::mark_layers_full(&mut with_cards);
+    layers::flush_layers(&mut with_cards);
+    ids.iter()
+        .map(|id| trigger_source_context_for_latch(&with_cards, &with_cards.objects[id]))
+        .collect()
 }
 
 /// CR 113.7a: a room ability on the stack reads its dungeon card as it is now while the
 /// card is in the command zone, and as it last existed there afterwards. So whenever
 /// continuous effects are applied again, the record is taken again until the card is gone.
 pub(crate) fn refresh_room_ability_sources(state: &mut GameState) {
-    let waiting: Vec<(ObjectId, PlayerId, DungeonId)> = state
-        .stack
-        .iter()
-        .filter_map(|entry| room_of(entry).map(|(owner, dungeon)| (entry.id, owner, dungeon)))
-        .filter(|(_, owner, dungeon)| {
-            state
-                .dungeon_progress
-                .get(owner)
-                .is_some_and(|progress| progress.current_dungeon == Some(*dungeon))
-        })
-        .collect();
-    for (id, owner, dungeon) in waiting {
-        let source = room_ability_source(state, dungeon, owner);
+    // CR 309.3: a player owns one dungeon card in the command zone at a time.
+    let mut cards: BTreeMap<ObjectId, GameObject> = BTreeMap::new();
+    let mut waiting: Vec<(ObjectId, ObjectId)> = Vec::new();
+    for entry in state.stack.iter() {
+        let Some(room) = room_of(entry) else {
+            continue;
+        };
+        let is_current = state
+            .dungeon_progress
+            .get(&room.owner)
+            .is_some_and(|progress| {
+                progress.current_dungeon == Some(room.dungeon)
+                    && progress.card_incarnation == room.card.incarnation
+            });
+        if is_current {
+            cards
+                .entry(room.card.object_id)
+                .or_insert_with(|| dungeon_card(state, room.dungeon, room.owner));
+            waiting.push((entry.id, room.card.object_id));
+        }
+    }
+    if waiting.is_empty() {
+        return;
+    }
+    let sources: BTreeMap<ObjectId, TriggerSourceContext> =
+        room_ability_sources(state, cards.into_values().collect())
+            .into_iter()
+            .map(|source| (source.identity.reference.object_id, source))
+            .collect();
+    for (id, card) in waiting {
+        let source = &sources[&card];
         crate::game::stack::edit_stack_entry(state, id, |entry| {
             if let Some(ability) = entry.ability_mut() {
-                relatch_source(ability, &source);
+                relatch_source(ability, source);
             }
         });
     }
 }
 
-/// The owner and the dungeon of a room ability on the stack.
-fn room_of(entry: &StackEntry) -> Option<(PlayerId, DungeonId)> {
+/// CR 400.7: the number that tells a dungeon card `owner` brings into the game now apart
+/// from the earlier ones a room ability on the stack still has as its source.
+pub(crate) fn next_dungeon_card_incarnation(state: &GameState, owner: PlayerId) -> u64 {
+    state
+        .stack
+        .iter()
+        .filter_map(room_of)
+        .filter(|room| room.owner == owner)
+        .map(|room| room.card.incarnation + 1)
+        .max()
+        .unwrap_or(0)
+}
+
+/// A room ability on the stack: its dungeon's owner, the dungeon, and the exact card.
+struct WaitingRoom {
+    owner: PlayerId,
+    dungeon: DungeonId,
+    card: ObjectIncarnationRef,
+}
+
+/// `entry` as a room ability, if it is one.
+fn room_of(entry: &StackEntry) -> Option<WaitingRoom> {
     match &entry.kind {
         StackEntryKind::TriggeredAbility {
             ability,
@@ -585,7 +659,11 @@ fn room_of(entry: &StackEntry) -> Option<(PlayerId, DungeonId)> {
                     player_id, dungeon, ..
                 }),
             ..
-        } if ability.source_id == dungeon_sentinel_id(*player_id) => Some((*player_id, *dungeon)),
+        } if ability.source_id == dungeon_sentinel_id(*player_id) => Some(WaitingRoom {
+            owner: *player_id,
+            dungeon: *dungeon,
+            card: ability.trigger_source.as_ref()?.identity.reference,
+        }),
         _ => None,
     }
 }
@@ -619,7 +697,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{
     GameState, StackEntry, StackEntryKind, TargetSelectionConstraint, TriggerSourceContext,
 };
-use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
+use crate::types::identifiers::{CardId, ObjectId, ObjectIncarnationRef, TrackedSetId};
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaColor;
 use crate::types::statics::StaticMode;

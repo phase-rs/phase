@@ -14,8 +14,10 @@ use engine::game::engine::EngineError;
 use engine::game::game_object::AttachTarget;
 use engine::game::keywords::has_keyword;
 use engine::game::object_reads::Reader;
+use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::zones::create_object;
 use engine::types::ability::{FilterProp, KeywordAction, StaticDefinition, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -24,6 +26,7 @@ use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
     CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
 };
+use engine::types::identifiers::CardId;
 use engine::types::keywords::Keyword;
 use engine::types::log::LogSegment;
 use engine::types::mana::{ManaColor, ManaCost, ManaType, ManaUnit};
@@ -3335,6 +3338,8 @@ struct Storeroom {
     bears: ObjectId,
     /// The Goblin that Goblin Lair made for P0.
     goblin: ObjectId,
+    /// P0's Acererak the Archlich, in hand after each venture.
+    acererak: ObjectId,
     /// P0's Painter's Servant.
     painter: ObjectId,
     /// P0's Shatter.
@@ -3355,6 +3360,10 @@ fn venture_to_storeroom(paint_green: bool) -> Storeroom {
         .add_creature_to_hand_from_oracle(P0, "Acererak the Archlich", 5, 5, ACERERAK)
         .with_mana_cost(ManaCost::generic(0))
         .id();
+    scenario
+        .add_creature(P0, "Leyline of Anticipation", 0, 0)
+        .as_enchantment()
+        .from_oracle_text(LEYLINE_OF_ANTICIPATION);
     let painter = painters_servant(&mut scenario, P0);
     let shatter = free_instant(&mut scenario, P0, "Shatter", ManaColor::Red, SHATTER);
     let bolt_bend = free_instant(&mut scenario, P0, "Bolt Bend", ManaColor::Red, BOLT_BEND);
@@ -3364,39 +3373,24 @@ fn venture_to_storeroom(paint_green: bool) -> Storeroom {
     }
 
     // Cave Entrance, then Goblin Lair, then Storeroom.
-    for (visit, room) in [None, Some(1), Some(3)].into_iter().enumerate() {
-        runner.cast(acererak).commit();
-        runner.resolve_top();
-        runner.resolve_top();
-        assert_eq!(runner.state().objects[&acererak].zone, Zone::Hand);
-        let choice = match room {
-            None => {
-                assert!(
-                    matches!(runner.state().waiting_for, WaitingFor::ChooseDungeon { .. }),
-                    "{:?}",
-                    runner.state().waiting_for
-                );
-                GameAction::ChooseDungeon {
-                    dungeon: DungeonId::LostMineOfPhandelver,
-                }
-            }
-            Some(room_index) => {
-                assert!(
-                    matches!(
-                        runner.state().waiting_for,
-                        WaitingFor::ChooseDungeonRoom { .. }
-                    ),
-                    "{:?}",
-                    runner.state().waiting_for
-                );
-                GameAction::ChooseDungeonRoom { room_index }
-            }
-        };
-        runner.act(choice).unwrap();
-        if visit < 2 {
-            assert_eq!(runner.state().stack.len(), 1);
+    enter_lost_mine(&mut runner, acererak);
+    runner.resolve_top();
+    for room_index in [1, 3] {
+        assert!(runner.state().stack.is_empty());
+        venture(&mut runner, acererak);
+        assert!(
+            matches!(
+                runner.state().waiting_for,
+                WaitingFor::ChooseDungeonRoom { .. }
+            ),
+            "{:?}",
+            runner.state().waiting_for
+        );
+        runner
+            .act(GameAction::ChooseDungeonRoom { room_index })
+            .unwrap();
+        if room_index == 1 {
             runner.resolve_top();
-            assert!(runner.state().stack.is_empty());
         }
     }
     let goblin = runner
@@ -3418,10 +3412,34 @@ fn venture_to_storeroom(paint_green: bool) -> Storeroom {
         revenge,
         bears,
         goblin,
+        acererak,
         painter,
         shatter,
         bolt_bend,
     }
+}
+
+/// P0 ventures into the dungeon: Acererak enters and returns to P0's hand.
+fn venture(runner: &mut GameRunner, acererak: ObjectId) {
+    runner.cast(acererak).commit();
+    runner.resolve_top();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&acererak].zone, Zone::Hand);
+}
+
+/// P0 ventures without a dungeon, or from a last room, and takes Lost Mine of Phandelver.
+fn enter_lost_mine(runner: &mut GameRunner, acererak: ObjectId) {
+    venture(runner, acererak);
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ChooseDungeon { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::ChooseDungeon {
+            dungeon: DungeonId::LostMineOfPhandelver,
+        })
+        .unwrap();
 }
 
 impl Storeroom {
@@ -3536,4 +3554,74 @@ fn a_waiting_dungeon_room_reads_its_card_as_it_is() {
         })
         .unwrap();
     assert_eq!(room.counters_after_resolving(room.bears), 1);
+}
+
+/// CR 113.7a + CR 400.7: while Storeroom waits, P0 completes Lost Mine and takes it again.
+/// Storeroom's source is still the first card, green as it last existed, and not the new
+/// card, which is colorless once Painter's Servant is gone.
+#[test]
+fn a_waiting_dungeon_room_keeps_its_own_card_when_the_dungeon_is_entered_again() {
+    let mut room = venture_to_storeroom(true);
+    room.choose(room.revenge).unwrap();
+    create_object(
+        room.runner.state_mut(),
+        CardId(900),
+        P0,
+        "Forest".to_string(),
+        Zone::Library,
+    );
+    let completed = |room: &Storeroom| {
+        room.runner.state().dungeon_progress[&P0]
+            .completed
+            .contains(&DungeonId::LostMineOfPhandelver)
+    };
+
+    // Temple of Dumathoin, the last room, draws the only card.
+    venture(&mut room.runner, room.acererak);
+    assert_eq!(room.runner.state().stack.len(), 2);
+    room.runner.resolve_top();
+    assert!(!completed(&room), "Storeroom still waits");
+    enter_lost_mine(&mut room.runner, room.acererak);
+    assert!(completed(&room));
+    room.runner.resolve_top();
+    assert_eq!(room.runner.state().stack.len(), 1);
+
+    room.runner
+        .cast(room.shatter)
+        .target_object(room.painter)
+        .commit();
+    room.runner.resolve_top();
+    assert_eq!(
+        room.runner.state().objects[&room.painter].zone,
+        Zone::Graveyard
+    );
+    assert_eq!(room.counters_after_resolving(room.revenge), 1);
+}
+
+/// Two room abilities wait while Acererak enters. The game is copied to read their card
+/// only with an effect that reaches the command zone, and then once each time continuous
+/// effects are applied, not once for each ability.
+#[test]
+fn waiting_dungeon_rooms_read_their_card_once() {
+    for paint_green in [false, true] {
+        let mut room = venture_to_storeroom(paint_green);
+        room.choose(room.goblin).unwrap();
+        venture(&mut room.runner, room.acererak);
+        assert_eq!(room.runner.state().stack.len(), 2);
+
+        perf_counters::reset();
+        room.runner.cast(room.acererak).commit();
+        room.runner.resolve_top();
+        let counted = perf_counters::snapshot();
+        assert_eq!(room.runner.state().stack.len(), 3);
+        let copies = counted.dungeon_card_projections;
+        // Each copy applies continuous effects once itself.
+        let settles = counted.layers_full_eval + counted.layers_incremental - copies;
+        assert!(settles > 0);
+        if paint_green {
+            assert!(copies > 0 && copies <= settles, "{copies} of {settles}");
+        } else {
+            assert_eq!(copies, 0);
+        }
+    }
 }
