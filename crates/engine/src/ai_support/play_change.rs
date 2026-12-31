@@ -17,6 +17,7 @@ use crate::game::ability_scan::{
 };
 use crate::game::ability_utils::build_resolved_from_def;
 use crate::game::game_object::GameObject;
+use crate::game::object_reads::Reader;
 
 macro_rules! copy_fields {
     ($to:expr, $from:expr; $($field:ident),* $(,)?) => {
@@ -45,6 +46,43 @@ pub fn same_objects(a: &GameState, b: &GameState, player: PlayerId) -> bool {
     a.objects.len() == b.objects.len()
         && (a.objects.iter())
             .all(|(id, was)| (b.objects.get(id)).is_some_and(|is| same_object(was, is, player)))
+}
+
+/// Whether an object of a player other than `player` has changed or gone from `before` to `after`.
+pub fn reaches_others(before: &GameState, after: &GameState, player: PlayerId) -> bool {
+    (before.objects.iter()).any(|(id, was)| {
+        was.controller != player
+            && !(after.objects.get(id)).is_some_and(|is| same_object(was, is, player))
+    })
+}
+
+/// `state`, where a spell was cast with another X than in `like`, without what that alone changes:
+/// its payment, and what grows with X whatever the spell takes out.
+pub fn as_if_sized_like(state: &GameState, like: &GameState) -> GameState {
+    let mut rest = state.clone();
+    rest.objects.update_where(
+        |id, is| like.objects.get(id).is_some_and(|was| was != is),
+        |id, is| {
+            let was = &like.objects[id];
+            is.set_damage_marked(was.damage_marked(Reader::Outside));
+            copy_fields!(is, was;
+                cost_x_paid, mana_spent_to_cast_amount, colors_spent_to_cast,
+                mana_spent_source_snapshots, cast_occurrence, spell_announcement,
+            );
+        },
+    );
+    copy_fields!(rest, like;
+        spells_cast_this_turn_by_player, spells_cast_this_game_by_player,
+        mana_spent_on_spells_this_turn, zone_changes_this_turn, lki_cache, lki_by_incarnation,
+        departed_stack_spells, damage_batch_ledger,
+    );
+    // CR 104.3b: a player at 0 life is out, however far below it is.
+    for (was, is) in std::iter::zip(&like.players, &mut rest.players) {
+        if was.life <= 0 && is.life <= 0 {
+            *is = was.clone();
+        }
+    }
+    rest
 }
 
 /// Whether the play from `before` to `after` changed something: an object looks as in none of the

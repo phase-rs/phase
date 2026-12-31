@@ -151,6 +151,39 @@ pub fn ranked_receipt(
     }
 }
 
+impl AiDecisionDiagnosticCandidate {
+    fn unscored(action: GameAction, is_selected: bool) -> Self {
+        AiDecisionDiagnosticCandidate {
+            action,
+            object_name: None,
+            details: Vec::new(),
+            is_selected,
+            rank: None,
+            is_top_ranked: false,
+            score: None,
+            weight: None,
+            probability: None,
+        }
+    }
+}
+
+impl AiDecisionDiagnosticReceipt {
+    /// Marks the X played, lowered from the X `from` that was selected by score. It may not have
+    /// been scored itself.
+    pub(crate) fn lower_x(&mut self, from: u32) {
+        let played = &self.selected_action;
+        for row in &mut self.candidates {
+            row.is_selected = row.action == *played;
+        }
+        if !self.candidates.iter().any(|row| row.is_selected) {
+            let row = AiDecisionDiagnosticCandidate::unscored(played.clone(), true);
+            self.candidates.push(row);
+        }
+        self.selection_explanation +=
+            &format!(" X was then lowered from {from}: more takes out nothing more.");
+    }
+}
+
 /// Map the entire softmax distribution through the same rule as the
 /// chooser. The realized draw affects only the explanation and selection.
 pub(crate) fn chooser_receipt(
@@ -248,17 +281,7 @@ pub fn direct_receipt(
                 // vector order even if an issuer contains duplicate actions.
                 let is_selected = !selected_row_found && candidate.action == selected_action;
                 selected_row_found |= is_selected;
-                AiDecisionDiagnosticCandidate {
-                    action: candidate.action.clone(),
-                    object_name: None,
-                    details: Vec::new(),
-                    is_selected,
-                    rank: None,
-                    is_top_ranked: false,
-                    score: None,
-                    weight: None,
-                    probability: None,
-                }
+                AiDecisionDiagnosticCandidate::unscored(candidate.action.clone(), is_selected)
             })
             .collect(),
     }

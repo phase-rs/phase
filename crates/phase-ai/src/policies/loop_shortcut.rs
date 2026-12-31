@@ -2979,7 +2979,9 @@ mod tests {
     /// How often the AI declares the Monolith loop, by the cards it has a use for the mana for.
     mod mana_loop_counts {
         use super::*;
+        use crate::search::choose_action_with_session_diagnostic;
         use crate::test_support::shared_integration_card_db;
+        use engine::ai_support::AiDecisionContract;
         use engine::game::effects::attach::attach_to;
         use engine::game::layers::flush_layers;
         use engine::game::scenario::{GameRunner, GameScenario};
@@ -2992,6 +2994,8 @@ mod tests {
 
         const COLOSSUS: &str = "Darksteel Colossus";
         const SCOUR: &str = "Scour from Existence";
+        /// P1 can't be aimed at, only its creature.
+        const WALL: Cards = &["Leyline of Sanctity", "Eldrazi Devastator"];
 
         /// When P0 runs the loop.
         #[derive(Clone, Copy, Debug)]
@@ -3253,6 +3257,35 @@ mod tests {
                     &["Savannah Lions", "Venerable Lammasu", SCOUR, COLOSSUS],
                 ),
                 takes(
+                    2,
+                    &["Plains", "Plains"],
+                    &[
+                        "Siege Mastodon",
+                        "Savannah Lions",
+                        "Zetalpa, Primal Dawn",
+                        "Siege Mastodon",
+                    ],
+                ),
+                takes(6, &["Mountain"], &["Akoum Warrior", COLOSSUS]),
+                takes(
+                    1,
+                    &["Plains"],
+                    &["Swamp", "Forest", "Sovereign's Bite", "Scaled Wurm"],
+                ),
+                takes(
+                    9,
+                    &["Plains", "Plains"],
+                    &[COLOSSUS, "Sphere of Resistance", "Colossus of Sardia"],
+                ),
+                takes(4, &["Plains"], &["Hewed Stone Retainers", COLOSSUS]),
+                takes(18, &["Plains"], &["Blood Servitor", COLOSSUS]),
+            ]);
+        }
+
+        #[test]
+        fn the_order_cards_are_held_in_changes_no_price() {
+            assert_counts(&[
+                takes(
                     3,
                     &["Plains", "Plains"],
                     &["Venerable Lammasu", "Savannah Lions", "Siege Mastodon"],
@@ -3283,16 +3316,6 @@ mod tests {
                     &["Siege Mastodon", "Savannah Lions", "Venerable Lammasu"],
                 ),
                 takes(
-                    2,
-                    &["Plains", "Plains"],
-                    &[
-                        "Siege Mastodon",
-                        "Savannah Lions",
-                        "Zetalpa, Primal Dawn",
-                        "Siege Mastodon",
-                    ],
-                ),
-                takes(
                     4,
                     &["Plains", "Plains"],
                     &["Siege Mastodon", "Pearl Medallion", "Venerable Lammasu"],
@@ -3312,19 +3335,6 @@ mod tests {
                     &["Mountain", "Island"],
                     &["Umara Wizard", "Akoum Warrior"],
                 ),
-                takes(6, &["Mountain"], &["Akoum Warrior", COLOSSUS]),
-                takes(
-                    1,
-                    &["Plains"],
-                    &["Swamp", "Forest", "Sovereign's Bite", "Scaled Wurm"],
-                ),
-                takes(
-                    9,
-                    &["Plains", "Plains"],
-                    &[COLOSSUS, "Sphere of Resistance", "Colossus of Sardia"],
-                ),
-                takes(4, &["Plains"], &["Hewed Stone Retainers", COLOSSUS]),
-                takes(18, &["Plains"], &["Blood Servitor", COLOSSUS]),
             ]);
         }
 
@@ -3716,6 +3726,105 @@ mod tests {
                 takes(18, &["Mountain", "Upwelling"], &["Blaze"]).at(Moment::Upkeep),
                 declines(&["Mountain"], &["Blaze"]).at(Moment::Upkeep),
             ]);
+        }
+
+        #[test]
+        fn x_is_the_least_that_does_what_the_greatest_does() {
+            const TWO: Cards = &["Mountain", "Mountain"];
+            assert_counts(&[
+                takes(2, &["Plains", "Mountain"], &["Blaze"]).against(WALL),
+                takes(7, &["Plains", "Mountain"], &["Blaze", COLOSSUS]).against(WALL),
+                takes(1, &["Mountain"], &["Torch Breath"]).against(&["Ugin, the Spirit Dragon"]),
+                takes(4, TWO, &["Rolling Thunder"]).against(WALL),
+                takes(4, TWO, &["Fireball"]).against(WALL),
+            ]);
+        }
+
+        #[test]
+        fn x_is_priced_by_what_it_makes_and_whom_it_takes_out() {
+            assert_counts(&[
+                // Every further X makes a Goblin.
+                takes(18, &["Mountain", "Mountain"], &["Goblin Negotiation"]).against(WALL),
+                takes(2, &["Mountain"], &["Subterranean Tremors"]),
+                // CR 800.4a: the player it takes out takes its library along.
+                takes(11, &["Mountain"], &["Blaze", SCOUR])
+                    .life(1000)
+                    .foes(&[20; 3]),
+            ]);
+        }
+
+        #[test]
+        fn an_x_that_has_to_match_or_be_paid_for_is_the_greatest_that_can() {
+            assert_counts(&[
+                takes(4, &["Plains", "Droning Bureaucrats"], &[COLOSSUS]),
+                takes(7, &["Plains", "Droning Bureaucrats"], &[COLOSSUS])
+                    .against(&["Eldrazi Devastator"]),
+                takes(5, &["Swamp"], &["Disembowel", COLOSSUS]),
+                declines(&["Mountain"], &["Heat Ray"]),
+                takes(2, &["Mountain"], &["Heat Ray"]).against(&["Frost Titan"]),
+                takes(18, &["Mountain"], &["Heat Ray"]).against(&["Sedgemoor Witch"]),
+            ]);
+        }
+
+        /// Each X is asked for at sixteen Mountains, with no loop to pay for it.
+        #[test]
+        fn x_outside_a_loop_stops_where_a_greater_one_does_no_more() {
+            let db = shared_integration_card_db();
+            let config = create_config(AiDifficulty::Medium, Platform::Native);
+            for (name, theirs, greatest, x) in [
+                ("Blaze", WALL, 15, 9),
+                ("Torch Breath", &["Ugin, the Spirit Dragon"], 15, 7),
+                ("Goblin Negotiation", WALL, 14, 14),
+            ] {
+                let mut scenario = GameScenario::new();
+                scenario.at_phase(Phase::PreCombatMain);
+                for _ in 0..16 {
+                    scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+                }
+                for card in theirs {
+                    scenario.add_real_card(P1, card, Zone::Battlefield, db);
+                }
+                let spell = scenario.add_real_card(P0, name, Zone::Hand, db);
+                let mut run = scenario.build();
+                run.act(GameAction::CastSpell {
+                    object_id: spell,
+                    card_id: run.state().objects[&spell].card_id,
+                    targets: Vec::new(),
+                    payment_mode: CastPaymentMode::Auto,
+                })
+                .expect("the cast");
+                let mut rng = SmallRng::seed_from_u64(0);
+                let max = loop {
+                    if let WaitingFor::ChooseXValue { max, .. } = run.state().waiting_for {
+                        break max;
+                    }
+                    let action = choose_action(run.state(), P0, &config, &mut rng);
+                    run.act(action.expect("a target")).expect("a legal action");
+                };
+                let state = run.state();
+                assert_eq!(max, greatest, "{name}");
+                let picked = choose_action_with_session_diagnostic(
+                    state,
+                    &config,
+                    &mut rng,
+                    &AiSession::arc_from_game(state),
+                    &AiDecisionContract::issue(state, P0),
+                );
+                let played = GameAction::ChooseX { value: x };
+                assert_eq!(picked.action.as_ref(), Some(&played), "{name}");
+                let receipt = picked.receipt.expect("a receipt");
+                let marked: Vec<_> = (receipt.candidates.iter())
+                    .filter(|row| row.is_selected)
+                    .map(|row| &row.action)
+                    .collect();
+                assert_eq!(marked, [&played], "{name}");
+                assert_eq!(
+                    (receipt.selection_explanation).contains(&format!("from {greatest}")),
+                    x < greatest,
+                    "{name}: {}",
+                    receipt.selection_explanation
+                );
+            }
         }
     }
 

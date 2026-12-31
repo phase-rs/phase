@@ -14,8 +14,9 @@ use std::iter::{zip, Peekable};
 use std::rc::Rc;
 
 use engine::ai_support::{
-    candidate_actions, effect_reads_players, flat_priority_actions, mana_offer_frames,
-    play_changes_something, reads_life, same_but_for_objects, same_objects, trigger_reads_players,
+    as_if_sized_like, candidate_actions, effect_reads_players, flat_priority_actions,
+    mana_offer_frames, play_changes_something, reaches_others, reads_life, same_but_for_objects,
+    same_objects, trigger_reads_players,
 };
 use engine::game::casting::{can_activate_ability_now, can_pay_cost_after_auto_tap};
 use engine::game::engine::apply_as_current_for_simulation;
@@ -49,6 +50,9 @@ use super::sources::x_shard_count;
 /// card is {20} (Spawnsire of Ulamog, Avatar Kuruk).
 const MOST_WALKED: usize = 64;
 
+/// The greatest X tried for an exact match, such as with a mana value.
+const MOST_MATCHED: u32 = 20;
+
 /// The work one offer may cost. An action on a copy of a small game costs twenty.
 const MOST_WORK: u32 = 76_000;
 
@@ -66,10 +70,10 @@ const FIRST_MADE: u64 = 1 << 32;
 struct NotInFull;
 
 /// What is left of the work one offer may cost; `None` once something cost more than was left.
-struct Work(Cell<Option<u32>>);
+pub(crate) struct Work(Cell<Option<u32>>);
 
 impl Work {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Work(Cell::new(Some(MOST_WORK)))
     }
 
@@ -291,6 +295,11 @@ impl<'a> Table<'a> {
         })
     }
 
+    /// The frames walked, as they are asked for.
+    fn frames(&self) -> impl Iterator<Item = GameState> + '_ {
+        frames(self.offer, self.walked, self.work)
+    }
+
     /// The count that pays for all the proposer has to do with the loop's mana.
     fn count(&self) -> Result<usize, NotInFull> {
         let mut lands = plays_at(&self.board, self.work);
@@ -299,11 +308,9 @@ impl<'a> Table<'a> {
         // No count gives more mana or life than this.
         let at_end = refilled(self.board.clone(), self.player, &self.last, shares);
         let has_line = self.has_winning_line(&at_end, &lands);
+        let wins_by_then = |frame| self.has_winning_line(&frame, &lands);
         let by_a_line = has_line
-            .then(|| {
-                (frames(self.offer, self.walked, self.work))
-                    .position(|frame| self.has_winning_line(&frame, &lands))
-            })
+            .then(|| self.frames().position(wins_by_then))
             .flatten();
         let wins = |goals: &Vec<LifeGoal>| goals.iter().any(|goal| goal.wins && goal.holds);
         let by_life = self.goals.0.iter().position(wins);
@@ -332,9 +339,7 @@ impl<'a> Table<'a> {
     /// The first frame that keeps every life goal and pays for the line that needs the most.
     fn price(&self) -> Result<usize, NotInFull> {
         // A later line is only asked about from the frame that the lines before it reached.
-        let mut reached = frames(self.offer, self.walked, self.work)
-            .enumerate()
-            .peekable();
+        let mut reached = self.frames().enumerate().peekable();
         let mut begun = HashSet::new();
         // What the plays before the offer left is none of a play's doing.
         let mut board = self.board.clone();
@@ -443,11 +448,7 @@ impl<'a> Table<'a> {
         let later = ((0..=self.past).rev())
             .find_map(|past| at(&self.last_and(past)))
             .or_else(|| self.kept.iter().take(self.walked - n).find_map(at))
-            .or_else(|| {
-                (frames(self.offer, self.walked, self.work).skip(*n))
-                    .filter_map(|one| at(&one))
-                    .last()
-            })
+            .or_else(|| (self.frames().skip(*n)).filter_map(|one| at(&one)).last())
             .ok_or(NotInFull)?;
         let does_as_later = |frame: &GameState| {
             self.work.look_over(frame);
@@ -689,9 +690,13 @@ fn shows_hidden_cards(before: &GameState, after: &GameState) -> bool {
 }
 
 /// Why a play was not made.
-enum Stop {
-    /// The engine doesn't take it, or it leaves too little mana for what an opponent's effect asks.
+pub(crate) enum Stop {
+    /// The engine doesn't take it.
     Refused,
+    /// It leaves too little mana for what an opponent's effect asks.
+    Short,
+    /// An X that does nothing where a smaller one, this, does.
+    Matches(u32),
     /// It asks for a choice this doesn't make, or shows what the proposer can't know.
     Unknown,
 }
@@ -748,7 +753,7 @@ fn finish(
         work.act(&mut made.state, next)?;
         // CR 601.2h: costs are paid before anyone passes.
         made.taps |= resolves && tapped(&made.state) > before;
-        next = match answer(&made, player, answers)? {
+        next = match answer(&made, player, answers, work)? {
             Some(next) => next,
             None => {
                 settle_play(&mut made.state);
@@ -768,6 +773,7 @@ fn answer(
     made: &Played,
     player: PlayerId,
     answers: &mut Answers,
+    work: &Work,
 ) -> Result<Option<GameAction>, Stop> {
     let state = &made.state;
     let answer = match &state.waiting_for {
@@ -808,13 +814,20 @@ fn answer(
         | WaitingFor::TriggerTargetSelection { selection, .. } => {
             Some(aim(state, player, selection, answers))
         }
+        WaitingFor::ChooseXValue { max, .. } => {
+            let value = match x_end(state, player, *max, work) {
+                Err(Stop::Matches(value)) => value,
+                end => end?,
+            };
+            Some(GameAction::ChooseX { value })
+        }
         WaitingFor::UnlessPayment {
             cost: AbilityCost::Mana { .. },
             pending_effect,
             ..
         } if is_opponent(state, player, pending_effect.controller) => {
             if !can_pay_what_is_asked(state) {
-                return Err(Stop::Refused);
+                return Err(Stop::Short);
             }
             Some(GameAction::PayUnlessCost { pay: true })
         }
@@ -822,11 +835,16 @@ fn answer(
         WaitingFor::SearchChoice { cards, .. } if !cards.iter().all(|id| is_basic(state, id)) => {
             None
         }
-        // How a division is made changes no price.
-        WaitingFor::DistributeAmong { .. } | WaitingFor::SearchChoice { .. } => given(state).next(),
-        WaitingFor::ReplacementChoice { .. } | WaitingFor::PhyrexianPayment { .. } => {
-            answers.take(given(state).collect())
+        // How a division is made only changes whether an X is enough.
+        WaitingFor::DistributeAmong { .. } | WaitingFor::SearchChoice { .. }
+            if !matches!(made.actions[0], GameAction::ChooseX { .. }) =>
+        {
+            given(state).next()
         }
+        WaitingFor::DistributeAmong { .. }
+        | WaitingFor::SearchChoice { .. }
+        | WaitingFor::ReplacementChoice { .. }
+        | WaitingFor::PhyrexianPayment { .. } => answers.take(given(state).collect()),
         _ => None,
     };
     answer.map(Some).ok_or(Stop::Unknown)
@@ -986,10 +1004,7 @@ fn due_life_total(
     object: &GameObject,
     trigger: &TriggerDefinition,
 ) -> Option<bool> {
-    let condition = trigger
-        .condition
-        .as_ref()
-        .filter(|asked| is_of_life(asked))?;
+    let condition = (trigger.condition.as_ref()).filter(|asked| is_of_life(asked))?;
     let player = object.controller;
     if !comes_first(frame, player, trigger) {
         return None;
@@ -1048,10 +1063,7 @@ fn due(state: &GameState, player: PlayerId) -> Vec<bool> {
     triggers_of(state, player)
         .filter(|(_, trigger)| trigger.mode == TriggerMode::Phase)
         .filter_map(|(object, trigger)| {
-            let condition = trigger
-                .condition
-                .as_ref()
-                .filter(|asked| !is_of_life(asked))?;
+            let condition = (trigger.condition.as_ref()).filter(|asked| !is_of_life(asked))?;
             holds(state, object, condition)
         })
         .collect()
@@ -1104,4 +1116,108 @@ fn awaits_life(line: &[Rc<Played>], player: PlayerId) -> bool {
                         && matches!(object.zone, Zone::Hand | Zone::Command)
                         && reads_life(object))
             })
+}
+
+/// The least X that takes out as many opposing permanents and players as `greatest` does, asked at
+/// `player`'s own X prompt. Refused when `greatest` takes out none; unknown when anything but
+/// damage and life already lost still grows with X.
+pub(crate) fn x_end(
+    state: &GameState,
+    player: PlayerId,
+    greatest: u32,
+    work: &Work,
+) -> Result<u32, Stop> {
+    let WaitingFor::ChooseXValue { min, .. } = state.waiting_for else {
+        return Err(Stop::Unknown);
+    };
+    let ends = |x: u32| ends_of(x, state, player, work);
+    // CR 601.2f + CR 118.12a: a target chosen after X may cost more, or be taxed, which the
+    // greatest X leaves no mana for.
+    let mut payable = (min..=greatest).rev().map(|x| Ok((x, ends(x)?)));
+    let (greatest, mut best) = payable
+        .find(|found| !matches!(found, Ok((_, ends)) if ends.is_empty()))
+        .ok_or(Stop::Unknown)??;
+    if min >= greatest {
+        return Err(Stop::Unknown);
+    }
+    let least = best.iter().map(|(left, _)| *left).min();
+    best.retain(|(left, _)| Some(*left) == least);
+    // Which of two equally good targets the spell will take is chosen later.
+    let keeps_all = |x: u32, same_rest: fn(&GameState, &GameState, PlayerId) -> bool| {
+        let ends = ends(x).unwrap_or_default();
+        let is_same = |a: &GameState, b: &GameState| {
+            work.look_over(a);
+            let sized = as_if_sized_like(b, a);
+            lives(a) == lives(b)
+                && same_objects(a, &sized, player)
+                && due(a, player) == due(b, player)
+                && same_rest(a, &sized, player)
+        };
+        (best.iter())
+            .all(|(left, a)| (ends.iter()).any(|(other, b)| left == other && is_same(a, b)))
+    };
+    let is_as_good = |x: u32| keeps_all(x, same_but_for_objects);
+    let reaches = |ends: &[(usize, GameState)]| {
+        (ends.iter()).any(|(_, end)| reaches_others(state, &as_if_sized_like(end, state), player))
+    };
+    let exact = min..greatest.min(MOST_MATCHED);
+    // An X that has to match something, such as a mana value, and matches nothing of an opponent's
+    // may do so when it is smaller.
+    if !reaches(&best) {
+        let mut smaller = exact.clone().rev();
+        if let Some(x) = smaller.find(|&x| ends(x).is_ok_and(|ends| reaches(&ends))) {
+            return Err(Stop::Matches(x));
+        }
+    }
+    // CR 601.2c: an X whose target has to match it has none at one less.
+    if matches!(ends(greatest - 1), Ok(ends) if ends.is_empty()) {
+        return Ok(greatest);
+    }
+    if !is_as_good(greatest - 1) {
+        return Err(Stop::Unknown);
+    }
+    if least >= Some(standing(state, player)) {
+        // An X that has to match something does nothing below it either.
+        return Err(match exact.rev().find(|&x| !is_as_good(x)) {
+            None => Stop::Refused,
+            Some(x) if (min..x).any(is_as_good) => Stop::Matches(x),
+            Some(_) => Stop::Unknown,
+        });
+    }
+    // The board alone tells which X is the least, and the rest of the game is asked only of that.
+    let values: Vec<u32> = (min..greatest - 1).collect();
+    let least = min + values.partition_point(|&x| !keeps_all(x, |_, _, _| true)) as u32;
+    is_as_good(least).then_some(least).ok_or(Stop::Unknown)
+}
+
+/// The games that `x` at `player`'s X prompt can leave, one for each way of aiming it, and what is
+/// [`standing`] in each; none when `x` can't be paid for.
+fn ends_of(
+    x: u32,
+    state: &GameState,
+    player: PlayerId,
+    work: &Work,
+) -> Result<Vec<(usize, GameState)>, Stop> {
+    let mut answers = Answers::default();
+    let mut ends = Vec::new();
+    loop {
+        let choose = GameAction::ChooseX { value: x };
+        match finish(state, player, choose, &mut answers, work) {
+            Ok(made) => ends.push((standing(&made.state, player), made.state)),
+            Err(Stop::Refused) => {}
+            Err(Stop::Short) => return Ok(Vec::new()),
+            Err(_) => return Err(Stop::Unknown),
+        }
+        if !answers.step() {
+            return Ok(ends);
+        }
+    }
+}
+
+/// How many permanents and players that oppose `player` are left at `state`.
+fn standing(state: &GameState, player: PlayerId) -> usize {
+    let opposes = |seat: PlayerId| is_opponent(state, player, seat);
+    let permanents = permanents(state).filter(|object| opposes(object.controller));
+    let players = (state.players.iter()).filter(|other| opposes(other.id) && other.life > 0);
+    permanents.count() + players.count()
 }
