@@ -8080,9 +8080,10 @@ fn damage_context_for_subject(
             // answers (the pre-pin `None`-arm behavior, exact). Once it
             // departs, the pinned incarnation's exit last-known information
             // answers — the same read the `Latched` arm performs. With no
-            // surviving exit record (a hidden-zone departure records none)
-            // the incarnation cannot be affirmed and the read degrades to the
-            // live fallback, exactly where the old `None` regime did.
+            // surviving exit record (a hidden-zone departure records one only
+            // for a hand card that is an ability's source) the incarnation
+            // cannot be affirmed and the read degrades to the live fallback,
+            // exactly where the old `None` regime did.
             if let Some(pinned) = pinned_incarnation {
                 if let Some(obj) = state.objects.get(&subject_id) {
                     if obj.incarnation == pinned {
@@ -8094,7 +8095,7 @@ fn damage_context_for_subject(
                 {
                     return latched_damage_context(subject_id, pinned, lki);
                 }
-                // CR 400.7: no exact record survives (a hidden-zone departure,
+                // CR 400.7: no exact record survives (most hidden-zone departures,
                 // a ceased token) and the id now names a different object. The
                 // damage is still dealt by the pinned incarnation: fail closed
                 // with its identity, the fallback controller and no keyword

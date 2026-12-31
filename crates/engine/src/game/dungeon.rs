@@ -515,8 +515,10 @@ pub fn dungeon_sentinel_id(player: PlayerId) -> crate::types::identifiers::Objec
 
 /// CR 309.4c + CR 113.7: the dungeon card `owner` owns in the command zone, as the
 /// source of its room abilities. The engine keeps no object for that card, so each
-/// room ability carries this record of it. With no mana cost, the card is colorless
-/// (CR 202.2b) and has mana value 0 (CR 202.3a).
+/// room ability carries this record of it. With no mana cost, the card is by itself
+/// colorless (CR 202.2b) and has mana value 0 (CR 202.3a). CR 613.1: continuous effects
+/// that reach the command zone (Painter's Servant) apply to it like to any other card,
+/// so the record is read off a copy of the game that has the card in that zone.
 pub(crate) fn room_ability_source(
     state: &GameState,
     dungeon: DungeonId,
@@ -534,7 +536,70 @@ pub(crate) fn room_ability_source(
     card.card_types
         .subtypes
         .extend(definition.subtypes.iter().map(|name| name.to_string()));
-    crate::game::triggers::trigger_source_context_for_latch(state, &card)
+    card.sync_missing_base_characteristics();
+
+    let id = card.id;
+    let mut with_card = state.clone();
+    with_card.objects.insert(id, card);
+    with_card.command_zone.push_back(id);
+    // The copy needs no records of its own.
+    with_card.stack.retain(|entry| room_of(entry).is_none());
+    crate::game::layers::mark_layers_full(&mut with_card);
+    crate::game::layers::flush_layers(&mut with_card);
+    crate::game::triggers::trigger_source_context_for_latch(&with_card, &with_card.objects[&id])
+}
+
+/// CR 113.7a: a room ability on the stack reads its dungeon card as it is now while the
+/// card is in the command zone, and as it last existed there afterwards. So whenever
+/// continuous effects are applied again, the record is taken again until the card is gone.
+pub(crate) fn refresh_room_ability_sources(state: &mut GameState) {
+    let waiting: Vec<(usize, PlayerId, DungeonId)> = state
+        .stack
+        .iter()
+        .enumerate()
+        .filter_map(|(index, entry)| room_of(entry).map(|(owner, dungeon)| (index, owner, dungeon)))
+        .filter(|(_, owner, dungeon)| {
+            state
+                .dungeon_progress
+                .get(owner)
+                .is_some_and(|progress| progress.current_dungeon == Some(*dungeon))
+        })
+        .collect();
+    for (index, owner, dungeon) in waiting {
+        let source = room_ability_source(state, dungeon, owner);
+        if let Some(ability) = state
+            .stack
+            .get_mut(index)
+            .and_then(|entry| entry.ability_mut())
+        {
+            relatch_source(ability, &source);
+        }
+    }
+}
+
+/// The owner and the dungeon of a room ability on the stack.
+fn room_of(entry: &StackEntry) -> Option<(PlayerId, DungeonId)> {
+    match &entry.kind {
+        StackEntryKind::TriggeredAbility {
+            ability,
+            trigger_event:
+                Some(GameEvent::RoomEntered {
+                    player_id, dungeon, ..
+                }),
+            ..
+        } if ability.source_id == dungeon_sentinel_id(*player_id) => Some((*player_id, *dungeon)),
+        _ => None,
+    }
+}
+
+/// Replaces the source record alone: a copy of the ability keeps its own controller.
+fn relatch_source(ability: &mut ResolvedAbility, source: &TriggerSourceContext) {
+    if let Some(latched) = ability.trigger_source.as_mut() {
+        *latched = source.clone();
+    }
+    for (_, child) in ability.child_links_mut() {
+        relatch_source(child, source);
+    }
 }
 
 // ─── Room Effects ───────────────────────────────────────────────────────────
@@ -552,7 +617,10 @@ use crate::types::ability::{
 };
 use crate::types::card_type::{CoreType, Supertype};
 use crate::types::counter::CounterType;
-use crate::types::game_state::{GameState, TargetSelectionConstraint, TriggerSourceContext};
+use crate::types::events::GameEvent;
+use crate::types::game_state::{
+    GameState, StackEntry, StackEntryKind, TargetSelectionConstraint, TriggerSourceContext,
+};
 use crate::types::identifiers::{CardId, ObjectId, TrackedSetId};
 use crate::types::keywords::Keyword;
 use crate::types::mana::ManaColor;
