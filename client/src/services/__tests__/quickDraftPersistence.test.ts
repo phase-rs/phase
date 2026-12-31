@@ -428,7 +428,7 @@ describe("quick draft persistence coordinator", () => {
       await expectUntouched("next", run);
     });
 
-    it("saves session, run, metadata and payload together, in one transaction", async () => {
+    it("commits the session and run in one transaction before publishing metadata and payload", async () => {
       await saveQuickDraftSession(draftId, "saved-session", { ...uiState, deckRevision: 1 });
       await saveDraftRun(draftId, settledRun);
       idb.resetTransactionCount();
