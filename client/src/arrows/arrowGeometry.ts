@@ -46,10 +46,11 @@ const LONGEST_BOW = 80;
  *  0 on the other side. The last two go past the full bend: a later choice wins only where it
  *  leaves less in the way than every earlier one. */
 const BOW_CHOICES = [0, 0.3, -0.3, 0.6, -0.6, 1, -1, 1.2, -1.2];
-/** A curve is looked at in at least this many points, and a long one every few pixels, so
- *  that no name slips between two of them. */
-const BOW_SAMPLES = 60;
-const BOW_SAMPLE_GAP = 8;
+/** A curve is cut into this many straight stretches to test what it meets. A stretch of a
+ *  quadratic lies at most |B''| h^2 / 8 from it, with |B''| = 4 times the control point's
+ *  distance from the chord's middle; that distance is at most 1.2 * LONGEST_BOW = 96 px, so
+ *  with 16 stretches a stretch stays within 4 * 96 / (8 * 16^2) = 0.19 px of the curve. */
+const BOW_STRETCHES = 16;
 const CROSSING_SAMPLES = 10;
 /** What a bow costs, next to crossing one name: leaving the screen and crossing another arrow. */
 const COST = { edge: 100, arrow: 1.5 };
@@ -373,6 +374,17 @@ function cross(one: readonly Point[], other: readonly Point[]): boolean {
   return false;
 }
 
+/** Whether the straight stretch from `(ax, ay)` to `(bx, by)` meets the box that lies from
+ *  `-hw` to `hw` across and `-hh` to `hh` down, both in the box's own frame: no gap along
+ *  either of its axes, and none along the stretch's own normal. */
+function stretchMeetsBox(ax: number, ay: number, bx: number, by: number, hw: number, hh: number): boolean {
+  if (Math.max(ax, bx) < -hw || Math.min(ax, bx) > hw) return false;
+  if (Math.max(ay, by) < -hh || Math.min(ay, by) > hh) return false;
+  const dx = bx - ax;
+  const dy = by - ay;
+  return Math.abs(dx * ay - dy * ax) <= hw * Math.abs(dy) + hh * Math.abs(dx);
+}
+
 /** How a new arrow bends: the choice in BOW_CHOICES with the least cost for the names, the
  *  screen edge and `drawn` arrows it meets, straight unless something is in the way. On a tie
  *  the earlier choice stays, so an arrow that can go straight does. */
@@ -399,25 +411,40 @@ export function chooseBow(
       x, y, halfWidth: width / 2, halfHeight: height / 2, cos: Math.cos(turn), sin: Math.sin(turn),
     }));
   const side = tip.x >= from.x ? 1 : -1;
-  const samples = Math.max(BOW_SAMPLES, Math.ceil(length / BOW_SAMPLE_GAP));
   let best = { bow: 0, cost: Infinity };
   for (const choice of BOW_CHOICES) {
     const bow = choice * full * side;
     const curve = curveOf(from, tip, bow);
+    const { bend } = curve;
+    const start = curve.from;
+    const end = curve.tip;
     const crossed = new Set<unknown>();
     let leaves = false;
-    for (let i = 1; i < samples; i++) {
-      const point = pointOn(curve, i / samples);
-      if (point.x < SCREEN_MARGIN || point.y < SCREEN_MARGIN
-        || point.x > window.innerWidth - SCREEN_MARGIN || point.y > window.innerHeight - SCREEN_MARGIN) {
+    let ax = start.x;
+    let ay = start.y;
+    for (let i = 1; i <= BOW_STRETCHES; i++) {
+      const share = i / BOW_STRETCHES;
+      const rest = 1 - share;
+      const bx = rest * rest * start.x + 2 * rest * share * bend.x + share * share * end.x;
+      const by = rest * rest * start.y + 2 * rest * share * bend.y + share * share * end.y;
+      if (i < BOW_STRETCHES && (bx < SCREEN_MARGIN || by < SCREEN_MARGIN
+        || bx > window.innerWidth - SCREEN_MARGIN || by > window.innerHeight - SCREEN_MARGIN)) {
         leaves = true;
       }
       for (const label of others) {
-        const dx = point.x - label.x;
-        const dy = point.y - label.y;
-        if (Math.abs(dx * label.cos + dy * label.sin) <= label.halfWidth
-          && Math.abs(dy * label.cos - dx * label.sin) <= label.halfHeight) crossed.add(label);
+        if (crossed.has(label)) continue;
+        const dx0 = ax - label.x;
+        const dy0 = ay - label.y;
+        const dx1 = bx - label.x;
+        const dy1 = by - label.y;
+        if (stretchMeetsBox(
+          dx0 * label.cos + dy0 * label.sin, dy0 * label.cos - dx0 * label.sin,
+          dx1 * label.cos + dy1 * label.sin, dy1 * label.cos - dx1 * label.sin,
+          label.halfWidth, label.halfHeight,
+        )) crossed.add(label);
       }
+      ax = bx;
+      ay = by;
     }
     const middle = middleOf(curve);
     const cost = crossed.size

@@ -12,6 +12,7 @@ import { buildGameState, buildPlayers, buildStackEntry } from "../../test/factor
 import { markPictured } from "../../components/board/seatActivation.ts";
 import { ArrowLayer } from "../ArrowLayer.tsx";
 import { ArrowPlane } from "../ArrowPlane.tsx";
+import { fullBow } from "../arrowGeometry.ts";
 import { targetRelations } from "../arrowRelations.ts";
 
 const HILL_GIANT = 100;
@@ -879,7 +880,7 @@ describe("ArrowLayer", () => {
     function spell() {
       const row = document.createElement("div");
       row.dataset.stackEntry = String(BOLT);
-      boxes.set(row, new DOMRect(1000, 100, 160, 40));
+      boxes.set(row, new DOMRect(500, 100, 160, 40));
       document.body.append(row);
       place("objectId", TARGET, 500, 500);
       const relations = targetRelations([buildStackEntry({ id: BOLT, source_id: BOLT })], {
@@ -897,13 +898,33 @@ describe("ArrowLayer", () => {
     });
 
     it("bends round a name in its way", () => {
-      const host = place("objectId", 20, 760, 280);
+      const host = place("objectId", 20, 500, 250);
       const name = host.appendChild(document.createElement("span"));
       name.dataset.cardLabel = "";
-      boxes.set(name, new DOMRect(830, 335, 20, 10));
+      const nameBox = new DOMRect(575, 327, 10, 12);
+      boxes.set(name, nameBox);
       spell();
       settle();
-      expect(Math.abs(bend("7-0"))).toBeGreaterThan(0.01);
+      // The arrow runs from the stack row's middle (580, 120) to the card's tip
+      // (580, 545.6): 425.6 px, so a full bend is 0.15 of its length, and 30% of that
+      // takes the curve 9.6 px sideways at its middle, past the name's right edge at 585.
+      const [from, to] = [start("7-0"), tip("7-0")];
+      const length = Math.hypot(to.x - from.x, to.y - from.y);
+      expect(length).toBeCloseTo(425.6, 1);
+      expect(Math.abs(bend("7-0"))).toBeCloseTo(0.3 * fullBow(length), 5);
+      // Sample the line as drawn: it keeps outside the name.
+      const line = arrow("7-0")!.querySelector("[data-arrow-line]")!.getAttribute("d")!.match(/-?[\d.]+/g)!.map(Number);
+      const onDrawn = (t: number) => {
+        const rest = 1 - t;
+        return {
+          x: rest * rest * line[0] + 2 * rest * t * line[2] + t * t * line[4],
+          y: rest * rest * line[1] + 2 * rest * t * line[3] + t * t * line[5],
+        };
+      };
+      for (let i = 0; i <= 500; i++) expect(inside(onDrawn(i / 500), nameBox), `sample ${i}`).toBe(false);
+      // The straight route between those same ends would have gone through the name.
+      const straight = (t: number) => ({ x: from.x + (to.x - from.x) * t, y: from.y + (to.y - from.y) * t });
+      expect(Array.from({ length: 501 }, (_, i) => straight(i / 500)).some((point) => inside(point, nameBox))).toBe(true);
     });
   });
 

@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   boxOf, cardTipPoint, chooseBow, contains, curveOf, drawnPart, fullBow, leanToward, cornersBetween, plateTipPoint, pointAlong, pointOn, reachToward,
-  covers, tailPoint, uncovered, type Box, type Label,
+  covers, tailPoint, uncovered, type Box, type Label, type Point,
 } from "../arrowGeometry.ts";
 import type { LiveRect } from "../../hooks/useLiveElementRects.ts";
 
@@ -206,8 +206,28 @@ describe("the way round a plate", () => {
 describe("chooseBow", () => {
   const from = { x: 200, y: 700 };
   const tip = { x: 200, y: 100 };
-  const crossed = (bow: number, labels: readonly Label[]) => labels.filter((label) =>
-    Array.from({ length: 100 }, (_, i) => pointOn(curveOf(from, tip, bow), i / 99)).some((point) => contains(label, point)));
+  /** Whether the straight stretch from `a` to `b` meets `label`'s box, in the box's frame. */
+  const meets = (label: Label, a: Point, b: Point): boolean => {
+    const cos = Math.cos(label.turn);
+    const sin = Math.sin(label.turn);
+    const at = (p: Point): [number, number] => {
+      const dx = p.x - label.x;
+      const dy = p.y - label.y;
+      return [dx * cos + dy * sin, dy * cos - dx * sin];
+    };
+    const [ax, ay] = at(a);
+    const [bx, by] = at(b);
+    const [hw, hh] = [label.width / 2, label.height / 2];
+    if (Math.max(ax, bx) < -hw || Math.min(ax, bx) > hw) return false;
+    if (Math.max(ay, by) < -hh || Math.min(ay, by) > hh) return false;
+    return Math.abs((bx - ax) * ay - (by - ay) * ax) <= hw * Math.abs(by - ay) + hh * Math.abs(bx - ax);
+  };
+  /** Whether the curve crosses any of `labels`: 256 stretches of it stay within 0.001 px,
+   *  so a thin box between two points is still met. */
+  const crossed = (bow: number, labels: readonly Label[], start = from, end = tip) => {
+    const points = Array.from({ length: 257 }, (_, i) => pointOn(curveOf(start, end, bow), i / 256));
+    return labels.filter((label) => points.slice(1).some((b, i) => meets(label, points[i], b)));
+  };
 
   it("goes exactly straight with nothing in the way, short and long arrows", () => {
     expect(chooseBow(from, { x: 200, y: 400 }, [], [], [])).toBe(0);
@@ -222,10 +242,15 @@ describe("chooseBow", () => {
     expect(crossed(chosen, [label])).toHaveLength(0);
   });
 
-  it("finds a thin name on a long arrow", () => {
+  it("finds a thin name between the points of a long arrow", () => {
     const [longFrom, longTip] = [{ x: 200, y: 30 }, { x: 200, y: 730 }];
-    const label: Label = { x: 200, y: 432.5, width: 50, height: 10, turn: 0, ids: ["7"] };
-    expect(chooseBow(longFrom, longTip, [label], [], [])).toBeCloseTo(fullBow(700));
+    // Six pixels tall, between the curve's points at y = 380 and y = 423.75 (the old
+    // sampling's 380 and 387.95 too): a check of points alone would let the straight arrow by.
+    const label: Label = { x: 200, y: 384, width: 50, height: 6, turn: 0, ids: ["7"] };
+    expect(crossed(0, [label], longFrom, longTip)).not.toHaveLength(0);
+    const chosen = chooseBow(longFrom, longTip, [label], [], []);
+    expect(chosen).toBeCloseTo(fullBow(700));
+    expect(crossed(chosen, [label], longFrom, longTip)).toHaveLength(0);
   });
 
   it("needs the deeper step when the first one still crosses the name", () => {
