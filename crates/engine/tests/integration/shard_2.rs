@@ -87,6 +87,7 @@ mod anax_instead_branch_not_chain;
 mod anchor_to_reality;
 mod ancient_cellarspawn_cost_matrix;
 mod and_joined_additional_cost;
+mod and_or_library_search_slots;
 mod angelic_field_marshal_lieutenant_2885;
 mod angels_grace;
 mod angels_grace_2hg;
