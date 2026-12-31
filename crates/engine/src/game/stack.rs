@@ -1029,6 +1029,32 @@ fn record_departed_stack_entry(
     }
 }
 
+/// Whether a spell's entry is on the stack or resolving.
+pub(super) fn spell_entry_is_live(state: &GameState, spell: ObjectId) -> bool {
+    state
+        .stack
+        .iter()
+        .chain(state.resolving_stack_entry.iter())
+        .any(|entry| entry.id == spell)
+}
+
+/// CR 608.2h: an effect that grants spells a keyword finds them through their entries, so the
+/// spell takes its granted keywords along before a counter removes its entry.
+fn hold_departing_spell_keywords(state: &mut GameState, index: usize) {
+    let Some(spell) = state.stack.get(index).map(|entry| entry.id).filter(|id| {
+        state
+            .objects
+            .get(id)
+            .is_some_and(|object| object.zone == Zone::Stack)
+    }) else {
+        return;
+    };
+    let keywords = super::off_zone_characteristics::effective_off_zone_keywords(state, spell);
+    if let Some(object) = state.objects.get_mut(&spell) {
+        object.keywords = keywords;
+    }
+}
+
 /// Removes a stack entry for a non-resolution reason and observes the exact
 /// firing only after the entry and side tables have been settled.
 pub(super) fn remove_nonresolving_stack_entry_at(
@@ -1036,6 +1062,7 @@ pub(super) fn remove_nonresolving_stack_entry_at(
     index: usize,
     disposition: super::lifecycle::DelayedTerminalDisposition,
 ) -> Option<PoppedStackEntry> {
+    hold_departing_spell_keywords(state, index);
     let popped = remove_stack_entry_at_unobserved(state, index)?;
     release_departed_entry_reveals(state, &popped);
     record_departed_stack_entry(state, &popped.entry, disposition);

@@ -270,8 +270,10 @@ pub(super) fn capture_exit_lki(
         subtypes: obj.card_types.subtypes.clone(),
         supertypes: obj.card_types.supertypes.clone(),
         // CR 608.2h + CR 702.15c: a spell keeps the keywords it was granted (Firesong and
-        // Sunspeaker, Judith), which its own keyword list does not hold.
-        keywords: if obj.zone == Zone::Stack {
+        // Sunspeaker, Judith), which its own keyword list need not hold. A spell whose entry was
+        // removed first has them there (`stack::remove_nonresolving_stack_entry_at`).
+        keywords: if obj.zone == Zone::Stack && super::stack::spell_entry_is_live(state, object_id)
+        {
             super::off_zone_characteristics::effective_off_zone_keywords(state, object_id)
         } else {
             obj.keywords.clone()
