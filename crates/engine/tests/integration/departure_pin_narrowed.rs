@@ -191,14 +191,12 @@ fn plot_carries_no_departure_pin_and_grants_plotted() {
 }
 
 /// CR 400.7j: a channel activation is announced in hand and its discard cost
-/// moves the source hand-to-graveyard — a departure that records no exit LKI.
-/// The pinned incarnation therefore names an epoch with no surviving record,
-/// and the damage read takes the post-cost incarnation, the card in the
-/// graveyard: Ghost-Lit Raider's channel still deals its 4 damage. A
-/// fail-closed read (no record, no damage) leaves the victim alive. Passes
-/// with and without the pin — it guards the branch, not the flip.
+/// moves the source hand-to-graveyard. The damage read takes the post-cost
+/// incarnation, the card in the graveyard, and not the pinned one: Ghost-Lit
+/// Raider's channel deals its 4 damage. Passes with and without the pin — it
+/// guards the branch, not the flip.
 #[test]
-fn channel_damage_from_hand_reads_live_without_exit_record() {
+fn channel_damage_from_hand_is_dealt_after_the_discard() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let raider = scenario
@@ -229,7 +227,7 @@ fn channel_damage_from_hand_reads_live_without_exit_record() {
         runner.waiting_for_kind()
     );
 
-    // The discard cost paid: hand-to-graveyard records no exit LKI.
+    // The discard cost paid.
     assert_eq!(
         runner.state().objects[&raider].zone,
         Zone::Graveyard,

@@ -33253,7 +33253,7 @@ pub enum WaitingFor {
     },
     /// CR 609.7a: Player must choose a source of damage from currently
     /// represented legal source objects. An option is the source's own id, or the id of an
-    /// ability on the stack whose departed source shares its id with a listed object.
+    /// ability on the stack whose departed source no card can stand for.
     DamageSourceChoice {
         player: PlayerId,
         source_filter: TargetFilter,

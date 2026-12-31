@@ -11,6 +11,7 @@
 use std::collections::HashSet;
 
 use engine::game::combat::AttackTarget;
+use engine::game::derived_views::derive_views;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -1880,9 +1881,44 @@ fn a_blinked_source_and_the_one_whose_ability_is_pending_are_chosen_apart() {
     }
 }
 
-/// CR 111.7 + CR 609.7a: a token that has ceased to exist is not listed, since there is no
-/// object to show. The ability that names it stands for it all the same: given that id, the
-/// choice covers the token's damage.
+/// CR 400.2 + CR 609.7a: a source whose card went back to a hand can still be chosen. Its
+/// ability stands for it, so the choice names no card in that hand.
+#[test]
+fn a_source_returned_to_hand_is_chosen_through_its_ability() {
+    let mut scenario = board();
+    let pyromancer = scenario
+        .add_creature_from_oracle(P1, "Prodigal Pyromancer", 1, 1, PRODIGAL_PYROMANCER)
+        .id();
+    let unsummon = scenario
+        .add_spell_to_hand_from_oracle(P0, "Unsummon", true, UNSUMMON)
+        .id();
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
+        .id();
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+    announce(&mut runner, P1, pyromancer);
+    let target = Some(TargetRef::Player(P0));
+    act(&mut runner, GameAction::ChooseTarget { target });
+    let pending = runner.state().stack.back().expect("the ability").id;
+
+    give_priority(&mut runner, P0);
+    runner.cast(unsummon).target_object(pyromancer).commit();
+    resolve_top(&mut runner);
+    assert_eq!(zone_of(&runner, pyromancer), Zone::Hand);
+    give_priority(&mut runner, P0);
+    runner.cast(spell).commit();
+    resolve_top(&mut runner);
+    assert!(!offered_sources(&runner).contains(&pyromancer));
+    choose_source(&mut runner, pending);
+
+    let events = resolve_top(&mut runner);
+    assert_eq!(prevented(&events), 1);
+    assert_eq!(runner.life(P0), 20);
+}
+
+/// CR 111.7 + CR 609.7a: a token that has ceased to exist can still be chosen. There is no
+/// object to show, so its ability stands for it.
 #[test]
 fn a_ceased_token_is_chosen_through_its_ability() {
     let db = shared_card_db().expect("the committed card fixture");
@@ -1902,12 +1938,9 @@ fn a_ceased_token_is_chosen_through_its_ability() {
     give_priority(&mut runner, P0);
     runner.cast(spell).commit();
     resolve_top(&mut runner);
-    let offered = offered_sources(&runner);
-    assert!(!offered.contains(&token) && !offered.contains(&pending));
-    let WaitingFor::DamageSourceChoice { options, .. } = &mut runner.state_mut().waiting_for else {
-        unreachable!("offered_sources read this prompt");
-    };
-    options.push(pending);
+    assert!(!offered_sources(&runner).contains(&token));
+    let shown = derive_views(runner.state(), Some(P0)).stack_entry_details;
+    assert_eq!(shown[&pending].source_name, "Mogg Fanatic");
     choose_source(&mut runner, pending);
 
     let events = resolve_top(&mut runner);

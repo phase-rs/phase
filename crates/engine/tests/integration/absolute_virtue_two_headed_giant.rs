@@ -923,13 +923,15 @@ fn redirected_channel_damage_from_a_discarded_card_is_prevented() {
         announced,
         "CR 400.7: the discard made a new object at the same id"
     );
-    assert!(
+    assert_eq!(
         runner
             .state()
-            .lki_by_incarnation
-            .get(&raider)
-            .is_none_or(|history| !history.contains_key(&announced)),
-        "reach guard: a hidden-zone departure records no exit LKI for the announced incarnation"
+            .damage_dealt_this_turn
+            .iter()
+            .map(|damage| (damage.source_id, damage.source_incarnation))
+            .collect::<Vec<_>>(),
+        [(raider, Some(runner.state().objects[&raider].incarnation))],
+        "CR 400.7j: the card in the graveyard deals the damage"
     );
     assert_eq!(
         runner.state().objects[&virtue].damage_marked(Reader::Outside),

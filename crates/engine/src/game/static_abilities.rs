@@ -2632,13 +2632,11 @@ pub fn all_preventing_player_protection_qualities(
 /// Graveyard, and for a Stack departure unless the incarnation already has
 /// one, so `NameOnly` with a live storage object of a different incarnation
 /// means no exit snapshot exists for the pinned incarnation: it left a zone
-/// `capture_exit_lki` does not record (a hand; damage from a card discarded to
-/// its own Channel ability reads the card in the graveyard instead, CR 400.7j),
-/// so its controller cannot be read. The storage object
-/// under the same
-/// `ObjectId` is the same card, whose owner never changes, so a pinned hand
-/// incarnation reanimated by Shallow Grave in response to its Channel ability
-/// still answers with its owner.
+/// `capture_exit_lki` does not record, so its controller cannot be read. The
+/// storage object under the same `ObjectId` is the same card, whose owner never
+/// changes, so it still answers with its owner wherever it is now. Damage from a
+/// card discarded to its own Channel ability doesn't get here: the card in the
+/// graveyard deals it (CR 400.7j).
 fn hidden_zone_source_owner(
     state: &GameState,
     source: Option<ObjectId>,

@@ -1449,9 +1449,7 @@ function MemberOrderChoiceModal({ data }: { data: MemberOrderChoice["data"] }) {
 
 function CopyOrderChoiceModal({ choices }: { choices: ObjectId[] }) {
   const { t } = useTranslation("game");
-  const { contextLabels } = useTriggerContext(t);
   const dispatch = useGameDispatch();
-  const derived = useGameStore((s) => s.gameState?.derived);
 
   return (
     <ChoiceOverlay
@@ -1459,37 +1457,50 @@ function CopyOrderChoiceModal({ choices }: { choices: ObjectId[] }) {
       subtitle={t("cardChoice.spellCopyOrder.subtitle")}
     >
       <ScrollableCardStrip>
-        {choices.map((id) => {
-          const live = derived?.stack_entry_details?.[id];
-          const row = live ?? derived?.departed_copy_order_details?.[id];
-          return (
-            <button
-              key={id}
-              type="button"
-              className={menuButtonClass({
-                tone: "slate",
-                className: "w-56 shrink-0 flex-col !items-start gap-1 whitespace-normal text-left",
-              })}
-              onClick={() => dispatch({ type: "SelectCards", data: { cards: [id] } })}
-            >
-              <span>{row?.source_name || t("cardChoice.spellCopyOrder.unknownEntry")}</span>
-              {row && <span className="text-xs">
-                {live?.ability_kind ? formatStackAbilityKind(live.ability_kind, t) : row.kind_label}
-              </span>}
-              {row?.ability_description && (
-                <span className="text-sm">{row.ability_description}</span>
-              )}
-              {live?.targets?.map(({ label }, index) => (
-                <span key={index} className="text-sm">{label}</span>
-              ))}
-              {contextLabels(live?.trigger_context).map((label, index) => (
-                <TriggerContextLabel key={index} label={label} />
-              ))}
-            </button>
-          );
-        })}
+        {choices.map((id) => (
+          <StackEntryButton
+            key={id}
+            id={id}
+            onChoose={() => dispatch({ type: "SelectCards", data: { cards: [id] } })}
+          />
+        ))}
       </ScrollableCardStrip>
     </ChoiceOverlay>
+  );
+}
+
+// One spell or ability on the stack, described by the engine, for a choice that
+// names stack entries.
+function StackEntryButton({ id, onChoose }: { id: ObjectId; onChoose: () => void }) {
+  const { t } = useTranslation("game");
+  const { contextLabels } = useTriggerContext(t);
+  const derived = useGameStore((s) => s.gameState?.derived);
+  const live = derived?.stack_entry_details?.[id];
+  const row = live ?? derived?.departed_copy_order_details?.[id];
+
+  return (
+    <button
+      type="button"
+      className={menuButtonClass({
+        tone: "slate",
+        className: "w-56 shrink-0 flex-col !items-start gap-1 whitespace-normal text-left",
+      })}
+      onClick={onChoose}
+    >
+      <span>{row?.source_name || t("cardChoice.spellCopyOrder.unknownEntry")}</span>
+      {row && <span className="text-xs">
+        {live?.ability_kind ? formatStackAbilityKind(live.ability_kind, t) : row.kind_label}
+      </span>}
+      {row?.ability_description && (
+        <span className="text-sm">{row.ability_description}</span>
+      )}
+      {live?.targets?.map(({ label }, index) => (
+        <span key={index} className="text-sm">{label}</span>
+      ))}
+      {contextLabels(live?.trigger_context).map((label, index) => (
+        <TriggerContextLabel key={index} label={label} />
+      ))}
+    </button>
   );
 }
 
@@ -3825,8 +3836,10 @@ function DamageSourceModal({ data }: { data: DamageSourceChoice["data"] }) {
     >
       <ScrollableCardStrip>
         {data.options.map((id, index) => {
+          const choose = () => dispatch({ type: "ChooseDamageSource", data: { source: id } });
           const obj = objects[id];
-          if (!obj) return null;
+          // The source of an ability on the stack, when no card can stand for it.
+          if (!obj) return <StackEntryButton key={id} id={id} onChoose={choose} />;
           return (
             <motion.button
               key={id}
@@ -3835,9 +3848,7 @@ function DamageSourceModal({ data }: { data: DamageSourceChoice["data"] }) {
               animate={{ opacity: 0.85, y: 0, scale: 1 }}
               transition={{ delay: 0.1 + index * 0.08, duration: 0.35 }}
               whileHover={{ scale: 1.05, y: -6 }}
-              onClick={() =>
-                dispatch({ type: "ChooseDamageSource", data: { source: id } })
-              }
+              onClick={choose}
               {...hoverProps(id)}
             >
               <CardImage

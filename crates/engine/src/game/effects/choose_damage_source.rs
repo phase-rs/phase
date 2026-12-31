@@ -67,9 +67,7 @@ pub(crate) fn damage_source_options(
         .collect()
 }
 
-/// CR 609.7a + CR 400.7: the one object that choosing `option` as a damage source names. An
-/// ability on the stack stands for its source, also for one that no option lists because it
-/// has ceased to exist.
+/// CR 609.7a + CR 400.7: the one object that choosing `option` as a damage source names.
 pub(crate) fn damage_source_reference(
     state: &GameState,
     option: ObjectId,
@@ -77,10 +75,6 @@ pub(crate) fn damage_source_reference(
     damage_source_choices(state)
         .into_iter()
         .find_map(|(offered, source)| (offered == option).then_some(source))
-        .or_else(|| {
-            let entry = state.stack.iter().find(|entry| entry.id == option)?;
-            ability_source(state, entry)
-        })
 }
 
 /// CR 609.7a + CR 400.7: the object the player chose as the damage source of the effect
@@ -94,12 +88,11 @@ pub(crate) fn chosen_damage_source_reference(state: &GameState) -> Option<Object
 }
 
 /// CR 609.7a: every object that may be chosen as a damage source, once each, with the id
-/// that stands for it in the choice. A card in one of the zones offered, and the source of
-/// an ability on the stack ("even if that object is no longer in the zone it used to be
-/// in"), go by their own id. CR 400.7: a card that left and came back is a new object with
-/// the id of the old one, so where that id is taken the departed source goes by the id of
-/// its ability on the stack. A token that has ceased to exist is left out: the choice shows
-/// each option as an object, and there is none to show.
+/// that stands for it in the choice. A card in one of the zones offered goes by its own id.
+/// So does the source of an ability on the stack ("even if that object is no longer in the
+/// zone it used to be in") while its card can be shown. CR 400.7: where that card came back as
+/// a new object, went to a hidden zone, or was a token that has ceased to exist, the
+/// departed source goes by the id of its ability on the stack.
 fn damage_source_choices(state: &GameState) -> Vec<(ObjectId, ObjectIncarnationRef)> {
     let present = [Zone::Battlefield, Zone::Stack]
         .into_iter()
@@ -107,21 +100,24 @@ fn damage_source_choices(state: &GameState) -> Vec<(ObjectId, ObjectIncarnationR
         .chain(state.command_zone.iter().copied())
         .filter_map(|id| state.objects.get(&id))
         .map(|object| (object.id, ObjectIncarnationRef::from_object(object)));
-    let referred_to = state.stack.iter().rev().filter_map(|entry| {
-        let source = ability_source(state, entry)?;
-        state
-            .objects
-            .contains_key(&source.object_id)
-            .then_some((entry.id, source))
-    });
+    let referred_to = state
+        .stack
+        .iter()
+        .rev()
+        .filter_map(|entry| Some((entry.id, ability_source(state, entry)?)));
     let mut listed = HashSet::new();
     let mut taken = HashSet::new();
     present
         .chain(referred_to)
         .filter(|(_, source)| listed.insert(*source))
         .map(|(option, source)| {
-            if taken.insert(source.object_id) {
-                (source.object_id, source)
+            let card = source.object_id;
+            let is_shown = state
+                .objects
+                .get(&card)
+                .is_some_and(|object| object.zone.is_public());
+            if is_shown && taken.insert(card) {
+                (card, source)
             } else {
                 (option, source)
             }

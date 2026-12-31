@@ -38,7 +38,7 @@ use crate::game::combat_damage::{
 use crate::game::effects::become_copy::definition_retains_activated_this_ability;
 use crate::game::effects::deal_damage::CombatDamageForecast;
 use crate::game::effects::token::materialize_catalog_token_payload;
-use crate::game::filter::{matches_target_filter, FilterContext};
+use crate::game::filter::{exit_lki_for_incarnation, matches_target_filter, FilterContext};
 use crate::game::game_object::{
     AttachTarget, DisplaySource, GameObject, KeywordGrantSource, LiveKeywordOrigin,
     ObjectIncarnationRefExt,
@@ -6650,7 +6650,20 @@ fn stack_row_source(state: &GameState, entry: &StackEntry) -> StackRowSource {
                 let (printing, printed_ref) = live_art(object);
                 (object.name.clone(), printing, printed_ref)
             }
-            None => ("Unknown".to_string(), DisplayOnly::default(), None),
+            // CR 608.2h: a source that no longer exists (a token) is named as it last did.
+            None => {
+                let departed = entry
+                    .ability()
+                    .and_then(|ability| ability.announced_source_incarnation)
+                    .and_then(|incarnation| {
+                        exit_lki_for_incarnation(state, entry.source_id, incarnation)
+                    });
+                (
+                    departed.map_or_else(|| "Unknown".to_string(), |lki| lki.name.clone()),
+                    DisplayOnly::default(),
+                    None,
+                )
+            }
         },
     };
     // Retained contexts may keep identity after their printing is concealed.

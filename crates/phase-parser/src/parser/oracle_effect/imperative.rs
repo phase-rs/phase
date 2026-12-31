@@ -11498,7 +11498,10 @@ impl PrintedPreventSource<'_> {
 
     /// Whether the clause reads "it would deal".
     fn is_bare_it(&self) -> bool {
-        matches!(self.voice, PreventSourceVoice::Active) && self.lower() == "it"
+        matches!(self.voice, PreventSourceVoice::Active)
+            && all_consuming(tag::<_, _, OracleError<'_>>("it"))
+                .parse(self.lower())
+                .is_ok()
     }
 
     /// Whether the phrase uses the word "source". One that names an object instead

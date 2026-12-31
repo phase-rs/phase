@@ -5944,9 +5944,8 @@ fn b12_5_self_sacrificed_source_deals_with_its_last_known_lifelink() {
 const GHOST_LIT_RAIDER_ORACLE_TEXT: &str = "{2}{R}, {T}: This creature deals 2 damage to target creature.\nChannel — {3}{R}, Discard this card: It deals 4 damage to target creature.";
 
 /// B12-6 - CR 400.7j + CR 113.7a: a source moved by its own cost from a hidden
-/// zone to a public one (Channel: discarded from hand), which records no exit
-/// LKI for the announced incarnation. The ability finds the object the card
-/// became, so the damage is dealt by the card in the graveyard.
+/// zone to a public one (Channel: discarded from hand). The ability finds the
+/// object the card became, so the damage is dealt by the card in the graveyard.
 #[test]
 fn b12_6_channel_discarded_source_still_deals_its_damage() {
     let mut scenario = base_scenario();
