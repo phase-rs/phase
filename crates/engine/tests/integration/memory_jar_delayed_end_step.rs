@@ -415,7 +415,7 @@ fn ignorant_bliss_hides_the_hand() {
 }
 
 #[test]
-#[ignore = "the delayed return leaves the cards in exile, face down or not"]
+#[ignore = "known limitation (tracked in the PR description): Ignorant Bliss's delayed return leaves the cards in exile, as at base (CR 603.7)"]
 fn ignorant_bliss_returns_the_hand_at_the_end_step() {
     let (mut runner, originals) = cast_ignorant_bliss();
     let turn = runner.state().turn_number;
@@ -570,7 +570,7 @@ fn induced_amnesia_hides_the_hand_and_draws_that_many() {
 }
 
 #[test]
-#[ignore = "the graveyard trigger leaves the cards in exile, face down or not"]
+#[ignore = "known limitation (tracked in the PR description): Induced Amnesia's graveyard trigger leaves the cards in exile, as at base (CR 603.2)"]
 fn induced_amnesia_graveyard_trigger_returns_the_hand() {
     let (mut runner, amnesia, destroy, originals) = resolve_induced_amnesia();
 
