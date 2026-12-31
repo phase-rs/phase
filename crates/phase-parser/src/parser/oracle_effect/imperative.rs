@@ -5363,8 +5363,9 @@ fn parse_search_outside_game_ast(
             value(Zone::Hand, tag(" into your hand")),
         )))
         .parse(rest)?;
-        // CR 611.2a: the play/cast forms last "this turn". That duration is read
-        // but not kept: the card is put into the hand instead (see above), so
+        // CR 611.2a: the play/cast forms last "this turn". The clause parser
+        // normally strips that first and records it on the ability, but the
+        // search ignores it: the card is put into the hand (see above), so
         // nothing ends with the turn.
         let (rest, _) = opt(tag(" this turn")).parse(rest)?;
         let (rest, _) = opt(tag(".")).parse(rest)?;
