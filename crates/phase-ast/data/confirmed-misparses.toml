@@ -1727,6 +1727,7 @@ face = [
   { key = "tetsuo umezawa", class = "dropped_qualifier", clauses = ["Tetsuo Umezawa can't be the target of Aura spells."] },
   { key = "teyo, aegis adept", class = "other", clauses = ["[+1]: Up to one target creature's base power perpetually becomes equal to its toughness."] },
   { key = "tezzeret, cruel machinist", class = "missing_effect", clauses = ["[−7]: Put any number of cards from your hand onto the battlefield face down. They're 5/5 artifact creatures."] },
+  { key = "thada adel, acquisitor", class = "wrong_player", clauses = ["Whenever Thada Adel deals combat damage to a player, search that player's library for an artifact card and exile it."] },
   { key = "that's no moonmist", class = "missing_effect", clauses = ["Transform all artifacts and Phyrexian creatures on their front face."] },
   { key = "the archimandrite", class = "cost_wrong", clauses = ["Tap three untapped Advisors, Artificers, and/or Monks you control: Draw a card."] },
   { key = "the balrog, durin's bane", class = "dropped_qualifier", clauses = ["This spell costs {1} less to cast for each permanent sacrificed this turn."] },

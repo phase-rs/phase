@@ -1656,7 +1656,6 @@ fn damage_card_c_census_rows_are_retired() {
         ("manticore of the gauntlet", MisparseClass::TargetWrong),
         ("moment's peace", MisparseClass::WrongObject),
         ("spirit en-kor", MisparseClass::WrongDuration),
-        ("thada adel, acquisitor", MisparseClass::WrongPlayer),
         ("vine snare", MisparseClass::TargetWrong),
         ("wall of souls", MisparseClass::TargetWrong),
     ] {
