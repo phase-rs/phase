@@ -2982,6 +2982,7 @@ mod tests {
         use crate::test_support::shared_integration_card_db;
         use engine::game::effects::attach::attach_to;
         use engine::game::layers::flush_layers;
+        use engine::game::perf_counters;
         use engine::game::scenario::{GameRunner, GameScenario};
         use engine::game::scenario_db::GameScenarioDbExt;
         use engine::types::game_state::{CastPaymentMode, LoopDetectionMode};
@@ -3159,6 +3160,9 @@ mod tests {
             });
         }
 
+        /// The most copies of the game and rounds of state-based actions one offer may take.
+        const MOST_WORK: u64 = 5_000;
+
         /// Every row is played before the assertion, so that a failure names each row it reaches.
         fn assert_counts(rows: &[MonolithRow]) {
             let config = create_config(AiDifficulty::Medium, Platform::Native);
@@ -3168,7 +3172,12 @@ mod tests {
                 // CR 704.5a: the engine offers all the repetitions that leave P0 at 1 life.
                 let most = IterationCount::Fixed(row.life as u32 - 2);
                 assert_eq!(schema_of(&offer).iteration_count, most, "{row:?}");
+                perf_counters::reset();
                 let answer = choose_action(&offer, P0, &config, &mut SmallRng::seed_from_u64(0));
+                let made = perf_counters::snapshot();
+                let work = made.state_clone_for_legality
+                    + made.generation_state_clones
+                    + made.sba_battlefield_snapshot_builds;
                 let count = match answer {
                     Some(GameAction::DeclareShortcut {
                         count: IterationCount::Fixed(count),
@@ -3177,6 +3186,9 @@ mod tests {
                     Some(GameAction::DeclineShortcut) => None,
                     other => panic!("{row:?}: {other:?}"),
                 };
+                if work > MOST_WORK {
+                    failures.push(format!("{work} of work on {row:?}"));
+                }
                 if count != row.count {
                     failures.push(format!("{count:?} on {row:?}"));
                 }
@@ -3211,6 +3223,7 @@ mod tests {
         fn the_dearest_use_of_a_card_is_paid_once() {
             assert_counts(&[
                 takes(4, &["Plains"], &[COLOSSUS, "Lightning Greaves"]),
+                takes(3, &["Plains"], &["Ornithopter", COLOSSUS]),
                 takes(6, &["Plains", "Scrap Compactor"], &[COLOSSUS]),
                 takes(5, &["Mountain"], &["Ghost-Lit Raider", COLOSSUS]),
                 takes(
@@ -3568,6 +3581,7 @@ mod tests {
                     .against(&["Waterfall Aerialist"]),
                 takes(5, &["Swamp", "Swamp"], &["Murder", COLOSSUS]).against(&["Icefall Regent"]),
                 takes(3, &["Plains"], &[COLOSSUS]).against(&["Rhystic Study"]),
+                takes(4, &[], &[COLOSSUS]).against(&["Rhystic Study"]),
                 takes(1, &["Plains", "Scrap Compactor"], &[]).against(&["Frost Titan"]),
                 declines(&["Mountain", "Shivan Hellkite"], &[]).against(&["Frost Titan"]),
                 takes(5, &["Mountain", "Shivan Hellkite"], &[COLOSSUS]).against(&["Frost Titan"]),
@@ -3691,6 +3705,38 @@ mod tests {
                     ],
                 )
                 .against(&["Grizzly Bears", "Grizzly Bears"]),
+            ]);
+        }
+
+        /// The search looks at each repetition, and again after each land.
+        #[test]
+        fn the_search_for_a_win_is_part_of_the_work() {
+            assert_counts(&[
+                takes(60, &["Mountain"], &["Blaze", "Plains"])
+                    .life(130)
+                    .foes(&[126]),
+                // 60 win here too, but looking for them costs more than one offer may.
+                takes(
+                    128,
+                    &["Mountain"],
+                    &[
+                        "Plains",
+                        "Island",
+                        "Swamp",
+                        "Forest",
+                        "Wastes",
+                        "Temple of Triumph",
+                        "Blaze",
+                        "Fireball",
+                        "Banefire",
+                        "Devil's Play",
+                        "Lightning Bolt",
+                        "Lava Axe",
+                        "Volcanic Hammer",
+                    ],
+                )
+                .life(130)
+                .foes(&[126]),
             ]);
         }
 

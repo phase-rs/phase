@@ -90,7 +90,8 @@ impl Work {
     /// Makes `action` in `state`. Each object it moves costs more: a player who leaves the game
     /// takes a hundred along.
     fn act(&self, state: &mut GameState, action: GameAction) -> Result<(), Stop> {
-        self.spend(20 + state.objects.len() / 50);
+        let mana: usize = (state.players.iter().map(|seat| seat.mana_pool.total())).sum();
+        self.spend(16 + state.objects.len() / 50 + state.battlefield.len() / 4 + mana / 50);
         if self.is_out() {
             return Err(Stop::Unknown);
         }
@@ -102,7 +103,7 @@ impl Work {
 
     /// Takes what a listing of `state`'s plays or a comparison with it costs.
     fn look_over(&self, state: &GameState) {
-        self.spend(state.objects.len() / 4);
+        self.spend(state.objects.len() / 4 + state.battlefield.len() / 4);
     }
 }
 
@@ -114,7 +115,9 @@ pub(crate) fn priced_count(offer: &GameState, player: PlayerId, most: u32) -> Op
     let table = Table::of(offer, player, most as usize, &work, &mut goals);
     let count = match table.and_then(|table| table.count()) {
         Ok(count) if !work.is_out() => count,
-        // The one place that says what an offer not tried in full gets.
+        // The one place that says what an offer not tried in full gets. The goals of a walk that
+        // ended early say nothing of the counts it didn't come to.
+        _ if goals.0.len() <= most as usize => most as usize,
         _ => goals.greatest_count().unwrap_or(most as usize),
     };
     (count > 0).then_some(count as u32)
@@ -150,12 +153,13 @@ fn frames<'a>(
     (mana_offer_frames(offer).into_iter().flatten())
         .take(walked + 1)
         .map(|mut frame| {
-            work.spend(50);
+            work.spend(50 + frame.battlefield.len() / 4);
             work.look_over(&frame);
             frame.loop_detection = LoopDetectionMode::Off;
             frame.next_object_id = FIRST_MADE;
             frame
         })
+        .take_while(|_| !work.is_out())
 }
 
 /// `state` with the mana `player` lacks of `times` what it has at `full`.
@@ -326,7 +330,14 @@ impl<'a> Table<'a> {
                 crate::search::root_action_is_admitted(state, self.player, action)
             };
             let issued = super::admitted_priority_actions(frame, &admission);
-            super::find_lethal_line(frame, self.player, &issued, &admission).is_some()
+            let is_tried = |play: &&GameAction| {
+                !matches!(play, GameAction::PlayLand { .. } | GameAction::PassPriority)
+            };
+            let tried = issued.iter().filter(is_tried).count();
+            // For the list above and the search below.
+            self.work.spend(tried * (75 + frame.objects.len() / 6));
+            !self.work.is_out()
+                && super::find_lethal_line(frame, self.player, &issued, &admission).is_some()
         };
         wins(frame)
             || (lands.iter()).any(|land| (self.replay(frame, [land])).is_some_and(|at| wins(&at)))
@@ -442,6 +453,7 @@ impl<'a> Table<'a> {
         };
         // The last frame at which the line can be played.
         let later = ((0..=self.past).rev())
+            .take_while(|_| !self.work.is_out())
             .find_map(|past| at(&self.last_and(past)))
             .or_else(|| self.kept.iter().take(self.walked - n).find_map(at))
             .or_else(|| (self.frames().skip(*n)).filter_map(|one| at(&one)).last())
@@ -470,6 +482,7 @@ impl<'a> Table<'a> {
     fn last_and(&self, past: usize) -> GameState {
         let mut state = self.last.clone();
         if past > 0 {
+            self.work.look_over(&state);
             move_life(&mut state, &self.change, past);
             mark_layers_full(&mut state);
             flush_layers(&mut state);
