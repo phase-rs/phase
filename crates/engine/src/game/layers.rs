@@ -4276,7 +4276,6 @@ fn reset_ability_characteristics_to_base(object: &mut crate::game::game_object::
     // CR 613.1a + CR 613.1f: the ability-slot provenance is layer-derived with
     // `abilities`; layer 1 and layer 6 re-establish it this pass.
     object.granted_abilities_from = None;
-    object.transient_granted_ability_effects.clear();
     object.materialize_base_trigger_definitions();
     // CR 611.2c + CR 613.1: reseed the printed baseline, carrying resolution-created
     // continuous effects across the reset. See
@@ -15850,7 +15849,6 @@ fn apply_continuous_effect_filtered(
                 Arc::make_mut(&mut obj.abilities).clear();
                 // CR 613.1f: every ability added after this removal is granted.
                 obj.granted_abilities_from = Some(0);
-                obj.transient_granted_ability_effects.clear();
                 obj.trigger_definitions.clear();
                 // CR 613.1f + CR 611.2c: Layer 6 removes the object's ABILITIES.
                 // A rule effect that a resolved spell or ability stored here as a
@@ -15955,21 +15953,7 @@ fn apply_continuous_effect_filtered(
                         })
                         .unwrap_or(0);
                     // CR 113.10b: remove ALL instances of the ability.
-                    let kept_old_indices: Vec<usize> = obj
-                        .abilities
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(index, candidate)| (!is_instance(candidate)).then_some(index))
-                        .collect();
                     Arc::make_mut(&mut obj.abilities).retain(|candidate| !is_instance(candidate));
-                    let old_grant_effects =
-                        std::mem::take(&mut obj.transient_granted_ability_effects);
-                    for (new_index, old_index) in kept_old_indices.into_iter().enumerate() {
-                        if let Some(effect_id) = old_grant_effects.get(&old_index) {
-                            obj.transient_granted_ability_effects
-                                .insert(new_index, *effect_id);
-                        }
-                    }
                     // CR 613.1f: the characteristic/granted boundary is an index
                     // into the same live vector, so it shifts down by the number
                     // of characteristic slots removed in front of it.
@@ -16127,8 +16111,8 @@ fn apply_continuous_effect_filtered(
             // modifications (e.g., Ragost parses the "have ..." clause twice)
             // or from multiple static sources giving the same definition —
             // is collapsed by `grant_ability_is_duplicate` when the full
-            // definitions match. A granter stamp (CR 201.5a) or a bound
-            // mana-spend concession keeps independent copies distinct (CR 113.2c).
+            // definitions match. A granter stamp (CR 201.5a) or a bound grant
+            // occurrence keeps independent copies distinct (CR 113.2c).
             ContinuousModification::GrantAbility { definition } => {
                 let mut granted = *definition.clone();
                 // CR 609.4b: A previously bound concession applies to the
@@ -16137,12 +16121,12 @@ fn apply_continuous_effect_filtered(
                     if granted.activated_ability_grant.take().is_some() {
                         granted.activation_mana_spend_concession = None;
                     }
-                    // CR 113.2c + CR 613.1f: Bind the rider to this specific
-                    // installed ability, including across identical grants.
-                    if let (Some(_), Some(transient_id)) = (
-                        granted.activation_mana_spend_concession,
-                        effect.transient_id,
-                    ) {
+                    // CR 113.2c + CR 607.5 + CR 613.1f: Bind the grant
+                    // occurrence to this specific installed ability BEFORE
+                    // deduplication, so two simultaneously active grants of the
+                    // same donor stay independent. The payment concession
+                    // remains optional; the grant identity does not depend on it.
+                    if let Some(transient_id) = effect.transient_id {
                         granted.activated_ability_grant =
                             Some(crate::types::ability::ActivatedAbilityGrant {
                                 transient_id,
@@ -16155,12 +16139,8 @@ fn apply_continuous_effect_filtered(
                 if !grant_ability_is_duplicate(obj, &granted) {
                     // CR 613.1f + CR 607.1: layer-6 grants follow the
                     // characteristic prefix; the first one marks its end.
-                    let slot = obj.abilities.len();
-                    if let Some(transient_id) = effect.transient_id {
-                        obj.transient_granted_ability_effects
-                            .insert(slot, transient_id);
-                    }
-                    obj.granted_abilities_from.get_or_insert(slot);
+                    obj.granted_abilities_from
+                        .get_or_insert(obj.abilities.len());
                     Arc::make_mut(&mut obj.abilities).push(granted);
                 }
             }
@@ -16726,7 +16706,6 @@ fn set_land_subtype_replacing(obj: &mut crate::game::game_object::GameObject, su
     // CR 305.7: no rules-text ability survives; later-added abilities are not
     // characteristic.
     obj.granted_abilities_from = Some(0);
-    obj.transient_granted_ability_effects.clear();
     obj.trigger_definitions.clear();
     // CR 305.7: "It loses all abilities generated from its rules text... Note that
     // this doesn't remove any abilities that were granted to the land by other

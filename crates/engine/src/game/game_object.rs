@@ -2226,14 +2226,6 @@ pub struct GameObject {
     /// every live slot is characteristic. Layer-derived: reset with `abilities`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub granted_abilities_from: Option<usize>,
-    /// CR 607.5 + CR 201.5b: live `abilities` slots installed by a transient
-    /// layer-6 grant (`effect.transient_id`), mapped to that grant effect's id.
-    /// Linked abilities installed together by one temporary grant share this
-    /// origin while a separate grant of the same donor receives a new id.
-    /// Layer-derived: reset with `abilities` and shifted alongside
-    /// `granted_abilities_from`.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub transient_granted_ability_effects: std::collections::BTreeMap<usize, u64>,
     /// CR 613.1a + CR 607.5: the winning layer-1 copy effect whose copiable values
     /// supplied the characteristic `abilities` this pass; `None` = the object's
     /// own. Layer-derived: set by the layer-1 `CopyValues` arm, cleared by the
@@ -2638,7 +2630,6 @@ fn _gameobject_partition_is_total(o: &GameObject) {
         copied_solve_condition: _,
         layer1_name_origin: _,
         granted_abilities_from: _,
-        transient_granted_ability_effects: _,
         layer1_copy_effect: _,
         base_name_origin: _,
         class_level: _,
@@ -4503,7 +4494,6 @@ impl GameObject {
             copied_solve_condition: None,
             layer1_name_origin: None,
             granted_abilities_from: None,
-            transient_granted_ability_effects: std::collections::BTreeMap::new(),
             layer1_copy_effect: None,
             base_name_origin: None,
             class_level: None,
@@ -5210,7 +5200,6 @@ impl GameObject {
         self.reset_keywords_to_base();
         self.abilities = Arc::clone(&self.base_abilities);
         self.granted_abilities_from = None;
-        self.transient_granted_ability_effects.clear();
         self.layer1_copy_effect = None;
         self.copied_prepare_face = None;
         self.copied_solve_condition = None;

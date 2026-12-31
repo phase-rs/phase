@@ -76,6 +76,10 @@ fn blue_mana() -> ManaUnit {
     ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![])
 }
 
+fn green_mana() -> ManaUnit {
+    ManaUnit::new(ManaType::Green, ObjectId(0), false, vec![])
+}
+
 fn advance_to_next_own_main(runner: &mut GameRunner) {
     let start_turn = runner.state().turn_number;
     for _ in 0..32 {
@@ -573,5 +577,154 @@ fn quicksilver_successive_grants_keep_their_own_linked_piles() {
             runner.advance_until_stack_empty();
             assert_eq!(zone_of(&runner, divination), Zone::Graveyard);
         }
+    }
+}
+
+#[test]
+fn quicksilver_overlapping_grants_keep_independent_chemister_pairs() {
+    let db = shared_card_db().expect("the integration card fixture");
+    let is_graveyard_exile = |definition: &AbilityDefinition| {
+        matches!(
+            &*definition.effect,
+            Effect::ChangeZone {
+                origin: Some(Zone::Graveyard),
+                destination: Zone::Exile,
+                ..
+            }
+        )
+    };
+
+    for choose_first in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                blue_mana(),
+                green_mana(),
+                green_mana(),
+                green_mana(),
+            ],
+        );
+        let quicksilver =
+            scenario.add_real_card(P0, "Quicksilver Elemental", Zone::Battlefield, db);
+        let chemister = scenario
+            .add_creature_from_oracle(P0, "Izzet Chemister", 1, 3, CHEMISTER_ORACLE)
+            .with_mana_cost(ManaCost::generic(3))
+            .id();
+        let touch = scenario.add_real_card(P0, "Touch of Vitae", Zone::Hand, db);
+        let mut runner = scenario.build();
+
+        runner.cast(touch).target_object(quicksilver).resolve();
+        assert_eq!(zone_of(&runner, touch), Zone::Graveyard);
+
+        // Acquire Chemister's activated abilities twice while both grants are
+        // active on the same Quicksilver Elemental.
+        let gain_ability = ability_index(&runner, quicksilver, |effect, _| {
+            matches!(effect, Effect::GainActivatedAbilitiesOfTarget { .. })
+        });
+        for _ in 0..2 {
+            runner
+                .activate(quicksilver, gain_ability)
+                .target_object(chemister)
+                .resolve();
+        }
+
+        let object = &runner.state().objects[&quicksilver];
+        let casts: Vec<(usize, u64)> = object
+            .abilities
+            .iter()
+            .enumerate()
+            .filter_map(|(index, definition)| {
+                matches!(&*definition.effect, Effect::CastFromZone { .. }).then(|| {
+                    definition
+                        .activated_ability_grant
+                        .map(|grant| (index, grant.transient_id))
+                })?
+            })
+            .collect();
+        assert_eq!(
+            casts.len(),
+            2,
+            "two concurrently active acquisitions must install two cast abilities, got {:?}",
+            object.abilities
+        );
+        assert_ne!(
+            casts[0].1, casts[1].1,
+            "the overlapping acquisitions must retain distinct grant identities"
+        );
+        let first_grant = casts[0].1;
+        let first_exile = object
+            .abilities
+            .iter()
+            .enumerate()
+            .find_map(|(index, definition)| {
+                (is_graveyard_exile(definition)
+                    && matches!(definition.cost, Some(AbilityCost::Composite { .. }))
+                    && definition
+                        .activated_ability_grant
+                        .is_some_and(|grant| grant.transient_id == first_grant))
+                .then_some(index)
+            })
+            .expect("the first acquisition's exile ability must exist");
+
+        runner
+            .activate(quicksilver, first_exile)
+            .target_object(touch)
+            .resolve();
+        assert_eq!(zone_of(&runner, touch), Zone::Exile);
+        assert!(runner.state().objects[&quicksilver].tapped);
+        let untap = ability_index_by_definition(&runner, quicksilver, |definition| {
+            matches!(
+                &*definition.effect,
+                Effect::SetTapState {
+                    state: engine::types::ability::TapStateChange::Untap,
+                    ..
+                }
+            )
+        });
+        runner.activate(quicksilver, untap).resolve();
+        assert!(!runner.state().objects[&quicksilver].tapped);
+
+        let chosen_cast = if choose_first { casts[0].0 } else { casts[1].0 };
+        let outcome = runner.activate(quicksilver, chosen_cast).resolve();
+        let offer = match outcome.final_waiting_for() {
+            WaitingFor::CastOffer {
+                kind:
+                    CastOfferKind::FreeCastWindow {
+                        candidates,
+                        remaining_casts,
+                        ..
+                    },
+                ..
+            } => {
+                assert_eq!(*remaining_casts, None);
+                Some(candidates.clone())
+            }
+            WaitingFor::Priority { .. } => None,
+            other => panic!("unexpected waiting state after the cast ability: {other:?}"),
+        };
+
+        if choose_first {
+            assert_eq!(
+                offer,
+                Some(vec![touch]),
+                "the first pair's cast ability offers the card exiled by its own pair"
+            );
+        } else {
+            assert!(
+                offer.is_none(),
+                "CR 113.2c + CR 607.5: the second overlapping pair must not see the first                  pair's exile; offer = {offer:?}"
+            );
+        }
+        assert_eq!(
+            zone_of(&runner, touch),
+            Zone::Exile,
+            "the exiled card remains exiled after the cast check"
+        );
     }
 }
