@@ -11322,8 +11322,11 @@ fn declined_search_quantity_ref_dependency(
         | QuantityRef::TargetObjectManaValue { filter } => {
             !information || declined_search_filter_dependency(state, filter, information, context)
         }
-        QuantityRef::TargetControllerCounter { .. } => !context
-            .is_some_and(|ability| declined_search_parent_controller_available(state, ability)),
+        // Explicit, not left to the wildcard: the `player_scope()` pre-check
+        // above is skipped when `candidate_attribute_owner` is `Some`.
+        QuantityRef::SinglePlayerCounter { player, .. } => {
+            declined_search_player_scope_dependency(state, player, context)
+        }
         // CR 123.6d + CR 608.2h: name letters require the actual live sticker subject.
         QuantityRef::NameStickerLetterCount {
             stickers:
@@ -47309,8 +47312,11 @@ mod tests {
                     possession: PossessionAxis::Controller,
                 },
             },
-            QuantityRef::TargetControllerCounter {
+            QuantityRef::SinglePlayerCounter {
                 kind: crate::types::player::PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         ] {
             let mut scalar = declined_search_test_ability(Effect::GainLife {
@@ -48276,8 +48282,11 @@ mod tests {
         state.players[0].poison_counters = 1;
         state.players[1].poison_counters = 2;
         let scalar = QuantityExpr::Ref {
-            qty: QuantityRef::TargetControllerCounter {
+            qty: QuantityRef::SinglePlayerCounter {
                 kind: crate::types::player::PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         };
         let nested = QuantityExpr::Ref {
@@ -48579,8 +48588,11 @@ mod tests {
             player: TargetFilter::Controller,
         });
         let scalar = QuantityExpr::Ref {
-            qty: QuantityRef::TargetControllerCounter {
+            qty: QuantityRef::SinglePlayerCounter {
                 kind: crate::types::player::PlayerCounterKind::Poison,
+                player: PlayerScope::ParentObjectTarget {
+                    possession: PossessionAxis::Controller,
+                },
             },
         };
         let mut child = declined_search_test_ability(Effect::GainLife {
