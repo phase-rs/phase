@@ -12,7 +12,6 @@ import {
   usePerspectivePlayerId,
   usePlayerId,
 } from "../../hooks/usePlayerId.ts";
-import type { GroupedPermanent } from "../../viewmodel/battlefieldProps.ts";
 import { blockingCreatures } from "../../viewmodel/combatView.ts";
 import { blockEditTargets, useBlockDraft } from "../../game/choiceDraft.ts";
 import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
@@ -31,8 +30,6 @@ import {
 import { useStateDisplay } from "../../hooks/useStateDisplay.ts";
 import { StateLight } from "../state/StateLight.tsx";
 import { BoardInteractionContext } from "./BoardInteractionContext.tsx";
-import { useBoardAim } from "./useBoardAim.ts";
-import { useHeldGroupOrder } from "./useHeldGroupOrder.ts";
 import { ArchenemyPanel } from "./ArchenemyPanel.tsx";
 import { CombatLine } from "./CombatLine.tsx";
 import { OpponentSeatPane } from "./OpponentSeatPane.tsx";
@@ -41,7 +38,6 @@ import { PlanechasePanel } from "./PlanechasePanel.tsx";
 import { DraggableWidget } from "../flexlayout/DraggableWidget.tsx";
 
 const NO_RESERVE: MeasuredBox = { w: 0, h: 0 };
-const NO_GROUPS: GroupedPermanent[] = [];
 
 interface GameBoardProps {
   effectiveMultiplayerBoardLayout: MultiplayerBoardLayout;
@@ -123,8 +119,6 @@ export const GameBoard = memo(function GameBoard({
       blockerAssignments,
     );
   }, [splitBoardActive, playerBattlefieldView, focusedBattlefieldView, blockerAssignments]);
-  const heldPlayerCreatures = useHeldGroupOrder(sortedPlayerCreatures ?? NO_GROUPS);
-  const onAimPointerDown = useBoardAim();
 
   const boardInteractionState = useMemo(() => {
     // THE single authority (viewmodel/cardActionChoice.ts). Computed BEFORE the
@@ -311,7 +305,7 @@ export const GameBoard = memo(function GameBoard({
 
   return (
     <BoardInteractionContext.Provider value={boardInteractionState}>
-      <div data-tap-through className="relative flex min-h-0 min-w-0 flex-1 flex-col" onPointerDown={onAimPointerDown}>
+      <div data-tap-through className="relative flex min-h-0 min-w-0 flex-1 flex-col">
         {tableWashHost === null ? tableWash : createPortal(tableWash, tableWashHost)}
         <PlanechasePanel />
         <ArchenemyPanel />
@@ -417,7 +411,7 @@ export const GameBoard = memo(function GameBoard({
           playerId={myId}
           mode="full"
           fitSeat={splitBoardActive}
-          creatureOverride={sortedPlayerCreatures && heldPlayerCreatures}
+          creatureOverride={sortedPlayerCreatures}
           hud={playerHud}
           commandInRail={commandInRail}
         />

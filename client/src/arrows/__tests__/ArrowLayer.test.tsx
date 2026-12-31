@@ -2,21 +2,16 @@ import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { AttackTarget, GameState, ObjectId, PlayerId } from "../../adapter/types.ts";
-import type { InteractionId } from "../../adapter/generated/interaction";
 import { GAME_Z_LAYER } from "../../constants/ui.ts";
-import { boardAimFrom, dropAim } from "../../game/boardAim.ts";
-import { applyBlockClick } from "../../game/choiceDraft.ts";
 import { useAnimationStore, type QueuedStep } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { buildGameObject, buildObjectMap, gameObjectFactory } from "../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers, buildStackEntry, gameStateFactory, recommendedPassView } from "../../test/factories/gameStateFactory.ts";
-import { seedBlockRooms } from "../../test/helpers/gameStoreHelpers.ts";
+import { buildGameObject, buildObjectMap } from "../../test/factories/gameObjectFactory.ts";
+import { buildGameState, buildPlayers, buildStackEntry } from "../../test/factories/gameStateFactory.ts";
 import { markPictured } from "../../components/board/seatActivation.ts";
 import { ArrowLayer } from "../ArrowLayer.tsx";
 import { ArrowPlane } from "../ArrowPlane.tsx";
-import { useArrowDraftStore, type ArrowEntry } from "../arrowEntries.ts";
 import { targetRelations } from "../arrowRelations.ts";
 
 const HILL_GIANT = 100;
@@ -55,15 +50,14 @@ describe("ArrowLayer", () => {
     });
     useGameStore.setState((state) => ({ gameMode: "local", gameSessionGeneration: state.gameSessionGeneration + 1 }));
     usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
-    useUiStore.setState({ blockerAssignments: new Map(), blockOffer: null, combatMode: null });
-    useArrowDraftStore.setState(useArrowDraftStore.getInitialState());
+    useUiStore.setState({ blockerAssignments: new Map() });
   });
 
   afterEach(() => {
     cleanup();
     for (const element of boxes.keys()) element.remove();
     act(() => {
-      useGameStore.setState({ gameState: null, waitingFor: null, viewerInteraction: null });
+      useGameStore.setState({ gameState: null, waitingFor: null });
       useAnimationStore.setState({ activeStep: null, isPlaying: false });
     });
     vi.useRealTimers();
@@ -195,181 +189,6 @@ describe("ArrowLayer", () => {
     render(<ArrowLayer />);
     return { giant, angel, seat1, seat2, jace };
   }
-
-  describe("a block line under the pointer", () => {
-    const aimAt = (x: number, y: number, state: ArrowEntry["state"] = "free") => act(() => {
-      useArrowDraftStore.setState({ aim: { source: 20, to: { x, y }, state }, continues: null });
-    });
-    const color = () => arrow("aim")!.querySelector("[data-arrow-head]")!.getAttribute("fill");
-    const dashed = () => arrow("aim")!.querySelector("[data-arrow-line]")!.hasAttribute("stroke-dasharray");
-
-    function showBlockOffer() {
-      const gameState = gameStateFactory.withPlayers(0, 1).activePlayer(1).onTurn(3).inPhase("DeclareBlockers")
-        .withObjects(
-          gameObjectFactory.creature(2, 4).withId(20).named("Foriysian Brigade").ownedBy(0).onBattlefield().build(),
-          gameObjectFactory.creature(3, 3).withId(HILL_GIANT).named("Hill Giant").ownedBy(1).onBattlefield().tapped().build(),
-          gameObjectFactory.creature(3, 3).withId(21).named("Centaur Courser").ownedBy(1).onBattlefield().tapped().build(),
-        )
-        .params({ combat: game({ [HILL_GIANT]: { type: "Player", data: 0 }, 21: { type: "Player", data: 0 } }).combat })
-        .declareBlockers({
-          player: 0, valid_blocker_ids: [20], valid_block_targets: { 20: [HILL_GIANT, 21] },
-          block_capacities: { 20: 2 }, block_draft_rooms: { 20: [2, 1] },
-        }).build();
-      const viewerInteraction = { ...recommendedPassView("block"), interactionIds: ["block.1" as InteractionId] };
-      act(() => {
-        useGameStore.setState({ gameState, waitingFor: gameState.waiting_for, pendingUndoId: null, viewerInteraction });
-        useUiStore.setState({ combatMode: "blockers" });
-      });
-      seedBlockRooms({ 20: [2, 1] });
-      const brigade = place("objectId", 20, 250, 200);
-      const giant = place("objectId", HILL_GIANT, 200, 500);
-      const centaur = place("objectId", 21, 700, 200);
-      render(<ArrowLayer />);
-      return { brigade, giant, centaur };
-    }
-
-    function choose(attacker: number, lift: ArrowEntry["to"]) {
-      act(() => {
-        const edit = dropAim(boardAimFrom(20)!, attacker);
-        if (!edit) throw new Error("Block not offered");
-        useArrowDraftStore.setState({ aim: null, continues: { ...edit, lift } });
-      });
-    }
-
-    it("goes from the card to the pointer at once, and takes its colour over a target", () => {
-      const { brigade } = showBlockOffer();
-      aimAt(700, 400);
-      frame();
-      const element = arrow("aim");
-      expect(tip("aim")).toEqual({ x: 700, y: 400 });
-      expect(inside(start("aim"), boxes.get(brigade)!)).toBe(true);
-      expect(strength("aim")).toBe(1);
-      const free = color();
-      expect(dashed()).toBe(true);
-      settle();
-      aimAt(260, 520, "legal");
-      frame();
-      expect(arrow("aim")).toBe(element);
-      expect(tip("aim")).toEqual({ x: 260, y: 520 });
-      expect(color()).not.toBe(free);
-      expect(dashed()).toBe(false);
-    });
-
-    it("becomes the staged block at the actual lift and doesn't start drawing again", () => {
-      const { giant } = showBlockOffer();
-      aimAt(210, 610, "legal");
-      frame();
-      const lift = { x: 230, y: 590 };
-      choose(HILL_GIANT, lift);
-      frame();
-      expect(arrow("aim")).toBeNull();
-      expect(strength("20:100")).toBe(1);
-      expect(tip("20:100")).toEqual(lift);
-      settle();
-      expect(inside(tip("20:100"), boxes.get(giant)!)).toBe(true);
-    });
-
-    it("hands off Brigade's second drag without fading its first block", () => {
-      const { centaur } = showBlockOffer();
-      aimAt(230, 590, "legal");
-      frame();
-      choose(HILL_GIANT, { x: 230, y: 590 });
-      settle();
-      const first = arrow("20:100");
-      expect(strength("20:100")).toBe(1);
-
-      const lift = { x: 760, y: 290 };
-      aimAt(lift.x, lift.y, "legal");
-      frame();
-      choose(21, lift);
-      frame();
-      expect(arrow("aim")).toBeNull();
-      expect(tip("20:21")).toEqual(lift);
-      settle();
-      expect(arrow("20:100")).toBe(first);
-      expect(strength("20:100")).toBe(1);
-      expect(inside(tip("20:21"), boxes.get(centaur)!)).toBe(true);
-      expect(tip("20:21")).not.toEqual(lift);
-    });
-
-    it("fades when it chose nothing, and the next one is there at once", () => {
-      showBlockOffer();
-      aimAt(700, 400);
-      frame();
-      act(() => useArrowDraftStore.setState({ aim: null, continues: null }));
-      frame();
-      frame();
-      expect(strength("aim")).toBeLessThan(1);
-      aimAt(500, 300);
-      frame();
-      expect(document.querySelectorAll('[data-arrow-key="aim"]')).toHaveLength(1);
-      expect(strength("aim")).toBe(1);
-      act(() => useArrowDraftStore.setState({ aim: null, continues: null }));
-      settle();
-      expect(arrow("aim")).toBeNull();
-    });
-
-    it("does not pass a reset block's lift to a click on the same pair", () => {
-      const { giant } = showBlockOffer();
-      const lift = { x: 230, y: 590 };
-      aimAt(lift.x, lift.y, "legal");
-      frame();
-      choose(HILL_GIANT, lift);
-      act(() => {
-        useUiStore.setState({ blockerAssignments: new Map() });
-        const { blockOffer } = useUiStore.getState();
-        applyBlockClick(blockOffer, 20);
-        applyBlockClick(blockOffer, HILL_GIANT);
-      });
-      frame();
-      expect(tip("20:100")).not.toEqual(lift);
-      expect(useArrowDraftStore.getState().continues).toBeNull();
-      settle();
-      expect(inside(tip("20:100"), boxes.get(giant)!)).toBe(true);
-    });
-
-    it("hands its bend on to the arrow it becomes", () => {
-      const { brigade, giant } = showBlockOffer();
-      boxes.set(brigade, new DOMRect(-60, 600, 160, 120));
-      boxes.set(giant, new DOMRect(-60, 40, 160, 120));
-      const bend = (key: string) => {
-        const path = arrow(key)!.querySelectorAll("path")[1].getAttribute("d")!;
-        const [x0, y0, x1, y1, x2, y2] = path.match(/-?[\d.]+/g)!.map(Number);
-        return ((x2 - x0) * (y1 - y0) - (y2 - y0) * (x1 - x0)) / Math.hypot(x2 - x0, y2 - y0) ** 2;
-      };
-      act(() => useUiStore.setState({ blockerAssignments: new Map([[20, new Set([HILL_GIANT])]]) }));
-      settle();
-      expect(bend("20:100")).toBeGreaterThan(0.05);
-      act(() => useUiStore.setState({ blockerAssignments: new Map() }));
-      settle();
-      aimAt(20, 100, "legal");
-      frame();
-      const drawn = bend("aim");
-      expect(drawn).toBeLessThan(-0.05);
-      choose(HILL_GIANT, { x: 20, y: 100 });
-      settle();
-      expect(bend("20:100")).toBeCloseTo(drawn, 2);
-    });
-
-    it("keeps a same-decision handoff across a late rewind notice, not across another game", () => {
-      const { giant } = showBlockOffer();
-      aimAt(210, 610, "legal");
-      frame();
-      const lift = { x: 230, y: 590 };
-      choose(HILL_GIANT, lift);
-      act(() => useGameStore.setState((state) => ({ rewindCount: state.rewindCount + 1 })));
-      frame();
-      expect(arrow("aim")).toBeNull();
-      expect(tip("20:100")).toEqual(lift);
-      act(() => useGameStore.setState((state) => ({ gameSessionGeneration: state.gameSessionGeneration + 1 })));
-      frame();
-      const firstTip = tip("20:100");
-      expect(inside(firstTip, boxes.get(giant)!)).toBe(true);
-      expect(firstTip).not.toEqual(lift);
-      settle();
-      expect(firstTip).toEqual(tip("20:100"));
-    });
-  });
 
   it("sits on a level below every dialog", () => {
     twoAttackers();

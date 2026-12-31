@@ -1,9 +1,5 @@
 import { closestPictured, coveredSeats, findPictured, picturedData, type CoveredSeat } from "../components/board/seatActivation.ts";
 import { arrowAttachedToFocus, ARROW_DIMMED_OPACITY, ARROW_WAITING_OPACITY, type ArrowFocusTarget } from "../components/targeting/arrowVisuals.ts";
-import { aimDecision } from "../game/boardAim.ts";
-import { getPlayerId } from "../hooks/usePlayerId.ts";
-import { useUiStore } from "../stores/uiStore.ts";
-import { objectAnchorSelectors } from "../utils/objectAnchorSelector.ts";
 import {
   cardsInMotion,
   keepPainted,
@@ -22,7 +18,6 @@ import {
   cornersBetween,
   curveOf,
   drawnPart,
-  fullBow,
   leanToward,
   outlinePath,
   plateEdge,
@@ -36,8 +31,7 @@ import {
   type Place,
   type Point,
 } from "./arrowGeometry.ts";
-import { useArrowDraftStore, type ArrowDraft, type ArrowEntry } from "./arrowEntries.ts";
-import { ArrowDrawing, arrowSize, type ArrowPaint } from "./arrowLook.ts";
+import { ArrowDrawing, arrowSize } from "./arrowLook.ts";
 import type { ArrowRelation } from "./arrowRelations.ts";
 import type { PlayerId } from "../adapter/types.ts";
 import { visibleRect } from "../utils/visibleRect.ts";
@@ -69,9 +63,8 @@ export interface StageInput {
   readonly cover?: string;
   /** 0 shows every change at once. */
   readonly motionScale: number;
-  /** On either change, existing relations are already there instead of coming out again. */
-  readonly generation: number;
-  readonly rewind: number;
+  /** Changes with another game and with an undo: arrows there already don't come out again. */
+  readonly session: string;
   /** Combat damage is on screen right now. */
   readonly striking: boolean;
   /** The presentation playing now; one run can deal damage in several steps. */
@@ -83,8 +76,7 @@ export interface StageInput {
 }
 
 interface FoundEnd {
-  /** Null for a spot that no surface stands for. */
-  readonly element: Element | null;
+  readonly element: Element;
   readonly rect: LiveRect;
   /** A seat's plate rather than a card. */
   readonly plate: boolean;
@@ -107,14 +99,9 @@ interface End {
   glide: { readonly start: Point; readonly at: number; readonly onSurface: boolean } | null;
 }
 
-type EndAnchor = AnchorSelectors | Point;
-type StageRelation = Omit<ArrowRelation, "to"> & { readonly to: EndAnchor };
-type DragOwner = { readonly decision: string; readonly actor: PlayerId };
-
 interface Arrow {
-  relation: StageRelation;
+  relation: ArrowRelation;
   readonly drawing: ArrowDrawing;
-  paint: ArrowPaint;
   from: End;
   to: End;
   /** When it first had both its ends; null until then. */
@@ -125,10 +112,6 @@ interface Arrow {
   out: number;
   /** The game gave it another target, and the tip has yet to glide there. */
   turned: boolean;
-  /** It took over the line of a drag, bend included. */
-  inherits: boolean;
-  /** The accepted handoff while its tip glides to the target. */
-  handoff: DragOwner | null;
   /** The tip has yet to glide to another place on the same card or plate. */
   shifted: boolean;
   /** Where on its target the tip belonged last, as shares of the target's size from its middle. */
@@ -155,18 +138,6 @@ const PART_CHANGE = 0.15;
 const ease = (share: number) => 1 - (1 - Math.min(1, Math.max(0, share))) ** 3;
 const freshEnd = (): End => ({ found: null, missing: true, point: null, landing: null, onPlate: false, glide: null });
 
-function aimRelation({ source, to }: ArrowEntry): StageRelation {
-  return {
-    key: "aim",
-    tone: "block",
-    source,
-    from: objectAnchorSelectors(source),
-    to,
-    blocked: false,
-    concerning: true,
-  };
-}
-
 /**
  * Draws the arrows of one plane. An arrow is born once, stays the same element for as long
  * as its relation lasts, and leaves once. Its ends are read from the page and written
@@ -189,9 +160,6 @@ export class ArrowStage {
   private stopWatching: (() => void) | null = null;
   private shownLabels = "";
   private cover: { readonly element: Element; readonly rect: LiveRect } | null = null;
-  private aim: Arrow | null = null;
-  private draft: ArrowDraft = { aim: null, continues: null };
-  private draftOwner: DragOwner | null = null;
 
   /** `plane` holds the arrows; `labels` are the paths that make them see-through over text,
    *  and `solid` the one that undoes that where the cover hides the text. */
@@ -201,90 +169,18 @@ export class ArrowStage {
     private readonly solid: SVGPathElement,
   ) {}
 
-  /** Follow the drag without a React render. Its staged arrow arrives before the next draw. */
-  follow(draft: ArrowDraft): void {
-    if (!draft.aim && !draft.continues && !this.draft.aim && !this.draft.continues) return;
-    if (draft.aim && !this.draft.aim) {
-      const decision = aimDecision();
-      this.draftOwner = decision === null ? null : { decision, actor: getPlayerId() };
-    } else if (!draft.aim && !draft.continues) {
-      this.draftOwner = null;
-    }
-    this.draft = draft;
-    if (draft.aim || draft.continues || this.arrows.size > 0) this.wake();
-  }
-
-  private ownsHandoff(owner: DragOwner): boolean {
-    return owner.actor === getPlayerId() && owner.decision === aimDecision();
-  }
-
-  private discardDraft(): void {
-    const { continues } = this.draft;
-    this.draft = { aim: null, continues: null };
-    this.draftOwner = null;
-    if (continues && useArrowDraftStore.getState().continues === continues) {
-      useArrowDraftStore.setState({ continues: null });
-    }
-  }
-
-  private noteAim(): void {
-    const { aim, continues: next } = this.draft;
-    if (aim) {
-      if (this.aim?.relation.source === aim.source) {
-        this.aim.relation = { ...this.aim.relation, to: aim.to };
-      } else {
-        // A line still fading from the last drag makes way as well: they share a key.
-        const relation = aimRelation(aim);
-        this.arrows.get(relation.key)?.drawing.group.remove();
-        this.aim = this.create(relation, true);
-        this.arrows.set(relation.key, this.aim);
-      }
-      this.aim.paint = aim.state === "free" ? "free" : "block";
-      return;
-    }
-    const line = this.aim;
-    this.aim = null;
-    if (!next) {
-      if (line) line.leaving = true;
-      return;
-    }
-    const owner = this.draftOwner;
-    const heir = this.arrows.get(next.key);
-    // One chance: a later click on the same pair is a different immutable assignment map.
-    this.discardDraft();
-    if (heir && !heir.leaving && owner && this.ownsHandoff(owner)
-      && next.assignments === useUiStore.getState().blockerAssignments) {
-      heir.comesOut = false;
-      heir.turned = true;
-      heir.handoff = owner;
-      heir.to.point = next.lift;
-      if (line && line.born !== null) {
-        Object.assign(heir, { bow: line.bow, strength: line.strength, inherits: true });
-      }
-      if (line) {
-        line.drawing.group.remove();
-        this.arrows.delete(line.relation.key);
-      }
-      return;
-    }
-    if (line) line.leaving = true;
-  }
-
   update(input: StageInput): void {
     const wanted = new Map(input.relations.map((relation) => [relation.key, relation]));
-    const newGame = input.generation !== this.input?.generation;
-    const present = newGame || input.rewind !== this.input?.rewind;
-    if (present) this.startOver(wanted, newGame);
+    const present = input.session !== this.input?.session;
+    if (present) this.startOver(wanted);
     if (input.cancellation !== this.input?.cancellation) this.struck = false;
     this.input = input;
     const freed: Arrow[] = [];
     for (const [key, arrow] of this.arrows) {
-      if (arrow === this.aim) continue;
       const relation = wanted.get(key);
       if (relation) {
         // A spell can be given another target: the same arrow turns to it.
-        const previous = arrow.relation.to;
-        if ("x" in previous || relation.to[0] !== previous[0]) arrow.turned = true;
+        if (relation.to[0] !== arrow.relation.to[0]) arrow.turned = true;
         arrow.relation = relation;
         arrow.leaving = false;
       } else if (!arrow.leaving) {
@@ -308,15 +204,11 @@ export class ArrowStage {
         this.arrows.set(key, this.create(relation, present));
       }
     }
-    for (const arrow of freed) {
-      arrow.leaving = true;
-      arrow.handoff = null;
-    }
+    for (const arrow of freed) arrow.leaving = true;
     if (this.arrows.size > 0) this.wake();
   }
 
   dispose(): void {
-    this.discardDraft();
     if (this.frame !== 0) cancelAnimationFrame(this.frame);
     this.frame = 0;
     this.sleep();
@@ -324,23 +216,14 @@ export class ArrowStage {
     this.arrows.clear();
   }
 
-  /** On a game or rewind reset, an arrow for the same pair keeps its element and is simply there. */
-  private startOver(wanted: ReadonlyMap<string, ArrowRelation>, newGame: boolean): void {
+  /** Another game, or this one at another moment: nothing carries over from what was on
+   *  screen. An arrow for the same pair keeps its element and is simply there. */
+  private startOver(wanted: ReadonlyMap<string, ArrowRelation>): void {
     this.struck = false;
-    // A late rewind notice need not end the restored decision's drag or glide.
-    if (newGame || !this.draftOwner || !this.ownsHandoff(this.draftOwner)) {
-      this.discardDraft();
-      this.aim = null;
-    } else if (this.draft.aim && this.aim?.relation.source !== this.draft.aim.source) {
-      this.aim = null;
-    }
     this.size = null;
     for (const [key, arrow] of this.arrows) {
-      if (arrow === this.aim || (!newGame && arrow.handoff && !arrow.leaving
-        && arrow.to.glide && wanted.has(key) && this.ownsHandoff(arrow.handoff))) continue;
-      arrow.handoff = null;
       if (wanted.has(key)) {
-        Object.assign(arrow, { from: freshEnd(), to: freshEnd(), born: null, comesOut: false, inherits: false, leaving: false, lostAt: null, goal: null });
+        Object.assign(arrow, { from: freshEnd(), to: freshEnd(), born: null, comesOut: false, leaving: false, lostAt: null, goal: null });
       } else {
         arrow.drawing.group.remove();
         this.arrows.delete(key);
@@ -348,15 +231,12 @@ export class ArrowStage {
     }
   }
 
-  private create(relation: StageRelation, present: boolean): Arrow {
-    const drawing = new ArrowDrawing(this.plane);
+  private create(relation: ArrowRelation, present: boolean): Arrow {
+    const drawing = new ArrowDrawing(this.plane, relation.tone);
     drawing.group.dataset.arrowKey = relation.key;
     return {
       relation,
       drawing,
-      paint: relation.tone,
-      inherits: false,
-      handoff: null,
       from: freshEnd(),
       to: freshEnd(),
       born: null,
@@ -407,8 +287,8 @@ export class ArrowStage {
   private watchSizes(): void {
     const wanted = new Set<Element>([document.documentElement, document.body]);
     for (const { from, to } of this.arrows.values()) {
-      if (from.found?.element) wanted.add(from.found.element);
-      if (to.found?.element) wanted.add(to.found.element);
+      if (from.found) wanted.add(from.found.element);
+      if (to.found) wanted.add(to.found.element);
     }
     for (const element of this.sized) {
       if (wanted.has(element)) continue;
@@ -443,9 +323,9 @@ export class ArrowStage {
     this.wake();
   }
 
-  /** Nothing of a combat that has dealt its damage shows, whatever moves meanwhile. A drag does. */
+  /** Nothing of a combat that has dealt its damage shows, whatever moves meanwhile. */
   private showsSomething({ damageDone }: StageInput): boolean {
-    return this.aim !== null || !(damageDone || this.struck) || [...this.arrows.values()].some(({ strength }) => strength > 0);
+    return !(damageDone || this.struck) || [...this.arrows.values()].some(({ strength }) => strength > 0);
   }
 
   private readonly tick = (now: number): void => {
@@ -454,7 +334,6 @@ export class ArrowStage {
     if (!input) return;
     const elapsed = this.lastFrame === 0 ? 0 : Math.min(LONGEST_FRAME_MS, now - this.lastFrame);
     this.lastFrame = now;
-    this.noteAim();
     this.noteStrike(input, now);
 
     if (!this.showsSomething(input)) {
@@ -485,7 +364,6 @@ export class ArrowStage {
     let changed = !sameRect(this.cover?.rect ?? null, rect);
     this.cover = cover && rect ? { element: cover, rect } : null;
     for (const arrow of this.arrows.values()) {
-      if (arrow.handoff && !this.ownsHandoff(arrow.handoff)) arrow.handoff = null;
       // What it found belongs to the target it no longer has.
       if (arrow.turned) arrow.to.found = null;
       for (const [end, selectors, seat] of [
@@ -569,8 +447,7 @@ export class ArrowStage {
     let closingUp = false;
     const heads = new Map<Element, Arrow[]>();
     const tails = new Map<Element, Arrow[]>();
-    const group = (groups: Map<Element, Arrow[]>, element: Element | null, arrow: Arrow) => {
-      if (!element) return;
+    const group = (groups: Map<Element, Arrow[]>, element: Element, arrow: Arrow) => {
       const members = groups.get(element);
       if (members) members.push(arrow);
       else groups.set(element, [arrow]);
@@ -638,12 +515,13 @@ export class ArrowStage {
     const stub = from.found.element === to.found.element;
     const card: Box | null = stub ? null : boxOf(from.found.rect);
     const start = card ? tailPoint(card, arrow.tail, scale) : stubPoint(target);
-    const end = !to.found.element ? to.found.aim : to.found.plate
+    const end = to.found.plate
       ? this.plateTip(to.found, start, arrow.head, scale)
       : cardTipPoint(this.inView(to.found), arrow.head, arrow.sideways, arrow.lean, scale);
-    if (arrow === this.aim) arrow.bow = fullBow(Math.hypot(end.x - start.x, end.y - start.y));
-    else if (arrow.born === null && !arrow.inherits) arrow.bow = stub ? 0 : this.bowFor(relation, start, end, labels);
-    arrow.born ??= now;
+    if (arrow.born === null) {
+      arrow.bow = stub ? 0 : this.bowFor(relation, start, end, labels);
+      arrow.born = now;
+    }
 
     // The start is always on its card. The tip glides only to another target or between a
     // card and the plate standing for it; a card built anew takes its arrow along at once.
@@ -671,13 +549,11 @@ export class ArrowStage {
       arrow.turned = false;
       arrow.shifted = false;
     }
-    if (!to.glide && !arrow.turned && !arrow.shifted) arrow.handoff = null;
     const whole = curveOf(start, to.point!, arrow.bow);
     arrow.out = arrow.comesOut && input.motionScale > 0 ? Math.min(1, arrow.out + elapsed / (DRAW_MS * input.motionScale)) : 1;
     arrow.drawing.draw(whole, arrow.out < 1 ? drawnPart(whole, ease(arrow.out)) : whole, card, {
-      paint: arrow.paint,
       size: scale,
-      dashed: relation.blocked || arrow.paint === "free",
+      blocked: relation.blocked,
       concerning: relation.concerning,
     });
 
@@ -706,16 +582,15 @@ export class ArrowStage {
   }
 
   /** Chosen once, when the arrow appears. Arrows that come or go later don't change it. */
-  private bowFor(relation: StageRelation, start: Point, end: Point, labels: readonly Label[]): number {
+  private bowFor(relation: ArrowRelation, start: Point, end: Point, labels: readonly Label[]): number {
     const drawn = [...this.arrows.values()].flatMap(({ leaving, born, bow, from, to }) =>
       (!leaving && born !== null && from.point && to.point ? [curveOf(from.point, to.point, bow)] : []));
     return chooseBow(start, end, labels, (relation.objectIds ?? []).map(String), drawn);
   }
 
   private strengthOf(arrow: Arrow, { focus, damageDone }: StageInput, now: number): number {
-    if (arrow.lostAt !== null && now - arrow.lostAt > LOST_MS) return 0;
-    if (arrow === this.aim) return 1;
     if (arrow.leaving || this.struck || damageDone) return 0;
+    if (arrow.lostAt !== null && now - arrow.lostAt > LOST_MS) return 0;
     if (focus && !arrowAttachedToFocus(focus, arrow.relation)) return ARROW_DIMMED_OPACITY;
     return arrow.relation.waiting ? ARROW_WAITING_OPACITY : 1;
   }
@@ -800,18 +675,13 @@ function sameRect(one: LiveRect | null, other: LiveRect | null): boolean {
     + Math.abs(one.width - other.width) + Math.abs(one.height - other.height) <= 0.1;
 }
 
-const isPainted = (element: Element | null | undefined) =>
-  !!element?.isConnected && getComputedStyle(element).visibility !== "hidden";
+const isPainted = (element: Element | undefined) =>
+  element !== undefined && element.isConnected && getComputedStyle(element).visibility !== "hidden";
 
 /** Finds the first surface that shows, in the order the selectors name them. With
  *  `boardFirst` one in an open window counts only when the board has none: the window
  *  lies over the arrows. */
-function look(end: End, selectors: EndAnchor, seat: PlayerId | undefined, seen: Seen, boardFirst: boolean): void {
-  if ("x" in selectors) {
-    end.found = { element: null, rect: { left: selectors.x, top: selectors.y, width: 0, height: 0 }, plate: false, aim: selectors };
-    end.missing = false;
-    return;
-  }
+function look(end: End, selectors: AnchorSelectors, seat: PlayerId | undefined, seen: Seen, boardFirst: boolean): void {
   let arriving = false;
   let inWindow: FoundEnd | null = null;
   for (const selector of selectors) {
@@ -841,7 +711,7 @@ function look(end: End, selectors: EndAnchor, seat: PlayerId | undefined, seen: 
 /** A leaving arrow stays with the surfaces it had. Its card may show up in another zone,
  *  and the arrow has no business there. */
 function follow(end: End, seen: Seen): void {
-  if (!end.found?.element?.isConnected || isCovered(end.found.element, seen)) return;
+  if (!end.found?.element.isConnected || isCovered(end.found.element, seen)) return;
   const rect = rectOf(end.found.element, seen);
   if (!rect) return;
   const { rect: before, aim } = end.found;

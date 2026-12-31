@@ -514,7 +514,7 @@ export function ActionButton() {
       if (skipType === "attackers") {
         dispatchAction({ type: "DeclareAttackers", data: { attacks: [] } });
       } else {
-        void submitBlockers([]);
+        dispatchAction({ type: "DeclareBlockers", data: { assignments: [] } });
       }
     } else {
       // First tap: arm
@@ -555,21 +555,12 @@ export function ActionButton() {
     dispatchAction({ type: "DeclareAttackers", data: { attacks } });
   }
 
-  async function submitBlockers(assignments: [ObjectId, ObjectId][]) {
-    if (offer === null || useUiStore.getState().blockSubmissionOffer === offer
-      || !canSubmitBlockDraft(offer, blockerAssignments)) return;
-
-    // Cancel a held aim before sending the captured pairs, regardless of transport.
-    useUiStore.setState({ blockSubmissionOffer: offer });
-    try {
-      await dispatchAction({ type: "DeclareBlockers", data: { assignments } });
-    } catch {
-      // Dispatch reports the failure; the live draft stays available to retry.
-    } finally {
-      if (useUiStore.getState().blockSubmissionOffer === offer) {
-        useUiStore.setState({ blockSubmissionOffer: null });
-      }
-    }
+  function handleConfirmBlockers() {
+    if (!canSubmitBlockDraft(offer, blockerAssignments)) return;
+    dispatchAction({
+      type: "DeclareBlockers",
+      data: { assignments: blockerPairs },
+    });
   }
 
   function handleClearAttackers() {
@@ -846,7 +837,7 @@ export function ActionButton() {
               <>
                 <button {...corner("main", "confirmBlockers", String(blockerPairs.length), "resolve")}
                   disabled={actionBlocked}
-                  onClick={() => void submitBlockers(blockerPairs)}
+                  onClick={handleConfirmBlockers}
                   className={cornerButtonClass("resolve", "primary", actionBlocked)}
                 >
                   <CornerLabel>{t("actionButton.confirmBlockers", { count: blockerPairs.length })}</CornerLabel>

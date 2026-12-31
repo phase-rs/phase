@@ -15,7 +15,6 @@ import { useBoardInteractionState } from "./BoardInteractionContext.tsx";
 import { GroupedPermanentDisplay } from "./GroupedPermanent.tsx";
 import type { PermanentCount } from "./PermanentCountBadge.tsx";
 import { permanentTapAngle, tapInlineOvershootCss, tapRestOverhang, tapRestSpill, tapRestOverhangCss, tapRestOverhangFixedPx, tapSpillCss } from "./tapGeometry.ts";
-import { useHeldGroupOrder } from "./useHeldGroupOrder.ts";
 import { useTiltClearance } from "./useTiltClearance.ts";
 import { InstantMovesContext, TapRoomContext, useHeldTapIds } from "./useTiltHold.ts";
 import { KEEP_TAP_SIZE, REGROUP_RESERVE_PX } from "./useFitSeatZoom.ts";
@@ -148,12 +147,11 @@ export function BattlefieldRow({
   const combatParticipants = useMemo(() => new Set([
     ...selectedAttackers, ...committedAttackerIds, ...committedBlockerIds, ...blockerAssignments.keys(), ...incomingAttackerCounts.keys(),
   ]), [selectedAttackers, committedAttackerIds, committedBlockerIds, blockerAssignments, incomingAttackerCounts]);
-  const sortedGroups = useMemo(() => {
+  const orderedGroups = useMemo(() => {
     if (rowType !== "creatures" || !fixedSize || !combatParticipants.size) return groups;
     return [...groups].sort((a, b) =>
       Number(b.ids.some(id => combatParticipants.has(id))) - Number(a.ids.some(id => combatParticipants.has(id))));
   }, [groups, rowType, fixedSize, combatParticipants]);
-  const orderedGroups = useHeldGroupOrder(sortedGroups);
   const gameObjects = useGameStore((s) => s.gameState?.objects);
   const linkedExiles = useGameStore((s) => usesDockedRailReserve ? s.gameState?.derived?.linked_exile_ids : undefined);
   // CR 506.4c: committed targets come from the engine's live map; an attacker

@@ -26,9 +26,9 @@ describe("arrowSize", () => {
 
 it("is weaker along the way than where it leaves its card and at its tip", () => {
   const plane = document.createElementNS("http://www.w3.org/2000/svg", "g");
-  const drawing = new ArrowDrawing(plane);
+  const drawing = new ArrowDrawing(plane, "attack");
   const curve = { from: { x: 0, y: 0 }, bend: { x: 200, y: 0 }, tip: { x: 400, y: 0 } };
-  drawing.draw(curve, curve, null, { paint: "attack", size: 1, dashed: false, concerning: true });
+  drawing.draw(curve, curve, null, { size: 1, blocked: false, concerning: true });
   const line = plane.querySelector("[data-arrow-line]")!;
   const paint = plane.querySelector(line.getAttribute("stroke")!.slice(4, -1))!;
   const [, leaves, early, late, arrives] = Array.from(paint.children, (stop) => Number(stop.getAttribute("stop-opacity")));

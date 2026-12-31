@@ -14,7 +14,6 @@ import type {
   InteractionId,
   ViewerInteraction,
 } from "../../../adapter/generated/interaction";
-import { useBoardAimStore } from "../../../game/boardAim.ts";
 import { dispatchAction, dispatchActionWithOutcome, dispatchInteraction } from "../../../game/dispatch.ts";
 import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
@@ -405,21 +404,6 @@ describe("PermanentCard", () => {
   afterEach(() => {
     cleanup();
     vi.unstubAllGlobals();
-  });
-
-  it.each(["pile", "row-total", "collapse"] as const)("only marks a real individual card as an aim target (%s)", (kind) => {
-    const { container, unmount } = renderPermanentWithCount({ kind, value: 2 });
-    act(() => useBoardAimStore.setState({ aim: { source: 100, objects: new Set([1]) } }));
-    try {
-      expect(affordanceHighlightClass(container)?.includes("ring-lime-300") ?? false).toBe(kind === "collapse");
-      if (kind !== "collapse") {
-        unmount();
-        const individual = renderPermanentWithCount(undefined);
-        expect(affordanceHighlightClass(individual.container)).toContain("ring-lime-300");
-      }
-    } finally {
-      act(() => useBoardAimStore.setState({ aim: null }));
-    }
   });
 
   it("badges a face-up card-art token copy as a token", () => {

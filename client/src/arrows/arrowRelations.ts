@@ -80,11 +80,6 @@ export function attackRelations(state: GameState | null, viewer: PlayerId): Arro
   });
 }
 
-/** Names the arrow of a block, declared, drafted, or handed over from a drag. */
-export function blockKey(blocker: ObjectId, attacker: ObjectId): string {
-  return `${blocker}:${attacker}`;
-}
-
 /** Every block: those the engine has accepted (CR 509.1g) and those this player is still choosing. */
 export function blockRelations(
   state: GameState | null,
@@ -92,7 +87,7 @@ export function blockRelations(
   viewer: PlayerId,
 ): ArrowRelation[] {
   const pairs = new Map<string, BlockerAssignmentPair>();
-  const add = (pair: BlockerAssignmentPair) => pairs.set(blockKey(pair[0], pair[1]), pair);
+  const add = (pair: BlockerAssignmentPair) => pairs.set(pair.join(":"), pair);
   state?.derived?.blocker_assignment_pairs?.forEach(add);
   for (const [attacker, blockers] of Object.entries(state?.combat?.blocker_assignments ?? {})) {
     for (const blocker of blockers) add([blocker, Number(attacker)]);

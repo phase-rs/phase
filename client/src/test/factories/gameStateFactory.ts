@@ -60,7 +60,6 @@ export function recommendedPassView(token: string, actor = 0): ViewerInteraction
 type PriorityWaitingFor = Extract<WaitingFor, { type: "Priority" }>;
 type GameOverWaitingFor = Extract<WaitingFor, { type: "GameOver" }>;
 type DeclareAttackersWaitingFor = Extract<WaitingFor, { type: "DeclareAttackers" }>;
-type DeclareBlockersWaitingFor = Extract<WaitingFor, { type: "DeclareBlockers" }>;
 type ManaPaymentWaitingFor = Extract<WaitingFor, { type: "ManaPayment" }>;
 type TargetSelectionWaitingFor = Extract<WaitingFor, { type: "TargetSelection" }>;
 type TriggerTargetSelectionWaitingFor = Extract<
@@ -260,15 +259,6 @@ export const declareAttackersWaitingForFactory = DeclareAttackersWaitingForFacto
   (): DeclareAttackersWaitingFor => ({
     type: "DeclareAttackers",
     data: { player: 0, valid_attacker_ids: [] },
-  }),
-);
-
-class DeclareBlockersWaitingForFactory extends PlayerWaitingForFactory<DeclareBlockersWaitingFor> {}
-
-export const declareBlockersWaitingForFactory = DeclareBlockersWaitingForFactory.define(
-  (): DeclareBlockersWaitingFor => ({
-    type: "DeclareBlockers",
-    data: { player: 0, valid_blocker_ids: [], valid_block_targets: {} },
   }),
 );
 
@@ -974,10 +964,6 @@ export class WaitingForVariantFactory extends Factory<WaitingFor, WaitingForTran
     return this.variant(declareAttackersWaitingForFactory.withData(data).build());
   }
 
-  declareBlockers(data: Partial<DeclareBlockersWaitingFor["data"]> = {}) {
-    return this.variant(declareBlockersWaitingForFactory.withData(data).build());
-  }
-
   resolutionOptionalPayment(
     data: Partial<ResolutionOptionalPaymentWaitingFor["data"]> = {},
   ) {
@@ -1366,10 +1352,6 @@ export class GameStateFactory extends Factory<GameState> {
 
   declareAttackers(data: Partial<DeclareAttackersWaitingFor["data"]> = {}) {
     return this.waitingFor(waitingForFactory.declareAttackers(data).build());
-  }
-
-  declareBlockers(data: Partial<DeclareBlockersWaitingFor["data"]> = {}) {
-    return this.waitingFor(waitingForFactory.declareBlockers(data).build());
   }
 
   resolutionOptionalPayment(

@@ -31,7 +31,6 @@ export function ArrowLayer() {
   return (
     <ArrowPlane
       level={GAME_Z_LAYER.combatArrow}
-      followsDrag
       relations={relations}
       focus={focus}
       striking={striking}

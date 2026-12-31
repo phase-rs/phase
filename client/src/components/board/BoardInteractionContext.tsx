@@ -50,9 +50,6 @@ export const BoardInteractionContext =
 // GamePage's existing input gate, also available to controls that render portals.
 export const BoardInputGatedContext = createContext(false);
 
-/** Overflow drawer faces cannot start or receive a board aim. */
-export const BattlefieldDrawerContext = createContext(false);
-
 export function useBoardInteractionState(): BoardInteractionState {
   return useContext(BoardInteractionContext);
 }

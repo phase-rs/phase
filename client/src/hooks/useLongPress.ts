@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 
 import { madeAt, seatReplayOf } from "../components/board/seatActivation.ts";
 
-export const MOVE_THRESHOLD = 10;
+const MOVE_THRESHOLD = 10;
 
 /** The default hold, in milliseconds, after which a press is a long press rather than a tap. */
 export const LONG_PRESS_DELAY_MS = 500;

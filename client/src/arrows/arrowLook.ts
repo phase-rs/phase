@@ -3,10 +3,7 @@ import { reachToward } from "./arrowGeometry.ts";
 import type { ArrowTone } from "./arrowRelations.ts";
 
 const SVG = "http://www.w3.org/2000/svg";
-/** An aim over nothing it may choose has no meaning yet, so it has no colour either. */
-export type ArrowPaint = ArrowTone | "free";
-
-const COLORS: Record<ArrowPaint, string> = { attack: "#fb923c", block: "#38bdf8", target: "#facc15", free: "#94a3b8" };
+const COLORS: Record<ArrowTone, string> = { attack: "#fb923c", block: "#38bdf8", target: "#facc15" };
 const SHADE = "#000";
 
 /** Widths at size 1, in px. */
@@ -20,7 +17,7 @@ const HEAD = { length: 3.9, half: 2.2, notch: 1 };
 const THINNEST = 1.2;
 /** An arrow between two other seats. */
 const QUIET_SHARE = 0.8;
-const DASH = 2.6;
+const BLOCKED_DASH = 2.6;
 
 /** The width of a card whose arrows have size 1 on a 1920px screen. */
 const CARD_WIDTH = 150;
@@ -34,7 +31,7 @@ export function arrowSize(cardWidth: number, count: number): number {
   return card * Math.max(CROWD_LEAST, 1 - Math.max(0, count - 3) * CROWD_STEP);
 }
 
-type Stop = readonly [offset: number, opacity: number];
+type Stop = readonly [offset: number, color: string, opacity: number];
 
 function element<Name extends keyof SVGElementTagNameMap>(
   name: Name,
@@ -63,42 +60,30 @@ export class ArrowDrawing {
   private readonly faint: SVGPathElement;
   private readonly head: SVGPathElement;
   private readonly gradients: SVGLinearGradientElement[] = [];
-  /** What takes the colour of the arrow's meaning. */
-  private readonly colored: (readonly [target: Element, attribute: string])[] = [];
-  private painted: ArrowPaint | null = null;
 
-  constructor(parent: Element) {
+  constructor(parent: Element, tone: ArrowTone) {
+    const line = COLORS[tone];
     this.group = element("g", { opacity: 0 }, parent);
-    const stroke = (stops: readonly Stop[], fixed: string | null, attributes: Record<string, string> = {}) => {
+    const stroke = (stops: readonly Stop[], attributes: Record<string, string> = {}) => {
       const id = `arrow-paint-${++nextId}`;
       const gradient = element("linearGradient", { id, gradientUnits: "userSpaceOnUse" }, this.group);
-      for (const [offset, opacity] of stops) {
-        const stop = element("stop", { offset, "stop-opacity": opacity }, gradient);
-        if (fixed) stop.setAttribute("stop-color", fixed);
-        else this.colored.push([stop, "stop-color"]);
+      for (const [offset, color, opacity] of stops) {
+        element("stop", { offset, "stop-color": color, "stop-opacity": opacity }, gradient);
       }
       this.gradients.push(gradient);
       return element("path", { fill: "none", stroke: `url(#${id})`, ...attributes }, this.group);
     };
-    this.shade = stroke([[0, 0], [0.12, 0.5], [0.35, 0.35], [0.75, 0.35], [1, 0.5]], SHADE);
-    this.faint = element("path", { fill: "none", "stroke-opacity": 0.45, "stroke-linecap": "round" }, this.group);
+    this.shade = stroke([[0, SHADE, 0], [0.12, SHADE, 0.5], [0.35, SHADE, 0.35], [0.75, SHADE, 0.35], [1, SHADE, 0.5]]);
+    this.faint = element("path", { fill: "none", stroke: line, "stroke-opacity": 0.45, "stroke-linecap": "round" }, this.group);
     this.core = stroke(
-      [[0, 0], [0.12, 0.95], [0.35, MIDWAY_STRENGTH], [0.75, MIDWAY_STRENGTH], [1, 1]],
-      null,
+      [[0, line, 0], [0.12, line, 0.95], [0.35, line, MIDWAY_STRENGTH], [0.75, line, MIDWAY_STRENGTH], [1, line, 1]],
       { "data-arrow-line": "" },
     );
     this.head = element(
       "path",
-      { "data-arrow-head": "", stroke: SHADE, "stroke-opacity": 0.5, "stroke-linejoin": "round", "paint-order": "stroke" },
+      { "data-arrow-head": "", fill: line, stroke: SHADE, "stroke-opacity": 0.5, "stroke-linejoin": "round", "paint-order": "stroke" },
       this.group,
     );
-    this.colored.push([this.faint, "stroke"], [this.head, "fill"]);
-  }
-
-  private color(paint: ArrowPaint): void {
-    if (paint === this.painted) return;
-    this.painted = paint;
-    for (const [target, attribute] of this.colored) target.setAttribute(attribute, COLORS[paint]);
   }
 
   /** `drawn` is the part of `whole` that has come out so far. */
@@ -106,9 +91,8 @@ export class ArrowDrawing {
     whole: Curve,
     drawn: Curve,
     source: Box | null,
-    look: { paint: ArrowPaint; size: number; dashed: boolean; concerning: boolean },
+    look: { size: number; blocked: boolean; concerning: boolean },
   ): void {
-    this.color(look.paint);
     const width = Math.max(THINNEST, LINE_WIDTH * look.size * (look.concerning ? 1 : QUIET_SHARE));
     const { length: headLength, half, notch } = HEAD;
     const complete = drawn.tip === whole.tip;
@@ -120,8 +104,8 @@ export class ArrowDrawing {
     for (const [line, stroke] of [[this.shade, width + EDGE_WIDTH * look.size], [this.core, width]] as const) {
       write(line, "d", path);
       write(line, "stroke-width", String(stroke));
-      write(line, "stroke-linecap", look.dashed ? "butt" : "round");
-      if (look.dashed) write(line, "stroke-dasharray", `${DASH * width} ${DASH * width}`);
+      write(line, "stroke-linecap", look.blocked ? "butt" : "round");
+      if (look.blocked) write(line, "stroke-dasharray", `${BLOCKED_DASH * width} ${BLOCKED_DASH * width}`);
       else line.removeAttribute("stroke-dasharray");
     }
     // The whole line can be read at once; coming out is only emphasis.

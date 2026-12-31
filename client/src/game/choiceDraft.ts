@@ -256,10 +256,6 @@ export function replaceBlockGroup(
   members: readonly ObjectId[],
   selected: readonly ObjectId[],
 ): boolean {
-  return editBlockGroup(offer, blocker, members, selected) !== false;
-}
-
-function editBlockGroup(offer: BlockOffer | null, blocker: ObjectId, members: readonly ObjectId[], selected: readonly ObjectId[]) {
   if (!isLiveBlockOffer(offer)) return false;
   const base = useUiStore.getState().blockerAssignments;
   const held = base.get(blocker);
@@ -282,20 +278,7 @@ function editBlockGroup(offer: BlockOffer | null, blocker: ObjectId, members: re
   if (next.size) assignments.set(blocker, next);
   else assignments.delete(blocker);
   useUiStore.setState({ blockerAssignments: assignments });
-  return assignments;
-}
-
-export function blockAimTargets(offer: BlockOffer, assignments: BlockerAssignments, blocker: ObjectId) {
-  const held = assignments.get(blocker);
-  if (!blockGroupLimit(offer.rooms, blocker, held?.size ?? 0, 1)) return [];
-  const targets = offeredTargets(offer, blocker);
-  return (held ? targets?.filter((id) => !held.has(id)) : targets) ?? [];
-}
-
-export function aimBlock(offer: BlockOffer, blocker: ObjectId, attacker: ObjectId) {
-  if (useUiStore.getState().blockerAssignments.get(blocker)?.has(attacker)) return false;
-  const edge = [attacker];
-  return editBlockGroup(offer, blocker, edge, edge);
+  return true;
 }
 
 /**
