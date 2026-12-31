@@ -11245,17 +11245,20 @@ fn parse_prevent_effect_with_context(
     // can constrain both sides of the same damage event.
     let clause = TextPair::new(text, &lower);
     let printed_source = printed_prevent_source(clause);
+    let unbound_it =
+        |source: &PrintedPreventSource<'_>| source.is_bare_it() && !parent_target_available;
     let damage_source_filter = context_source.or_else(|| {
         printed_source
             .as_ref()
+            .filter(|source| !unbound_it(source))
             .and_then(PrintedPreventSource::filter)
     });
     // CR 609.7: a printed "source" that no reader understood would otherwise leave a
-    // shield against every source.
+    // shield against every source, and an "it" with nothing to name one against none.
     if damage_source_filter.is_none()
         && printed_source
             .as_ref()
-            .is_some_and(PrintedPreventSource::names_a_source)
+            .is_some_and(|source| source.names_a_source() || unbound_it(source))
     {
         return Effect::unimplemented(PREVENT_UNREAD_SOURCE_GAP, text);
     }
@@ -11493,6 +11496,11 @@ impl PrintedPreventSource<'_> {
         self.subject.lower.trim().trim_end_matches('.').trim()
     }
 
+    /// Whether the clause reads "it would deal".
+    fn is_bare_it(&self) -> bool {
+        matches!(self.voice, PreventSourceVoice::Active) && self.lower() == "it"
+    }
+
     /// Whether the phrase uses the word "source". One that names an object instead
     /// ("by it and each creature it's blocking", Sewers of Estark) keeps its
     /// existing reading.
@@ -11537,8 +11545,9 @@ fn parse_prevent_source_descriptor(descriptor: &str) -> Option<TargetFilter> {
 
 /// CR 609.7: a printed damage source that only the clause's context can name.
 ///
-/// CR 608.2c: "it would deal" with no earlier target is the ability's own source, or the
-/// object its trigger names (Urza's Science Fair Project).
+/// CR 608.2c: "it would deal" with no earlier target is the ability's own source (Urza's
+/// Science Fair Project). No printed card means the object its trigger names; the engine
+/// could not bind that one, so it stays unread and the clause is refused.
 ///
 /// CR 608.2d: "sources of the color of your choice", in either voice (Avacyn, Guardian
 /// Angel; Prismatic Strands). The clause prints its own color choice, so it is read only
@@ -11546,11 +11555,8 @@ fn parse_prevent_source_descriptor(descriptor: &str) -> Option<TargetFilter> {
 /// stays unread and the clause is refused.
 fn bind_context_source(clause: TextPair<'_>, ctx: &mut ParseContext) -> Option<TargetFilter> {
     let source = printed_prevent_source(clause)?;
-    if matches!(source.voice, PreventSourceVoice::Active)
-        && source.lower() == "it"
-        && !ctx.parent_target_available
-    {
-        return Some(resolve_it_pronoun(ctx));
+    if source.is_bare_it() && !ctx.parent_target_available {
+        return Some(resolve_it_pronoun(ctx)).filter(|it| matches!(it, TargetFilter::SelfRef));
     }
     if !matches!(
         ctx.chosen_color_qualifier,
@@ -36200,6 +36206,30 @@ mod tests {
             panic!("expected PreventDamage");
         };
         assert_eq!(target, TargetFilter::Controller);
+    }
+
+    /// CR 608.2c + CR 609.7: "it would deal" (Urza's Science Fair Project) names the ability's
+    /// source or an earlier target. With neither, the clause is a gap, not a shield that
+    /// matches nothing.
+    #[test]
+    fn prevent_damage_it_would_deal_needs_something_to_name() {
+        let text = "Prevent all combat damage it would deal this turn.";
+        let source = |named: Option<TargetFilter>, parent_target_available| {
+            match parse_prevent_effect_with_context(text, parent_target_available, None, named) {
+                Effect::PreventDamage {
+                    damage_source_filter,
+                    ..
+                } => damage_source_filter,
+                Effect::Unimplemented { .. } => None,
+                other => panic!("expected PreventDamage or a gap, got {other:?}"),
+            }
+        };
+        assert_eq!(
+            source(Some(TargetFilter::SelfRef), false),
+            Some(TargetFilter::SelfRef)
+        );
+        assert_eq!(source(None, true), Some(TargetFilter::ParentTarget));
+        assert_eq!(source(None, false), None);
     }
 
     /// CR 609.7b: "by sources you don't control" lowers to a

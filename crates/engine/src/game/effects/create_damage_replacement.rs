@@ -295,6 +295,22 @@ pub fn resolve(
         return Ok(());
     }
 
+    // CR 609.7a + CR 609.7b + CR 400.7: a one-shot shield binds the actual source choice
+    // alongside its qualifier when it requires one.
+    if matches!(source_filter, Some(TargetFilter::ChosenDamageSource { .. }))
+        && (modification.is_some() || redirect_lifetime.is_one_opportunity())
+    {
+        let Some(source) = choose_damage_source::chosen_damage_source_reference(state) else {
+            events.push(GameEvent::EffectResolved {
+                kind: EffectKind::CreateDamageReplacement,
+                source_id: ability.source_id,
+                subject: None,
+            });
+            return Ok(());
+        };
+        shield.chosen_damage_source = Some(source);
+    }
+
     // CR 614.5 + CR 614.9: Tag the shield as the appropriate one-shot kind.
     // Exactly one of `modification` / `redirect_to` is `Some` (parser invariant).
     match (modification, redirect_to) {
@@ -384,20 +400,6 @@ pub fn resolve(
                 | DamageRedirectTarget::AttachedToSource => (recipient, None),
             };
             if redirect_lifetime.is_one_opportunity() {
-                // CR 609.7a + CR 609.7b + CR 400.7: bind the actual source
-                // choice alongside its qualifier when the shield requires one.
-                if matches!(source_filter, Some(TargetFilter::ChosenDamageSource { .. })) {
-                    let Some(source) = choose_damage_source::chosen_damage_source_reference(state)
-                    else {
-                        events.push(GameEvent::EffectResolved {
-                            kind: EffectKind::CreateDamageReplacement,
-                            source_id: ability.source_id,
-                            subject: None,
-                        });
-                        return Ok(());
-                    };
-                    shield.chosen_damage_source = Some(source);
-                }
                 // CR 608.2b + CR 400.7: only a chosen destination takes its pin
                 // from the live target. A self-reference already has its source pin.
                 if let (

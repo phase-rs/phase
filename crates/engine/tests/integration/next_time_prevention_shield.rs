@@ -49,6 +49,8 @@ const BONE_MASK: &str = "{2}, {T}: The next time a source of your choice would d
 const NEW_WAY_FORWARD: &str = "The next time a source of your choice would deal damage to you this turn, prevent that damage. When damage is prevented this way, New Way Forward deals that much damage to that source's controller and you draw that many cards.";
 const DEFLECTING_PALM: &str = "The next time a source of your choice would deal damage to you this turn, prevent that damage. If damage is prevented this way, Deflecting Palm deals that much damage to that source's controller.";
 const AWE_STRIKE: &str = "The next time target creature would deal damage this turn, prevent that damage. You gain life equal to the damage prevented this way.";
+const FLICKER: &str =
+    "Exile target nontoken permanent, then return it to the battlefield under its owner's control.";
 const DESPERATE_GAMBIT: &str = "Choose a source you control and flip a coin. If you win the flip, the next time that source would deal damage this turn, it deals double that damage instead. If you lose the flip, the next time it would deal damage this turn, prevent that damage.";
 const HEALING_GRACE: &str = "Prevent the next 3 damage that would be dealt to any target this turn by a source of your choice. You gain 3 life.";
 const PAY_NO_HEED: &str = "Prevent all damage a source of your choice would deal this turn.";
@@ -1487,6 +1489,7 @@ fn gambit_on_pyrohemia(won: bool) -> (GameRunner, ObjectId, ObjectId) {
         let gambit = red_instant(&mut scenario, P0, "Desperate Gambit", DESPERATE_GAMBIT);
         let source = pyrohemia(&mut scenario, P0);
         let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        scenario.add_spell_to_hand_from_oracle(P0, "Flicker", false, FLICKER);
         let mut runner = scenario.build();
         runner.state_mut().rng = GameRng::seed_from_u64(seed);
         // The printed text is read as announcing a target; the source is chosen later.
@@ -1536,6 +1539,24 @@ fn a_won_gambit_doubles_one_whole_hit() {
     sweep(&mut runner, P0, source, ManaType::Red);
     assert_quiet(&runner);
     assert_eq!(lives(&runner), [17, 17, 17]);
+}
+
+/// CR 400.7: the chosen Pyrohemia left and came back as a new object, which is not doubled.
+#[test]
+fn a_won_gambit_does_not_follow_its_source_to_a_new_object() {
+    let (mut runner, source, _) = gambit_on_pyrohemia(true);
+    let flicker = *runner.state().players[0]
+        .hand
+        .iter()
+        .find(|id| runner.state().objects[id].name == "Flicker")
+        .expect("Flicker is in hand");
+    runner.cast(flicker).target_object(source).commit();
+    resolve_top(&mut runner);
+    assert_eq!(zone_of(&runner, source), Zone::Battlefield);
+
+    sweep(&mut runner, P0, source, ManaType::Red);
+    assert_quiet(&runner);
+    assert_eq!(lives(&runner), [19, 19, 19]);
 }
 
 // ---------------------------------------------------------------------------
@@ -1778,6 +1799,34 @@ fn a_sacrificed_source_with_its_ability_on_the_stack_can_be_chosen() {
         assert_eq!(runner.life(P0), 20 + i32::from(name == "Reverse Damage"));
         assert_eq!(runner.life(P1), 20 - i32::from(name == "Deflecting Palm"));
     }
+}
+
+/// CR 400.7j + CR 609.7a: a card discarded to its own channel ability is the ability's source
+/// from the graveyard, and it can be chosen there.
+#[test]
+fn a_channeled_source_can_be_chosen() {
+    let db = shared_card_db().expect("the committed card fixture");
+    let mut scenario = board();
+    let sniper = scenario.add_real_card(P1, "Twinshot Sniper", Zone::Hand, db);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
+        .id();
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+    add_mana(&mut runner, P1, ManaType::Red, 2);
+    announce(&mut runner, P1, sniper);
+    let target = Some(TargetRef::Player(P0));
+    act(&mut runner, GameAction::ChooseTarget { target });
+    assert_eq!(zone_of(&runner, sniper), Zone::Graveyard);
+    assert_eq!(runner.state().stack.len(), 1);
+
+    give_priority(&mut runner, P0);
+    runner.cast(spell).commit();
+    resolve_top(&mut runner);
+    choose_source(&mut runner, sniper);
+    let events = resolve_top(&mut runner);
+    assert_eq!(prevented(&events), 2);
+    assert_eq!(runner.life(P0), 20);
 }
 
 /// CR 400.7 + CR 609.7a: a creature that left with its ability on the stack and came back
