@@ -253,6 +253,14 @@ describe("chooseBow", () => {
     expect(crossed(chosen, [label], longFrom, longTip)).toHaveLength(0);
   });
 
+  it("goes round a name as it lies on a turned card", () => {
+    // A quarter turn lays this tall box across the straight line; upright it would miss it.
+    const label: Label = { x: 230, y: 400, width: 10, height: 100, turn: Math.PI / 2, ids: ["7"] };
+    const chosen = chooseBow(from, tip, [label], [], []);
+    expect(chosen).toBeCloseTo(0.6 * fullBow(600));
+    expect(crossed(chosen, [label])).toHaveLength(0);
+  });
+
   it("takes a bend that only just clears a name", () => {
     const narrow: Label = { x: 200, y: 400, width: 10, height: 10, turn: 0, ids: ["7"] };
     // The 30% bend passes 0.02 px left of this one, on the side the straight line is on:
