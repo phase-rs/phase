@@ -3555,10 +3555,37 @@ fn group_untap_holds(state: &GameState) -> Vec<(&TransientContinuousEffect, Unta
         .filter_map(|tce| match &tce.duration {
             Duration::UntilNextStepOf {
                 step: Phase::Untap,
-                player: PlayerScope::SpecificPlayer { id },
-            } => super::players::is_turn_player(state, *id)
-                .then_some((tce, UntapHoldReach::AnyPermanent)),
-            _ => Some((tce, UntapHoldReach::TurnPlayersPermanents)),
+                player,
+            } => match player {
+                PlayerScope::SpecificPlayer { id } => super::players::is_turn_player(state, *id)
+                    .then_some((tce, UntapHoldReach::AnyPermanent)),
+                PlayerScope::Controller
+                | PlayerScope::ScopedPlayer
+                | PlayerScope::Target
+                | PlayerScope::Opponent { .. }
+                | PlayerScope::AllPlayers { .. }
+                | PlayerScope::RecipientController
+                | PlayerScope::DefendingPlayer { .. }
+                | PlayerScope::ParentObjectTarget { .. }
+                | PlayerScope::SourceChosenPlayer
+                | PlayerScope::AnyTurn => Some((tce, UntapHoldReach::TurnPlayersPermanents)),
+            },
+            // No other deadline names a player's untap step.
+            Duration::UntilNextStepOf { .. }
+            | Duration::UntilEndOfTurn
+            | Duration::UntilEndOfCombat
+            | Duration::UntilNextTurnOf { .. }
+            | Duration::UntilEndOfNextTurnOf { .. }
+            | Duration::UntilEndOfGrantedTurn { .. }
+            | Duration::UntilEndOfAddedCombat { .. }
+            | Duration::UntilHostLeavesPlay
+            | Duration::WhileHostOnBattlefield
+            | Duration::WhileControllingHost
+            | Duration::ForAsLongAs { .. }
+            | Duration::UntilSourceExilesAnotherCard
+            | Duration::UntilOpponentBecomesMonarch
+            | Duration::UntilEvent { .. }
+            | Duration::Permanent => Some((tce, UntapHoldReach::TurnPlayersPermanents)),
         })
         .collect()
 }
