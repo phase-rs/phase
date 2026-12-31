@@ -631,6 +631,7 @@ pub(crate) fn refresh_room_ability_sources(state: &mut GameState) {
 
 /// CR 400.7: the number that tells a dungeon card `owner` brings into the game now apart
 /// from the earlier ones a room ability on the stack still has as its source.
+#[expect(clippy::disallowed_methods, reason = "numbers object identities")]
 pub(crate) fn next_dungeon_card_incarnation(state: &GameState, owner: PlayerId) -> u64 {
     state
         .stack
