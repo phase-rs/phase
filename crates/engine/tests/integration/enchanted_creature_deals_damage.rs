@@ -253,8 +253,8 @@ fn pain_for_all_host_deals_its_power_to_a_player() {
     assert_eq!(runner.life(P0), 20);
 }
 
-/// V2. CR 115.4: "any other target" is a creature, player or planeswalker other than
-/// the clause's subject, the enchanted creature.
+/// V2. CR 115.4: "any other target" is a creature, player, planeswalker or battle other
+/// than the clause's subject, the enchanted creature.
 #[test]
 fn pain_for_all_other_target_excludes_the_host() {
     let mut scenario = main_phase();
@@ -521,6 +521,23 @@ fn enslave_at_upkeep(
     (runner, enslave, host, extra, response)
 }
 
+/// CR 108.3 + CR 608.2h: the pending Enslave trigger's forecast names this incarnation of
+/// the host as the dealer, and the host's owner as the recipient.
+#[track_caller]
+fn assert_enslave_forecast(runner: &GameRunner, host: ObjectId, host_incarnation: u64) {
+    let entry = runner.state().stack.last().unwrap();
+    let reach = stack_entry_node_reach(runner.state(), entry);
+    assert_eq!(reach.len(), 1);
+    assert_eq!(reach[0].acted_on, vec![TargetRef::Player(P1)]);
+    assert_eq!(
+        reach[0]
+            .damage_source
+            .as_ref()
+            .map(|dealer| (dealer.source_id, dealer.source_incarnation)),
+        Some((host, Some(host_incarnation)))
+    );
+}
+
 /// V8. CR 108.3 + CR 120.1: the enchanted creature deals the damage to its owner, so its
 /// controller, Enslave's player, gets its lifelink (CR 702.15b).
 #[test]
@@ -528,6 +545,7 @@ fn enslave_host_deals_damage_to_its_owner() {
     for (creature, controller_life) in [("Hill Giant", 20), ("Gifted Aetherborn", 21)] {
         let (mut runner, _, host, _, _) = enslave_at_upkeep(creature, None, None);
         let host_incarnation = incarnation(&runner, host);
+        assert_enslave_forecast(&runner, host, host_incarnation);
         let events = settle(&mut runner);
         assert_eq!(
             hits(&events),
@@ -548,6 +566,7 @@ fn enslave_departed_host_still_damages_its_owner() {
     assert_eq!(zone(&runner, giant), Zone::Hand);
     assert!(runner.state().players[1].hand.contains(&giant));
     assert_eq!(zone(&runner, enslave), Zone::Graveyard);
+    assert_enslave_forecast(&runner, giant, first);
 
     let events = settle(&mut runner);
     assert_eq!(

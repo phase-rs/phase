@@ -4,6 +4,7 @@
 use crate::game::object_reads::Reader;
 use std::borrow::Cow;
 
+use super::deal_damage::PendingDamage;
 use crate::game::ability_utils::{
     apply_instead_swap, flatten_specified_targets_in_chain, validate_targets_in_chain,
 };
@@ -306,25 +307,34 @@ impl Walk<'_, '_> {
         };
         let board = board.filter(|_| swap.is_some() && resolves_once_as_bound(&performed));
         let runs = board.map_or(Runs::No, |board| self.runs(board, &performed, before));
-        let acted_on = match (board, &runs) {
-            (Some(board), Runs::Yes) => {
+        let (acted_on, damage_source) = match (board, &runs) {
+            (Some(board), Runs::Yes)
+                if !names_resolution_product(&performed.effect)
+                    && !names_unbound_referent(board, &performed) =>
+            {
                 let declared = if swapped {
                     performed.as_ref()
                 } else {
                     prepared
                 };
-                let acted_on = self.acted_on(board, declared, &performed);
-                if reads_what_was_written(board, &performed, &acted_on, &before.written) {
-                    Vec::new()
+                let damage = PendingDamage::bind(board, &performed);
+                let acted_on = self.acted_on(board, declared, &performed, damage.as_ref());
+                if acted_on.is_empty()
+                    || reads_what_was_written(
+                        board,
+                        &performed,
+                        &acted_on,
+                        damage.as_ref(),
+                        &before.written,
+                    )
+                {
+                    (Vec::new(), None)
                 } else {
-                    acted_on
+                    (acted_on, damage.and_then(|damage| damage.dealer_snapshot))
                 }
             }
-            _ => Vec::new(),
+            _ => (Vec::new(), None),
         };
-        let damage_source = board
-            .filter(|_| !acted_on.is_empty())
-            .and_then(|board| super::deal_damage::bound_stack_damage_source(board, &performed));
         let written = board.and_then(|board| {
             instruction_writes(board, &performed, &acted_on, &before.written)
                 .map(|own| before.written.clone().and(own))
@@ -465,18 +475,18 @@ impl Walk<'_, '_> {
         owned
     }
 
-    /// What `bound`'s resolver acts on, or nothing where this authority cannot
-    /// say exactly.
+    /// What `bound`'s resolver acts on, or nothing where a replacement effect may
+    /// apply. `push_node` asks only for a node whose referents are bound before its
+    /// entry resolves (`names_resolution_product`, `names_unbound_referent`), and
+    /// `damage` is its `PendingDamage`, if it deals damage.
     fn acted_on(
         &self,
         board: &GameState,
         declared: &ResolvedAbility,
         bound: &ResolvedAbility,
+        damage: Option<&PendingDamage>,
     ) -> Vec<TargetRef> {
-        if names_resolution_product(&bound.effect) || names_unbound_referent(board, bound) {
-            return Vec::new();
-        }
-        let acted_on: Vec<TargetRef> = node_acted_on(board, declared, bound)
+        let acted_on: Vec<TargetRef> = node_acted_on(board, declared, bound, damage)
             .into_iter()
             .filter(|target| {
                 !matches!(target, TargetRef::Object(id) if self.resolves_first.contains(id))
@@ -484,7 +494,7 @@ impl Walk<'_, '_> {
             .collect();
         match self.gate {
             ReplacementGate::Applies
-                if replacement_may_apply(board, bound, &acted_on, self.replacements) =>
+                if replacement_may_apply(board, bound, &acted_on, damage, self.replacements) =>
             {
                 Vec::new()
             }
@@ -614,6 +624,7 @@ fn reads_what_was_written(
     board: &GameState,
     bound: &ResolvedAbility,
     acted_on: &[TargetRef],
+    damage: Option<&PendingDamage>,
     written: &Written,
 ) -> bool {
     if !written.anything {
@@ -632,7 +643,12 @@ fn reads_what_was_written(
                 .is_none_or(|object| written.moved_from.contains(&object.zone)),
             TargetRef::Player(_) => false,
         });
-    moved || replacement_may_come_to_apply(board, &proposed_events(board, bound, acted_on), written)
+    moved
+        || replacement_may_come_to_apply(
+            board,
+            &proposed_events(board, bound, acted_on, damage),
+            written,
+        )
 }
 
 /// A node whose resolver chooses what it acts on from referents fixed before
@@ -792,6 +808,7 @@ fn replacement_may_apply(
     board: &GameState,
     bound: &ResolvedAbility,
     acted_on: &[TargetRef],
+    damage: Option<&PendingDamage>,
     replacements: &crate::game::replacement::PreparedDamageReplacements<'_>,
 ) -> bool {
     let hidden_move_replaced =
@@ -802,15 +819,17 @@ fn replacement_may_apply(
             })
         });
     hidden_move_replaced
-        || proposed_events(board, bound, acted_on).iter().any(|event| {
-            if matches!(event, ProposedEvent::Damage { .. }) {
-                replacements.resolution_has_replacement(board, event)
-            } else {
-                find_applicable_replacements(board, event, replacement_registry())
-                    .into_iter()
-                    .any(|rid| !is_stack_exit_exile_replacement(rid))
-            }
-        })
+        || proposed_events(board, bound, acted_on, damage)
+            .iter()
+            .any(|event| {
+                if matches!(event, ProposedEvent::Damage { .. }) {
+                    replacements.resolution_has_replacement(board, event)
+                } else {
+                    find_applicable_replacements(board, event, replacement_registry())
+                        .into_iter()
+                        .any(|rid| !is_stack_exit_exile_replacement(rid))
+                }
+            })
 }
 
 /// CR 701.17a: where a `Mill` node moves cards off its player's library edge
@@ -980,6 +999,7 @@ fn proposed_events(
     board: &GameState,
     bound: &ResolvedAbility,
     acted_on: &[TargetRef],
+    pending_damage: Option<&PendingDamage>,
 ) -> Vec<ProposedEvent> {
     let objects: Vec<ObjectId> = acted_on
         .iter()
@@ -1035,8 +1055,9 @@ fn proposed_events(
     match &bound.effect {
         // Damage from each object the resolver deals it from to each
         // recipient, the object itself among them ("and X damage to itself").
-        Effect::DealDamage { .. } => super::deal_damage::damage_sources(board, bound)
+        Effect::DealDamage { .. } => pending_damage
             .into_iter()
+            .flat_map(|pending| pending.dealers.iter().copied())
             .flat_map(|source_id| {
                 acted_on
                     .iter()
@@ -1205,6 +1226,7 @@ fn node_acted_on(
     state: &GameState,
     declared: &ResolvedAbility,
     bound: &ResolvedAbility,
+    damage: Option<&PendingDamage>,
 ) -> Vec<TargetRef> {
     match &bound.effect {
         Effect::Fight { .. } => super::fight::resolve_fight_fighters(state, bound)
@@ -1212,11 +1234,10 @@ fn node_acted_on(
             .flatten()
             .map(|(subject, fought)| vec![TargetRef::Object(subject), TargetRef::Object(fought)])
             .unwrap_or_default(),
-        // CR 120.1 + CR 702.26b: with no object to deal it, the damage reaches nothing.
-        Effect::DealDamage { .. } if super::deal_damage::lacks_damage_dealer(state, bound) => {
-            Vec::new()
-        }
-        Effect::DealDamage { .. } => super::deal_damage::damage_recipients(state, bound),
+        // CR 120.1 + CR 120.3: bound with its dealer (`PendingDamage::bind`).
+        Effect::DealDamage { .. } => damage
+            .map(|damage| damage.recipients.clone())
+            .unwrap_or_default(),
         Effect::Counter { .. } => super::counter::countered_targets(state, bound),
         Effect::Destroy { .. } => super::destroy::destroyed_targets(state, bound),
         Effect::Bounce { target, .. } => targeting::resolved_targets(bound, target, state)
