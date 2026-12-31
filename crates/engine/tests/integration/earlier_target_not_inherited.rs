@@ -16,6 +16,7 @@ use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{GameRng, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::keywords::Keyword;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -41,6 +42,10 @@ const SHAMAN_EN_KOR: &str = "{0}: The next 1 damage that would be dealt to this 
 const SLIP_OUT_THE_BACK: &str = "Put a +1/+1 counter on target creature. It phases out. (Treat it and anything attached to it as though they don't exist until its controller's next turn.)";
 
 const PROVOKE_THE_TROLLS: &str = "Provoke the Trolls deals 3 damage to any target. If a creature is dealt damage this way, it gets +5/+0 until end of turn.";
+
+const PLAY_WITH_FIRE: &str = "Play with Fire deals 2 damage to any target. If a player is dealt damage this way, scry 1. (Look at the top card of your library. You may put that card on the bottom.)";
+
+const DARKSTEEL_MYR: &str = "Indestructible (Damage and effects that say \"destroy\" don't destroy this creature. If its toughness is 0 or less, it still dies.)";
 
 const BURN_FROM_WITHIN: &str = "Burn from Within deals X damage to any target. If a creature is dealt damage this way, it loses indestructible until end of turn. If that creature would die this turn, exile it instead.";
 
@@ -118,6 +123,47 @@ fn redirect(
     runner
         .act(GameAction::ChooseDamageSource { source: spell })
         .expect("the spell is a legal source");
+}
+
+/// Where the picked redirect sends the damage: to P1 (Jade Monolith) or to Shaman en-Kor.
+fn redirect_destination(pick_jade: bool, shaman: ObjectId) -> TargetFilter {
+    if pick_jade {
+        TargetFilter::SpecificPlayer { id: P1 }
+    } else {
+        TargetFilter::SpecificObject { id: shaman }
+    }
+}
+
+/// CR 616.1: P1 picks the redirect that sends the paused damage to `destination`. Both sit on
+/// the damaged creature with the same label; only their destination differs.
+fn pick_redirect(runner: &mut GameRunner, destination: TargetFilter) {
+    let state = runner.state();
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::ReplacementChoice {
+                player: P1,
+                candidate_count: 2,
+                ..
+            }
+        ),
+        "got {:?}",
+        state.waiting_for
+    );
+    let pending = state.pending_replacement.as_ref().expect("paused damage");
+    let index = pending
+        .candidates
+        .iter()
+        .position(|rid| {
+            state.objects[&rid.source].replacement_definitions[rid.index as usize]
+                .redirect_target
+                .as_ref()
+                == Some(&destination)
+        })
+        .expect("the redirect is offered");
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("the redirect is a legal choice");
 }
 
 /// P1's red Hill Giant and white Shaman en-Kor with `counters` +1/+1 counters, plus the mana
@@ -256,39 +302,7 @@ fn redcap_melee_reads_the_recipient_after_the_affected_player_picks_a_redirect()
         redirect(&mut runner, jade, 0, giant, melee);
         runner.pass_both_players();
 
-        assert!(
-            matches!(
-                runner.state().waiting_for,
-                WaitingFor::ReplacementChoice {
-                    player: P1,
-                    candidate_count: 2,
-                    ..
-                }
-            ),
-            "got {:?}",
-            runner.state().waiting_for
-        );
-        // Both redirects sit on the giant with the same label; only their destination differs.
-        let destination = if pick_jade {
-            TargetFilter::SpecificPlayer { id: P1 }
-        } else {
-            TargetFilter::SpecificObject { id: shaman }
-        };
-        let state = runner.state();
-        let pending = state.pending_replacement.as_ref().expect("paused damage");
-        let index = pending
-            .candidates
-            .iter()
-            .position(|rid| {
-                state.objects[&rid.source].replacement_definitions[rid.index as usize]
-                    .redirect_target
-                    .as_ref()
-                    == Some(&destination)
-            })
-            .expect("the redirect is offered");
-        runner
-            .act(GameAction::ChooseReplacement { index })
-            .expect("the redirect is a legal choice");
+        pick_redirect(&mut runner, redirect_destination(pick_jade, shaman));
         let (_, offered) = settle(&mut runner, giant, lands[0]);
 
         assert_eq!(zone(&runner, melee), Zone::Graveyard);
@@ -308,6 +322,62 @@ fn redcap_melee_reads_the_recipient_after_the_affected_player_picks_a_redirect()
     }
 }
 
+/// CR 614.9 + CR 616.1: "if a player is dealt damage this way" reads who was dealt the damage
+/// after P1 picked where it goes. The spell's target is a creature either way.
+#[test]
+fn play_with_fire_scries_only_if_the_picked_redirect_sends_the_damage_to_a_player() {
+    for pick_jade in [true, false] {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_library_top(P0, &["Top", "Second"]);
+        let [giant, shaman] = add_giant_and_shaman(&mut scenario, 0);
+        let jade = scenario
+            .add_artifact_from_oracle(P1, "Jade Monolith", JADE_MONOLITH)
+            .id();
+        let fire = add_free_spell(&mut scenario, "Play with Fire", true, PLAY_WITH_FIRE);
+        scenario.with_mana_pool(P1, mana(&[ManaType::Colorless]));
+        let mut runner = scenario.build();
+        let library = |runner: &GameRunner| -> Vec<ObjectId> {
+            runner.state().players[0].library.iter().copied().collect()
+        };
+        let before = library(&runner);
+
+        runner.cast(fire).target_object(giant).commit();
+        redirect(&mut runner, shaman, 1, giant, fire);
+        redirect(&mut runner, jade, 0, giant, fire);
+        runner.pass_both_players();
+        pick_redirect(&mut runner, redirect_destination(pick_jade, shaman));
+
+        if pick_jade {
+            assert_eq!(
+                runner.state().waiting_for,
+                WaitingFor::ScryChoice {
+                    player: P0,
+                    cards: vec![before[0]],
+                }
+            );
+            // Nothing is kept on top.
+            runner
+                .act(GameAction::SelectCards { cards: vec![] })
+                .expect("the card can go to the bottom");
+        }
+        // Without a scry prompt, `settle` meets no choice at all.
+        settle(&mut runner, giant, giant);
+
+        assert_eq!(zone(&runner, fire), Zone::Graveyard);
+        assert_eq!(damage(&runner, giant), 0);
+        if pick_jade {
+            assert_eq!(runner.life(P1), 18);
+            assert_eq!(zone(&runner, shaman), Zone::Battlefield);
+            assert_eq!(library(&runner), [before[1], before[0]]);
+        } else {
+            assert_eq!(runner.life(P1), 20);
+            assert_eq!(zone(&runner, shaman), Zone::Graveyard);
+            assert_eq!(library(&runner), before);
+        }
+    }
+}
+
 /// CR 608.2c + CR 614.9: "it" is the creature that was dealt damage, not the target.
 #[test]
 fn provoke_the_trolls_pumps_the_creature_that_was_dealt_damage() {
@@ -317,7 +387,7 @@ fn provoke_the_trolls_pumps_the_creature_that_was_dealt_damage() {
     let provoke = add_free_spell(
         &mut scenario,
         "Provoke the Trolls",
-        false,
+        true,
         PROVOKE_THE_TROLLS,
     );
     let mut runner = scenario.build();
@@ -333,36 +403,42 @@ fn provoke_the_trolls_pumps_the_creature_that_was_dealt_damage() {
     assert_eq!(power(giant), Some(3));
 }
 
-/// CR 608.2c + CR 614.9: "that creature" is the one that was dealt damage. The target dies as
-/// usual later in the turn.
+/// CR 608.2c + CR 614.9: "it" and "that creature" are the one that was dealt damage. Darksteel
+/// Myr loses indestructible, so 1 damage would destroy it (CR 704.5g, CR 702.12b), and it is
+/// exiled instead. The target dies as usual later in the turn.
 #[test]
-fn burn_from_within_exiles_the_creature_that_was_dealt_damage() {
+fn burn_from_within_strips_indestructible_from_the_creature_that_was_dealt_damage() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
-    let [giant, shaman] = add_giant_and_shaman(&mut scenario, 0);
+    let [_, shaman] = add_giant_and_shaman(&mut scenario, 0);
+    let myr = scenario
+        .add_creature(P1, "Darksteel Myr", 0, 1)
+        .as_artifact_creature()
+        .from_oracle_text_with_keywords(&["Indestructible"], DARKSTEEL_MYR)
+        .id();
     let burn = scenario
-        .add_spell_to_hand_from_oracle(P0, "Burn from Within", true, BURN_FROM_WITHIN)
+        .add_spell_to_hand_from_oracle(P0, "Burn from Within", false, BURN_FROM_WITHIN)
         .with_mana_cost(ManaCost::Cost {
             shards: vec![ManaCostShard::X, ManaCostShard::Red],
             generic: 0,
         })
         .id();
-    let bolts =
-        [(); 2].map(|()| add_free_spell(&mut scenario, "Lightning Bolt", true, LIGHTNING_BOLT));
+    let bolt = add_free_spell(&mut scenario, "Lightning Bolt", true, LIGHTNING_BOLT);
     scenario.with_mana_pool(P0, mana(&[ManaType::Red, ManaType::Red]));
     let mut runner = scenario.build();
+    assert!(runner.state().objects[&myr].has_keyword(&Keyword::Indestructible));
 
-    runner.cast(burn).x(1).target_object(giant).commit();
-    redirect(&mut runner, shaman, 1, giant, burn);
-    settle(&mut runner, giant, giant);
-    assert_eq!(damage(&runner, shaman), 1);
-    assert_eq!(damage(&runner, giant), 0);
+    runner.cast(burn).x(1).target_object(shaman).commit();
+    runner.act(GameAction::PassPriority).expect("P0 passes");
+    runner.activate(shaman, 0).target_object(myr).resolve();
+    settle(&mut runner, shaman, shaman);
+    assert_eq!(zone(&runner, burn), Zone::Graveyard);
+    assert_eq!(zone(&runner, myr), Zone::Exile);
+    assert_eq!(damage(&runner, shaman), 0);
+    assert_eq!(zone(&runner, shaman), Zone::Battlefield);
 
-    for (bolt, creature) in bolts.into_iter().zip([shaman, giant]) {
-        runner.cast(bolt).target_object(creature).resolve();
-    }
-    assert_eq!(zone(&runner, shaman), Zone::Exile);
-    assert_eq!(zone(&runner, giant), Zone::Graveyard);
+    runner.cast(bolt).target_object(shaman).resolve();
+    assert_eq!(zone(&runner, shaman), Zone::Graveyard);
 }
 
 /// CR 608.2c: the sacrifice is P0's own artifact or creature, and the stun counter still goes

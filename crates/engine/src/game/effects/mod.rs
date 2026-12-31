@@ -37506,6 +37506,21 @@ fn resolve_chain_body(
                                     events,
                                 ))
                             })
+                        } else if let Some(run) =
+                            destroy::prepare_joined_destroy_run(state, iter_effective, events)
+                        {
+                            // The joined instruction owns this first hand-off now.
+                            state.last_parent_target_missing_reason = None;
+                            joined_run_tail = Some(run.tail_anchor);
+                            resolve_joined_step(state, iter_effective, events, |state, events| {
+                                destroy::resolve_joined_destroy_run(
+                                    state,
+                                    iter_effective,
+                                    run.requests,
+                                    events,
+                                );
+                                Ok(None)
+                            })
                         } else {
                             let portions =
                                 deal_damage::prepare_joined_damage_run(state, iter_effective).map(
@@ -37790,9 +37805,9 @@ fn resolve_chain_body(
         );
     }
 
-    // CR 608.2c + CR 608.2f: the joined instruction (a damage run, or a return
-    // whose targets are listed separately) has one result. Hand it to the first
-    // unconsumed clause from the last bound clause of the run.
+    // CR 608.2c + CR 608.2f: the joined instruction (a damage run, or a return or
+    // destruction whose objects are listed separately) has one result. Hand it to
+    // the first unconsumed clause from the last bound clause of the run.
     let ability = joined_run_tail.as_deref().unwrap_or(ability);
 
     // CR 608.2c: Extract the numeric result emitted by this parent effect for
@@ -41283,6 +41298,12 @@ pub(crate) fn is_instead_override(node: &ResolvedAbility) -> bool {
 /// payment, repetition, player fan-out, forwarded result, mode boundary or chosen
 /// group. A joined run admits only such nodes.
 pub(super) fn is_plain_instruction(ability: &ResolvedAbility) -> bool {
+    is_plain_mode_instruction(ability) && ability.modal_instruction_ordinal.is_none()
+}
+
+/// [`is_plain_instruction`], but also true for the first instruction of a chosen
+/// mode (CR 700.2).
+pub(super) fn is_plain_mode_instruction(ability: &ResolvedAbility) -> bool {
     !ability.optional
         && ability.optional_for.is_none()
         && ability.unless_pay.is_none()
@@ -41290,7 +41311,6 @@ pub(super) fn is_plain_instruction(ability: &ResolvedAbility) -> bool {
         && ability.repeat_until.is_none()
         && ability.player_scope.is_none()
         && !ability.forward_result
-        && ability.modal_instruction_ordinal.is_none()
         && ability.reads_chosen_group.is_none()
 }
 
