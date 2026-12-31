@@ -15,16 +15,22 @@ use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 use crate::types::zones::Zone;
 
-/// CR 608.2d: Use the same private-zone candidates for optional feasibility
-/// and the resolution-time selection prompt.
-pub(super) fn private_zone_selection<'a>(
+/// CR 608.2d: Use the same candidates for optional feasibility and the
+/// resolution-time selection prompt.
+pub(super) fn resolution_zone_selection<'a>(
     state: &'a GameState,
     ability: &'a ResolvedAbility,
     target: &'a TargetFilter,
 ) -> Option<(PlayerId, Zone, impl Iterator<Item = ObjectId> + 'a)> {
     let source_zone = target.extract_in_zone()?;
-    if !matches!(source_zone, Zone::Hand | Zone::Library) {
-        return None;
+    match source_zone {
+        Zone::Hand | Zone::Library => {}
+        // CR 115.10a: "target card from a graveyard" was chosen on announcement
+        // and may be in any graveyard; only an untargeted card is chosen here.
+        Zone::Graveyard if ability.target_choice_timing == TargetChoiceTiming::Resolution => {}
+        Zone::Graveyard | Zone::Battlefield | Zone::Stack | Zone::Exile | Zone::Command => {
+            return None;
+        }
     }
     let choosing_player =
         crate::game::effects::controller_for_relative_filter(state, ability, target);
@@ -32,7 +38,8 @@ pub(super) fn private_zone_selection<'a>(
     let candidates = match source_zone {
         Zone::Hand => &player.hand,
         Zone::Library => state.library_of(choosing_player),
-        Zone::Battlefield | Zone::Graveyard | Zone::Stack | Zone::Exile | Zone::Command => {
+        Zone::Graveyard => state.graveyard_of(choosing_player),
+        Zone::Battlefield | Zone::Stack | Zone::Exile | Zone::Command => {
             return None;
         }
     };
@@ -58,6 +65,10 @@ pub fn resolve(
     ability: &ResolvedAbility,
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
+    // CR 608.2c + CR 614.6: this instruction owns its library-arrival result.
+    // Start false so an early no-op return cannot inherit an earlier
+    // placement's arrival; a delivery batch overwrites it on completion.
+    state.last_put_at_library_position_arrived = false;
     let (position, target_filter, count_expr, arranger_filter) = match &ability.effect {
         Effect::PutAtLibraryPosition {
             position,
@@ -210,20 +221,26 @@ pub fn resolve(
                     })
                     .collect(),
             },
-            None => state
-                .objects
-                .iter()
-                .filter(|(id, obj)| {
-                    obj.zone == Zone::Exile
-                        && crate::game::filter::matches_target_filter(
-                            state,
-                            **id,
-                            &target_filter,
-                            &ctx,
-                        )
-                })
-                .map(|(id, _)| *id)
-                .collect(),
+            None => {
+                let mut scanned: Vec<ObjectId> = state
+                    .objects
+                    .iter()
+                    .filter(|(id, obj)| {
+                        obj.zone == Zone::Exile
+                            && crate::game::filter::matches_target_filter(
+                                state,
+                                **id,
+                                &target_filter,
+                                &ctx,
+                            )
+                    })
+                    .map(|(id, _)| *id)
+                    .collect();
+                // CR 401.4 + CR 608.2f: the cards go into libraries together, so the
+                // scan takes the mass-move member order, not the object map's hash order.
+                crate::game::effects::change_zone::sort_mass_move_members(state, &mut scanned);
+                scanned
+            }
         };
         // CR 701.20e: Look-then-cast tails put uncast looked-at cards on the
         // bottom via `ExiledBySource`, but those cards remain in the library.
@@ -250,8 +267,12 @@ pub fn resolve(
         let effective_filter =
             crate::game::targeting::resolve_tracked_set_sentinel(state, target_filter.clone());
         let ctx = crate::game::filter::FilterContext::from_ability(ability);
-        // CR 730.3c: the members, then the components this reader finds (D2, D7, D4);
+        // CR 731.3c: the members, then the components this reader finds (D2, D7, D4);
         // the library retain below keeps the reader's own zone scope.
+        let scans_object_map = !matches!(
+            effective_filter,
+            TargetFilter::TrackedSet { .. } | TargetFilter::TrackedSetFiltered { .. }
+        );
         let candidate_ids: Vec<ObjectId> = match &effective_filter {
             TargetFilter::TrackedSet { id } => {
                 crate::game::merge::tracked_set_found_objects(state, *id, Some(ability), None)
@@ -281,9 +302,16 @@ pub fn resolve(
                     )
             })
             .collect();
+        // CR 401.4 + CR 608.2f: as the exile scan above.
+        if scans_object_map {
+            crate::game::effects::change_zone::sort_mass_move_members(
+                state,
+                &mut collected_targets,
+            );
+        }
     }
 
-    // CR 115.1 + CR 400.2: When the filter specifies a private zone (hand/library)
+    // CR 115.1 + CR 608.2d: When the filter specifies a hand, library or graveyard
     // and no targets were pre-selected during casting (because the Oracle text does
     // not say "target"), present an EffectZoneChoice for resolution-time selection.
     // This covers an exact count — Brainstorm ("put two cards from your hand on top
@@ -377,9 +405,9 @@ pub fn resolve(
             });
             return Ok(());
         }
-        let private_selection = private_zone_selection(state, ability, &target_filter)
+        let zone_selection = resolution_zone_selection(state, ability, &target_filter)
             .map(|(player, zone, eligible)| (player, zone, eligible.collect::<Vec<_>>()));
-        if let Some((choosing_player, source_zone, eligible)) = private_selection {
+        if let Some((choosing_player, source_zone, eligible)) = zone_selection {
             let eligible_count = eligible.len();
             if eligible.is_empty() {
                 events.push(GameEvent::EffectResolved {
@@ -389,7 +417,8 @@ pub fn resolve(
                 });
                 return Ok(());
             }
-            state.waiting_for = WaitingFor::EffectZoneChoice {
+            state.set_waiting_for(WaitingFor::EffectZoneChoice {
+                prior_choices: Default::default(),
                 performed_by: None,
                 player: choosing_player,
                 cards: eligible,
@@ -425,7 +454,8 @@ pub fn resolve(
                 enters_modified_if: None,
                 duration: None,
                 privacy_zones: None,
-            };
+                entry_withheld: None,
+            });
             return Ok(());
         }
         // CR 701.23b: A search/forward continuation that found nothing — fail to
@@ -451,7 +481,8 @@ pub fn resolve(
     // CR 115.1 + CR 608.2c: When more tracked-set library candidates exist
     // than the placement count allows, prompt before auto-picking the first.
     if collected_targets.len() > expected && expected > 0 {
-        state.waiting_for = WaitingFor::EffectZoneChoice {
+        state.set_waiting_for(WaitingFor::EffectZoneChoice {
+            prior_choices: Default::default(),
             performed_by: None,
             player: ability.controller,
             cards: collected_targets,
@@ -514,7 +545,8 @@ pub fn resolve(
             enters_modified_if: None,
             duration: None,
             privacy_zones: None,
-        };
+            entry_withheld: None,
+        });
         return Ok(());
     }
 
@@ -649,6 +681,7 @@ pub fn resolve(
             source_id: ability.source_id,
             removed_exile_links,
             looked_at_bottom_selection,
+            settled_zone_changed_ids: None,
         }),
         events,
     );

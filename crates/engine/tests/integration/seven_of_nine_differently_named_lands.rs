@@ -21,6 +21,7 @@
 //!   - CR 613.4b: "base power and toughness become 7/9" applies in layer 7b,
 //!     beneath counters (layer 7c).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -150,7 +151,7 @@ fn activation_refused_with_six_differently_named_lands() {
     ]);
     let pt_before = {
         let obj = &runner.state().objects[&seven];
-        (obj.power, obj.toughness)
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
     };
     let result = runner.act(GameAction::ActivateAbility {
         source_id: seven,
@@ -163,7 +164,10 @@ fn activation_refused_with_six_differently_named_lands() {
         "refused by the activation restriction, got {err:?}"
     );
     let obj = &runner.state().objects[&seven];
-    assert_eq!((obj.power, obj.toughness), pt_before);
+    assert_eq!(
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+        pt_before
+    );
     assert!(runner.state().stack.is_empty());
     assert_eq!(
         runner.state().players[P0.0 as usize].mana_pool.total(),

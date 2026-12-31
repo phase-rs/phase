@@ -1,4 +1,4 @@
-//! CR 117.3d + CR 117.4 + CR 723.5 + CR 805.5a/b: a "Pass turn" request armed
+//! CR 117.3d + CR 117.4 + CR 724.5 + CR 805.5a/b: a "Pass turn" request armed
 //! with `FirstPass::UnlessResponse` holds the window only when the seat can
 //! respond to what is on the stack.
 //!
@@ -21,7 +21,7 @@
 //!
 //! On a Mindslaver turn the request, its record, the yields and the published
 //! hand-back all belong to the player who answers for the controlled seat (CR
-//! 723.5): the tests in the "Pass turn on a Mindslaver turn" section drive that
+//! 724.5): the tests in the "Pass turn on a Mindslaver turn" section drive that
 //! through the public actions only.
 
 use super::support::shared_card_db;
@@ -943,7 +943,10 @@ fn tap_for_mana(runner: &mut GameRunner, source: ObjectId) {
         .core_types
         .contains(&CoreType::Land);
     let action = if is_land {
-        GameAction::TapLandForMana { selection }
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        }
     } else {
         GameAction::ActivateManaSource { selection }
     };
@@ -1825,7 +1828,7 @@ fn pass_turn_hands_back_a_later_batch_once_of_its_own() {
     assert_eq!(runner.state().players[1].life, life_before + 12);
 }
 
-/// CR 117.3d + CR 723.5: a standing Auto-pass outranks the recurring-trigger
+/// CR 117.3d + CR 724.5: a standing Auto-pass outranks the recurring-trigger
 /// hand-back, both where the runner drives the seat and where the window's
 /// recommendation is published.
 #[test]
@@ -1955,7 +1958,7 @@ fn pass_turn_publishes_nothing_for_a_standard_seat() {
 }
 
 // ---------------------------------------------------------------------------
-// Pass turn on a Mindslaver turn (CR 723.5), through the public actions only
+// Pass turn on a Mindslaver turn (CR 724.5), through the public actions only
 // ---------------------------------------------------------------------------
 
 /// Three seats: P0 is the controller, P1 the controlled seat (the active player
@@ -2065,7 +2068,7 @@ fn controlled_recurring_upkeep(db: &CardDatabase) -> (GameRunner, ObjectId, usiz
     (runner, warden, battlefield_before)
 }
 
-/// CR 723.5: only the player who answers for the controlled seat arms its Pass
+/// CR 724.5: only the player who answers for the controlled seat arms its Pass
 /// turn (P1 is the seat the controller answers for, and P2 is no authorized
 /// submitter of P1's window). P1 and P2 are refused, and nothing was stored by the refusals; P0's
 /// request lands on the controlled seat as a reaction-aware record installed by
@@ -2228,7 +2231,7 @@ fn held_batch_five() -> HandBack {
 }
 
 /// What the game publishes at a hand-back to the controlled seat's controller
-/// (CR 723.5), and to nobody else: P0 is told the window is its own, names the
+/// (CR 724.5), and to nobody else: P0 is told the window is its own, names the
 /// Warden's trigger on top, and holds the request's cancellation; P1 and P2 are
 /// told nothing and cannot submit. The projections are taken on copies.
 fn assert_held_for_the_controller(runner: &GameRunner, warden: ObjectId) {
@@ -2313,7 +2316,7 @@ fn assert_released_to_the_controller(runner: &GameRunner) {
     }
 }
 
-/// CR 117.3d + CR 723.5 + CR 603.2: P0 arms the controlled seat's Pass turn
+/// CR 117.3d + CR 724.5 + CR 603.2: P0 arms the controlled seat's Pass turn
 /// through the public `SetAutoPass`, and four ordinary rounds of Soul Warden's
 /// trigger spend the record. The fifth round, the trigger from the last
 /// Saproling, is handed back to the seat that answers for P1: the runner
@@ -2358,7 +2361,7 @@ fn pass_turn_armed_through_the_controller_is_handed_back_to_the_controller() {
     assert_eq!(rounds_for(&runner, P1, "Soul Warden"), 4);
 }
 
-/// CR 723.5: a yield stored by the controlled seat, or by a bystander, is not
+/// CR 724.5: a yield stored by the controlled seat, or by a bystander, is not
 /// the controller's pre-commitment, so the fifth round is still handed back and
 /// published exactly as without a yield. P1's own yield is inert while P0
 /// answers for it; P2, the trigger's own controller, yields to its own Warden.
@@ -2400,7 +2403,7 @@ fn a_controlled_seats_own_yield_leaves_the_recurring_trigger_handed_back() {
     }
 }
 
-/// CR 723.5 + CR 117.3d: the controller's yield is the pre-commitment that
+/// CR 724.5 + CR 117.3d: the controller's yield is the pre-commitment that
 /// counts for the controlled seat's window. Yielded from the first Warden
 /// trigger on, the record still spends its four rounds and the fifth is passed
 /// like the others, with or without P1's own yield beside it. And yielded at the
@@ -3048,7 +3051,10 @@ fn pass_turn_survives_manual_payment_and_cancel_inside_a_mana_ability() {
             .find(|selection| selection.source.object_id == mountain)
             .expect("the Mountain can pay");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
         .expect("P0 pays with a Mountain");
     assert_kept(&runner);
 

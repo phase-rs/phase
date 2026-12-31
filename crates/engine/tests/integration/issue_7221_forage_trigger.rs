@@ -2,6 +2,7 @@
 //! must publish the generic player-action event that drives "Whenever you
 //! forage" triggers. Declining or failing to perform the action must not.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, Effect, EffectScope, ReplacementDefinition, TapStateChange,
@@ -95,7 +96,11 @@ fn plus_one_counters(runner: &GameRunner, object_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&object_id)
-        .and_then(|object| object.counters.get(&CounterType::Plus1Plus1))
+        .and_then(|object| {
+            object
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+        })
         .copied()
         .unwrap_or(0)
 }

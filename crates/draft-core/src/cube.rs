@@ -2,13 +2,16 @@ use rand::seq::SliceRandom;
 use serde::Serialize;
 
 use engine::database::CardDatabase;
+use engine::game::deck_loading::DeckEntry;
 use engine::parser::oracle::draft_effect_from_oracle_text;
-use engine::types::card::CardFace;
-use engine::types::card_type::CoreType;
+use engine::types::card_type::{CardType, CoreType};
 use engine::types::mana::ManaColor;
 
 use crate::pack_source::PackSource;
-use crate::types::{DeckAddableCards, DraftCardInstance, DraftConfig, DraftError, DraftPack};
+use crate::types::{
+    DeckAddableCards, DraftCardInstance, DraftConfig, DraftError, DraftPack, DraftSession,
+    DraftSource,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CubeListEntry {
@@ -28,6 +31,19 @@ pub enum CubeImportError {
     InvalidLine { line: usize },
     #[error("card not found: {name}")]
     UnknownCard { name: String },
+    #[error("too many custom addable cards: {count} (at most {max})")]
+    TooManyAddableCards { count: usize, max: usize },
+}
+
+/// Every import error in its own words (each variant's message), joined: the
+/// text a player reads when a cube cannot start, with the counts and limits
+/// the errors carry.
+pub fn describe_cube_import_errors(errors: &[CubeImportError]) -> String {
+    errors
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 pub fn parse_cube_list(text: &str) -> Result<Vec<CubeListEntry>, Vec<CubeImportError>> {
@@ -114,8 +130,15 @@ pub fn cube_cards_from_entries(
             continue;
         };
 
+        let entry_card = DeckEntry::from_resolved_face(db, face, 1);
         for copy in 0..entry.count {
-            cards.push(card_instance_from_face(face, cards.len(), copy));
+            let index = cards.len();
+            cards.push(card_instance_from_entry(
+                db,
+                &entry_card,
+                format!("cube-source-{index}-{copy}"),
+                (index + 1).to_string(),
+            ));
         }
     }
 
@@ -144,6 +167,13 @@ pub fn resolve_addable_cards(
     custom.sort();
     custom.dedup();
     resolved.custom = custom;
+    // The bound every view's `addable_cards` (and so every P2P guest) relies on.
+    if let Err(limit) = resolved.admit_custom_limit() {
+        errors.push(CubeImportError::TooManyAddableCards {
+            count: limit.count,
+            max: limit.max,
+        });
+    }
 
     if errors.is_empty() {
         Ok(resolved)
@@ -152,22 +182,105 @@ pub fn resolve_addable_cards(
     }
 }
 
-fn card_instance_from_face(face: &CardFace, index: usize, copy: u32) -> DraftCardInstance {
+/// CR 712.6a + CR 710.2 + CR 716.4 + CR 202.3d + CR 709.4b + CR 709.4c: a Cube
+/// copy carries the whole card's characteristics off the battlefield and stack,
+/// read through the engine's one off-stack authority
+/// (`DeckEntry::from_resolved_face`): a double-faced card listed by any face is
+/// its front face (name, type line, rules text), a flip or adventurer card has
+/// its normal characteristics, and a split card's mana value is the combined
+/// value of both halves, with the card types of either half.
+fn card_instance_from_entry(
+    db: &CardDatabase,
+    entry: &DeckEntry,
+    instance_id: String,
+    collector_number: String,
+) -> DraftCardInstance {
+    let face = entry.off_stack_face();
     DraftCardInstance {
-        instance_id: format!("cube-source-{index}-{copy}"),
-        name: face.name.clone(),
+        instance_id,
         set_code: "CUBE".to_string(),
-        collector_number: format!("{}", index + 1),
+        collector_number,
         printing: None,
         rarity: "cube".to_string(),
-        colors: face.color_identity.iter().map(mana_color_letter).collect(),
-        cmc: face.mana_cost.mana_value().min(u32::from(u8::MAX)) as u8,
-        type_line: type_line(face),
+        name: face.name.clone(),
+        colors: card_colors(db, entry),
+        cmc: u8::try_from(entry.off_stack_mana_value()).unwrap_or(u8::MAX),
+        type_line: type_line(entry.off_stack_card_type()),
+        land_kind: Some(crate::workspace::land_kind_for_card_type(
+            entry.off_stack_card_type(),
+        )),
         draft_effect: face
             .oracle_text
             .as_deref()
             .and_then(draft_effect_from_oracle_text),
     }
+}
+
+/// Refresh saved Cube copies, including undealt packs and the FIFO audit inventory.
+/// Old snapshots cached the characteristics of just one face.
+pub fn refresh_cube_copies(
+    session: &mut DraftSession,
+    db: Option<&CardDatabase>,
+) -> Result<(), String> {
+    if !matches!(session.config.source, DraftSource::Cube { .. }) {
+        return Ok(());
+    }
+    let refresh = |card: &mut DraftCardInstance| -> Result<(), String> {
+        let db = db.ok_or("Cannot restore Cube without the card database")?;
+        let face = db
+            .get_face_by_name(&card.name)
+            .ok_or_else(|| format!("Cannot restore Cube: card not found: {}", card.name))?;
+        let entry = DeckEntry::from_resolved_face(db, face, 1);
+        *card = DraftCardInstance {
+            // Accepted decks match a saved copy by both ID and name. Only
+            // fresh imports may replace a back-face name with the front face.
+            name: std::mem::take(&mut card.name),
+            printing: card.printing.take(),
+            set_code: std::mem::take(&mut card.set_code),
+            rarity: std::mem::take(&mut card.rarity),
+            ..card_instance_from_entry(
+                db,
+                &entry,
+                std::mem::take(&mut card.instance_id),
+                std::mem::take(&mut card.collector_number),
+            )
+        };
+        Ok(())
+    };
+    session.pools.iter_mut().flatten().try_for_each(refresh)?;
+    for pack in session
+        .packs_by_seat
+        .iter_mut()
+        .flatten()
+        .chain(session.current_pack.iter_mut().flatten())
+    {
+        pack.0.iter_mut().try_for_each(refresh)?;
+    }
+    if let Some(fifo) = &mut session.fifo {
+        for queued in fifo.seats.iter_mut().flat_map(|seat| &mut seat.queue) {
+            queued.pack.0.iter_mut().try_for_each(refresh)?;
+        }
+        for record in fifo.cards.values_mut() {
+            refresh(&mut record.card)?;
+        }
+    }
+    if let Some(stack) = &mut session.shared_stack {
+        stack
+            .main_stack
+            .iter_mut()
+            .chain(stack.piles.iter_mut().flatten())
+            .chain(stack.forced_draws.iter_mut().flatten())
+            .try_for_each(refresh)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn card_colors(db: &CardDatabase, entry: &DeckEntry) -> Vec<String> {
+    mana_color_letters(&db.off_stack_colors_for_face(entry.off_stack_face()))
+}
+
+pub(crate) fn mana_color_letters(colors: &[ManaColor]) -> Vec<String> {
+    colors.iter().map(mana_color_letter).collect()
 }
 
 fn mana_color_letter(color: &ManaColor) -> String {
@@ -181,18 +294,17 @@ fn mana_color_letter(color: &ManaColor) -> String {
     .to_string()
 }
 
-fn type_line(face: &CardFace) -> String {
-    let core = face
-        .card_type
+pub(crate) fn type_line(card_type: &CardType) -> String {
+    let core = card_type
         .core_types
         .iter()
         .map(core_type_name)
         .collect::<Vec<_>>()
         .join(" ");
-    if face.card_type.subtypes.is_empty() {
+    if card_type.subtypes.is_empty() {
         core
     } else {
-        format!("{} — {}", core, face.card_type.subtypes.join(" "))
+        format!("{} — {}", core, card_type.subtypes.join(" "))
     }
 }
 
@@ -289,6 +401,7 @@ mod tests {
     use rand_chacha::ChaCha8Rng;
 
     use super::*;
+    use crate::types::MAX_CUSTOM_ADDABLE_CARDS;
     use crate::types::{
         DeckAddableCards, DraftKind, DraftSource, PodPolicy, SpectatorVisibility, TournamentFormat,
     };
@@ -315,6 +428,7 @@ mod tests {
                 colors: Vec::new(),
                 cmc: 0,
                 type_line: String::new(),
+                land_kind: None,
                 draft_effect: None,
             })
             .collect();
@@ -414,6 +528,119 @@ mod tests {
         );
     }
 
+    /// CR 202.3d + CR 709.4b + CR 709.4c + CR 712.6a: a Cube copy reports the
+    /// whole card off the stack, whichever face the list names: a split card's
+    /// combined mana value under either half's name, and a double-faced card
+    /// named by its back face as its front face.
+    #[test]
+    fn cube_import_reads_off_stack_characteristics_of_real_split_and_double_faced_cards() {
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let list = parse_cube_list(
+            "1 Fire\n1 Ice\n1 Bala Ged Sanctuary\n1 Bala Ged Recovery\n1 Seat of the Synod\n",
+        )
+        .unwrap();
+        let cards = cube_cards_from_entries(&list, &db).unwrap();
+        let summary: Vec<(&str, u8, &str)> = cards
+            .iter()
+            .map(|card| (card.name.as_str(), card.cmc, card.type_line.as_str()))
+            .collect();
+        assert_eq!(
+            summary,
+            [
+                ("Fire", 4, "Instant"),
+                ("Ice", 4, "Instant"),
+                ("Bala Ged Recovery", 3, "Sorcery"),
+                ("Bala Ged Recovery", 3, "Sorcery"),
+                ("Seat of the Synod", 0, "Artifact Land"),
+            ]
+        );
+        // CR 105.2 + CR 709.4b: both halves contribute colors, rules text does not.
+        assert!(cards[4].colors.is_empty());
+        assert_eq!(cards[2].colors, ["G"]);
+        use crate::view::{
+            project_pool_listing, DraftPoolGroupKind, PoolGroupingKey, PoolListingRequest,
+        };
+        for (color, group, ids) in [
+            (
+                DraftPoolGroupKind::Colorless,
+                DraftPoolGroupKind::Colorless,
+                vec!["cube-source-4-0"],
+            ),
+            (
+                DraftPoolGroupKind::Blue,
+                DraftPoolGroupKind::Multicolor,
+                vec!["cube-source-0-0", "cube-source-1-0"],
+            ),
+            (
+                DraftPoolGroupKind::Red,
+                DraftPoolGroupKind::Multicolor,
+                vec!["cube-source-0-0", "cube-source-1-0"],
+            ),
+        ] {
+            let listing = project_pool_listing(
+                &cards,
+                &PoolListingRequest {
+                    distribution: None,
+                    grouping: PoolGroupingKey::Color,
+                    order: None,
+                    filter: crate::view::PoolFilter {
+                        colors: vec![color],
+                        ..Default::default()
+                    },
+                },
+            );
+            assert_eq!(listing.groups.len(), 1);
+            assert_eq!(listing.groups[0].kind, group);
+            assert_eq!(listing.groups[0].instance_ids, ids);
+        }
+        assert_eq!(cards[0].colors, ["U", "R"]);
+        assert_eq!(cards[1].colors, ["U", "R"]);
+
+        // The Pool's ordering and mana-value filter read those values.
+        let filter = crate::view::PoolFilter {
+            mana_value: Some(crate::view::ManaValueRange {
+                min: 4,
+                max: Some(4),
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::view::filter_pool_listing(&cards, &filter),
+            ["cube-source-0-0", "cube-source-1-0"]
+        );
+    }
+
+    #[test]
+    fn cube_devoid_is_colorless_even_with_colored_mana_symbols() {
+        use crate::view::{
+            project_pool_listing, DraftPoolGroupKind, PoolGroupingKey, PoolListingRequest,
+        };
+        let db = CardDatabase::from_integration_fixture_typing_faces_on_read()
+            .expect("integration fixture loads");
+        let cards =
+            cube_cards_from_entries(&parse_cube_list("1 Kozilek's Return").unwrap(), &db).unwrap();
+        let listing = |color| {
+            project_pool_listing(
+                &cards,
+                &PoolListingRequest {
+                    distribution: None,
+                    grouping: PoolGroupingKey::Color,
+                    order: None,
+                    filter: crate::view::PoolFilter {
+                        colors: vec![color],
+                        ..Default::default()
+                    },
+                },
+            )
+        };
+        let colorless = listing(DraftPoolGroupKind::Colorless);
+        assert_eq!(colorless.matching, 1);
+        assert_eq!(colorless.groups[0].kind, DraftPoolGroupKind::Colorless);
+        assert_eq!(colorless.groups[0].instance_ids, ["cube-source-0-0"]);
+        assert_eq!(listing(DraftPoolGroupKind::Red).matching, 0);
+    }
+
     #[test]
     fn cube_cards_unknown_name_without_oracle_id_still_errors() {
         let db = CardDatabase::from_json_str("{}").unwrap();
@@ -429,6 +656,62 @@ mod tests {
         ));
     }
 
+    /// A database of `count` distinct vanilla creatures, "Card 0000" onward.
+    fn database_of(count: usize) -> CardDatabase {
+        let map: serde_json::Map<String, serde_json::Value> = (0..count)
+            .map(|index| {
+                let name = format!("Card {index:04}");
+                (
+                    name.to_lowercase(),
+                    serde_json::json!({
+                        "name": name,
+                        "mana_cost": { "type": "NoCost" },
+                        "card_type": { "supertypes": [], "core_types": ["Creature"], "subtypes": [] },
+                        "power": null, "toughness": null, "loyalty": null, "defense": null,
+                        "oracle_text": null, "non_ability_text": null, "flavor_name": null,
+                        "keywords": [], "abilities": [], "triggers": [], "static_abilities": [], "replacements": [],
+                        "color_override": null, "legalities": {}
+                    }),
+                )
+            })
+            .collect();
+        CardDatabase::from_json_str(&serde_json::Value::Object(map).to_string()).unwrap()
+    }
+
+    // The bound a P2P guest relies on: no cube may authorize more custom
+    // addable names than `MAX_CUSTOM_ADDABLE_CARDS`; exactly that many import.
+    #[test]
+    fn resolve_addable_cards_refuses_more_custom_names_than_the_cap() {
+        let db = database_of(MAX_CUSTOM_ADDABLE_CARDS + 1);
+        let addable = |count: usize| DeckAddableCards {
+            policy: crate::types::DeckAddableCardPolicy::CustomOnly,
+            custom: (0..count).map(|index| format!("Card {index:04}")).collect(),
+        };
+        let resolved = resolve_addable_cards(&addable(MAX_CUSTOM_ADDABLE_CARDS), &db).unwrap();
+        assert_eq!(resolved.custom.len(), MAX_CUSTOM_ADDABLE_CARDS);
+        let errors =
+            resolve_addable_cards(&addable(MAX_CUSTOM_ADDABLE_CARDS + 1), &db).unwrap_err();
+        assert_eq!(
+            errors,
+            vec![CubeImportError::TooManyAddableCards {
+                count: MAX_CUSTOM_ADDABLE_CARDS + 1,
+                max: MAX_CUSTOM_ADDABLE_CARDS,
+            }]
+        );
+        // The player reads the count and the limit.
+        assert_eq!(
+            describe_cube_import_errors(&errors),
+            format!(
+                "too many custom addable cards: {} (at most {MAX_CUSTOM_ADDABLE_CARDS})",
+                MAX_CUSTOM_ADDABLE_CARDS + 1
+            )
+        );
+        // The same name listed twice counts once.
+        let mut repeated = addable(MAX_CUSTOM_ADDABLE_CARDS);
+        repeated.custom.push("Card 0000".to_string());
+        assert!(resolve_addable_cards(&repeated, &db).is_ok());
+    }
+
     #[test]
     fn resolve_addable_cards_reports_unknown_custom_card() {
         let db = CardDatabase::from_json_str("{}").unwrap();
@@ -441,5 +724,143 @@ mod tests {
             &errors[0],
             CubeImportError::UnknownCard { name } if name == "Not A Card"
         ));
+    }
+
+    /// CR 205.4c: the pool a cube host publishes to a guest who drafted Barry's
+    /// Land, Snow-Covered Wastes and Savannah, made by the real import, draft
+    /// and view projection. The client feeds this recorded view through the
+    /// draft wire to a guest without card data (`LimitedDeckBuilder.test.tsx`),
+    /// so a classification lost here or on the way fails a test.
+    ///
+    /// Re-record with `UPDATE_WIRE_GOLDEN=1`.
+    #[test]
+    fn a_cube_guests_published_pool_carries_each_land_classification() {
+        use engine::types::player::PlayerId;
+
+        use crate::session::apply;
+        use crate::types::{DeckAddableCardPolicy, DraftAction, DraftSeat, DraftStatus};
+
+        let land = |name: &str, supertypes: &[&str], subtypes: &[&str], text: &str| {
+            serde_json::json!({
+                "name": name,
+                "mana_cost": { "type": "NoCost" },
+                "card_type": {
+                    "supertypes": supertypes, "core_types": ["Land"], "subtypes": subtypes,
+                },
+                "power": null, "toughness": null, "loyalty": null, "defense": null,
+                "oracle_text": text, "non_ability_text": null, "flavor_name": null,
+                "keywords": [], "abilities": [], "triggers": [], "static_abilities": [],
+                "replacements": [], "color_override": null, "legalities": {}
+            })
+        };
+        let db = CardDatabase::from_json_str(
+            &serde_json::json!({
+                "barry's land": land("Barry's Land", &["Basic"], &["Cloud"], "{T}: Add {C}."),
+                "snow-covered wastes":
+                    land("Snow-Covered Wastes", &["Basic", "Snow"], &[], "{T}: Add {C}."),
+                "savannah": land("Savannah", &[], &["Forest", "Plains"], "({T}: Add {G} or {W}.)"),
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let entries = parse_cube_list("2 Barry's Land\n2 Snow-Covered Wastes\n2 Savannah").unwrap();
+        let source = CubePackSource::new(cube_cards_from_entries(&entries, &db).unwrap());
+        let config = DraftConfig {
+            flow: crate::types::DraftFlow::LegacyBarrier,
+            selection_policy: crate::types::DraftSelectionPolicy::default(),
+            clock_policy: crate::types::DraftClockPolicy::default(),
+            source: DraftSource::Cube {
+                id: "cube".to_string(),
+                name: "Cube".to_string(),
+            },
+            set_code: "cube".to_string(),
+            kind: DraftKind::Premier,
+            pod_size: 2,
+            cards_per_pack: 3,
+            pack_count: 1,
+            min_deck_size: 3,
+            addable_cards: DeckAddableCards {
+                policy: DeckAddableCardPolicy::CustomOnly,
+                custom: vec!["Island".to_string()],
+            },
+            rng_seed: 1,
+            tournament_format: TournamentFormat::Swiss,
+            pod_policy: PodPolicy::Competitive,
+            spectator_visibility: SpectatorVisibility::Public,
+        };
+        let seats = (0..2)
+            .map(|seat| DraftSeat::Human {
+                player_id: PlayerId(seat),
+                display_name: format!("Player {seat}"),
+            })
+            .collect();
+        let mut session = DraftSession::new(config, seats, "cube-guest".to_string());
+        apply(&mut session, DraftAction::StartDraft, Some(&source)).unwrap();
+        // The guest (seat 1) takes a land it does not hold yet, and the host
+        // (seat 0) one the guest already holds, so the guest gets all three.
+        for _ in 0..3 {
+            for seat in [1, 0] {
+                let guest_holds: HashSet<&str> = session.pools[1]
+                    .iter()
+                    .map(|card| card.name.as_str())
+                    .collect();
+                let pack = &session.current_pack[usize::from(seat)].as_ref().unwrap().0;
+                let picked = pack
+                    .iter()
+                    .find(|card| guest_holds.contains(card.name.as_str()) == (seat == 0))
+                    .unwrap_or(&pack[0])
+                    .instance_id
+                    .clone();
+                let pick = DraftAction::Pick {
+                    seat,
+                    card_instance_ids: vec![picked],
+                };
+                apply(&mut session, pick, None).unwrap();
+            }
+        }
+        assert_eq!(session.status, DraftStatus::Deckbuilding);
+
+        let view = serde_json::to_value(crate::view::filter_for_player(&session, 1)).unwrap();
+        let mut kinds: Vec<(&str, &str)> = view["pool"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|card| {
+                (
+                    card["name"].as_str().unwrap(),
+                    card["land_kind"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        kinds.sort_unstable();
+        assert_eq!(
+            kinds,
+            [
+                ("Barry's Land", "basic"),
+                ("Savannah", "nonbasic"),
+                ("Snow-Covered Wastes", "basic"),
+            ]
+        );
+
+        let published = serde_json::json!({
+            "pool": view["pool"],
+            "addable_cards": view["addable_cards"],
+        });
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../client/src/test/fixtures/cube-guest-lands-view.json"
+        );
+        if std::env::var_os("UPDATE_WIRE_GOLDEN").is_some() {
+            let text = serde_json::to_string_pretty(&published).unwrap();
+            std::fs::write(path, format!("{text}\n")).expect("write the cube guest view golden");
+        }
+        let committed: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(path).expect("committed cube guest view golden"),
+        )
+        .unwrap();
+        assert_eq!(
+            published, committed,
+            "the client's cube guest view golden drifted; re-run with UPDATE_WIRE_GOLDEN=1"
+        );
     }
 }

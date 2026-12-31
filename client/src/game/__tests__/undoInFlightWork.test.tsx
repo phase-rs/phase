@@ -543,18 +543,17 @@ describe("work in flight when Undo is pressed", () => {
     expect(useGameStore.getState().gameState).toEqual(AFTER_AI_PLAY);
   });
 
-  it("takes back a store dispatch the engine is still answering when Z is pressed", async () => {
+  it("takes back a queued action the engine is still answering when Z is pressed", async () => {
     const { adapter, applies, appliesSlowly } = await startGame();
 
-    // The store's own dispatch (the Pass button, mana payment, most modals)
-    // checkpoints the first tap.
+    // Two queued reversible taps: the first checkpoints, and the engine's reply
+    // to the second is still outstanding when Z is pressed.
     applies(AFTER_FIRST_TAP, FIRST_TAP);
-    await useGameStore.getState().dispatch(FOREST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
     expect(useGameStore.getState().stateHistory).toHaveLength(1);
 
-    // The engine is still answering the second tap when Z is pressed.
     const finishSecondTap = appliesSlowly(AFTER_SECOND_TAP, SECOND_TAP);
-    const secondTap = useGameStore.getState().dispatch(FORGE_TAP);
+    const secondTap = dispatchAction(FORGE_TAP, HUMAN);
     await vi.advanceTimersByTimeAsync(0);
 
     render(<KeyboardHarness />);
@@ -747,7 +746,7 @@ describe("work in flight when Undo is pressed", () => {
     expect(loggedLines()).toEqual([...EARLIER_LINES, "Player 1 passes priority"]);
   });
 
-  it("refuses a store dispatch and an interaction made while the undo restores", async () => {
+  it("refuses an action and an interaction made while the undo restores", async () => {
     const { adapter, applies, restoresSlowly } = await startGame();
     applies(AFTER_FIRST_TAP, FIRST_TAP);
     await dispatchAction(FOREST_TAP, HUMAN);
@@ -759,16 +758,15 @@ describe("work in flight when Undo is pressed", () => {
     await vi.advanceTimersByTimeAsync(0);
     const submitsBefore = adapter.submitAction.mock.calls.length;
 
-    // The Pass button, mana payment and most modals submit through the
-    // store's own dispatch; engine-authored prompts answer as interactions.
-    const refusedDispatch = useGameStore.getState().dispatch(FORGE_TAP);
+    // Board actions go through the queue; engine-authored prompts answer as interactions.
+    const refusedDispatch = dispatchAction(FORGE_TAP, HUMAN);
     const refusedInteraction = dispatchInteraction(INTERACTION, HUMAN);
     expect(adapter.submitAction).toHaveBeenCalledTimes(submitsBefore);
     expect(submitInteraction).not.toHaveBeenCalled();
 
     restore.finish();
     await undoing;
-    await expect(refusedDispatch).resolves.toEqual([]);
+    await expect(refusedDispatch).resolves.toBeUndefined();
     await expect(refusedInteraction).resolves.toEqual({ status: "stale" });
     expect(adapter.submitAction).toHaveBeenCalledTimes(submitsBefore);
     expect(submitInteraction).not.toHaveBeenCalled();
@@ -776,7 +774,7 @@ describe("work in flight when Undo is pressed", () => {
 
     // Reach guard: once the undo is over, both go through.
     applies(AFTER_FIRST_TAP, FIRST_TAP);
-    await useGameStore.getState().dispatch(FOREST_TAP);
+    await dispatchAction(FOREST_TAP, HUMAN);
     await dispatchInteraction(INTERACTION, HUMAN);
     expect(adapter.submitAction).toHaveBeenCalledTimes(submitsBefore + 1);
     expect(submitInteraction).toHaveBeenCalledOnce();

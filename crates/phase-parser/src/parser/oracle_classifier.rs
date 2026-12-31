@@ -2,11 +2,12 @@ use crate::parser::oracle_nom::bridge::nom_on_lower;
 use crate::parser::oracle_nom::error::{oracle_err, OracleError, OracleResult};
 use nom::branch::alt;
 use nom::bytes::complete::{tag, take_until};
-use nom::combinator::{opt, peek, recognize, value, verify};
+use nom::combinator::{map_opt, opt, peek, recognize, value, verify};
 use nom::sequence::{preceded, terminated};
 use nom::Parser;
 
 use super::oracle_nom::condition::parse_reflexive_entry_this_way_rider;
+use super::oracle_nom::duration::parse_duration;
 use super::oracle_nom::primitives as nom_primitives;
 use super::oracle_nom::primitives::scan_contains;
 use super::oracle_util::{first_sentence, parse_mana_symbols};
@@ -14,6 +15,7 @@ use crate::parser::oracle_effect::{
     excise_selection_qualifier, split_leading_conditional, try_parse_named_choice,
     try_parse_named_choice_conjunction,
 };
+use crate::types::ability::Duration;
 
 pub(crate) fn is_cant_win_lose_compound(lower: &str) -> bool {
     // Leading `If` gates belong to the typed static parser. The legacy B20
@@ -54,7 +56,7 @@ pub(crate) fn is_one_time_boon_grant_line(lower: &str) -> bool {
 }
 
 /// CR 603.1: `When`/`Whenever`/`At` are the printed templating for triggered
-/// abilities. CR 701.27e adds one more head that is a triggered ability without
+/// abilities. CR 701.27f adds one more head that is a triggered ability without
 /// using those words — `As ⟨this permanent⟩ transforms into ⟨name⟩, …` — and
 /// `parse_as_transforms_into_keyword` is narrow enough (it peeks the whole
 /// event head) that no CR 614.1c `As … enters …` replacement, `As long as …`
@@ -225,6 +227,10 @@ pub(crate) fn is_damage_prevention_pattern(lower: &str) -> bool {
 }
 
 pub(crate) fn should_defer_spell_to_effect(lower: &str) -> bool {
+    if super::oracle_effect::names_that_combat_duration(lower) {
+        return true;
+    }
+
     // CR 114.1: An emblem-granting instant/sorcery ("You get an emblem with
     // \"…\"") whose quoted body contains static text (Gideon of the Trials'
     // can't-lose/win locks) matches `is_static_pattern` on the unmasked view, so
@@ -323,7 +329,22 @@ pub(crate) fn should_defer_spell_to_effect(lower: &str) -> bool {
     ((scan_contains(lower, "deals ") || scan_contains(lower, "deal "))
         && scan_contains(lower, "damage"))
         || scan_contains(lower, "until end of turn")
-        || scan_contains(lower, "until your next turn")
+        // CR 611.2a + CR 608.2c: a next-turn duration is a stated duration of
+        // the spell's own continuous effect, so the line routes to the
+        // effect-chain parser. The scan uses the single duration grammar
+        // instead of a literal substring so declared-player possessives
+        // ("until that player's/that opponent's next turn") defer too.
+        || nom_primitives::scan_at_word_boundaries(lower, |i| {
+            map_opt(parse_duration, |duration| {
+                matches!(
+                    duration,
+                    Duration::UntilNextTurnOf { .. } | Duration::UntilEndOfNextTurnOf { .. }
+                )
+                .then_some(())
+            })
+            .parse(i)
+        })
+        .is_some()
         || scan_contains(lower, "this turn")
         // CR 611.2b: "for as long as …" is a duration given to a continuous
         // effect the spell's resolution creates (Immortal Obligation, Soul
@@ -556,6 +577,11 @@ const STATIC_CONTAINS_PATTERNS: &[&str] = &[
     "life total can't change",
     "assigns combat damage equal to its toughness",
     "as though it weren't blocked",
+    // CR 510.1a + CR 101.1: "If ~'s power is negative, <pronoun> assigns combat
+    // damage as though <poss> power were positive" / "~ assigns combat damage as
+    // though <poss> power were positive" (Loot, the Anomaly; Zimone the
+    // Calculating). Routes to the static parser's combat-assignment rule.
+    "power were positive",
     "attacking doesn't cause",
     "as though they had flash",
     "as though those creatures had haste",
@@ -604,7 +630,7 @@ const STATIC_PREFIX_PATTERNS: &[&str] = &[
     "enchanted ",
     "equipped ",
     "you control enchanted ",
-    // CR 613.1b + CR 725.5: Fealty to the Realm — "The monarch controls
+    // CR 613.1b + CR 726.5: Fealty to the Realm — "The monarch controls
     // enchanted creature." Routes the designation-anchored control static to
     // `parse_static_line` (sibling of the Control Magic prefix above).
     "the monarch controls enchanted ",
@@ -661,11 +687,19 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
         return true;
     }
 
+    if super::oracle_static::parse_damage_prevention_disabled_static(lower.trim()).is_ok() {
+        return true;
+    }
+
     if super::oracle_static::is_tiered_enters_with_additional_counters_static(lower) {
         return true;
     }
 
     if super::oracle_static::is_extra_blockers_static_candidate(lower) {
+        return true;
+    }
+
+    if super::oracle_static::is_can_block_while_tapped_static(lower) {
         return true;
     }
 
@@ -683,11 +717,22 @@ pub(crate) fn is_static_pattern(lower: &str) -> bool {
         return true;
     }
 
+    if super::oracle_static::is_global_damage_result_static(lower) {
+        return true;
+    }
+
     // CR 509.1c: A printed permanent forced-block ("lure") static, "All creatures
     // able to block <self/enchanted creature> do so" (Ochran Assassin, Breaker of
     // Armies, Lure), routes to the static parser — NOT the one-shot spell form
     // "… target creature this turn do so", which stays an effect.
     if super::oracle_static::is_forced_block_static_candidate(lower) {
+        return true;
+    }
+
+    // CR 611.3a + CR 613.1d: "<permanents you control> and <type> cards you own
+    // that aren't on the battlefield are <subtype>s in addition to their other
+    // types" (Dune Chanter) is a continuous type change, not a spell effect.
+    if super::oracle_static::is_compound_owned_card_type_static(lower) {
         return true;
     }
 
@@ -1522,6 +1567,15 @@ pub(crate) fn is_effect_sentence_candidate(lower: &str) -> bool {
 mod tests {
     use super::nom_primitives::strip_double_quoted_spans;
     use super::*;
+    use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
+    use crate::parser::parse_oracle_text;
+    use crate::types::ability::{
+        ContinuousModification, ControllerRef, Effect, EffectScope, PlayerScope, TargetFilter,
+        TypeFilter, TypedFilter,
+    };
+    use crate::types::keywords::{Keyword, ProtectionTarget};
+    use crate::types::statics::StaticMode;
+    use crate::types::zones::Zone;
 
     #[test]
     fn masked_white_suns_twilight_is_not_static() {
@@ -1665,6 +1719,289 @@ mod tests {
              among cards in your graveyard."
         ));
         assert!(!should_defer_spell_to_effect("~ has flashback {2}{u}."));
+    }
+
+    /// Teferi's Reproach — verbatim first paragraph (reminder text included).
+    const REPROACH_FIRST_PARAGRAPH: &str = "Choose target opponent. Until that player's next turn, they gain protection from everything and their life total can't change. All nonland permanents they control phase out. (While they're phased out, they're treated as though they don't exist. They phase in before that player untaps during their next untap step.)";
+
+    /// Teferi's Reproach — verbatim Oracle text (Scryfall, FRC collector 6).
+    const REPROACH_VERBATIM: &str = "Choose target opponent. Until that player's next turn, they gain protection from everything and their life total can't change. All nonland permanents they control phase out. (While they're phased out, they're treated as though they don't exist. They phase in before that player untaps during their next untap step.)\nExile Teferi's Reproach.";
+
+    /// CR 611.2a + CR 608.2c: a next-turn duration is the spell's own stated
+    /// duration, so the line routes to the effect-chain parser; the scan uses
+    /// the single duration grammar (declared-player possessives included), not
+    /// a literal substring. Static lines without such a window stay undeferred.
+    #[test]
+    fn should_defer_spell_to_effect_uses_typed_next_turn_duration_grammar() {
+        assert!(should_defer_spell_to_effect(
+            &REPROACH_FIRST_PARAGRAPH.to_lowercase()
+        ));
+        for line in [
+            "until that player's next turn",
+            "until that player\u{2019}s next turn",
+            "until that opponent's next turn",
+            "until the end of that player's next turn",
+            "until your next turn",
+            "until the end of their next turn",
+        ] {
+            assert!(should_defer_spell_to_effect(line), "{line}");
+        }
+        // Existing non-next-turn duration arms stay deferred.
+        for line in [
+            "until end of turn",
+            "deals 3 damage to any target",
+            "for as long as that creature remains tapped",
+        ] {
+            assert!(should_defer_spell_to_effect(line), "{line}");
+        }
+        // Static negatives: the reach guard proves each line is actually
+        // claimed by the static classifier, so the undeferred verdict is not
+        // vacuous.
+        for (line, card) in [
+            ("this spell can't be countered.", "Abrupt Decay"),
+            ("creatures you control get +1/+1.", "Glorious Anthem"),
+        ] {
+            assert!(is_static_pattern(line), "{card}: {line}");
+            assert!(!should_defer_spell_to_effect(line), "{card}: {line}");
+        }
+        assert!(!should_defer_spell_to_effect("~ has flashback {2}{u}."));
+        assert!(!should_defer_spell_to_effect(
+            "during that player's next turn."
+        ));
+    }
+
+    /// CR 611.2a (stated duration) + CR 608.2c (read in order; later anaphora
+    /// reads the chosen target) + CR 115.1/115.1a (the target opponent is
+    /// chosen as the spell is put on the stack): the full verbatim Teferi's
+    /// Reproach parse lowers to the declaring `TargetOnly` root, the protection
+    /// and life-lock `GenericEffect` clauses (both carrying
+    /// `UntilNextTurnOf { player: PlayerScope::Target }` and the declared-player
+    /// group), the mass `PhaseOut { scope: All }` clause, and the self-exile.
+    /// CR 702.16b/c/e/j (protection from everything), CR 119.7/119.8 (can't
+    /// gain/lose life), and CR 702.26a–g (phasing) ground the asserted static
+    /// and phase-out payloads. The real card name is required so the second
+    /// line's "Teferi's Reproach" normalizes to `SelfRef`.
+    #[test]
+    fn reproach_full_card_parses_to_exact_four_clause_ast_with_zero_warnings() {
+        let parsed = parse_oracle_text(
+            REPROACH_VERBATIM,
+            "Teferi's Reproach",
+            &[],
+            &["Instant".to_string()],
+            &[],
+        );
+        assert!(
+            parsed.parse_warnings.is_empty(),
+            "{:?}",
+            parsed.parse_warnings
+        );
+        assert!(parsed.statics.is_empty(), "{:?}", parsed.statics);
+        assert!(parsed.triggers.is_empty(), "{:?}", parsed.triggers);
+        assert!(parsed.replacements.is_empty(), "{:?}", parsed.replacements);
+        assert_eq!(parsed.abilities.len(), 2, "{parsed:#?}");
+
+        let expected_duration = Some(Duration::UntilNextTurnOf {
+            player: PlayerScope::Target,
+        });
+
+        let root = &parsed.abilities[0];
+        assert!(root.duration.is_none(), "{:?}", root.duration);
+        let Effect::TargetOnly { target } = &*root.effect else {
+            panic!(
+                "expected the declaring TargetOnly root, got {:?}",
+                root.effect
+            );
+        };
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::Opponent))
+        );
+        let group = root
+            .declares_chosen_group
+            .expect("reach guard: the declaring clause tags its group");
+
+        let protection = root
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: the protection clause follows the declaration");
+        assert_eq!(protection.duration, expected_duration);
+        let Effect::GenericEffect {
+            static_abilities: protection_statics,
+            duration: protection_embedded_duration,
+            target: protection_target,
+            ..
+        } = &*protection.effect
+        else {
+            panic!(
+                "expected the protection GenericEffect, got {:?}",
+                protection.effect
+            );
+        };
+        assert!(protection_target.is_none(), "{protection_target:?}");
+        assert_eq!(protection_embedded_duration, &expected_duration);
+        assert_eq!(protection_statics.len(), 1, "{protection_statics:#?}");
+        assert_eq!(
+            protection_statics[0].mode,
+            StaticMode::Continuous,
+            "{protection_statics:#?}"
+        );
+        assert_eq!(
+            protection_statics[0].affected,
+            Some(TargetFilter::DeclaredPlayer { group })
+        );
+        assert!(
+            protection_statics[0]
+                .modifications
+                .iter()
+                .any(|modification| matches!(
+                    modification,
+                    ContinuousModification::AddKeyword {
+                        keyword: Keyword::Protection(ProtectionTarget::Everything)
+                    }
+                )),
+            "expected Protection(Everything) in {:?}",
+            protection_statics[0].modifications
+        );
+
+        let life_lock = protection
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: the life-lock clause follows protection");
+        assert_eq!(life_lock.duration, expected_duration);
+        let Effect::GenericEffect {
+            static_abilities: life_lock_statics,
+            duration: life_lock_embedded_duration,
+            target: life_lock_target,
+            ..
+        } = &*life_lock.effect
+        else {
+            panic!(
+                "expected the life-lock GenericEffect, got {:?}",
+                life_lock.effect
+            );
+        };
+        assert!(life_lock_target.is_none(), "{life_lock_target:?}");
+        assert_eq!(life_lock_embedded_duration, &expected_duration);
+        assert_eq!(life_lock_statics.len(), 2, "{life_lock_statics:#?}");
+        for expected_mode in [StaticMode::CantGainLife, StaticMode::CantLoseLife] {
+            let definition = life_lock_statics
+                .iter()
+                .find(|definition| definition.mode == expected_mode)
+                .unwrap_or_else(|| panic!("expected {expected_mode:?} in {life_lock_statics:#?}"));
+            assert_eq!(
+                definition.affected,
+                Some(TargetFilter::DeclaredPlayer { group })
+            );
+            assert!(
+                definition.modifications.iter().any(|modification| matches!(
+                    modification,
+                    ContinuousModification::AddStaticMode { mode } if *mode == expected_mode
+                )),
+                "expected AddStaticMode({expected_mode:?}) in {:?}",
+                definition.modifications
+            );
+        }
+
+        let phase_out = life_lock
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: the phase-out clause follows the life lock");
+        assert!(phase_out.duration.is_none(), "{:?}", phase_out.duration);
+        assert!(phase_out.sub_ability.is_none());
+        let Effect::PhaseOut { target, scope } = &*phase_out.effect else {
+            panic!("expected PhaseOut, got {:?}", phase_out.effect);
+        };
+        assert_eq!(*scope, EffectScope::All);
+        assert_eq!(
+            *target,
+            TargetFilter::Typed(TypedFilter {
+                type_filters: vec![
+                    TypeFilter::Permanent,
+                    TypeFilter::Non(Box::new(TypeFilter::Land)),
+                ],
+                controller: Some(ControllerRef::DeclaredPlayer { group }),
+                properties: vec![],
+            })
+        );
+
+        let self_exile = &parsed.abilities[1];
+        assert!(self_exile.duration.is_none(), "{:?}", self_exile.duration);
+        assert!(self_exile.sub_ability.is_none());
+        let Effect::ChangeZone {
+            destination,
+            target,
+            ..
+        } = &*self_exile.effect
+        else {
+            panic!(
+                "expected the self-exile ChangeZone, got {:?}",
+                self_exile.effect
+            );
+        };
+        assert_eq!(*destination, Zone::Exile);
+        assert_eq!(*target, TargetFilter::SelfRef);
+    }
+
+    /// CR 611.2a: Firestorm Phoenix prints the same `until that player's next
+    /// turn` duration grammar as Teferi's Reproach, but its permission body
+    /// ("that player plays with that card revealed in their hand and can't play
+    /// it") is a separate unsupported permission: recognizing the duration must
+    /// not claim that body. The die-replacement's permission continuation stays
+    /// an honestly `Effect::Unimplemented` `unbound_subject` clause while
+    /// carrying `Duration::UntilNextTurnOf { player: PlayerScope::Target }`;
+    /// removing the declared-player possessor grammar drops that duration and
+    /// reddens this test.
+    #[test]
+    fn firestorm_phoenix_same_duration_class_keeps_body_gap() {
+        let parsed = parse_oracle_text(
+            "Flying\nIf this creature would die, return it to its owner's hand instead. Until that player's next turn, that player plays with that card revealed in their hand and can't play it.",
+            "Firestorm Phoenix",
+            &["Flying".to_string()],
+            &["Creature".to_string()],
+            &[],
+        );
+        assert!(
+            parsed.parse_warnings.iter().all(|warning| !matches!(
+                warning,
+                OracleDiagnostic::SwallowedClause { detector, .. }
+                    if detector == "Duration_NextTurn"
+            )),
+            "{:?}",
+            parsed.parse_warnings
+        );
+        // Reach guard: with `Flying` supplied as a known keyword the keyword
+        // line lowers to no ability, so the `Unimplemented` asserted below can
+        // only be the replacement's permission clause (not the keyword line).
+        assert!(parsed.abilities.is_empty(), "{parsed:#?}");
+        assert_eq!(parsed.replacements.len(), 1, "{parsed:#?}");
+        let replacement = &parsed.replacements[0];
+        let execute = replacement
+            .execute
+            .as_deref()
+            .expect("reach guard: the die replacement executes");
+        assert!(
+            matches!(&*execute.effect, Effect::Bounce { .. }),
+            "reach guard: expected the return-to-hand replacement head, got {:?}",
+            execute.effect
+        );
+        let permission = execute
+            .sub_ability
+            .as_deref()
+            .expect("reach guard: the permission clause follows the replacement");
+        assert_eq!(
+            permission.duration,
+            Some(Duration::UntilNextTurnOf {
+                player: PlayerScope::Target,
+            })
+        );
+        assert!(
+            matches!(
+                &*permission.effect,
+                Effect::Unimplemented { name, .. } if name == "unbound_subject"
+            ),
+            "expected the unsupported permission body to stay Unimplemented, got {:?}",
+            permission.effect
+        );
     }
 
     #[test]

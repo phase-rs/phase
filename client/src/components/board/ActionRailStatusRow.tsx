@@ -2,6 +2,7 @@ import { useLayoutEffect, useState } from "react";
 
 import { useIsCompactHeight } from "../../hooks/useIsCompactHeight.ts";
 import { useIsMobile } from "../../hooks/useIsMobile.ts";
+import { useIsSlimBar } from "../../hooks/useIsSlimBar.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { MobilePhaseChip } from "../controls/MobilePhaseChip.tsx";
 import { PriorityModeChip } from "../controls/PriorityModeChip.tsx";
@@ -18,6 +19,8 @@ const HUD_CLEARANCE_GAP_PX = 6;
 interface ActionRailStatusRowProps {
   /** The local player's HUD root (`PlayerHud`'s `ref`), or null until it mounts. */
   playerHud: HTMLElement | null;
+  /** The cap on the rail's drawn scale (layout cap and board fit), not just the saved one. */
+  railMaxScale?: number;
 }
 
 /**
@@ -31,15 +34,17 @@ interface ActionRailStatusRowProps {
  * the HUD are both draggable Flex Layout widgets, so the bound is measured from
  * where they are on screen, not from their docked homes.
  */
-export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
+export function ActionRailStatusRow({ playerHud, railMaxScale = Infinity }: ActionRailStatusRowProps) {
   const isMobile = useIsMobile();
+  // The slim bar draws the phase row and the mode chips; a phone, or a screen under 1024px wide, keeps them here.
+  const phone = !useIsSlimBar();
   const isCompactHeight = useIsCompactHeight();
   // Below `lg` the row only displays in landscape (portrait docks these chips
   // on the left), so there a compact height is a short landscape screen.
   // Desktop keeps the full row, however short the window.
   const compact = isMobile && isCompactHeight;
   const [row, setRow] = useState<HTMLDivElement | null>(null);
-  const maxWidth = useHudClearanceWidth(row, playerHud, compact);
+  const maxWidth = useHudClearanceWidth(row, playerHud, compact, railMaxScale);
 
   return (
     <div
@@ -48,7 +53,7 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
       data-tap-through
       // Compact chips keep their natural width (`shrink-0`): a line that cannot
       // hold a chip wraps it upward rather than squeezing it.
-      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex tight-rail:flex-wrap tight-rail:justify-end ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
+      className={`hidden flex-row items-center gap-1.5 max-lg:landscape:flex lg:flex tight-rail:flex-wrap tight-rail:justify-end slim-corner:lg:flex-wrap slim-corner:lg:justify-end ${compact ? "flex-wrap-reverse justify-end [&>*]:shrink-0" : ""}`}
       style={maxWidth === undefined ? undefined : { maxWidth }}
     >
       {/* <lg only: desktop conveys phase via the PhaseDot strips in
@@ -60,15 +65,16 @@ export function ActionRailStatusRow({ playerHud }: ActionRailStatusRowProps) {
           <MobilePhaseChip compact />
           <PriorityModeChip />
         </>
-      ) : (
+      ) : phone ? (
         <div data-tap-through className="flex shrink-0 items-center gap-1.5 lg:hidden">
           <MobilePhaseChip compact={isMobile} />
           {isMobile && <PriorityModeChip />}
         </div>
-      )}
+      ) : null}
       {/* One width on the desktop, so a longer name moves no chip. */}
       <TurnStatusLine compact={compact} className={compact ? undefined : "lg:w-[8.5rem] lg:justify-center"} />
-      <HandBadge compact={compact} />
+      {/* An empty hand takes no height from the rail, or the support cards beside it would move. */}
+      <HandBadge compact={compact} keepsPlace={!phone} />
       <DayNightBadge />
       {/* CR 117.3d: standing priority-yield summary chip, beside the
           auto-choice chip (self-hides when no yields stand). */}
@@ -99,8 +105,10 @@ function useHudClearanceWidth(
   row: HTMLElement | null,
   playerHud: HTMLElement | null,
   enabled: boolean,
+  maxScale: number,
 ): number | undefined {
-  const railScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
+  const savedRailScale = usePreferencesStore((s) => s.flexLayout.scales?.actionRail ?? 1);
+  const railScale = Math.min(savedRailScale, maxScale);
   const [maxWidth, setMaxWidth] = useState<number>();
 
   useLayoutEffect(() => {

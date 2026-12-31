@@ -9,6 +9,7 @@
 //! haste until end of turn."
 
 use engine::game::keywords::has_haste;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
@@ -21,7 +22,7 @@ It gains haste until end of turn.";
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

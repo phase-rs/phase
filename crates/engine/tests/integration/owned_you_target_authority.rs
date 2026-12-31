@@ -3,6 +3,7 @@
 
 #[cfg(feature = "test-support")]
 use engine::game::ability_utils::build_resolved_from_def;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -641,7 +642,7 @@ fn natural_ooze_can_select_opponents_creature_from_a_graveyard() {
     out.assert_life_delta(P0, 1);
     assert_eq!(
         out.state().objects[&source]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1)

@@ -24,7 +24,8 @@ use crate::types::identifiers::{ObjectId, ObjectIdentityBinding, ObjectIncarnati
 use crate::types::player::PlayerId;
 use crate::types::triggers::TriggerMode;
 use crate::types::un_actions::{
-    spoken_words, word_matches, GotchaCondition, GotchaOffer, UnAction, UnTell, UnTellKind,
+    spoken_words, word_matches, GotchaCondition, GotchaOffer, SayPhrasePayment, UnAction, UnTell,
+    UnTellKind,
 };
 use crate::types::zones::Zone;
 
@@ -41,11 +42,54 @@ pub fn player_can_say_phrases(state: &GameState, player: PlayerId) -> bool {
 pub fn say_phrase_prompt(effect: &Effect) -> Option<String> {
     match effect {
         Effect::PayCost {
-            cost: AbilityCost::SayPhrase { phrase },
+            cost:
+                AbilityCost::SayPhrase {
+                    phrase,
+                    repetitions,
+                    ..
+                },
             ..
-        } => Some(format!("Say \"{phrase}\"")),
+        } => {
+            let times = (*repetitions).max(1);
+            Some(if times > 1 {
+                format!("Say \"{phrase}\" {times} times")
+            } else {
+                format!("Say \"{phrase}\"")
+            })
+        }
         _ => None,
     }
+}
+
+/// Whether `cost` is a TIMED spoken payment (Toy Boat's "Say \"Toy Boat\"
+/// quickly"), which only host-stamped `GameAction::SayPhrase` observations can
+/// pay.
+pub fn is_timed_saying(cost: &AbilityCost) -> bool {
+    matches!(cost, AbilityCost::SayPhrase { pace, .. } if pace.is_quick())
+}
+
+/// Un-card (no CR entry): arm the engine-owned payment instance for the
+/// unless-payment prompt that is about to surface `cost`.
+///
+/// A spoken payment gets its engine-authored instance when the prompt
+/// surfaces, whether or not its pace is timed: each fresh prompt must have a
+/// fresh identity so two consecutive untimed prompts cannot share the payer's
+/// progress. For an untimed payment the instance carries no deadline (the pace
+/// times the gap between sayings, and an untimed payment has no gap to time),
+/// and `handle_say_phrase` still refuses to pay it with `SayPhrase`
+/// observations — an untimed prompt is paid with the ordinary boolean answer.
+/// Any other prompt supersedes a spoken one, so the slot is cleared otherwise.
+/// This is the single authority every route that surfaces
+/// `WaitingFor::UnlessPayment` goes through — the direct unless-cost and the
+/// branch picked from a disjunctive (`OneOf`) one alike.
+pub(crate) fn arm_say_payment(state: &mut GameState, cost: &AbilityCost) {
+    state.say_payment = match cost {
+        AbilityCost::SayPhrase { repetitions, .. } => Some(Box::new(SayPhrasePayment::new(
+            state.un_actions.mint_say_payment_id(),
+            (*repetitions).max(1),
+        ))),
+        _ => None,
+    };
 }
 
 /// Whether paying `cost` would need `player` to say a phrase they have not
@@ -308,7 +352,7 @@ fn offer_is_still_valid(state: &GameState, offer: &GotchaOffer) -> bool {
 /// Whether `object_id` has a functioning `TriggerMode::Touched` ability in its
 /// current zone — something happens when a player touches it.
 ///
-/// CR 730.2 + CR 702.26b: only an object that is itself a member of its zone
+/// CR 731.2 + CR 702.26b: only an object that is itself a member of its zone
 /// can be touched. A merged permanent's absorbed components are one permanent
 /// with the survivor, not separate objects on the battlefield, and a
 /// phased-out permanent is treated as though it does not exist; neither is in
@@ -542,7 +586,7 @@ fn settle_triggers_at_priority(
         0,
         &waiting_for,
     )?;
-    state.waiting_for = settled.clone();
+    state.set_waiting_for(settled.clone());
     if state.stack.len() > stack_before {
         super::priority::clear_priority_passes(state);
     }
@@ -610,7 +654,7 @@ fn touch_object(
     // collector, so neither the priority pass below nor a spell or ability
     // announcement paused under a pending decision collects it again. The touch
     // is not part of that announcement either — cancelling the announcement
-    // (CR 733.1) must not undo it.
+    // (CR 734.1) must not undo it.
     super::engine_priority::queue_collected_triggers(state, &events, collection);
     if matches!(state.waiting_for, WaitingFor::Priority { .. }) {
         let settled = settle_triggers_at_priority(state, &mut events)?;

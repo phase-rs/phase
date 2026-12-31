@@ -21,6 +21,7 @@
 //!     Zombie creature token. / Whenever you discard a land card, add {B}{B}.
 //!     / Whenever you discard a noncreature, nonland card, draw a card."
 
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -124,7 +125,7 @@ fn soul_warden_destroyed_before_the_horror_enters_does_not_see_it() {
     let horrors = tokens_named(&runner, P0, "Phyrexian Horror");
     assert_eq!(horrors.len(), 1, "reach: the Horror entered after the wipe");
     assert_eq!(
-        runner.state().objects[&horrors[0]].power,
+        runner.state().objects[&horrors[0]].power(Reader::Outside),
         Some(2),
         "reach: two creatures were destroyed this way"
     );
@@ -579,7 +580,7 @@ fn left_battlefield_to_exile(events: &[GameEvent], id: ObjectId) -> bool {
 
 fn counters_on(runner: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&kind)
         .copied()
         .unwrap_or(0)
@@ -588,12 +589,10 @@ fn counters_on(runner: &GameRunner, id: ObjectId, kind: CounterType) -> u32 {
 /// T2: P0's Cloudsculpt Armorer token watches "a permanent you control". Its
 /// entry put a shield counter on P0's Bears; Aether Snap removes the Bears'
 /// counters (instruction 1), then exiles the token (instruction 2). The token
-/// seeks once for the one recipient.
+/// seeks once for the one recipient, and its trigger keeps the removal's number.
 #[test]
 fn armorer_token_seeks_once_for_counters_removed_before_it_was_exiled() {
-    let Some(db) = shared_card_db() else {
-        return;
-    };
+    let db = shared_card_db().expect("the card fixture");
     let mut scenario = main_phase();
     let armorer = scenario.add_real_card(P1, "Cloudsculpt Armorer", Zone::Battlefield, db);
     let bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
@@ -608,6 +607,7 @@ fn armorer_token_seeks_once_for_counters_removed_before_it_was_exiled() {
         1,
         "reach: the token's entry put a shield counter on the Bears"
     );
+    let named = runner.state().objects[&bears].incarnation;
     let events = snap(&mut runner, aether_snap);
     assert!(counter_removed_from(&events, bears), "reach: instruction 1");
     assert!(
@@ -618,6 +618,27 @@ fn armorer_token_seeks_once_for_counters_removed_before_it_was_exiled() {
         triggers_from(&runner, token).len(),
         1,
         "the departed token seeks once for its one recipient"
+    );
+    let held: Vec<_> = runner
+        .state()
+        .stack
+        .iter()
+        .filter_map(|entry| match &entry.kind {
+            StackEntryKind::TriggeredAbility {
+                source_id,
+                trigger_event: Some(event @ GameEvent::CounterRemoved { object_id, .. }),
+                ..
+            } if *source_id == token && *object_id == bears => {
+                let event = serde_json::to_value(event).expect("an event serializes");
+                Some(event["data"]["battlefield_incarnation"].as_u64())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        held,
+        [Some(named)],
+        "the trigger keeps the Bears' removal and its number"
     );
     assert!(stacked_trigger_sources_are_live(&runner, token));
 }
@@ -670,7 +691,7 @@ fn a_planeswalker_token_without_the_trigger_does_not_fire() {
             .objects
             .get_mut(&id)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Loyalty, loyalty);
     }
 
@@ -709,7 +730,7 @@ fn a_plainly_exiled_chandra_token_does_not_trigger() {
         .objects
         .get_mut(&chandra)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Loyalty, 4);
 
     let token = fracture(&mut runner, identity, chandra, &[], None);
@@ -791,7 +812,7 @@ fn departure_window_work_is_zero_for_simultaneous_or_triggerless_wipes() {
         .objects
         .get_mut(&chandra)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Loyalty, 4);
     let token = fracture(&mut runner, identity, chandra, &[], None);
     perf_counters::reset();
@@ -1658,7 +1679,7 @@ fn decimate_soulherder_case(paused: bool) {
     drive(&mut runner, &mut events, P1, |r| r.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&soulherder]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1)

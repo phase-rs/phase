@@ -8,6 +8,7 @@ use super::game_state::ProductionOverride;
 use super::identifiers::{ObjectId, ObjectIncarnationRef};
 use super::phase::Phase;
 use super::player::PlayerId;
+use super::resolved_commands::{PoolUnitEdit, ResolvedPoolUnitEdit};
 
 /// CR 107.4f + CR 118.3a + CR 118.3b: Set of mana colors for which a player
 /// may substitute 2 life rather than 1 colored mana at payment time, granted
@@ -569,6 +570,7 @@ fn ability_tag_rank(value: AbilityTag) -> u8 {
         AbilityTag::PowerUp => 6,
         AbilityTag::Equip => 7,
         AbilityTag::Augment => 8,
+        AbilityTag::Modular => 9,
     }
 }
 
@@ -713,16 +715,25 @@ impl std::fmt::Debug for ManaPool {
     }
 }
 
-// Pips are excluded, as `ManaUnit` equality excludes them (CR 104.4b).
+// Pips are excluded, as `ManaUnit` equality excludes them (CR 104.4b). Under `RenderingStrict`
+// each ordered unit's pip is compared too, as the `Debug` renders it.
 impl PartialEq for ManaPool {
     fn eq(&self, other: &Self) -> bool {
+        let ManaPool {
+            entries,
+            next_slot: _,
+            provenance: _,
+        } = self;
+        let strict = rendering_strict();
         let this = self.ordered();
         let that = other.ordered();
         this.len() == that.len()
             && this
                 .iter()
                 .zip(&that)
-                .all(|(&(_, a, _), &(_, b, _))| self.entries[a].shape == other.entries[b].shape)
+                .all(|(&(_, a, a_pip), &(_, b, b_pip))| {
+                    entries[a].shape == other.entries[b].shape && (!strict || a_pip == b_pip)
+                })
     }
 }
 
@@ -883,6 +894,7 @@ impl ManaPool {
     }
 
     /// The shape of the unit holding `pip`, at its minimum slot.
+    #[expect(clippy::disallowed_methods, reason = "pool slot order")]
     pub fn shape_of_pip(&self, pip: ManaPipId) -> Option<&ManaShape> {
         self.walk()
             .filter_map(|entry| entry.first_slot_of(pip).map(|slot| (slot, &entry.shape)))
@@ -891,6 +903,7 @@ impl ManaPool {
     }
 
     /// The minimum slot whose unit's shape satisfies `pred`.
+    #[expect(clippy::disallowed_methods, reason = "pool slot order")]
     pub fn first_where(&self, pred: impl Fn(&ManaShape) -> bool) -> Option<(PoolSlot, &ManaShape)> {
         self.walk()
             .filter(|entry| pred(&entry.shape))
@@ -899,6 +912,7 @@ impl ManaPool {
     }
 
     /// The minimum slot holding one of `pins` whose unit's shape satisfies `pred`.
+    #[expect(clippy::disallowed_methods, reason = "pool slot order")]
     pub fn first_pinned_where(
         &self,
         pins: &[ManaPipId],
@@ -921,6 +935,7 @@ impl ManaPool {
     /// Removes the unit at `slot` as `Vec::swap_remove` would: the unit at the
     /// last slot takes its place.
     pub fn swap_remove(&mut self, slot: PoolSlot) -> ManaUnit {
+        #[expect(clippy::disallowed_methods, reason = "pool slot order")]
         let last = self
             .walk()
             .map(|entry| {
@@ -979,29 +994,6 @@ impl ManaPool {
         self.provenance = PoolProvenance::Unverified;
     }
 
-    /// Replaces each entry's shape by `edit`, merging entries that become equal
-    /// and keeping every slot and pip.
-    fn edit_shapes(&mut self, edit: impl Fn(&ManaShape) -> Option<ManaShape>) {
-        if !self.walk().any(|entry| edit(&entry.shape).is_some()) {
-            return;
-        }
-        let mut merged: Vec<PoolEntry> = Vec::with_capacity(self.entries.len());
-        for mut entry in std::mem::take(&mut self.entries) {
-            if let Some(shape) = edit(&entry.shape) {
-                entry.shape = shape;
-            }
-            match merged.iter_mut().find(|kept| kept.shape == entry.shape) {
-                Some(kept) => {
-                    for (slot, pip) in entry.slots {
-                        kept.insert(slot, pip);
-                    }
-                }
-                None => merged.push(entry),
-            }
-        }
-        self.entries = merged;
-    }
-
     /// Keeps only entries whose shape satisfies `keep`.
     pub fn retain_shapes(&mut self, keep: impl Fn(&ManaShape) -> bool) {
         self.entries.retain(|entry| keep(&entry.shape));
@@ -1028,6 +1020,41 @@ impl ManaPool {
         Ok(())
     }
 
+    /// The minimum slot holding `unit`'s pip with `unit`'s shape; a pip held
+    /// only with another shape is a mismatch.
+    fn exact_slot(&self, unit: &ManaUnit) -> Result<PoolSlot, ExactManaRemovalError> {
+        let (shape, pip) = unit.clone().into_shape_and_pip();
+        match self
+            .walk()
+            .find(|entry| entry.shape == shape)
+            .and_then(|entry| entry.first_slot_of(pip))
+        {
+            Some(slot) => Ok(slot),
+            None if self.contains_pip(pip) => Err(ExactManaRemovalError::MismatchedUnit(pip)),
+            None => Err(ExactManaRemovalError::MissingPip(pip)),
+        }
+    }
+
+    /// Removes `unit` from its slot, keeping every other unit's slot.
+    pub(crate) fn lose_exact(&mut self, unit: &ManaUnit) -> Result<(), ExactManaRemovalError> {
+        let slot = self.exact_slot(unit)?;
+        self.take_slot(slot);
+        Ok(())
+    }
+
+    /// Replaces `old` with `new` in `old`'s slot.
+    pub(crate) fn reshape_exact(
+        &mut self,
+        old: &ManaUnit,
+        new: ManaUnit,
+    ) -> Result<(), ExactManaRemovalError> {
+        let slot = self.exact_slot(old)?;
+        self.take_slot(slot);
+        let (shape, pip) = new.into_shape_and_pip();
+        self.insert_at(slot, shape, pip);
+        Ok(())
+    }
+
     pub fn is_verified(&self) -> bool {
         self.provenance == PoolProvenance::Verified
     }
@@ -1051,7 +1078,8 @@ impl ManaPool {
     /// normal empty-pool pipeline, where another active retention or transformation
     /// effect may still apply.
     ///
-    /// - `EndOfCombat`: marker clears when leaving combat (CR 500.5a).
+    /// - `EndOfCombat`: marker clears when leaving combat, or when another combat
+    ///   phase begins (CR 500.5a, CR 500.8).
     /// - `EndOfPhaseGroup`: marker clears when the turn crosses from one of
     ///   CR 500.1's five phases into another.
     /// - `EndOfTurn`: marker remains until the cleanup action (CR 514.2).
@@ -1063,16 +1091,22 @@ impl ManaPool {
     /// the conservative direction, since the alternative would burn a player
     /// for mana at a boundary the engine cannot confirm they crossed.
     ///
-    /// `EndOfCombat` deliberately still keys off the DESTINATION alone rather
-    /// than the crossing, preserving its existing behavior exactly: a stray
-    /// combat-retained unit drains at the next non-combat step whether or not
-    /// that step is a phase-group boundary.
-    pub fn clear_expired_retention_markers(&mut self, from: Option<Phase>, to: Phase) {
+    /// `EndOfCombat` deliberately keys off the DESTINATION alone rather than
+    /// the crossing: any non-combat step, whether or not it is a phase-group
+    /// boundary, and any beginning of combat step clear the marker. The mana is
+    /// then eligible for the ordinary empty-pool event.
+    pub fn clear_expired_retention_markers(
+        &self,
+        from: Option<Phase>,
+        to: Phase,
+    ) -> Vec<ResolvedPoolUnitEdit> {
         let leaving_phase_group = from.is_some_and(|from| from.group() != to.group());
-        self.edit_shapes(|shape| {
+        self.reshape_edits(|shape| {
             let expired = match shape.expiry {
-                // CR 500.5a
-                Some(ManaExpiry::EndOfCombat) => !to.is_combat(),
+                // CR 500.5a + CR 500.8 + CR 506.1: a combat phase begins with its
+                // beginning of combat step, so entering that step means any earlier
+                // combat phase is over, even when no non-combat step began in between.
+                Some(ManaExpiry::EndOfCombat) => !to.is_combat() || to == Phase::BeginCombat,
                 // CR 500.1
                 Some(ManaExpiry::EndOfPhaseGroup) => leaving_phase_group,
                 // CR 514.2: cleared by the cleanup action, not here.
@@ -1083,7 +1117,7 @@ impl ManaPool {
                 expiry: None,
                 ..shape.clone()
             })
-        });
+        })
     }
 
     /// Mana burn: hold unspent mana across the steps INSIDE one of CR 500.1's
@@ -1107,28 +1141,48 @@ impl ManaPool {
     /// empty-pool pipeline treat them exactly as they treat any other unspent
     /// mana. That is what makes the burn amount fall out of the existing drop
     /// count instead of needing a second, separately-computed tally.
-    pub fn retain_across_phase_group_steps(&mut self, from: Option<Phase>, to: Phase) {
+    pub fn retain_across_phase_group_steps(
+        &self,
+        from: Option<Phase>,
+        to: Phase,
+    ) -> Vec<ResolvedPoolUnitEdit> {
         if from.is_some_and(|from| from.group() != to.group()) {
-            return;
+            return Vec::new();
         }
-        self.edit_shapes(|shape| {
+        self.reshape_edits(|shape| {
             shape.expiry.is_none().then(|| ManaShape {
                 expiry: Some(ManaExpiry::EndOfPhaseGroup),
                 ..shape.clone()
             })
-        });
+        })
     }
 
     /// CR 514.2: “Until end of turn” effects end during the cleanup action.
     /// Clearing only the marker leaves the unit for the next ordinary
     /// CR 500.5 / CR 703.4q empty-pool boundary.
-    pub fn clear_expired_end_of_turn_retention_markers(&mut self) {
-        self.edit_shapes(|shape| {
+    pub fn clear_expired_end_of_turn_retention_markers(&self) -> Vec<ResolvedPoolUnitEdit> {
+        self.reshape_edits(|shape| {
             matches!(shape.expiry, Some(ManaExpiry::EndOfTurn)).then(|| ManaShape {
                 expiry: None,
                 ..shape.clone()
             })
-        });
+        })
+    }
+
+    /// Each unit, in pool order, whose shape `edit` changes, as that reshape.
+    fn reshape_edits(
+        &self,
+        edit: impl Fn(&ManaShape) -> Option<ManaShape>,
+    ) -> Vec<ResolvedPoolUnitEdit> {
+        self.units()
+            .filter_map(|old| {
+                let (shape, pip) = old.clone().into_shape_and_pip();
+                edit(&shape).map(|new| ResolvedPoolUnitEdit {
+                    old,
+                    edit: PoolUnitEdit::Reshaped(new.with_pip(pip)),
+                })
+            })
+            .collect()
     }
 
     /// Remove all mana units produced by the given source.
@@ -1214,56 +1268,66 @@ pub fn apply_empty_mana_pool_decisions(
     units: &[UnitDecision],
     events: &mut Vec<GameEvent>,
 ) -> u32 {
-    let Some(player) = state.players.iter_mut().find(|p| p.id == player_id) else {
+    let Some(player) = state.players.iter().find(|p| p.id == player_id) else {
         return 0;
     };
-    // Descending pool_index order preserves index validity across removes.
     let mut sorted: Vec<&UnitDecision> = units.iter().collect();
     sorted.sort_by_key(|d| std::cmp::Reverse(d.pool_index));
-    let mut changed = false;
-    let mut removed_count = 0_u32;
+    let mut edits = Vec::new();
     let mut seen_indices = std::collections::HashSet::new();
     for decision in sorted {
         // The action wire is hostile input. A duplicate index or a stale
-        // color/index pair must not rebound to a different mana unit after a
-        // prior descending removal.
-        if !seen_indices.insert(decision.pool_index)
-            || player
-                .mana_pool
-                .unit_at(decision.pool_index)
-                .is_none_or(|unit| unit.color != decision.color)
-        {
+        // color/index pair must not rebound to a different mana unit.
+        if !seen_indices.insert(decision.pool_index) {
             continue;
         }
+        let Some(old) = player
+            .mana_pool
+            .unit_at(decision.pool_index)
+            .filter(|unit| unit.color == decision.color)
+        else {
+            continue;
+        };
         match decision.disposition {
             UnitDisposition::Drop => {
-                let Some(removed) = player.mana_pool.remove_at(decision.pool_index) else {
-                    continue;
-                };
-                removed_count += 1;
-                changed = true;
                 events.push(GameEvent::ManaPoolEmptied {
                     player_id,
-                    source_id: removed.source_id,
-                    color: removed.color,
+                    source_id: old.source_id,
+                    color: old.color,
+                });
+                edits.push(ResolvedPoolUnitEdit {
+                    old,
+                    edit: PoolUnitEdit::Lost,
                 });
             }
             UnitDisposition::Keep => {}
             UnitDisposition::Recolor(to) => {
-                if let Some(from) = player.mana_pool.recolor_at(decision.pool_index, to) {
-                    changed = true;
-                    events.push(GameEvent::ManaRecolored {
-                        player_id,
-                        from,
-                        to,
+                events.push(GameEvent::ManaRecolored {
+                    player_id,
+                    from: old.color,
+                    to,
+                });
+                if old.color != to {
+                    let new = ManaUnit {
+                        color: to,
+                        ..old.clone()
+                    };
+                    edits.push(ResolvedPoolUnitEdit {
+                        old,
+                        edit: PoolUnitEdit::Reshaped(new),
                     });
                 }
             }
         }
     }
-    if changed {
-        state.layers_dirty.mark_full();
-    }
+    let removed_count = edits
+        .iter()
+        .filter(|edit| edit.edit == PoolUnitEdit::Lost)
+        .count() as u32;
+    // CR 106.4 + CR 500.5: the lost and recolored units, as one journaled edit.
+    state
+        .resolve_and_apply_mana_pool_edit(player_id, edits)
+        .expect("each decided unit was read from the live pool");
     removed_count
 }
 
@@ -1273,6 +1337,15 @@ mod tests {
     use super::*;
     use crate::types::ability::Effect;
     use crate::types::zones::Zone;
+
+    fn apply_edits(pool: &mut ManaPool, edits: Vec<ResolvedPoolUnitEdit>) {
+        for unit in edits {
+            match unit.edit {
+                PoolUnitEdit::Lost => pool.lose_exact(&unit.old).unwrap(),
+                PoolUnitEdit::Reshaped(new) => pool.reshape_exact(&unit.old, new).unwrap(),
+            }
+        }
+    }
 
     fn make_unit(color: ManaType) -> ManaUnit {
         ManaUnit::new(color, ObjectId(1), false, Vec::new())
@@ -1446,14 +1519,16 @@ mod tests {
 
         // Non-cleanup transition: EndOfTurn unit survives; non-expiry unit
         // is left in place (the pipeline drives Drop disposition elsewhere).
-        pool.clear_expired_retention_markers(Some(Phase::Upkeep), Phase::Draw);
+        let edits = pool.clear_expired_retention_markers(Some(Phase::Upkeep), Phase::Draw);
+        apply_edits(&mut pool, edits);
         assert_eq!(pool.count_color(ManaType::Green), 1);
         assert_eq!(pool.count_color(ManaType::Red), 1);
         assert_eq!(pool.unit_at(0).unwrap().expiry, Some(ManaExpiry::EndOfTurn));
 
         // Cleanup transition: the duration ends, but the still-unspent unit
         // remains for the ordinary empty-pool pipeline.
-        pool.clear_expired_end_of_turn_retention_markers();
+        let edits = pool.clear_expired_end_of_turn_retention_markers();
+        apply_edits(&mut pool, edits);
         assert_eq!(pool.count_color(ManaType::Green), 1);
         assert_eq!(pool.count_color(ManaType::Red), 1);
         assert_eq!(pool.unit_at(0).unwrap().expiry, None);
@@ -1468,7 +1543,9 @@ mod tests {
 
         // In-combat transition (e.g., DeclareAttackers → DeclareBlockers):
         // EndOfCombat unit survives.
-        pool.clear_expired_retention_markers(Some(Phase::DeclareAttackers), Phase::DeclareBlockers);
+        let edits = pool
+            .clear_expired_retention_markers(Some(Phase::DeclareAttackers), Phase::DeclareBlockers);
+        apply_edits(&mut pool, edits);
         assert_eq!(pool.count_color(ManaType::Red), 1);
         assert_eq!(
             pool.unit_at(0).unwrap().expiry,
@@ -1477,9 +1554,57 @@ mod tests {
 
         // Leaving combat ends the retention duration; ordinary empty-pool
         // processing decides the unit's final disposition.
-        pool.clear_expired_retention_markers(Some(Phase::EndCombat), Phase::PostCombatMain);
+        let edits =
+            pool.clear_expired_retention_markers(Some(Phase::EndCombat), Phase::PostCombatMain);
+        apply_edits(&mut pool, edits);
         assert_eq!(pool.total(), 1);
         assert_eq!(pool.unit_at(0).unwrap().expiry, None);
+    }
+
+    /// CR 500.5a + CR 500.8: another combat phase beginning ends an
+    /// until-end-of-combat retention, whatever step was left. An
+    /// until-end-of-turn unit in the same pool keeps its marker (CR 514.2).
+    #[test]
+    fn mana_pool_clears_end_of_combat_marker_when_another_combat_begins() {
+        let retained_pool = || {
+            let mut pool = ManaPool::default();
+            for (color, expiry) in [
+                (ManaType::Red, ManaExpiry::EndOfCombat),
+                (ManaType::Green, ManaExpiry::EndOfTurn),
+            ] {
+                let mut unit = make_unit(color);
+                unit.expiry = Some(expiry);
+                pool.add(unit);
+            }
+            pool
+        };
+        let expiries_after =
+            |from: Option<Phase>, to: Phase| -> Vec<(ManaType, Option<ManaExpiry>)> {
+                let mut pool = retained_pool();
+                let edits = pool.clear_expired_retention_markers(from, to);
+                apply_edits(&mut pool, edits);
+                pool.units().map(|unit| (unit.color, unit.expiry)).collect()
+            };
+
+        for from in [Some(Phase::EndCombat), Some(Phase::PostCombatMain), None] {
+            assert_eq!(
+                expiries_after(from, Phase::BeginCombat),
+                vec![
+                    (ManaType::Red, None),
+                    (ManaType::Green, Some(ManaExpiry::EndOfTurn)),
+                ],
+                "{from:?} -> BeginCombat starts another combat phase"
+            );
+        }
+
+        assert_eq!(
+            expiries_after(Some(Phase::BeginCombat), Phase::DeclareAttackers),
+            vec![
+                (ManaType::Red, Some(ManaExpiry::EndOfCombat)),
+                (ManaType::Green, Some(ManaExpiry::EndOfTurn)),
+            ],
+            "the steps of one combat phase retain both units"
+        );
     }
 
     /// CR 500.1: the pre-M10 boundary is the PHASE, not the step. A unit must
@@ -1500,7 +1625,8 @@ mod tests {
             (Phase::DeclareAttackers, Phase::DeclareBlockers),
             (Phase::End, Phase::Cleanup),
         ] {
-            pool.clear_expired_retention_markers(Some(from), to);
+            let edits = pool.clear_expired_retention_markers(Some(from), to);
+            apply_edits(&mut pool, edits);
             assert_eq!(
                 pool.unit_at(0).unwrap().expiry,
                 Some(ManaExpiry::EndOfPhaseGroup),
@@ -1510,7 +1636,8 @@ mod tests {
 
         // An unknown pre-transition phase (a save predating the field) also
         // retains — the crossing cannot be confirmed, so it is not assumed.
-        pool.clear_expired_retention_markers(None, Phase::PreCombatMain);
+        let edits = pool.clear_expired_retention_markers(None, Phase::PreCombatMain);
+        apply_edits(&mut pool, edits);
         assert_eq!(
             pool.unit_at(0).unwrap().expiry,
             Some(ManaExpiry::EndOfPhaseGroup)
@@ -1518,7 +1645,8 @@ mod tests {
 
         // A real crossing clears the marker, handing the unit to the ordinary
         // empty-pool pipeline.
-        pool.clear_expired_retention_markers(Some(Phase::Draw), Phase::PreCombatMain);
+        let edits = pool.clear_expired_retention_markers(Some(Phase::Draw), Phase::PreCombatMain);
+        apply_edits(&mut pool, edits);
         assert_eq!(pool.total(), 1);
         assert_eq!(pool.unit_at(0).unwrap().expiry, None);
     }
@@ -1561,12 +1689,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: crate::types::mana::CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let spent = pool
             .spend_for(ManaType::Green, &PaymentContext::Spell(&spell))
@@ -1594,12 +1724,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: crate::types::mana::CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(pool
             .spend_for(ManaType::Green, &PaymentContext::Spell(&elf_spell))
@@ -1661,12 +1793,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: crate::types::mana::CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: Default::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(pool
             .spend_for(ManaType::Green, &PaymentContext::Spell(&goblin_spell))
@@ -2141,17 +2275,20 @@ mod tests {
             reference.0.push(unit);
         }
         assert_answers_as(&pool, &reference, "marked units");
-        pool.retain_across_phase_group_steps(Some(Phase::Upkeep), Phase::Draw);
+        let edits = pool.retain_across_phase_group_steps(Some(Phase::Upkeep), Phase::Draw);
+        apply_edits(&mut pool, edits);
         reference.edit_expiry(|e| e.is_none().then_some(Some(ManaExpiry::EndOfPhaseGroup)));
         assert_answers_as(&pool, &reference, "retain_across_phase_group_steps");
-        pool.clear_expired_end_of_turn_retention_markers();
+        let edits = pool.clear_expired_end_of_turn_retention_markers();
+        apply_edits(&mut pool, edits);
         reference.edit_expiry(|e| matches!(e, Some(ManaExpiry::EndOfTurn)).then_some(None));
         assert_answers_as(
             &pool,
             &reference,
             "clear_expired_end_of_turn_retention_markers",
         );
-        pool.clear_expired_retention_markers(Some(Phase::Draw), Phase::PreCombatMain);
+        let edits = pool.clear_expired_retention_markers(Some(Phase::Draw), Phase::PreCombatMain);
+        apply_edits(&mut pool, edits);
         reference.edit_expiry(|e| matches!(e, Some(ManaExpiry::EndOfPhaseGroup)).then_some(None));
         assert_answers_as(&pool, &reference, "clear_expired_retention_markers");
 

@@ -4,6 +4,7 @@
 //! https://github.com/phase-rs/phase/issues/5910
 
 use engine::database::synthesis::KeywordTriggerInstaller;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::process_triggers;
@@ -90,6 +91,7 @@ fn minus_counter_count(record: &ZoneChangeRecord) -> u32 {
         .expect("a real zone change must carry its exact trigger source context")
         .lki
         .counters
+        .read(Reader::Outside)
         .get(&CounterType::Minus1Minus1)
         .copied()
         .unwrap_or(0)
@@ -241,7 +243,7 @@ fn issue_5910_kitchen_finks_persist_uses_each_deaths_exact_lki() {
     assert_eq!(runner.state().objects[&finks].zone, Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&finks]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0),
@@ -343,7 +345,7 @@ fn issue_5910_fire_time_uses_exact_zone_change_record_lki() {
         .objects
         .get_mut(&observer)
         .expect("observer exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 
     let first_departure = move_and_capture_zone_change(&mut runner, subject, Zone::Graveyard);
@@ -353,12 +355,13 @@ fn issue_5910_fire_time_uses_exact_zone_change_record_lki() {
         .objects
         .get_mut(&subject)
         .expect("returned subject exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     let second_departure = move_and_capture_zone_change(&mut runner, subject, Zone::Graveyard);
     assert_eq!(
         runner.state().lki_cache[&subject]
             .counters
+            .read(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1),
         "hostile later incarnation must overwrite the cache with countered LKI"
@@ -391,7 +394,7 @@ fn issue_5910_resolution_recheck_keeps_original_zone_change_record_lki() {
         .objects
         .get_mut(&subject)
         .expect("subject exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     let first_departure = move_and_capture_zone_change(&mut runner, subject, Zone::Graveyard);
     process_triggers(runner.state_mut(), std::slice::from_ref(&first_departure));
@@ -414,11 +417,15 @@ fn issue_5910_resolution_recheck_keeps_original_zone_change_record_lki() {
             .expect("real zone change carries context")
             .lki
             .counters
+            .read(Reader::Outside)
             .is_empty(),
         "hostile later incarnation must overwrite the cache with counterless LKI"
     );
     assert!(
-        runner.state().lki_cache[&subject].counters.is_empty(),
+        runner.state().lki_cache[&subject]
+            .counters
+            .read(Reader::Outside)
+            .is_empty(),
         "the latest ObjectId-keyed cache entry must disagree with the stacked trigger's event"
     );
 
@@ -482,7 +489,7 @@ fn issue_5910_legacy_contextless_countered_cache_matches_had_counters() {
         .objects
         .get_mut(&subject)
         .expect("subject exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     let mut event = move_and_capture_zone_change(&mut runner, subject, Zone::Graveyard);
     clear_zone_change_context(&mut event);

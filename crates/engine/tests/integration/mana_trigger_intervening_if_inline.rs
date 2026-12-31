@@ -39,12 +39,15 @@ fn tap_land(runner: &mut GameRunner, land: ObjectId) -> Vec<GameEvent> {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the land offers a tap-for-mana action");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
         .expect("tapping the land for mana is legal")
         .events
 }

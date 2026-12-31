@@ -4,6 +4,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::merge::MergeSide;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::{AlternativeCastDecision, GameAction};
@@ -73,7 +74,7 @@ fn settle(runner: &mut GameRunner, mut answer: impl FnMut(&WaitingFor) -> Option
     panic!("resolution did not settle");
 }
 
-/// CR 601.2f + CR 108.3 + CR 715.2a: owned instants, sorceries, and Adventure
+/// CR 601.2f + CR 108.3 + CR 716.2a: owned instants, sorceries, and Adventure
 /// cards in exile AND in the graveyard each reduce Sailors' Bane by {1}; an
 /// opponent's card and a non-qualifying card do not.
 #[test]
@@ -157,7 +158,7 @@ fn craterous_stomp_grants_coward_to_the_target_controllers_other_creatures() {
 
     let outcome = runner.cast(stomp).target_objects(&[target]).resolve();
     let state = outcome.state();
-    assert_eq!(state.objects[&target].damage_marked, 3);
+    assert_eq!(state.objects[&target].damage_marked(Reader::Outside), 3);
     let is_coward = |id: ObjectId| {
         state.objects[&id]
             .card_types
@@ -204,7 +205,13 @@ fn broken_visage_copies_the_destroyed_attackers_power_and_toughness() {
         .find(|id| outcome.state().objects[id].name == "Spirit")
         .expect("a Spirit token is created");
     let token = &outcome.state().objects[&spirit];
-    assert_eq!((token.power, token.toughness), (Some(5), Some(7)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(5), Some(7))
+    );
     assert_eq!(token.color, vec![ManaColor::Black]);
     assert_eq!(token.controller, P0);
 
@@ -267,7 +274,7 @@ fn game_preserve_puts_all_revealed_creatures_onto_the_battlefield_under_owners()
     assert_eq!(state.objects[&theirs].controller, P1);
 }
 
-/// CR 701.20b + CR 730.3a: a merged pile put on top of its owner's library
+/// CR 701.20b + CR 731.3a: a merged pile put on top of its owner's library
 /// (Time Ebb) splits into its components, and the owner arranges them in any
 /// order; here the owner puts Gemrazer on top, so it is the revealed card.
 /// Revealing does not move the card (CR 701.20b), so the revealed
@@ -305,7 +312,7 @@ fn game_preserve_reveals_a_merged_piles_top_component_from_the_library() {
     let mut runner = scenario.build();
 
     // Gemrazer goes on TOP, so it is the pile's topmost card (CR 702.140c/e).
-    // Its library position is chosen separately below (CR 730.3a).
+    // Its library position is chosen separately below (CR 731.3a).
     runner
         .cast(gemrazer)
         .casting_variant(CastingVariant::Mutate)
@@ -333,7 +340,7 @@ fn game_preserve_reveals_a_merged_piles_top_component_from_the_library() {
         "reach-guard: one merged permanent"
     );
 
-    // Time Ebb puts the whole pile on top of P0's library (CR 730.3); the
+    // Time Ebb puts the whole pile on top of P0's library (CR 731.3); the
     // owner orders the components there, Gemrazer first (on top).
     let outcome = runner.cast(time_ebb).target_object(grizzly).resolve();
     match outcome.final_waiting_for() {
@@ -485,7 +492,7 @@ fn immard_removing_a_charge_counter_triggers_the_reflexive_mode() {
     let charge = CounterType::Generic("charge".to_string());
     assert_eq!(
         runner.state().objects[&immard]
-            .counters
+            .counters(Reader::Outside)
             .get(&charge)
             .copied()
             .unwrap_or(0),
@@ -505,7 +512,7 @@ fn immard_adding_a_charge_counter_creates_no_reflexive_trigger() {
     let charge = CounterType::Generic("charge".to_string());
     assert_eq!(
         runner.state().objects[&immard]
-            .counters
+            .counters(Reader::Outside)
             .get(&charge)
             .copied(),
         Some(2)
@@ -548,7 +555,7 @@ fn immard_without_a_charge_counter_offers_only_adding_one() {
     }
     assert_eq!(
         runner.state().objects[&immard]
-            .counters
+            .counters(Reader::Outside)
             .get(&charge)
             .copied(),
         Some(1)

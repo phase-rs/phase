@@ -10,6 +10,8 @@
 //! triggered ability started resolving, you can't pay {1} and won't create a
 //! token."
 
+use engine::ai_support::legal_actions_full;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -17,9 +19,9 @@ use engine::game::triggers::process_triggers;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
-use engine::types::game_state::WaitingFor;
+use engine::types::game_state::{ManaChoice, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::mana::ManaColor;
+use engine::types::mana::{ManaColor, ManaType};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -28,6 +30,10 @@ use super::rules::AttackTarget;
 use crate::support::shared_card_db;
 
 const CONSPIRACY_THEORIST: &str = "Whenever this creature attacks, you may pay {1} and discard a card. If you do, draw a card.\nWhenever you discard one or more nonland cards, you may exile one of them from your graveyard. If you do, you may cast it this turn.";
+
+const KRARK_CLAN_IRONWORKS: &str = "Sacrifice an artifact: Add {C}{C}.";
+
+const JACK_O_LANTERN: &str = "{1}, {T}, Sacrifice this artifact: Exile up to one target card from a graveyard. Draw a card.\n{1}, Exile this card from your graveyard: Add one mana of any color.";
 
 const WOLF_OF_DEVILS_BREACH: &str = "Whenever this creature attacks, you may pay {1}{R} and discard a card. If you do, this creature deals damage to target creature or planeswalker equal to the discarded card's mana value.";
 
@@ -221,6 +227,126 @@ fn conspiracy_theorist_with_a_card_in_hand_is_offered_and_completes() {
     );
 }
 
+/// Conspiracy Theorist and Krark-Clan Ironworks without a land, attacking until
+/// the attack trigger asks or is gone. Returns the runner and (Theorist,
+/// Ironworks, library card).
+fn ironworks_attack(land_in_hand: bool) -> (GameRunner, [ObjectId; 3]) {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let theorist = scenario
+        .add_creature(P0, "Conspiracy Theorist", 2, 2)
+        .from_oracle_text(CONSPIRACY_THEORIST)
+        .id();
+    let ironworks = scenario
+        .add_artifact_from_oracle(P0, "Krark-Clan Ironworks", KRARK_CLAN_IRONWORKS)
+        .id();
+    if land_in_hand {
+        scenario.add_land_to_hand(P0, "Forest");
+    }
+    let library_card = scenario
+        .add_spell_to_library_top(P0, "Library Card", false)
+        .id();
+    let mut runner = scenario.build();
+    attack_with(&mut runner, theorist, None);
+    (runner, [theorist, ironworks, library_card])
+}
+
+fn assert_theorist_offer(runner: &GameRunner, theorist: ObjectId) {
+    let state = runner.state();
+    assert!(
+        matches!(
+            state.waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == theorist
+        ),
+        "P0 is offered the option; got {:?}",
+        state.waiting_for
+    );
+    assert_eq!(
+        (state.active_player, state.phase),
+        (P0, Phase::DeclareAttackers)
+    );
+}
+
+/// The trigger is gone and P0 has priority in the declare attackers step.
+fn assert_attack_trigger_finished(runner: &GameRunner) {
+    let state = runner.state();
+    assert_eq!(state.waiting_for, WaitingFor::Priority { player: P0 });
+    assert_eq!(
+        (state.active_player, state.phase),
+        (P0, Phase::DeclareAttackers)
+    );
+    assert!(state.stack.is_empty(), "nothing of the trigger is left");
+}
+
+/// CR 608.2g: without a land the {1} needs Krark-Clan Ironworks. The option is
+/// offered, P0 sacrifices the Ironworks to itself, and accepting then pays {1},
+/// discards the card and draws.
+#[test]
+fn conspiracy_theorist_head_is_paid_with_ironworks_mana() {
+    let (mut runner, [theorist, ironworks, library_card]) = ironworks_attack(true);
+    assert_theorist_offer(&runner, theorist);
+    let card = runner.state().players[P0.0 as usize].hand[0];
+
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: ironworks,
+            ability_index: 0,
+            payment_mode: Default::default(),
+        })
+        .expect("activate Krark-Clan Ironworks at the offer");
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![ironworks],
+        })
+        .expect("sacrifice the Ironworks");
+    assert_theorist_offer(&runner, theorist);
+    assert_eq!(runner.state().objects[&ironworks].zone, Zone::Graveyard);
+    assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 2);
+
+    accept_and_finish(&mut runner);
+    assert_attack_trigger_finished(&runner);
+    assert_eq!(
+        runner.state().players[P0.0 as usize].mana_pool.total(),
+        1,
+        "{{1}} was paid"
+    );
+    assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
+    assert_eq!(
+        runner.state().objects[&library_card].zone,
+        Zone::Hand,
+        "the \"If you do\" draw happened"
+    );
+}
+
+/// CR 118.3: accepting without making the mana pays none of the option: the
+/// Ironworks stays, the card isn't discarded and no card is drawn.
+#[test]
+fn conspiracy_theorist_accepted_without_the_mana_pays_nothing() {
+    let (mut runner, [theorist, ironworks, library_card]) = ironworks_attack(true);
+    assert_theorist_offer(&runner, theorist);
+    let hand = runner.state().players[P0.0 as usize].hand.clone();
+
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("accept the offer");
+    assert_attack_trigger_finished(&runner);
+    assert_eq!(runner.state().objects[&ironworks].zone, Zone::Battlefield);
+    assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 0);
+    assert_eq!(runner.state().players[P0.0 as usize].hand, hand);
+    assert_eq!(runner.state().objects[&library_card].zone, Zone::Library);
+}
+
+/// CR 608.2d: Krark-Clan Ironworks makes the {1} but no card to discard, so with
+/// an empty hand the option isn't offered.
+#[test]
+fn conspiracy_theorist_with_ironworks_and_empty_hand_is_not_offered() {
+    let (runner, [_, ironworks, library_card]) = ironworks_attack(false);
+
+    assert_attack_trigger_finished(&runner);
+    assert_eq!(runner.state().objects[&ironworks].zone, Zone::Battlefield);
+    assert_eq!(runner.state().objects[&library_card].zone, Zone::Library);
+}
+
 /// Wolf of Devil's Breach with an empty hand and {1}{R} available: the option
 /// is not offered (ruling: no discard without paying, and no payment without
 /// the discard), no mana is spent and the opposing creature takes no damage.
@@ -245,10 +371,66 @@ fn wolf_of_devils_breach_with_empty_hand_is_not_offered() {
     assert_eq!(untapped_lands(&runner, &lands), 2, "{{1}}{{R}} is not paid");
     assert_eq!(runner.state().objects[&bear].zone, Zone::Battlefield);
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         0,
         "the \"If you do\" damage does not happen"
     );
+}
+
+/// CR 608.2g + CR 113.6m: two Plains can't pay {1}{R}, but one of them pays for
+/// the mana ability of Jack-o'-Lantern in the graveyard, which makes the {R}.
+#[test]
+fn wolf_of_devils_breach_is_paid_with_a_mana_ability_in_the_graveyard() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let wolf = scenario
+        .add_creature(P0, "Wolf of Devil's Breach", 5, 5)
+        .from_oracle_text(WOLF_OF_DEVILS_BREACH)
+        .id();
+    let lands = [
+        scenario.add_basic_land(P0, ManaColor::White),
+        scenario.add_basic_land(P0, ManaColor::White),
+    ];
+    let lantern = scenario
+        .add_artifact_to_graveyard(P0, "Jack-o'-Lantern")
+        .from_oracle_text(JACK_O_LANTERN)
+        .id();
+    let card = scenario.add_land_to_hand(P0, "Forest").id();
+    let bear = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let mut runner = scenario.build();
+
+    attack_with(&mut runner, wolf, Some(bear));
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if source_id == wolf
+        ),
+        "P0 is offered the option; got {:?}",
+        runner.state().waiting_for
+    );
+    let mana_ability = GameAction::ActivateAbility {
+        source_id: lantern,
+        ability_index: 1,
+        payment_mode: Default::default(),
+    };
+    let (_, _, by_object) = legal_actions_full(runner.state());
+    assert_eq!(by_object.get(&lantern), Some(&vec![mana_ability.clone()]));
+    runner
+        .act(mana_ability)
+        .expect("activate Jack-o'-Lantern in the graveyard at the offer");
+    runner
+        .act(GameAction::ChooseManaColor {
+            choice: ManaChoice::SingleColor(ManaType::Red),
+            count: 1,
+        })
+        .expect("choose red");
+    assert_eq!(runner.state().objects[&lantern].zone, Zone::Exile);
+
+    accept_and_finish(&mut runner);
+    assert_attack_trigger_finished(&runner);
+    assert_eq!(untapped_lands(&runner, &lands), 0, "{{1}}{{R}} is paid");
+    assert_eq!(runner.state().players[P0.0 as usize].mana_pool.total(), 0);
+    assert_eq!(runner.state().objects[&card].zone, Zone::Graveyard);
 }
 
 /// Kinzu of the Bleak Coven: the dead creature is exiled by another effect
@@ -552,14 +734,19 @@ fn float_land(runner: &mut GameRunner, land: ObjectId) {
         engine::game::mana_sources::activatable_mana_actions_for_player(runner.state(), P0)
             .into_iter()
             .find_map(|action| match action {
-                GameAction::TapLandForMana { selection } if selection.source.object_id == land => {
+                GameAction::TapLandForMana { selection, .. }
+                    if selection.source.object_id == land =>
+                {
                     Some(selection)
                 }
                 _ => None,
             })
             .expect("the land exposes a mana action");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        })
         .expect("float the land's mana");
     assert_eq!(
         runner.state().players[P0.0 as usize].mana_pool.total(),

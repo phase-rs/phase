@@ -254,7 +254,7 @@ async function rollSixDice(page: Page, log: "open" | "closed", rollAt?: { width:
   await page.getByRole("button", { name: "Load Game State", exact: true }).click();
   await page.getByRole("textbox").fill(JSON.stringify(contactState));
   await page.getByRole("button", { name: "Load", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Begin Combat", exact: true })).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("button", { name: "Go to Combat", exact: true })).toBeVisible({ timeout: 60_000 });
 
   const card = page.locator('[data-hand-card][data-object-id="1"]');
   // A desktop double click plays a hand card. The action rail overlaps the

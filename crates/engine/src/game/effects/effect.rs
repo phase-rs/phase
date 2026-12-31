@@ -1,3 +1,4 @@
+use super::force_attack::lower_target_scoped_duration;
 use crate::game::filter;
 use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::layers::{evaluate_condition_with_context, ConditionContext};
@@ -7,7 +8,7 @@ use crate::game::quantity::{
 use crate::types::ability::{
     quantity_expr_uses_recipient, ContinuousModification, ControllerRef, Duration, Effect,
     EffectError, EffectKind, QuantityExpr, QuantityRef, ResolvedAbility, StaticCondition,
-    StaticDefinition, TargetFilter, TargetRef, TypedFilter,
+    StaticDefinition, TargetFilter, TargetRef, TypedFilter, UnlessPayScaling,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::{EndEffectPermission, GameState, TransientContinuousEffectBindings};
@@ -45,13 +46,13 @@ pub fn resolve(
         //
         // KNOWN DEVIATION (task #129): by CR 611.2a this `UntilEndOfTurn` default is
         // WRONG. A grant that states no duration — Waystone's Guidance ("that spell
-        // gains mobilize 1"), Oko, Lorwyn Liege ("gains all creature types. (This
-        // effect doesn't end.)") — must last until the game ends, i.e. for as long as
+        // gains mobilize 1") — must last until the game ends, i.e. for as long as
         // the affected object exists: CR 611.2c freezes the affected set when the
         // effect begins, and CR 400.7a carries a characteristic-changing grant made to
         // a permanent spell on the stack onto the permanent that spell becomes (CR
         // 109.3: abilities are characteristics). Today such grants are instead pruned
-        // at cleanup.
+        // at cleanup. Clauses that set characteristics are stamped `Permanent` by the
+        // parser; the deviation remains for keyword, quoted-ability and rule grants.
         //
         // The default is retained for now because `None` is OVERLOADED at this seam.
         // It means both "the card states no duration" (CR 611.2a ⇒ permanent) and "the
@@ -106,77 +107,65 @@ pub fn resolve(
         });
 
         for static_def in static_abilities {
-            // CR 611.2d: A continuous effect's variable (X) is determined once,
-            // on resolution. Snapshot resolution-context quantity refs (e.g.
-            // "where X is the result" of the preceding die roll) to constants
-            // before registration, so the layer system never re-resolves them
-            // against game state that no longer carries the resolution context.
             let mut static_def = static_def.clone();
             for modification in &mut static_def.modifications {
-                match modification {
-                    ContinuousModification::AddDynamicPower { value }
-                    | ContinuousModification::AddDynamicToughness { value }
-                    | ContinuousModification::AddDynamicKeyword { value, .. } => {
-                        *value = snapshot_resolution_context_quantity(value, events);
-                    }
-                    // CR 611.2d: A resolution-created continuous effect that
-                    // grants a `ModifyCost` static keyed to a variable X (Rowan,
-                    // Scion of War / Will, Scion of Peace: "cost {X} less … where
-                    // X is the amount of life you lost/gained this turn") fixes X
-                    // once, here, on resolution. Without this, the granted
-                    // static's `dynamic_count` would be re-resolved at every
-                    // later cast (casting.rs::collect_self_cost_modifiers),
-                    // letting same-turn life changes retroactively move the
-                    // already-locked reduction. Snapshot the dynamic count into a
-                    // concrete `amount` so the grant behaves as a fixed-X
-                    // continuous effect for the rest of the turn (CR 611.2c).
-                    ContinuousModification::GrantStaticAbility { definition } => {
-                        snapshot_granted_cost_modifier(state, ability, definition);
-                        // CR 611.2c + CR 608.2h: a granted graveyard cast
-                        // permission modifies the rules of the game, so its
-                        // card set stays live — but the information its filter
-                        // reads (the players it names, e.g. "from that player's
-                        // graveyard" — Whispersteel Dagger, and any quantity
-                        // bound) is determined once, now, while the resolving
-                        // ability's context (for Whispersteel Dagger, its
-                        // trigger event — CR 608.2c) still exists.
-                        if matches!(
-                            definition.mode,
-                            crate::types::statics::StaticMode::GraveyardCastPermission { .. }
-                        ) {
-                            definition.affected = definition.affected.take().map(|affected| {
-                                crate::game::effects::cast_from_zone::freeze_resolution_cast_filter(
-                                    state, ability, affected, None,
-                                )
-                            });
-                        }
-                        // CR 109.5 + CR 508.1c + CR 611.2c: A resolving
-                        // one-shot effect that grants a bare recipient-local
-                        // attack prohibition fixes the installing player as
-                        // the meaning of controller-relative defended scopes.
-                        // A quoted static ability can also arrive as
-                        // GrantStaticAbility, but its own nontrivial scope or
-                        // condition keeps "you" relative to the recipient's
-                        // controller (CR 109.5). Owner-relative and dynamic
-                        // monarch scopes also remain unstamped.
-                        if definition.source_controller.is_none()
-                            && definition.affected == Some(TargetFilter::SelfRef)
-                            && definition.condition.is_none()
-                            && definition.modifications.is_empty()
-                            && definition
-                                .attack_defended
-                                .as_ref()
-                                .is_some_and(defended_scope_uses_source_controller_anchor)
-                            && matches!(
-                                definition.mode,
-                                crate::types::statics::StaticMode::CantAttack
-                                    | crate::types::statics::StaticMode::CantAttackOrBlock
+                // CR 611.2d: A resolution-created continuous effect that
+                // grants a `ModifyCost` static keyed to a variable X (Rowan,
+                // Scion of War / Will, Scion of Peace: "cost {X} less … where
+                // X is the amount of life you lost/gained this turn") fixes X
+                // once, here, on resolution. Without this, the granted
+                // static's `dynamic_count` would be re-resolved at every
+                // later cast (casting.rs::collect_self_cost_modifiers),
+                // letting same-turn life changes retroactively move the
+                // already-locked reduction. Snapshot the dynamic count into a
+                // concrete `amount` so the grant behaves as a fixed-X
+                // continuous effect for the rest of the turn (CR 611.2c).
+                if let ContinuousModification::GrantStaticAbility { definition } = modification {
+                    snapshot_granted_cost_modifier(state, ability, definition);
+                    snapshot_granted_combat_tax(ability, definition);
+                    // CR 611.2c + CR 608.2h: a granted graveyard cast
+                    // permission modifies the rules of the game, so its
+                    // card set stays live — but the information its filter
+                    // reads (the players it names, e.g. "from that player's
+                    // graveyard" — Whispersteel Dagger, and any quantity
+                    // bound) is determined once, now, while the resolving
+                    // ability's context (for Whispersteel Dagger, its
+                    // trigger event — CR 608.2c) still exists.
+                    if matches!(
+                        definition.mode,
+                        crate::types::statics::StaticMode::GraveyardCastPermission { .. }
+                    ) {
+                        definition.affected = definition.affected.take().map(|affected| {
+                            crate::game::effects::cast_from_zone::freeze_resolution_cast_filter(
+                                state, ability, affected, None,
                             )
-                        {
-                            definition.source_controller = Some(ability.controller);
-                        }
+                        });
                     }
-                    _ => {}
+                    // CR 109.5 + CR 508.1c + CR 611.2c: A resolving
+                    // one-shot effect that grants a bare recipient-local
+                    // attack prohibition fixes the installing player as
+                    // the meaning of controller-relative defended scopes.
+                    // A quoted static ability can also arrive as
+                    // GrantStaticAbility, but its own nontrivial scope or
+                    // condition keeps "you" relative to the recipient's
+                    // controller (CR 109.5). Owner-relative and dynamic
+                    // monarch scopes also remain unstamped.
+                    if definition.source_controller.is_none()
+                        && definition.affected == Some(TargetFilter::SelfRef)
+                        && definition.condition.is_none()
+                        && definition.modifications.is_empty()
+                        && definition
+                            .attack_defended
+                            .as_ref()
+                            .is_some_and(defended_scope_uses_source_controller_anchor)
+                        && matches!(
+                            definition.mode,
+                            crate::types::statics::StaticMode::CantAttack
+                                | crate::types::statics::StaticMode::CantAttackOrBlock
+                        )
+                    {
+                        definition.source_controller = Some(ability.controller);
+                    }
                 }
             }
             let static_def = &static_def;
@@ -287,7 +276,7 @@ pub(crate) fn is_live_object_rule_effect(modification: &ContinuousModification) 
         ContinuousModification::AddStaticMode {
             mode: StaticMode::CantBeTargeted { .. }
                 | StaticMode::CantBeCountered
-                | StaticMode::LegendRuleDoesntApply
+                | StaticMode::RuleModExemption { .. }
                 | StaticMode::CantUntap,
         }
     )
@@ -455,7 +444,22 @@ fn bind_transient_effect(
             };
             &bound_duration
         }
-        _ => duration,
+        // CR 608.2c + CR 500.8: "that combat" needs exactly one antecedent.
+        Duration::UntilEndOfAddedCombat { entry: None } => {
+            let [entry] = state.last_added_phase_ids.as_slice() else {
+                return;
+            };
+            bound_duration = Duration::UntilEndOfAddedCombat {
+                entry: Some(*entry),
+            };
+            &bound_duration
+        }
+        // CR 608.2h: "that player's next untap step" names the declared player,
+        // who is fixed as the effect is applied.
+        _ => {
+            bound_duration = lower_target_scoped_duration(state, ability, duration.clone());
+            &bound_duration
+        }
     };
     // CR 109.5: resolve the def's bound subject role once — every arm below
     // installs the same def, so the resolved actor is identical for all of
@@ -785,10 +789,29 @@ fn bind_transient_effect(
     // doesn't untap during its controller's next untap step", CR 608.2k +
     // CR 400.7) and `SelfRef` (Exert) with a `CantUntap` modification included,
     // so a blinked recipient is not matched by storage id.
-    if let Some(affected) = static_def.affected.clone() {
+    if let Some(mut affected) = static_def.affected.clone() {
         if affected_keeps_live_filter(&affected)
             && modifications.iter().any(is_live_object_rule_effect)
         {
+            // CR 608.2h + CR 611.2c: only the object set stays live. The player
+            // in "creatures and lands target opponent controls" (Exhaustion) is
+            // fixed as the effect is applied, and enforcement has no ability to
+            // read the target from. CR 608.2b: an illegal target names nobody,
+            // so there is no population to affect.
+            if filter::declared_player_refs(&affected)
+                .contains(&filter::DeclaredPlayerRef::TargetPlayer)
+            {
+                let Some(player) = filter::target_player_from_ability_or_root(state, Some(ability))
+                else {
+                    return;
+                };
+                if !filter::bind_declared_player_refs(
+                    &mut affected,
+                    &[(filter::DeclaredPlayerRef::TargetPlayer, player)],
+                ) {
+                    return;
+                }
+            }
             // CR 611.2c: determine rule-changing and characteristic-changing
             // populations independently, even when one definition contains both.
             let (rules, characteristics): (Vec<_>, Vec<_>) = modifications
@@ -913,6 +936,13 @@ fn bind_transient_effect(
         Some(TargetFilter::LastCreated)
     ) {
         for obj_id in state.last_created_token_ids.clone() {
+            // CR 111.8 + CR 611.2c: a token that already left (its controller
+            // conceded mid-creation) can't come back, so nothing affects it.
+            if !state.objects.get(&obj_id).is_some_and(|object| {
+                !object.is_token || object.zone == crate::types::zones::Zone::Battlefield
+            }) {
+                continue;
+            }
             install_transient(
                 state,
                 end_permission,
@@ -984,6 +1014,23 @@ fn bind_transient_effect(
             .is_some_and(crate::types::ability::filter_references_target_player);
     let forwarded_parent_target = ability.context.forwarded_result_context.is_some()
         && application_filter.is_some_and(crate::types::ability::filter_refs_parent_target);
+    // CR 608.2c: "it" names the object an earlier instruction chose. When none
+    // was chosen (CR 115.6) or it became illegal (CR 608.2b), "it" names nothing,
+    // and a player the ability also targeted does not take its place (Jon
+    // Irenicus: "It's goaded for the rest of the game"). A restriction on a
+    // player names that player instead (Screaming Nemesis: "they can't gain life
+    // for the rest of the game"), and an effect with its own target slot binds
+    // what that slot chose (Pardic Miner: "Target player can't play lands this
+    // turn").
+    let parent_target_names_an_object =
+        matches!(application_filter, Some(TargetFilter::ParentTarget))
+            && matches!(target_filter, None | Some(TargetFilter::ParentTarget))
+            && !modifications.iter().any(|modification| {
+                matches!(
+                    modification,
+                    ContinuousModification::AddStaticMode { mode } if mode.is_player_restriction()
+                )
+            });
     let inherited_object_target = (static_def
         .affected
         .as_ref()
@@ -994,7 +1041,8 @@ fn bind_transient_effect(
             .targets
             .iter()
             .any(|target| matches!(target, TargetRef::Object(_)))
-            || forwarded_parent_target);
+            || forwarded_parent_target
+            || parent_target_names_an_object);
     // CR 608.2b + CR 608.2c: a `DeclaredPlayer` application filter names one
     // declared slot of the resolving chain, so it binds through
     // `transient_bound_filters` (zero or one player) and never through the
@@ -1312,7 +1360,7 @@ fn bind_transient_effect(
             }
         }
         // TriggeringSource is handled via early short-circuit to avoid target propagation bugs.
-        // CR 730.3c: the parent's chain set as its finder reads it: the members,
+        // CR 731.3c: the parent's chain set as its finder reads it: the members,
         // then the components this reader finds (D2, D7).
         Some(TargetFilter::ParentTarget) if ability.targets.is_empty() => {
             let tracked = state
@@ -1660,8 +1708,8 @@ fn transient_bound_filters(
     }
 
     // CR 608.2c: the slot anaphor resolves independently of
-    // `inherited_object_target`. That flag requires an object target (or a
-    // forwarded result), so a player-only chain referencing a `ParentTargetSlot`
+    // `inherited_object_target`. For a slot that flag requires an object target
+    // (or a forwarded result), so a player-only chain referencing a `ParentTargetSlot`
     // would otherwise fall through to the positional live-target fan-out below
     // and bind EVERY target instead of the one named slot — mirroring
     // `ability_utils::collect_player_targets`, which resolves the player slot at
@@ -1777,6 +1825,48 @@ fn latch_chosen_text_words(
         .collect()
 }
 
+/// CR 113.7 + CR 400.7 + CR 608.2h: binds "this creature" in a resolving
+/// "can't block this creature" to the exact object whose ability resolved.
+/// The restriction is carried by the blocker, where `SelfRef` would name the
+/// blocker, and a source that leaves and returns is a new object. `None` when
+/// the mode names no source.
+pub fn bind_block_restriction_source(
+    mode: &StaticMode,
+    source: ObjectIncarnationRef,
+) -> Option<StaticMode> {
+    match mode {
+        StaticMode::BlockRestriction {
+            filter: TargetFilter::Not { filter: object },
+        } if matches!(object.as_ref(), TargetFilter::SelfRef) => {
+            Some(StaticMode::BlockRestriction {
+                filter: TargetFilter::Not {
+                    filter: Box::new(TargetFilter::GrantingObject {
+                        bound: Some(source),
+                    }),
+                },
+            })
+        }
+        _ => None,
+    }
+}
+
+/// CR 608.2d + CR 608.2h: a granted static mode that reads "that color", with
+/// the colour fixed. `None` when the mode reads no chosen colour or none was chosen.
+fn latch_chosen_color_static_mode(
+    state: &GameState,
+    source_id: ObjectId,
+    mode: &StaticMode,
+) -> Option<StaticMode> {
+    if !crate::game::layers::static_mode_uses_chosen_color(mode) {
+        return None;
+    }
+    let color = crate::game::effects::choose::resolution_chosen_color(state, source_id)?;
+    Some(crate::game::layers::resolve_static_mode_chosen_color(
+        mode,
+        Some(color),
+    ))
+}
+
 /// CR 608.2h + CR 611.2d: the modifications a resolution-created transient effect
 /// installs, with resolution-time values fixed. The single authority shared by
 /// `register_transient_effect` and the CR 611.2e with-entry carrier
@@ -1850,9 +1940,11 @@ pub(crate) fn snapshot_transient_modifications(
                             state, value, ability, recipient,
                         ),
                     },
-                    // No single object recipient: leave the payload dynamic so
-                    // the live per-recipient resolution still applies.
-                    None => modification.clone(),
+                    // CR 611.2d: layers still need the recipient, but the
+                    // event that supplied X is available only at registration.
+                    None => ContinuousModification::AddDynamicPower {
+                        value: snapshot_resolution_context_quantity(value, state, ability),
+                    },
                 }
             }
             // CR 608.2h
@@ -1865,7 +1957,9 @@ pub(crate) fn snapshot_transient_modifications(
                             state, value, ability, recipient,
                         ),
                     },
-                    None => modification.clone(),
+                    None => ContinuousModification::AddDynamicToughness {
+                        value: snapshot_resolution_context_quantity(value, state, ability),
+                    },
                 }
             }
             // CR 608.2h
@@ -1878,7 +1972,9 @@ pub(crate) fn snapshot_transient_modifications(
                             state, value, ability, recipient,
                         ),
                     },
-                    None => modification.clone(),
+                    None => ContinuousModification::SetPowerDynamic {
+                        value: snapshot_resolution_context_quantity(value, state, ability),
+                    },
                 }
             }
             // CR 608.2h
@@ -1891,7 +1987,15 @@ pub(crate) fn snapshot_transient_modifications(
                             state, value, ability, recipient,
                         ),
                     },
-                    None => modification.clone(),
+                    None => ContinuousModification::SetToughnessDynamic {
+                        value: snapshot_resolution_context_quantity(value, state, ability),
+                    },
+                }
+            }
+            ContinuousModification::AddDynamicKeyword { kind, value } => {
+                ContinuousModification::AddDynamicKeyword {
+                    kind: kind.clone(),
+                    value: snapshot_resolution_context_quantity(value, state, ability),
                 }
             }
             // CR 702.16k + CR 608.2c + CR 608.2h: "you gain protection from that
@@ -1986,12 +2090,8 @@ pub(crate) fn snapshot_transient_modifications(
                         crate::types::keywords::ProtectionTarget::Color(color),
                     ),
                 },
-                // CR 609.3 + follow-up F1: no colour was chosen, because a
-                // PRINTED `Choose a color.` still lowers `persist: false` in the
-                // in-chain imperative route. Measured: a minority of the seam-reaching
-                // pool cards take this arm (census `<SP>/census-base.out`). Leave the
-                // payload untouched so `game/layers.rs`'s existing unresolved handling
-                // stays byte-identical. This is what keeps F1 out of scope.
+                // CR 609.3: neither this resolution nor the source's linked ability
+                // chose a colour; leave the payload for the live layer read.
                 None => modification.clone(),
             },
             ContinuousModification::AddKeyword {
@@ -2008,9 +2108,23 @@ pub(crate) fn snapshot_transient_modifications(
                         crate::types::keywords::HexproofFilter::Color(color),
                     ),
                 },
-                // Symmetric with the Protection arm above: CR 609.3 + F1.
+                // CR 609.3: as in the Protection arm above.
                 None => modification.clone(),
             },
+            // CR 113.7 + CR 608.2h: "can't block this creature" names this ability's
+            // source, fixed before the mode is grafted onto the blocker. The
+            // incarnation captured at activation answers for a source that has left.
+            // CR 608.2d + CR 608.2h: "can't be blocked by creatures of that color"
+            // (Skrelv, Defector Mite; Sungold Sentinel) fixes the colour this
+            // resolution announced, exactly as the keyword arms above do.
+            ContinuousModification::AddStaticMode { mode } => ability
+                .effect_source_ref(state)
+                .and_then(|source| bind_block_restriction_source(mode, source))
+                .or_else(|| latch_chosen_color_static_mode(state, ability.source_id, mode))
+                .map_or_else(
+                    || modification.clone(),
+                    |mode| ContinuousModification::AddStaticMode { mode },
+                ),
             // CR 608.2d + CR 608.2h: "becomes the creature type / basic land type of
             // your choice" announces its answer while the effect is applied
             // (`persist: false`, so it lives only in `last_named_choice`), and CR 608.2h
@@ -2116,48 +2230,21 @@ fn latch_referent_color_protection(
 /// CR 611.2d: A resolving spell/ability that creates a continuous effect with a
 /// variable X determines that variable's value only once, on resolution.
 ///
-/// Walks a `QuantityExpr` tree and replaces every resolution-context leaf —
-/// currently only `QuantityRef::EventContextAmount`, which "where X is the
-/// result" of a preceding die roll (CR 706.2) compiles to — with a constant
-/// `Fixed`. The amount is read from the most recent amount-yielding event in
-/// this resolution's `events` slice (the `RollDie` sub-ability resolved one
-/// step earlier, so its `GameEvent::DieRolled` is present).
-///
-/// Persistent game-state refs (`ObjectCount`, `LifeTotal`, `Power`, …) are left
-/// UNTOUCHED so CDA-style "+1/+1 for each X" continuous mods keep their dynamic
-/// behavior — only resolution-context refs, which read transient context that
-/// is gone by the next layer recompute, are snapshotted.
-///
-/// ORDERING INVARIANT — read before re-timing die-roll emission. The "resolved
-/// one step earlier" assumption above is NOT free once a CR 706.6 ignore
-/// replacement (Barbarian Class, Pixie Guide, Wyll) is in play: emission is then
-/// deferred past a `SelectDieRolls` action boundary, and this scan runs against
-/// whatever the vec holds at registration time.
-///
-/// What preserves it is `WaitingFor::DieKeepChoice`'s membership in
-/// `waits_for_resolution_choice` (`game/effects/mod.rs`): the effect chain
-/// suspends at the keep-choice, so this `GenericEffect` registration is stashed
-/// and drained only AFTER `resume_after_ignore` has pushed the survivors'
-/// `DieRolled` events. Remove that arm and the `debug_assert!` below trips in
-/// debug — while RELEASE builds silently register a permanent +0/+0, because
-/// CR 611.2d freezes X once on resolution and the layer system never re-resolves
-/// it.
-///
-/// NOTE FOR CENSUS-TAKERS: this consumer reads `DieRolled` INDIRECTLY, through
-/// `extract_amount_from_event` (`game/targeting.rs`). A `grep -rn 'DieRolled'`
-/// CANNOT see it. Enumerate die-result readers by the predicate "reads a die
-/// result out of an events slice", and grep `extract_amount_from_event` call
-/// sites as a second axis. Sibling consumer at `game/contraptions.rs`
-/// (`recent_roll_difference`).
-fn snapshot_resolution_context_quantity(expr: &QuantityExpr, events: &[GameEvent]) -> QuantityExpr {
+/// CR 608.2h + CR 706.4: snapshot only transient leaves. The resolution
+/// context owns the triggering event and any preceding die result, even
+/// across a priority pass. A die keep choice must suspend registration
+/// until the kept result is published. Output events may be unrelated.
+/// Persistent and recipient-dependent leaves remain available to layers.
+fn snapshot_resolution_context_quantity(
+    expr: &QuantityExpr,
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> QuantityExpr {
     match expr {
         QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
         } => {
-            let amount = events
-                .iter()
-                .rev()
-                .find_map(crate::game::targeting::extract_amount_from_event);
+            let amount = crate::game::quantity::determined_event_context_amount(state, ability);
             // GAP-3 silent-failure guard: an `EventContextAmount` leaf with no
             // source event in this resolution would snapshot to 0 and silently
             // produce a +0/+0 pump. On a silent-failure-remediation branch that
@@ -2165,56 +2252,66 @@ fn snapshot_resolution_context_quantity(expr: &QuantityExpr, events: &[GameEvent
             debug_assert!(
                 amount.is_some(),
                 "snapshot_resolution_context_quantity: EventContextAmount leaf found no \
-                 source event in the resolution events slice",
+                 source event in the resolution context",
             );
             QuantityExpr::Fixed {
                 value: amount.unwrap_or(0),
             }
         }
+        QuantityExpr::Ref {
+            qty:
+                QuantityRef::LifeGained {
+                    basis: crate::types::ability::LifeGainBasis::TriggeringEvent,
+                },
+        } => QuantityExpr::Fixed {
+            value: resolve_quantity_with_targets(state, expr, ability),
+        },
         QuantityExpr::Ref { .. } | QuantityExpr::Fixed { .. } => expr.clone(),
         QuantityExpr::DivideRounded {
             inner,
             divisor,
             rounding,
         } => QuantityExpr::DivideRounded {
-            inner: Box::new(snapshot_resolution_context_quantity(inner, events)),
+            inner: Box::new(snapshot_resolution_context_quantity(inner, state, ability)),
             divisor: *divisor,
             rounding: *rounding,
         },
         QuantityExpr::Offset { inner, offset } => QuantityExpr::Offset {
-            inner: Box::new(snapshot_resolution_context_quantity(inner, events)),
+            inner: Box::new(snapshot_resolution_context_quantity(inner, state, ability)),
             offset: *offset,
         },
         QuantityExpr::ClampMin { inner, minimum } => QuantityExpr::ClampMin {
-            inner: Box::new(snapshot_resolution_context_quantity(inner, events)),
+            inner: Box::new(snapshot_resolution_context_quantity(inner, state, ability)),
             minimum: *minimum,
         },
         QuantityExpr::Multiply { factor, inner } => QuantityExpr::Multiply {
             factor: *factor,
-            inner: Box::new(snapshot_resolution_context_quantity(inner, events)),
+            inner: Box::new(snapshot_resolution_context_quantity(inner, state, ability)),
         },
         QuantityExpr::Sum { exprs } => QuantityExpr::Sum {
             exprs: exprs
                 .iter()
-                .map(|e| snapshot_resolution_context_quantity(e, events))
+                .map(|e| snapshot_resolution_context_quantity(e, state, ability))
                 .collect(),
         },
         QuantityExpr::Max { exprs } => QuantityExpr::Max {
             exprs: exprs
                 .iter()
-                .map(|e| snapshot_resolution_context_quantity(e, events))
+                .map(|e| snapshot_resolution_context_quantity(e, state, ability))
                 .collect(),
         },
         QuantityExpr::UpTo { max } => QuantityExpr::UpTo {
-            max: Box::new(snapshot_resolution_context_quantity(max, events)),
+            max: Box::new(snapshot_resolution_context_quantity(max, state, ability)),
         },
         QuantityExpr::Power { base, exponent } => QuantityExpr::Power {
             base: *base,
-            exponent: Box::new(snapshot_resolution_context_quantity(exponent, events)),
+            exponent: Box::new(snapshot_resolution_context_quantity(
+                exponent, state, ability,
+            )),
         },
         QuantityExpr::Difference { left, right } => QuantityExpr::Difference {
-            left: Box::new(snapshot_resolution_context_quantity(left, events)),
-            right: Box::new(snapshot_resolution_context_quantity(right, events)),
+            left: Box::new(snapshot_resolution_context_quantity(left, state, ability)),
+            right: Box::new(snapshot_resolution_context_quantity(right, state, ability)),
         },
     }
 }
@@ -2258,6 +2355,34 @@ fn snapshot_granted_cost_modifier(
     *amount = amount.scaled(multiplier);
 }
 
+/// CR 107.3a + CR 611.2d + CR 608.2h: a granted combat tax of {X} (War Tax,
+/// War Cadence) charges the X announced for the resolving ability. X is fixed
+/// here, once: the tax is read at later declarations, when neither the ability
+/// nor, necessarily, its source still exists.
+fn snapshot_granted_combat_tax(ability: &ResolvedAbility, definition: &mut StaticDefinition) {
+    if let (Some(x), Some(condition)) = (ability.chosen_x, definition.condition.as_mut()) {
+        concretize_combat_tax_x(condition, x);
+    }
+}
+
+fn concretize_combat_tax_x(condition: &mut StaticCondition, x: u32) {
+    match condition {
+        StaticCondition::UnlessPay { cost, scaling, .. } => match scaling {
+            UnlessPayScaling::Flat | UnlessPayScaling::PerAffectedCreature => cost.concretize_x(x),
+            // CR 107.3c: the tax's own text defines X.
+            UnlessPayScaling::PerQuantityRef { .. }
+            | UnlessPayScaling::PerAffectedAndQuantityRef { .. }
+            | UnlessPayScaling::PerAffectedWithRef { .. } => {}
+        },
+        StaticCondition::And { conditions } => {
+            for condition in conditions {
+                concretize_combat_tax_x(condition, x);
+            }
+        }
+        _ => {}
+    }
+}
+
 fn defended_scope_uses_source_controller_anchor(
     filter: &crate::types::triggers::AttackTargetFilter,
 ) -> bool {
@@ -2282,6 +2407,7 @@ fn defended_scope_uses_source_controller_anchor(
 mod tests {
     use super::*;
     use crate::game::game_object::ObjectIncarnationRefExt;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{
         BasicLandType, ChoiceValue, ChosenSubtypeKind, ContinuousModification, ControllerRef,
@@ -2355,6 +2481,83 @@ mod tests {
         assert!(!defended_scope_uses_source_controller_anchor(
             &AttackTargetFilter::Owner
         ));
+    }
+
+    /// CR 113.7 + CR 400.7: only a restriction that names the ability's source is
+    /// bound to it; every other mode is left for its own reader.
+    #[test]
+    fn bind_block_restriction_source_binds_only_the_self_reference() {
+        let source = ObjectIncarnationRef::of(ObjectId(7), 3);
+        let restriction = |object: TargetFilter| StaticMode::BlockRestriction {
+            filter: TargetFilter::Not {
+                filter: Box::new(object),
+            },
+        };
+        assert_eq!(
+            bind_block_restriction_source(&restriction(TargetFilter::SelfRef), source),
+            Some(restriction(TargetFilter::GrantingObject {
+                bound: Some(source)
+            }))
+        );
+        for mode in [
+            StaticMode::CantBlock,
+            // Immortal Obligation: "can't block creatures you control".
+            restriction(TargetFilter::Typed(
+                TypedFilter::creature().controller(ControllerRef::You),
+            )),
+            StaticMode::CantBeBlockedBy {
+                filter: TargetFilter::Typed(TypedFilter::creature()),
+            },
+        ] {
+            assert_eq!(bind_block_restriction_source(&mode, source), None);
+        }
+    }
+
+    /// CR 608.2d + CR 608.2h: every grant that reads "that color" is fixed to the
+    /// color this resolution named; with no color anywhere it is left unchanged
+    /// (CR 609.3), and a mode that reads no chosen color is never touched.
+    #[test]
+    fn chosen_color_grants_latch_the_color_this_resolution_named() {
+        use crate::types::ability::FilterProp;
+        use crate::types::keywords::HexproofFilter;
+        use crate::types::mana::ManaColor;
+
+        let keyword = |keyword| ContinuousModification::AddKeyword { keyword };
+        let unblockable_by = |properties: Vec<FilterProp>| ContinuousModification::AddStaticMode {
+            mode: StaticMode::CantBeBlockedBy {
+                filter: TargetFilter::Typed(TypedFilter::creature().properties(properties)),
+            },
+        };
+        let unresolved = [
+            keyword(Keyword::Protection(ProtectionTarget::ChosenColor)),
+            keyword(Keyword::HexproofFrom(HexproofFilter::ChosenColor)),
+            unblockable_by(vec![FilterProp::CHOSEN_COLOR]),
+            unblockable_by(vec![]),
+        ];
+        let ability = ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(100), PlayerId(0));
+
+        let mut state = GameState::new_two_player(42);
+        assert_eq!(
+            snapshot_transient_modifications(&state, &ability, &unresolved),
+            unresolved
+        );
+
+        state.named_color_this_resolution = Some(ManaColor::Blue);
+        assert_eq!(
+            snapshot_transient_modifications(&state, &ability, &unresolved),
+            [
+                keyword(Keyword::Protection(ProtectionTarget::Color(
+                    ManaColor::Blue
+                ))),
+                keyword(Keyword::HexproofFrom(HexproofFilter::Color(
+                    ManaColor::Blue
+                ))),
+                unblockable_by(vec![FilterProp::HasColor {
+                    color: ManaColor::Blue
+                }]),
+                unblockable_by(vec![]),
+            ]
+        );
     }
 
     /// CR 702.16k + CR 608.2c + CR 608.2h: "you gain protection from that
@@ -2621,10 +2824,10 @@ mod tests {
             let creature = state.objects.get_mut(&recipient).unwrap();
             creature.card_types.core_types.push(CoreType::Creature);
             creature.base_card_types = creature.card_types.clone();
-            creature.power = Some(2);
-            creature.toughness = Some(2);
-            creature.base_power = Some(2);
-            creature.base_toughness = Some(2);
+            creature.set_power(Some(2));
+            creature.set_toughness(Some(2));
+            creature.set_copiable_base_power(Some(2));
+            creature.set_copiable_base_toughness(Some(2));
             creature.summoning_sick = false;
         }
 
@@ -2806,10 +3009,10 @@ mod tests {
             let creature = state.objects.get_mut(&attacker).unwrap();
             creature.card_types.core_types.push(CoreType::Creature);
             creature.base_card_types = creature.card_types.clone();
-            creature.power = Some(2);
-            creature.toughness = Some(2);
-            creature.base_power = Some(2);
-            creature.base_toughness = Some(2);
+            creature.set_power(Some(2));
+            creature.set_toughness(Some(2));
+            creature.set_copiable_base_power(Some(2));
+            creature.set_copiable_base_toughness(Some(2));
             creature.base_keywords.push(Keyword::Flying);
             creature.keywords.push(Keyword::Flying);
             creature.summoning_sick = false;
@@ -3157,6 +3360,7 @@ mod tests {
             ..Default::default()
         });
         state.current_trigger_event = Some(GameEvent::DamageDealt {
+            damage_batch_id: Default::default(),
             source_id: source,
             target: TargetRef::Object(recipient),
             amount: 2,
@@ -4134,6 +4338,7 @@ mod tests {
                 ..Default::default()
             });
             state.current_trigger_event = Some(GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: source,
                 target: TargetRef::Object(recipient),
                 amount: 2,
@@ -4344,6 +4549,107 @@ mod tests {
         );
     }
 
+    /// CR 608.2c: "it" names the object an earlier instruction chose. When none was chosen
+    /// (CR 115.6) or it became illegal (CR 608.2b), "it" names nothing, and a player the ability
+    /// also targeted does not take its place.
+    #[test]
+    fn inherited_object_reference_does_not_bind_a_sibling_player_target() {
+        use crate::types::statics::StaticMode;
+
+        let mut board = GameState::new_two_player(42);
+        let source = create_object(
+            &mut board,
+            CardId(1),
+            PlayerId(0),
+            "Rider Source".to_string(),
+            Zone::Battlefield,
+        );
+        let creature = create_object(
+            &mut board,
+            CardId(2),
+            PlayerId(0),
+            "Grizzly Bears".to_string(),
+            Zone::Battlefield,
+        );
+        let opponent = TargetRef::Player(PlayerId(1));
+
+        let riders = [
+            // Jon Irenicus, Shattered One: "It's goaded for the rest of the game and it gains
+            // 'This creature can't be sacrificed.'"
+            (
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::Goaded,
+                },
+                Duration::Permanent,
+            ),
+            (
+                ContinuousModification::GrantStaticAbility {
+                    definition: Box::new(
+                        StaticDefinition::new(StaticMode::Other("CantBeSacrificed".to_string()))
+                            .affected(TargetFilter::SelfRef),
+                    ),
+                },
+                Duration::Permanent,
+            ),
+            // Chandra, Pyromaster: "That creature can't block this turn."
+            (
+                ContinuousModification::AddStaticMode {
+                    mode: StaticMode::CantBlock,
+                },
+                Duration::UntilEndOfTurn,
+            ),
+            // Reins of Power: "Those creatures gain haste until end of turn."
+            (
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Haste,
+                },
+                Duration::UntilEndOfTurn,
+            ),
+        ];
+        // The rows that store something although only the player was inherited.
+        let mut misbound = Vec::new();
+        // The parser leaves the target of such a step empty (Chandra, Pyromaster; Reins of Power)
+        // or writes the inherited target there (Jon Irenicus).
+        for own_target in [None, Some(TargetFilter::ParentTarget)] {
+            for (rider, duration) in &riders {
+                let stored_on = |targets: Vec<TargetRef>| -> Vec<TargetFilter> {
+                    let mut state = board.clone();
+                    let ability = ResolvedAbility::new(
+                        Effect::GenericEffect {
+                            static_abilities: vec![StaticDefinition::continuous()
+                                .affected(TargetFilter::ParentTarget)
+                                .modifications(vec![rider.clone()])],
+                            duration: Some(duration.clone()),
+                            target: own_target.clone(),
+                            end_cost: None,
+                        },
+                        targets,
+                        source,
+                        PlayerId(0),
+                    )
+                    .duration(duration.clone());
+                    resolve(&mut state, &ability, &mut Vec::new()).unwrap();
+                    state
+                        .transient_continuous_effects
+                        .iter()
+                        .map(|effect| effect.affected.clone())
+                        .collect()
+                };
+
+                assert_eq!(
+                    stored_on(vec![opponent.clone(), TargetRef::Object(creature)]),
+                    vec![TargetFilter::SpecificObject { id: creature }],
+                    "{rider:?}, own target {own_target:?}: stored on the creature alone"
+                );
+                let without_a_creature = stored_on(vec![opponent.clone()]);
+                if !without_a_creature.is_empty() {
+                    misbound.push((own_target.clone(), rider, without_a_creature));
+                }
+            }
+        }
+        assert!(misbound.is_empty(), "{misbound:#?}");
+    }
+
     #[test]
     fn generic_effect_without_explicit_target_ignores_inherited_object_for_broadcast_filter() {
         let mut state = GameState::new_two_player(42);
@@ -4511,10 +4817,10 @@ mod tests {
         for id in [target_creature, other_creature] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(3);
-            obj.base_toughness = Some(3);
-            obj.power = Some(3);
-            obj.toughness = Some(3);
+            obj.set_copiable_base_power(Some(3));
+            obj.set_copiable_base_toughness(Some(3));
+            obj.set_power(Some(3));
+            obj.set_toughness(Some(3));
             obj.keywords.push(Keyword::Flying);
         }
 
@@ -4561,7 +4867,11 @@ mod tests {
 
         crate::game::layers::evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&target_creature).unwrap().power,
+            state
+                .objects
+                .get(&target_creature)
+                .unwrap()
+                .power(Reader::Outside),
             Some(1),
             "chosen creature gets -2/-0"
         );
@@ -4575,7 +4885,11 @@ mod tests {
             "chosen creature loses flying"
         );
         assert_eq!(
-            state.objects.get(&other_creature).unwrap().power,
+            state
+                .objects
+                .get(&other_creature)
+                .unwrap()
+                .power(Reader::Outside),
             Some(3),
             "non-target creature must not be debuffed"
         );
@@ -4619,8 +4933,8 @@ mod tests {
         for id in [creature_a, creature_b] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.power = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_power(Some(2));
         }
 
         let static_def = StaticDefinition::continuous()
@@ -4649,8 +4963,22 @@ mod tests {
             "zero targets must not register battlefield-wide debuffs"
         );
         crate::game::layers::evaluate_layers(&mut state);
-        assert_eq!(state.objects.get(&creature_a).unwrap().power, Some(2));
-        assert_eq!(state.objects.get(&creature_b).unwrap().power, Some(2));
+        assert_eq!(
+            state
+                .objects
+                .get(&creature_a)
+                .unwrap()
+                .power(Reader::Outside),
+            Some(2)
+        );
+        assert_eq!(
+            state
+                .objects
+                .get(&creature_b)
+                .unwrap()
+                .power(Reader::Outside),
+            Some(2)
+        );
     }
 
     /// Issue #2922 end-to-end: parser output for Mu Yanling's +2 resolves onto
@@ -4686,10 +5014,10 @@ mod tests {
         for id in [target_creature, bystander] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(4);
-            obj.base_toughness = Some(4);
-            obj.power = Some(4);
-            obj.toughness = Some(4);
+            obj.set_copiable_base_power(Some(4));
+            obj.set_copiable_base_toughness(Some(4));
+            obj.set_power(Some(4));
+            obj.set_toughness(Some(4));
             obj.keywords.push(Keyword::Flying);
         }
 
@@ -4735,14 +5063,28 @@ mod tests {
         );
 
         evaluate_layers(&mut state);
-        assert_eq!(state.objects.get(&target_creature).unwrap().power, Some(2));
+        assert_eq!(
+            state
+                .objects
+                .get(&target_creature)
+                .unwrap()
+                .power(Reader::Outside),
+            Some(2)
+        );
         assert!(!state
             .objects
             .get(&target_creature)
             .unwrap()
             .keywords
             .contains(&Keyword::Flying));
-        assert_eq!(state.objects.get(&bystander).unwrap().power, Some(4));
+        assert_eq!(
+            state
+                .objects
+                .get(&bystander)
+                .unwrap()
+                .power(Reader::Outside),
+            Some(4)
+        );
         assert!(state
             .objects
             .get(&bystander)
@@ -4791,10 +5133,10 @@ mod tests {
         for id in [kithkin, non_kithkin] {
             let obj = state.objects.get_mut(&id).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
         // Only the first creature is a Kithkin.
         state
@@ -4837,12 +5179,16 @@ mod tests {
 
         // Both controlled creatures gain +1/+0 from the PumpAll clause.
         assert_eq!(
-            state.objects.get(&kithkin).unwrap().power,
+            state.objects.get(&kithkin).unwrap().power(Reader::Outside),
             Some(3),
             "Kithkin must get +1/+0"
         );
         assert_eq!(
-            state.objects.get(&non_kithkin).unwrap().power,
+            state
+                .objects
+                .get(&non_kithkin)
+                .unwrap()
+                .power(Reader::Outside),
             Some(3),
             "non-Kithkin must also get +1/+0"
         );
@@ -6009,29 +6355,56 @@ mod tests {
 
     // ── CR 611.2d: resolution-context quantity snapshot (Hammer Helper) ──
 
-    /// CR 706.2 + CR 611.2d: an `EventContextAmount` leaf is snapshotted to the
-    /// most recent amount-yielding event — the preceding `DieRolled`'s result.
+    fn snapshot_ability() -> ResolvedAbility {
+        ResolvedAbility::new(Effect::NoOp, vec![], ObjectId(1), PlayerId(0))
+    }
+
+    /// CR 706.4 + CR 611.2d: use the published die result.
     #[test]
     fn snapshot_replaces_event_context_amount_with_die_result() {
-        let events = vec![
-            GameEvent::DieRolled {
-                player_id: PlayerId(0),
-                sides: 6,
-                result: Some(4),
-                pre_entry_source: None,
-            },
-            GameEvent::EffectResolved {
-                kind: EffectKind::RollDie,
-                source_id: ObjectId(1),
-                subject: None,
-            },
-        ];
+        let mut state = GameState::new_two_player(42);
+        state.current_trigger_event = Some(GameEvent::LifeChanged {
+            position: Default::default(),
+            player_id: PlayerId(0),
+            amount: 3,
+            new_total: Default::default(),
+            damage_source: Default::default(),
+        });
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
         };
         assert_eq!(
-            snapshot_resolution_context_quantity(&expr, &events),
+            snapshot_resolution_context_quantity(&expr, &state, &snapshot_ability()),
+            QuantityExpr::Fixed { value: 3 },
+        );
+        state.die_result_this_resolution = Some(4);
+        assert_eq!(
+            snapshot_resolution_context_quantity(&expr, &state, &snapshot_ability()),
             QuantityExpr::Fixed { value: 4 },
+        );
+    }
+
+    // CR 611.2d: only the recipient-dependent part stays live for layers.
+    #[test]
+    fn snapshot_freezes_event_in_multi_recipient_power() {
+        let mut state = GameState::new_two_player(42);
+        state.die_result_this_resolution = Some(4);
+        let recipient = QuantityExpr::Ref {
+            qty: QuantityRef::ObjectManaValue {
+                scope: crate::types::ability::ObjectScope::Recipient,
+            },
+        };
+        let pump = |amount| ContinuousModification::AddDynamicPower {
+            value: QuantityExpr::Sum {
+                exprs: vec![recipient.clone(), amount],
+            },
+        };
+        let input = pump(QuantityExpr::Ref {
+            qty: QuantityRef::EventContextAmount,
+        });
+        assert_eq!(
+            snapshot_transient_modifications(&state, &snapshot_ability(), &[input]),
+            vec![pump(QuantityExpr::Fixed { value: 4 })],
         );
     }
 
@@ -6039,18 +6412,16 @@ mod tests {
     /// context refs are snapshotted.
     #[test]
     fn snapshot_leaves_persistent_refs_unchanged() {
-        let events = vec![GameEvent::DieRolled {
-            player_id: PlayerId(0),
-            sides: 6,
-            result: Some(4),
-            pre_entry_source: None,
-        }];
+        let state = GameState::new_two_player(42);
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::ObjectCount {
                 filter: TargetFilter::Typed(TypedFilter::creature()),
             },
         };
-        assert_eq!(snapshot_resolution_context_quantity(&expr, &events), expr,);
+        assert_eq!(
+            snapshot_resolution_context_quantity(&expr, &state, &snapshot_ability()),
+            expr,
+        );
     }
 
     /// GAP-3 silent-failure guard: an `EventContextAmount` leaf with no source
@@ -6058,11 +6429,11 @@ mod tests {
     #[test]
     #[should_panic(expected = "EventContextAmount leaf found no source event")]
     fn snapshot_panics_on_event_context_amount_without_source_event() {
-        let events: Vec<GameEvent> = Vec::new();
+        let state = GameState::new_two_player(42);
         let expr = QuantityExpr::Ref {
             qty: QuantityRef::EventContextAmount,
         };
-        let _ = snapshot_resolution_context_quantity(&expr, &events);
+        let _ = snapshot_resolution_context_quantity(&expr, &state, &snapshot_ability());
     }
 
     /// CR 706.2 + CR 611.2d end-to-end: roll a die, then register a continuous
@@ -6088,10 +6459,10 @@ mod tests {
         {
             let obj = state.objects.get_mut(&creature).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
         }
 
         // Chain: RollDie (six-sided) → GenericEffect (+X/+0, X = the result).
@@ -6139,7 +6510,7 @@ mod tests {
         assert!((1..=6).contains(&roll), "d6 result out of range: {roll}");
 
         evaluate_layers(&mut state);
-        let power_after = state.objects.get(&creature).unwrap().power;
+        let power_after = state.objects.get(&creature).unwrap().power(Reader::Outside);
         assert_eq!(
             power_after,
             Some(2 + roll),
@@ -6154,7 +6525,7 @@ mod tests {
         // Stability: a later layer recompute must not re-resolve the pump.
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&creature).unwrap().power,
+            state.objects.get(&creature).unwrap().power(Reader::Outside),
             Some(2 + roll),
             "snapshotted pump must stay stable across layer recomputes",
         );
@@ -6165,7 +6536,7 @@ mod tests {
         state.last_effect_amount = Some(99);
         evaluate_layers(&mut state);
         assert_eq!(
-            state.objects.get(&creature).unwrap().power,
+            state.objects.get(&creature).unwrap().power(Reader::Outside),
             Some(2 + roll),
             "a later effect's amount must not bleed into the snapshotted pump",
         );

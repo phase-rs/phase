@@ -7,6 +7,7 @@
 //! untap are status changes; CR 119.3: the ability still gains 2 life.
 
 use engine::game::engine::apply;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{AbilityCost, Effect, StaticCondition, TargetRef};
@@ -189,7 +190,7 @@ fn plus_one_bulk_duplicate_target_untaps_once_after_removing_one_stun_counter() 
     let object = &runner.state().objects[&artifact_creature];
     assert_eq!(
         object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Stun)
             .copied()
             .unwrap_or(0),
@@ -246,8 +247,9 @@ fn set_teferi_loyalty(
     loyalty: u32,
 ) {
     let obj = runner.state_mut().objects.get_mut(&teferi).unwrap();
-    obj.loyalty = Some(loyalty);
-    obj.counters.insert(CounterType::Loyalty, loyalty);
+    obj.set_loyalty(Some(loyalty));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
 }
 
 /// CR 114.1 + CR 114.4 + CR 502.3 + CR 504.1: Resolving Teferi's [−7] loyalty
@@ -672,7 +674,7 @@ fn overlapping_emblem_and_seedborn_muse_remove_one_stun_counter_only() {
     );
     assert_eq!(
         runner.state().objects[&muse]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Stun)
             .copied()
             .unwrap_or(0),
@@ -692,7 +694,7 @@ fn overlapping_emblem_and_seedborn_muse_remove_one_stun_counter_only() {
     );
     assert_eq!(
         muse_obj
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Stun)
             .copied()
             .unwrap_or(0),
@@ -1412,7 +1414,7 @@ fn freyalises_winds_does_not_replace_teferi_emblem_opponent_step_untap() {
     );
     assert_eq!(
         runner.state().objects[&plains]
-            .counters
+            .counters(Reader::Outside)
             .get(&wind)
             .copied()
             .unwrap_or(0),
@@ -1432,7 +1434,7 @@ fn freyalises_winds_does_not_replace_teferi_emblem_opponent_step_untap() {
     );
     assert_eq!(
         runner.state().objects[&plains]
-            .counters
+            .counters(Reader::Outside)
             .get(&wind)
             .copied()
             .unwrap_or(0),
@@ -1456,7 +1458,7 @@ fn freyalises_winds_does_not_replace_teferi_emblem_opponent_step_untap() {
     runner.advance_until_stack_empty();
     assert_eq!(
         runner.state().objects[&plains]
-            .counters
+            .counters(Reader::Outside)
             .get(&wind)
             .copied()
             .unwrap_or(0),
@@ -1475,7 +1477,7 @@ fn freyalises_winds_does_not_replace_teferi_emblem_opponent_step_untap() {
     );
     assert_eq!(
         runner.state().objects[&plains]
-            .counters
+            .counters(Reader::Outside)
             .get(&wind)
             .copied()
             .unwrap_or(0),
@@ -1951,7 +1953,7 @@ fn shared_team_untap_printed_cards_cover_active_teammate_phasing_optional_freeze
     }
 }
 
-/// CR 723.5 + CR 805.8: In 4-player Two-Headed Giant, when P2 resolves
+/// CR 724.5 + CR 805.8: In 4-player Two-Headed Giant, when P2 resolves
 /// Mindslaver targeting P1 on Team 0 (P0/P1), P1's Vedalken Shackles
 /// `UntapChoice` on Team 0's turn projects P2 as `unique_authorized_submitter`,
 /// rejects P1's answer, and accepts P2's answer through to Upkeep.
@@ -2046,7 +2048,7 @@ fn mindslaver_on_2hg_teammate_authorizes_controller_for_untap_choice() {
     assert_eq!(
         engine::game::derived_views::derive_views(runner.state(), None).unique_authorized_submitter,
         Some(P2),
-        "CR 723.5 + CR 805.8: engine must project Mindslaver controller P2 as unique_authorized_submitter"
+        "CR 724.5 + CR 805.8: engine must project Mindslaver controller P2 as unique_authorized_submitter"
     );
 
     // P1 is NOT authorized to submit the answer.
@@ -2060,7 +2062,7 @@ fn mindslaver_on_2hg_teammate_authorizes_controller_for_untap_choice() {
     );
     assert!(
         p1_attempt.is_err(),
-        "CR 723.5: controlled teammate P1 must not be allowed to answer UntapChoice"
+        "CR 724.5: controlled teammate P1 must not be allowed to answer UntapChoice"
     );
 
     // P2 IS authorized and advances the untap step to Upkeep.
@@ -2072,7 +2074,7 @@ fn mindslaver_on_2hg_teammate_authorizes_controller_for_untap_choice() {
             untap: false,
         },
     )
-    .expect("CR 723.5 + CR 805.8: Mindslaver controller P2 must answer P1's UntapChoice");
+    .expect("CR 724.5 + CR 805.8: Mindslaver controller P2 must answer P1's UntapChoice");
     assert_eq!(runner.state().phase, Phase::Upkeep);
     assert!(
         runner.state().objects[&shackles].tapped,

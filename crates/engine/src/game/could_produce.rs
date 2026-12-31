@@ -110,7 +110,7 @@ use super::game_object::GameObject;
 use super::ledger::record_ability_activation;
 use super::mana_abilities::{
     ability_from_mana_production, apply_condition_instead_mana_swap, condition_instead_mana_branch,
-    inline_preamble_outcomes, instruction_outcomes, is_mana_ability, sacrifice_cost_choice,
+    cost_paid_object_candidates, inline_preamble_outcomes, instruction_outcomes, is_mana_ability,
 };
 use super::mana_sources::{has_tap_component, mana_options_from_production};
 use super::replacement::{hypothetical_produced_mana_types, produced_mana_may_be_replaced};
@@ -134,6 +134,7 @@ use crate::types::game_state::GameState;
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::{CouldProduceMeasure, ManaColor, ManaType, ManaTypeSet};
 use crate::types::player::PlayerId;
+use crate::types::zones::Zone;
 
 /// Which permanents a could-produce clause surveys. Resolved to concrete ids
 /// once per solve: membership never depends on what anything could produce, so
@@ -150,10 +151,12 @@ pub(crate) enum CouldProducePopulation<'a> {
         controller: PlayerId,
         source: ObjectId,
     },
-    /// CR 608.2k + CR 602.2b + CR 601.2h: a not-yet-paid cost referent ("the
-    /// sacrificed land") ranges over the cost's legal choices —
-    /// `mana_abilities::sacrifice_cost_choice`, the same candidate authority the
-    /// activation surfaces.
+    /// CR 608.2k + CR 602.2b + CR 601.2h + CR 118.3 + CR 106.7: a not-yet-paid
+    /// cost referent ("the sacrificed land", "that land" for a sole untap cost)
+    /// ranges over the cost's legal choices — the unified
+    /// `mana_abilities::cost_paid_object_candidates` authority (exile, sacrifice,
+    /// and untap-direction TapCreatures selections), the same candidate
+    /// authority the activation surfaces.
     CostCandidates {
         controller: PlayerId,
         source: ObjectId,
@@ -200,6 +203,33 @@ pub(crate) fn could_produce(state: &GameState, object_id: ObjectId) -> Vec<ManaT
     solution.set_of(object_id).iter().collect()
 }
 
+/// CR 608.2c + CR 614.1a: what `definition`, a mana ability of `object`, adds
+/// for its controller on `state` when an "instead" clause decides it (Urza's
+/// Tower). `None` when it has no such clause, or when the ability's own
+/// activation or resolution fixes the clause's condition.
+pub fn decided_instead_production(
+    state: &GameState,
+    object: &GameObject,
+    definition: &AbilityDefinition,
+) -> Option<ManaProduction> {
+    let Some(AbilityCondition::ConditionInstead { inner }) =
+        &definition.sub_ability.as_deref()?.condition
+    else {
+        return None;
+    };
+    if gate_binding_diverges(
+        inner,
+        BindingReader::HypotheticalResolution(HypotheticalBindings::NONE),
+    ) {
+        return None;
+    }
+    let unswapped = build_resolved_from_def(definition, object.id, object.controller);
+    match apply_condition_instead_mana_swap(state, &unswapped).effect {
+        Effect::Mana { produced, .. } => Some(produced),
+        _ => None,
+    }
+}
+
 /// CR 106.7: what the permanents of `population` could produce, projected by
 /// `measure`, in canonical order.
 pub(crate) fn census(
@@ -208,11 +238,55 @@ pub(crate) fn census(
     measure: CouldProduceMeasure,
 ) -> Vec<ManaType> {
     let members = population_members(state, population);
-    let solution = solve(state, &members);
-    let union = members.iter().fold(ManaTypeSet::EMPTY, |union, member| {
-        union.union(solution.set_of(*member))
-    });
+    let union = match population {
+        CouldProducePopulation::CostCandidates { ability, .. } => {
+            cost_paid_candidate_union(state, &members, ability)
+        }
+        _ => {
+            let solution = solve(state, &members);
+            members.iter().fold(ManaTypeSet::EMPTY, |union, member| {
+                union.union(solution.set_of(*member))
+            })
+        }
+    };
     measure.project(union).iter().collect()
+}
+
+/// CR 106.7 + CR 608.2h + CR 613.5: for a singular untap cost referent, the
+/// chosen object is already untapped when the resolving ability asks what it
+/// could produce. Read each candidate's answer from a projected board with
+/// that candidate untapped (refreshing layers when a live static reads tapped
+/// status); other cost shapes keep the pre-payment board read.
+fn cost_paid_candidate_union(
+    state: &GameState,
+    members: &[ObjectId],
+    ability: &AbilityDefinition,
+) -> ManaTypeSet {
+    let singular_untap = ability
+        .cost
+        .as_ref()
+        .and_then(super::casting::find_tap_creatures_cost)
+        .is_some_and(|(requirement, _, direction)| {
+            direction.is_untap() && requirement.fixed_count() == Some(1)
+        });
+    if !singular_untap {
+        let solution = solve(state, members);
+        return members.iter().fold(ManaTypeSet::EMPTY, |union, member| {
+            union.union(solution.set_of(*member))
+        });
+    }
+    members.iter().fold(ManaTypeSet::EMPTY, |union, &member| {
+        let mut projected = state.clone();
+        let mut events = Vec::new();
+        if super::restrictions::untap_permanent_for_cost(&mut projected, member, &mut events)
+            .is_err()
+        {
+            return union;
+        }
+        super::layers::flush_layers(&mut projected);
+        let solution = solve(&projected, &[member]);
+        union.union(solution.set_of(member))
+    })
 }
 
 /// CR 106.7 + CR 105.1 + CR 608.2k + CR 608.2h: the option set of an "any
@@ -240,15 +314,23 @@ pub(crate) fn options_for_clause(
         TargetFilter::CostPaidObject => ability
             .and_then(|ability| ability.cost_paid_object.as_ref())
             .map(|snapshot| {
+                // CR 608.2h + CR 106.7: a cost-paid referent that is still the
+                // same object in the public zone it was expected to be in (a
+                // land untapped for Benthic Explorers) is read with its current
+                // information. The frozen capture is the LKI fallback for a
+                // referent that has left the battlefield (CR 400.7).
+                let live_on_battlefield = snapshot.is_current(state)
+                    && state
+                        .objects
+                        .get(&snapshot.object_id)
+                        .is_some_and(|object| object.zone == Zone::Battlefield);
+                let types = if live_on_battlefield {
+                    could_produce(state, snapshot.object_id)
+                } else {
+                    snapshot.lki.produceable_mana_types.clone()
+                };
                 measure
-                    .project(
-                        snapshot
-                            .lki
-                            .produceable_mana_types
-                            .iter()
-                            .copied()
-                            .collect(),
-                    )
+                    .project(types.into_iter().collect())
                     .iter()
                     .collect()
             })
@@ -277,7 +359,7 @@ fn population_members(state: &GameState, population: CouldProducePopulation<'_>)
             // controller even when its source has left play (a self-sacrifice
             // cost) or in a synthetic context.
             let filter_context = FilterContext::from_source_with_controller(source, controller);
-            // CR 730.2: the independent-permanent list, so an absorbed merge
+            // CR 731.2: the independent-permanent list, so an absorbed merge
             // component is never surveyed separately.
             state
                 .battlefield
@@ -296,9 +378,7 @@ fn population_members(state: &GameState, population: CouldProducePopulation<'_>)
             controller,
             source,
             ability,
-        } => sacrifice_cost_choice(state, controller, source, ability)
-            .map(|(_, candidates)| candidates)
-            .unwrap_or_default(),
+        } => cost_paid_object_candidates(state, controller, source, ability).unwrap_or_default(),
     }
 }
 
@@ -479,6 +559,10 @@ fn hypothetical_productions(state: &GameState, object_id: ObjectId) -> Vec<Hypot
                 let mut resolved = build_resolved_from_def(root, object.id, object.controller);
                 resolved.ability_index = Some(ability_index);
                 resolved.inherit_ability_index_recursive(Some(ability_index));
+                // CR 602.2a: the key a real announcement of this ability binds, on every link.
+                resolved.inherit_announced_usage_key_recursive(
+                    ability_usage_key(state, object.id, ability_index).as_ref(),
+                );
                 let (entry_state, ledger) = resolution_entry_state(
                     state,
                     &resolved,
@@ -533,10 +617,9 @@ fn resolution_entry_state<'a>(
         return (Cow::Borrowed(state), HypotheticalLedger::Live);
     };
     let mut scratch = state.clone();
-    // CR 602.5c: the activation tally is keyed per acquisition. A root built from
-    // its definition carries no announcement capture, so the gate's evaluator
-    // re-derives this same key; a slot that no longer resolves has no key and
-    // reads a count of 0 either way, so nothing is recorded for it.
+    // CR 602.5c: the activation tally is keyed per acquisition. A slot that no
+    // longer resolves has no key and reads a count of 0 either way, so nothing
+    // is recorded for it.
     let activation_key = match entry {
         HypotheticalEntry::Activation => ability_usage_key(&scratch, root.source_id, ability_index),
         HypotheticalEntry::Trigger => None,
@@ -678,6 +761,17 @@ fn read_triggered_abilities(
             source: context.identity.reference,
             occurrence: entry.occurrence.clone(),
         };
+        let mut resolved = build_triggered_ability_from_context(
+            state,
+            &entry.definition,
+            &context,
+            Some(&definition_ref),
+        );
+        // CR 106.7: an ability that would add no mana if it resolved defines no type, so its
+        // condition is not read (Treasonous Ogre's dethrone, CR 702.105a).
+        if !chain_carries_mana(&resolved) {
+            continue;
+        }
         if let Some(condition) = &entry.definition.condition {
             if !check_trigger_condition_with_source(
                 state,
@@ -690,12 +784,6 @@ fn read_triggered_abilities(
                 continue;
             }
         }
-        let mut resolved = build_triggered_ability_from_context(
-            state,
-            &entry.definition,
-            &context,
-            Some(&definition_ref),
-        );
         resolved.ability_index = Some(trigger_index);
         resolved.inherit_ability_index_recursive(Some(trigger_index));
         let (entry_state, ledger) =
@@ -1217,6 +1305,11 @@ fn walk_chain(
     node: &ResolvedAbility,
     productions: &mut Vec<HypotheticalProduction>,
 ) {
+    // CR 106.7: a chain that would add no mana if it resolved defines no type, so none of its
+    // gates is read (Spinerock Knoll's play ability).
+    if !chain_carries_mana(node) {
+        return;
+    }
     let instead = node
         .sub_ability
         .as_deref()
@@ -1519,7 +1612,7 @@ mod tests {
         ManaContribution, QuantityRef, SacrificeCost, SiblingCondition, SubAbilityLink,
         TriggerCondition, TriggerDefinition, TypedFilter, UnlessPayModifier,
     };
-    use crate::types::game_state::{ExileLink, ExileLinkKind};
+    use crate::types::game_state::{AbilityResolutionKey, ExileLink, ExileLinkKind};
     use crate::types::identifiers::CardId;
     use crate::types::mana::{ManaColor, ManaCostShard};
     use crate::types::triggers::TriggerMode;
@@ -2126,6 +2219,7 @@ mod tests {
         let land = land_with(
             &mut state,
             colorless_then(green_sub().unless_pay(UnlessPayModifier {
+                kind: Default::default(),
                 cost: red_cost,
                 payer: TargetFilter::Controller,
             })),
@@ -2287,23 +2381,34 @@ mod tests {
         }
     }
 
-    /// Reads `land` with `(land, 0)` stamped to each of `prior` resolutions
+    /// The resolution key a real activation of `source`'s ability 0 counts under.
+    fn activated_key(state: &GameState, source: ObjectId) -> AbilityResolutionKey {
+        AbilityResolutionKey::Activated(Box::new(
+            ability_usage_key(state, source, 0)
+                .expect("reach-guard: the ability resolves to a usage key"),
+        ))
+    }
+
+    /// Reads `land` with its ability 0 stamped to each of `prior` resolutions
     /// (`None`: no entry), reading the stamp back as the reach-guard.
     fn could_produce_after_resolutions(
         state: &mut GameState,
         land: ObjectId,
         prior: Option<u32>,
     ) -> Vec<ManaType> {
+        let key = activated_key(state, land);
         match prior {
             Some(count) => {
-                state.ability_resolutions_this_turn.insert((land, 0), count);
+                state
+                    .ability_resolutions_this_turn
+                    .insert(key.clone(), count);
             }
             None => {
-                state.ability_resolutions_this_turn.remove(&(land, 0));
+                state.ability_resolutions_this_turn.remove(&key);
             }
         }
         assert_eq!(
-            state.ability_resolutions_this_turn.get(&(land, 0)).copied(),
+            state.ability_resolutions_this_turn.get(&key).copied(),
             prior,
             "reach-guard: the ledger reads the stamped count"
         );
@@ -2637,6 +2742,127 @@ mod tests {
         );
     }
 
+    const BENTHIC_ORACLE: &str =
+        "{T}, Untap a tapped land an opponent controls: Add one mana of any type that land could produce.";
+
+    /// CR 608.2k + CR 106.7 + CR 118.3: the CostCandidates population delegates
+    /// to the unified `cost_paid_object_candidates` authority, so Benthic's sole
+    /// untap cost ranges over its tapped opponent land choices and the census
+    /// is their union (own and untapped lands excluded).
+    #[test]
+    fn untap_referent_census_uses_shared_candidate_authority() {
+        let mut scenario = scenario();
+        let benthic = scenario
+            .add_creature_from_oracle(P0, "Benthic Explorers", 2, 4, BENTHIC_ORACLE)
+            .id();
+        let forest = scenario.add_basic_land(P1, ManaColor::Green);
+        let island = scenario.add_basic_land(P1, ManaColor::Blue);
+        let opponent_untapped = scenario.add_basic_land(P1, ManaColor::Red);
+        let own_tapped = scenario.add_basic_land(P0, ManaColor::White);
+        let mut runner = scenario.build();
+        for tapped in [forest, island, own_tapped] {
+            runner.state_mut().objects.get_mut(&tapped).unwrap().tapped = true;
+        }
+        let state = runner.state();
+        let ability = state.objects[&benthic].abilities[0].clone();
+        let members = population_members(
+            state,
+            CouldProducePopulation::CostCandidates {
+                controller: P0,
+                source: benthic,
+                ability: &ability,
+            },
+        );
+        assert!(
+            members.contains(&forest) && members.contains(&island),
+            "opponent tapped lands are cost candidates, got {members:?}"
+        );
+        assert!(!members.contains(&opponent_untapped));
+        assert!(!members.contains(&own_tapped));
+        assert_eq!(
+            census(
+                state,
+                CouldProducePopulation::CostCandidates {
+                    controller: P0,
+                    source: benthic,
+                    ability: &ability,
+                },
+                CouldProduceMeasure::Types,
+            ),
+            vec![ManaType::Blue, ManaType::Green],
+            "census over CostCandidates unions the eligible opponent lands"
+        );
+    }
+
+    /// CR 106.5 + CR 608.2h + CR 608.2k: an unbound CostPaidObject referent
+    /// yields no options; a live bound referent reads current battlefield
+    /// information; a departed referent falls back to its frozen LKI types.
+    #[test]
+    fn unbound_cost_referent_has_no_options_live_uses_current_and_departed_uses_frozen_types() {
+        use crate::game::mana_sources::snapshot_with_produceable_mana_types;
+        use crate::types::ability::CostPaidObjectSnapshot;
+
+        let mut scenario = scenario();
+        let source = scenario.add_creature(P0, "Source", 1, 1).id();
+        let forest = scenario.add_basic_land(P1, ManaColor::Green);
+        let mut runner = scenario.build();
+
+        let lki =
+            snapshot_with_produceable_mana_types(runner.state(), &runner.state().objects[&forest]);
+        let snapshot = CostPaidObjectSnapshot::capture(&runner.state().objects[&forest], lki);
+        let mut bound = ResolvedAbility::new(Effect::NoOp, Vec::new(), source, P0);
+        bound.set_cost_paid_object_recursive(snapshot);
+        let unbound = ResolvedAbility::new(Effect::NoOp, Vec::new(), source, P0);
+        let options = |state: &GameState, ability: Option<&ResolvedAbility>| {
+            options_for_clause(
+                state,
+                CouldProduceMeasure::Types,
+                &TargetFilter::CostPaidObject,
+                P0,
+                source,
+                ability,
+            )
+        };
+
+        assert!(
+            options(runner.state(), None).is_empty(),
+            "no resolving ability => no referent options"
+        );
+        assert!(
+            options(runner.state(), Some(&unbound)).is_empty(),
+            "ability without a cost-paid snapshot => CR 106.5 no options"
+        );
+        assert_eq!(
+            options(runner.state(), Some(&bound)),
+            vec![ManaType::Green],
+            "bound snapshot positive reach-guard"
+        );
+
+        {
+            let object = runner.state_mut().objects.get_mut(&forest).unwrap();
+            Arc::make_mut(&mut object.abilities).clear();
+            Arc::make_mut(&mut object.base_abilities).clear();
+        }
+        assert!(
+            could_produce(runner.state(), forest).is_empty(),
+            "reach-guard: the live land no longer produces anything"
+        );
+        assert!(
+            options(runner.state(), Some(&bound)).is_empty(),
+            "CR 608.2h: a referent still on the battlefield uses its current information"
+        );
+        {
+            let object = runner.state_mut().objects.get_mut(&forest).unwrap();
+            object.zone = Zone::Graveyard;
+            object.incarnation = object.incarnation.wrapping_add(1);
+        }
+        assert_eq!(
+            options(runner.state(), Some(&bound)),
+            vec![ManaType::Green],
+            "CR 608.2h + CR 608.2k: departed referent falls back to frozen LKI"
+        );
+    }
+
     #[test]
     fn reflecting_pool_and_orchard_cards_lower_to_referential_clauses() {
         let mut scenario = scenario();
@@ -2719,7 +2945,7 @@ mod tests {
         let ledger = runner
             .state()
             .ability_resolutions_this_turn
-            .get(&(seeker, 0))
+            .get(&activated_key(runner.state(), seeker))
             .copied();
         assert_eq!(
             ledger,

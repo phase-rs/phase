@@ -2,6 +2,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/3670
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::counter::CounterType;
@@ -217,7 +218,7 @@ fn season_burrow_mode2_returns_from_graveyard_with_indestructible() {
         .get(&grizzly)
         .expect("returned card");
     assert_eq!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&CounterType::Keyword(KeywordKind::Indestructible)),
         Some(&1),
         "the {{P}}{{P}}{{P}} mode must enter with an indestructible counter"

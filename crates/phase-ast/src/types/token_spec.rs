@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::ability::{Duration, EntryAttackDestination, StaticDefinition};
+use super::card::PrintedCardRef;
 use super::card_type::{CoreType, Supertype};
 use super::counter::CounterType;
 use super::identifiers::{ObjectId, ObjectIncarnationRef, LEGACY_INCARNATION};
@@ -51,6 +52,72 @@ pub struct TokenCharacteristics {
     pub keywords: Vec<Keyword>,
 }
 
+/// CR 509.4: whether a token's entry-blocking attacker is already specified
+/// (`Pinned`, the default: a pin if any, otherwise no block) or is chosen by
+/// its controller as it enters (`ControllerChooses`). The two states never
+/// coexist with a pin: `ControllerChooses` clears every pin field.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TokenBlockingChoice {
+    /// The creating instruction (or no instruction) settled the attacker.
+    #[default]
+    Pinned,
+    /// CR 509.4: the token's controller chooses which legal attacker it blocks
+    /// as it enters the battlefield.
+    ControllerChooses,
+}
+
+impl TokenBlockingChoice {
+    /// Serde skip predicate: `Pinned` is the omitted default.
+    pub fn is_pinned(&self) -> bool {
+        matches!(self, Self::Pinned)
+    }
+}
+
+/// CR 508.1d: the players named by the creating instruction.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TokenAttackDefender {
+    Named(PlayerId),
+    ControllerChooses { players: Vec<PlayerId> },
+}
+
+/// CR 508.1d + CR 707.2: a creating instruction's requirement
+/// is independent of the resulting token's copiable characteristics.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RequiredTokenAttack {
+    pub defender: TokenAttackDefender,
+    pub duration: Duration,
+    pub source_id: ObjectId,
+    pub controller: PlayerId,
+}
+
+impl RequiredTokenAttack {
+    /// CR 614.6: a fixed addition inherits the admitted batches' defenders.
+    pub fn for_added_token<'a>(requirements: impl IntoIterator<Item = &'a Self>) -> Option<Self> {
+        let mut requirements = requirements.into_iter();
+        let first = requirements.next()?;
+        let mut players = Vec::new();
+        for requirement in std::iter::once(first).chain(requirements) {
+            match &requirement.defender {
+                TokenAttackDefender::Named(player) => players.push(*player),
+                TokenAttackDefender::ControllerChooses { players: named } => {
+                    players.extend_from_slice(named)
+                }
+            }
+        }
+        players.sort_unstable();
+        players.dedup();
+        let defender = match players.as_slice() {
+            [] => return None,
+            [player] => TokenAttackDefender::Named(*player),
+            [_, _, ..] => TokenAttackDefender::ControllerChooses { players },
+        };
+        Some(Self {
+            defender,
+            ..first.clone()
+        })
+    }
+}
+
 /// CR 111.1 + CR 111.4 + CR 111.10: Fully-resolved token creation specification.
 ///
 /// `Effect::Token` carries authoring-time fields (`PtValue`, `QuantityExpr`,
@@ -61,6 +128,8 @@ pub struct TokenCharacteristics {
 /// characteristics of the token that's about to be created.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TokenSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required_attack: Option<RequiredTokenAttack>,
     pub characteristics: TokenCharacteristics,
     /// Original Forge-style script name (or custom name) used by the token
     /// parser on the apply path to re-derive attributes. Preserved so the
@@ -105,6 +174,14 @@ pub struct TokenSpec {
     /// Incarnation pinned by new proposals. Main saves only the attacker ID.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blocking_attacker_incarnation: Option<u64>,
+    /// CR 113.7a: The card whose tokens this instruction makes, if its source was or is a copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_face: Option<PrintedCardRef>,
+    /// CR 509.4 + CR 614.1a: whether this token's blocking attacker is pinned
+    /// (`Pinned`, default omitted) or is its controller's choice at entry
+    /// (`ControllerChooses`, never carries a pin).
+    #[serde(default, skip_serializing_if = "TokenBlockingChoice::is_pinned")]
+    pub blocking_choice: TokenBlockingChoice,
 }
 
 impl TokenSpec {
@@ -118,11 +195,45 @@ impl TokenSpec {
         })
     }
 
+    /// CR 509.4: write a named pin. Writing a pin is a resolved choice, so it
+    /// resets `blocking_choice` to `Pinned`; `None` only clears the pin fields.
     pub fn set_blocking_attacker_ref(&mut self, attacker: Option<ObjectIncarnationRef>) {
         self.blocking_attacker = attacker.map(|pin| pin.object_id);
         self.blocking_attacker_incarnation = attacker
             .map(|pin| pin.incarnation)
             .filter(|&incarnation| incarnation != LEGACY_INCARNATION);
+        if attacker.is_some() {
+            self.blocking_choice = TokenBlockingChoice::Pinned;
+        }
+    }
+
+    /// CR 509.4: set whether the blocking attacker is pinned or chosen on
+    /// entry. `ControllerChooses` clears every pin field so a choice can never
+    /// coexist with a pin.
+    pub fn set_blocking_choice(&mut self, choice: TokenBlockingChoice) {
+        self.blocking_choice = choice;
+        if matches!(choice, TokenBlockingChoice::ControllerChooses) {
+            self.blocking_attacker = None;
+            self.blocking_attacker_incarnation = None;
+        }
+    }
+
+    /// CR 509.4: the one setter contract for a complete blocking intent — the
+    /// choice plus its optional pin, enforced disjoint.
+    pub fn set_blocking_intent(
+        &mut self,
+        choice: TokenBlockingChoice,
+        pin: Option<ObjectIncarnationRef>,
+    ) {
+        match choice {
+            TokenBlockingChoice::ControllerChooses => {
+                self.set_blocking_choice(TokenBlockingChoice::ControllerChooses);
+            }
+            TokenBlockingChoice::Pinned => {
+                self.blocking_choice = TokenBlockingChoice::Pinned;
+                self.set_blocking_attacker_ref(pin);
+            }
+        }
     }
 }
 
@@ -280,5 +391,86 @@ impl TokenHostRequest {
             (true, None) => Self::Unbound,
             (false, None) => Self::NotRequested,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fixed_additions_inherit_distinct_named_defenders() {
+        let named = |seat| RequiredTokenAttack {
+            defender: TokenAttackDefender::Named(PlayerId(seat)),
+            duration: Duration::UntilEndOfTurn,
+            source_id: ObjectId(42),
+            controller: PlayerId(0),
+        };
+        let (one, two, three) = (named(1), named(2), named(3));
+        assert_eq!(RequiredTokenAttack::for_added_token([]), None);
+        for inputs in [vec![&one], vec![&one, &one]] {
+            assert_eq!(
+                RequiredTokenAttack::for_added_token(inputs),
+                Some(one.clone())
+            );
+        }
+        let choice = RequiredTokenAttack::for_added_token([&three, &one, &three]).unwrap();
+        assert_eq!(
+            choice.defender,
+            TokenAttackDefender::ControllerChooses {
+                players: vec![PlayerId(1), PlayerId(3)]
+            }
+        );
+        let next = RequiredTokenAttack::for_added_token([&two, &choice, &one]).unwrap();
+        assert_eq!(
+            next.defender,
+            TokenAttackDefender::ControllerChooses {
+                players: vec![PlayerId(1), PlayerId(2), PlayerId(3)]
+            }
+        );
+    }
+
+    #[test]
+    fn a_token_spec_writes_the_copied_card_only_when_it_has_one() {
+        let mut spec = TokenSpec {
+            required_attack: None,
+            characteristics: TokenCharacteristics {
+                display_name: "Gingerbrute".to_string(),
+                power: Some(1),
+                toughness: Some(1),
+                loyalty: None,
+                core_types: vec![CoreType::Artifact, CoreType::Creature],
+                subtypes: vec!["Food".to_string(), "Golem".to_string()],
+                supertypes: vec![],
+                colors: vec![],
+                keywords: vec![Keyword::Haste],
+            },
+            script_name: "Gingerbrute".to_string(),
+            static_abilities: vec![],
+            enter_with_counters: vec![],
+            tapped: false,
+            enters_attacking: false,
+            attack_request: TokenAttackRequest::Unspecified,
+            sacrifice_at: None,
+            source_id: ObjectId(1),
+            controller: PlayerId(0),
+            attach_to: TokenHostRequest::NotRequested,
+            blocking_attacker: None,
+            blocking_attacker_incarnation: None,
+            blocking_choice: Default::default(),
+            copied_face: None,
+        };
+        // An older save has no key, and reads as no card.
+        let json = serde_json::to_value(&spec).unwrap();
+        assert!(json.get("copied_face").is_none());
+        assert_eq!(serde_json::from_value::<TokenSpec>(json).unwrap(), spec);
+
+        spec.copied_face = Some(PrintedCardRef {
+            oracle_id: "id".to_string(),
+            face_name: "Ginger, Queen of Sweets".to_string(),
+        });
+        let json = serde_json::to_value(&spec).unwrap();
+        assert_eq!(json["copied_face"]["face_name"], "Ginger, Queen of Sweets");
+        assert_eq!(serde_json::from_value::<TokenSpec>(json).unwrap(), spec);
     }
 }

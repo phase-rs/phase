@@ -1,5 +1,6 @@
 //! Scythecat Cub doubles the counters placed by its second landfall resolution.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -63,13 +64,13 @@ fn scythecat_cub_doubles_counters_on_second_landfall_resolution() {
         .objects
         .get_mut(&cobra_id)
         .expect("Lotus Cobra should start on the battlefield")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
 
     resolve_cub_landfall(&mut runner, first_land_id, cobra_id);
     assert_eq!(
         runner.state().objects[&cobra_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(2),
@@ -79,17 +80,19 @@ fn scythecat_cub_doubles_counters_on_second_landfall_resolution() {
     resolve_cub_landfall(&mut runner, second_land_id, cobra_id);
     assert_eq!(
         runner.state().objects[&cobra_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(4),
         "the second landfall resolution should double Lotus Cobra's counters"
     );
     assert_eq!(
-        runner
-            .state()
-            .ability_resolutions_this_turn
-            .get(&(cub_id, 0)),
+        runner.state().ability_resolutions_this_turn.get(
+            &engine::types::game_state::AbilityResolutionKey::Indexed {
+                source: cub_id,
+                ability_index: 0,
+            }
+        ),
         Some(&2),
         "both landfall triggers should share Cub's printed ability index"
     );

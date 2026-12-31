@@ -3,6 +3,7 @@
 //! (CR 608.2h + CR 400.7). Toph, Hardheaded Teacher ("is a Lesson") and Jenson Carthalion, Druid
 //! Exile ("was all colors"); every card is built from its verbatim Oracle text at test time.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -70,7 +71,7 @@ fn elemental_summoning_mana() -> Vec<ManaUnit> {
 
 fn plus_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -367,7 +368,10 @@ fn jenson_cast(stage: impl FnOnce(&mut GameScenario) -> ObjectId, mana: &[ManaTy
     let angels = controlled_with_subtype(runner.state(), P0, "Angel");
     for angel in &angels {
         let obj = &runner.state().objects[angel];
-        assert_eq!((obj.power, obj.toughness), (Some(4), Some(4)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(4), Some(4))
+        );
     }
     angels.len()
 }

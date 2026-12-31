@@ -12,6 +12,7 @@
 //! These tests drive the REAL apply() pipeline (play land → resolve as-enters
 //! choice → resolve triggers off the stack), not a hand-built state.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameScenario;
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -106,7 +107,7 @@ fn as_enters_choice_land_fires_constellation() {
         .state()
         .objects
         .get(&opp_creature)
-        .and_then(|o| o.toughness)
+        .and_then(|o| o.toughness(Reader::Outside))
         .expect("opponent creature toughness");
     assert_eq!(
         toughness, 1,
@@ -155,7 +156,7 @@ fn plain_enchantment_still_fires_constellation() {
         .state()
         .objects
         .get(&opp_creature)
-        .and_then(|o| o.toughness)
+        .and_then(|o| o.toughness(Reader::Outside))
         .expect("opponent creature toughness");
     assert_eq!(
         toughness, 1,
@@ -317,7 +318,7 @@ fn optional_put_of_an_as_enters_choice_land_fires_constellation_once() {
         "CR 603.2c: a double fire makes the Bear 0/0 and it dies to SBA"
     );
     assert_eq!(
-        bear.toughness,
+        bear.toughness(Reader::Outside),
         Some(1),
         "CR 603.2c: Doomwake's constellation fires exactly once for the Lair's entry"
     );

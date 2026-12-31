@@ -12,15 +12,19 @@ import "./cardFoilAdditional.css";
 
 const TIME_PROPERTY = "--card-foil-time";
 type Observe = () => void;
-const observers = new Set<Observe>();
+const observers = new Map<HTMLElement, Observe>();
 let frame: number | undefined;
 let started: number | undefined;
+let elapsed = "0";
 
 function tick(time: number) {
   frame = undefined;
   started ??= time;
-  document.documentElement.style.setProperty(TIME_PROPERTY, String(time - started));
-  for (const observe of observers) observe();
+  elapsed = String(time - started);
+  // Check image sources before writing styles. Publishing this inherited value
+  // on <html> makes the whole board recalculate styles on every frame.
+  for (const observe of observers.values()) observe();
+  for (const overlay of observers.keys()) overlay.style.setProperty(TIME_PROPERTY, elapsed);
   schedule();
 }
 
@@ -28,16 +32,18 @@ function schedule() {
   if (observers.size && frame === undefined) frame = requestAnimationFrame(tick);
 }
 
-function subscribe(observe: Observe) {
-  observers.add(observe);
+function subscribe(overlay: HTMLElement, observe: Observe) {
+  observers.set(overlay, observe);
+  overlay.style.setProperty(TIME_PROPERTY, elapsed);
   schedule();
   return () => {
-    observers.delete(observe);
+    observers.delete(overlay);
+    overlay.style.removeProperty(TIME_PROPERTY);
     if (observers.size) return;
     if (frame !== undefined) cancelAnimationFrame(frame);
     frame = undefined;
     started = undefined;
-    document.documentElement.style.removeProperty(TIME_PROPERTY);
+    elapsed = "0";
   };
 }
 
@@ -324,7 +330,7 @@ function ObservedFace({ image, finish, overlayEnabled, source, objectId, tilt }:
     alignOverlay(node, overlay);
     if (!moving) return;
 
-    const unlisten = subscribe(() => observer.current());
+    const unlisten = subscribe(overlay, () => observer.current());
     if (recipe !== "standard") return unlisten;
     const highlight = (x: number, y: number) => {
       overlay.style.setProperty("--foil-light", "0.32");

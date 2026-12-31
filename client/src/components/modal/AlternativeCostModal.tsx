@@ -9,6 +9,7 @@ import type {
   SerializedAbilityCost,
   WaitingFor,
 } from "../../adapter/types.ts";
+import { useGameDispatch } from "../../hooks/useGameDispatch.ts";
 import { useCanActForWaitingState } from "../../hooks/usePlayerId.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { assertNever } from "../../utils/assertNever.ts";
@@ -262,7 +263,7 @@ function describeAdditionalCostDescription(
 export function AlternativeCostModal() {
   const canActForWaitingState = useCanActForWaitingState();
   const waitingFor = useGameStore((s) => s.waitingFor);
-  const dispatch = useGameStore((s) => s.dispatch);
+  const dispatch = useGameDispatch();
 
   if (waitingFor?.type !== "AlternativeCastChoice") return null;
   if (!canActForWaitingState) return null;

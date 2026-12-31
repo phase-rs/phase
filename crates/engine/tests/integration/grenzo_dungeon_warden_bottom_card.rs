@@ -8,6 +8,7 @@
 //! activation pipeline with the printed Oracle text and assert that the bottom
 //! card is taken without an interactive choice, in each branch of the rider.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -107,10 +108,10 @@ fn stage_grenzo(
             .objects
             .get_mut(&bottom)
             .expect("staged bottom card");
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
-        obj.base_power = Some(power);
-        obj.base_toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
+        obj.set_copiable_base_power(Some(power));
+        obj.set_copiable_base_toughness(Some(toughness));
     }
     GrenzoSetup {
         runner,
@@ -291,7 +292,7 @@ fn grenzo_uses_last_known_power_after_dying_in_response() {
     } = stage_grenzo(Some((3, 3)), 2, 4);
     let _ = activate_onto_stack(&mut runner, grenzo);
     assert_eq!(
-        runner.state().objects[&grenzo].power,
+        runner.state().objects[&grenzo].power(Reader::Outside),
         Some(4),
         "reach: Grenzo is a 4-power creature when the ability is activated"
     );
@@ -368,10 +369,10 @@ fn grenzo_puts_eligible_creature_onto_battlefield_after_replacement_choice() {
         .objects
         .get_mut(&bottom)
         .expect("staged bottom card");
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
 
     // Drain any opening triggers (such as Rest in Peace's ETB)
     runner.advance_until_stack_empty();

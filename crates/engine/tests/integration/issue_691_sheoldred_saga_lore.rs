@@ -1,7 +1,7 @@
 //! Regression for GitHub issue #691 — Sheoldred transform → The True Scriptures.
 //!
 //! When Sheoldred's activated ability exiles and returns the card transformed,
-//! it enters as the Saga back face (The True Scriptures). CR 714.3a requires a
+//! it enters as the Saga back face (The True Scriptures). CR 715.3a requires a
 //! lore counter on ETB; chapter I fires from that counter. The bug: intrinsic ETB
 //! counter seeding read the front face (creature) before the transform swap, so
 //! no lore counter was added and chapter abilities never triggered.
@@ -9,6 +9,7 @@
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
@@ -44,7 +45,7 @@ fn true_scriptures_back_face() -> BackFaceData {
         keywords: vec![],
         abilities: vec![],
         trigger_definitions: Default::default(),
-        // CR 714.3a: every Saga carries the intrinsic "enters with a lore
+        // CR 715.3a: every Saga carries the intrinsic "enters with a lore
         // counter" replacement (`parser::oracle_saga::parse_saga_chapters`).
         // On a transformed entry the CR 614.12 projection makes the back
         // face's own replacement definitions the single authority for its
@@ -123,7 +124,7 @@ fn transformed_saga_back_face_entry_receives_lore_counter() {
     assert_eq!(saga.zone, Zone::Battlefield);
     assert!(
         saga.transformed,
-        "must enter showing the Saga back face (CR 712.14a)"
+        "must enter showing the Saga back face (CR 712.11a)"
     );
     assert_eq!(saga.name, "The True Scriptures");
     assert!(
@@ -131,9 +132,12 @@ fn transformed_saga_back_face_entry_receives_lore_counter() {
         "transformed back face must be a Saga"
     );
     assert_eq!(
-        saga.counters.get(&CounterType::Lore).copied().unwrap_or(0),
+        saga.counters(Reader::Outside)
+            .get(&CounterType::Lore)
+            .copied()
+            .unwrap_or(0),
         1,
-        "CR 714.3a: Saga entering the battlefield must receive a lore counter"
+        "CR 715.3a: Saga entering the battlefield must receive a lore counter"
     );
 }
 
@@ -165,7 +169,10 @@ fn sheoldred_activate_returns_true_scriptures_with_lore_counter() {
     assert!(saga.transformed);
     assert_eq!(saga.name, "The True Scriptures");
     assert_eq!(
-        saga.counters.get(&CounterType::Lore).copied().unwrap_or(0),
+        saga.counters(Reader::Outside)
+            .get(&CounterType::Lore)
+            .copied()
+            .unwrap_or(0),
         1,
         "Sheoldred transform must seed the Saga lore counter on The True Scriptures"
     );

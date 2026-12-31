@@ -26,6 +26,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -248,7 +249,7 @@ fn zone(runner: &GameRunner, id: ObjectId) -> Zone {
 }
 
 fn marked(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 /// Pass out of the combat-damage step and assert combat ends cleanly at a priority window.

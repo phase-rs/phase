@@ -15,6 +15,8 @@
 //! chapter-IV `CounterAdded` trigger on the stack → sacrifice choice →
 //! multi-zone `SearchChoice` → single battlefield arrival for the picked card.
 
+use engine::game::effects::search_library::is_zone_choice;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::game::zones::create_object;
@@ -67,12 +69,16 @@ fn lore_count(runner: &GameRunner, saga_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&saga_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Lore).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Lore)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
 /// Park the game so the next precombat main phase belongs to P0 again and CR
-/// 714.3c can add the Saga's fourth lore counter (mirrors `three_blind_mice`).
+/// 715.3c can add the Saga's fourth lore counter (mirrors `three_blind_mice`).
 fn park_for_next_p0_precombat_main(runner: &mut GameRunner) {
     let state = runner.state_mut();
     state.turn_number = 1;
@@ -91,7 +97,7 @@ fn trigger_chapter_iv_via_saga_lore_counter(runner: &mut GameRunner, saga_id: Ob
     assert_eq!(
         lore_count(runner, saga_id),
         4,
-        "CR 714.3c must add the Saga's fourth lore counter before chapter IV fires"
+        "CR 715.3c must add the Saga's fourth lore counter before chapter IV fires"
     );
     assert!(
         !runner.state().stack.is_empty(),
@@ -177,6 +183,12 @@ fn resolve_chapter_iv_choices(
                     })
                     .expect("search pick resolves the put-step continuation");
             }
+            // CR 608.2d: branch 0 searches every listed zone.
+            zones @ WaitingFor::ChooseOneOfBranch { .. } if is_zone_choice(zones) => {
+                runner
+                    .act(GameAction::ChooseBranch { index: 0 })
+                    .expect("zone choice accepted");
+            }
             WaitingFor::Priority { .. } if runner.state().stack.is_empty() => break,
             WaitingFor::Priority { .. } => pass_priority_while_legal(runner),
             _ => pass_priority_while_legal(runner),
@@ -217,7 +229,7 @@ fn hunger_tide_chapter_iv_library_search_puts_creature_once() {
         .objects
         .get_mut(&saga_id)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Lore, 3);
     let finder = add_library_creature(state, 20, P0, "Library Finder", ManaCost::generic(2));
     let too_expensive = add_library_creature(state, 21, P0, "Too Expensive", ManaCost::generic(5));
@@ -274,7 +286,7 @@ fn hunger_tide_chapter_iv_graveyard_search_puts_creature_once() {
         .objects
         .get_mut(&saga_id)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Lore, 3);
     let _library_also = add_library_creature(state, 30, P0, "Library Also", ManaCost::generic(1));
 

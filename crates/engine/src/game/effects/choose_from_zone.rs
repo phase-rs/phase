@@ -8,8 +8,9 @@ use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::players;
 use crate::game::topology;
 use crate::types::ability::{
-    CardSelectionMode, ChoiceRepetition, ChooseFromZoneConstraint, Effect, EffectError, EffectKind,
-    ForEachCategoryAction, InstructionResultDeclaration, ParentTargetMissingReason, PerPlayerScope,
+    effect_refs_parent_target, keyed_target_pin_is_current, CardSelectionMode, ChoiceRepetition,
+    ChooseFromZoneConstraint, Effect, EffectError, EffectKind, ForEachCategoryAction,
+    InstructionResultDeclaration, ParentTargetMissingReason, PerPlayerScope,
     ReciprocalZoneChoiceRole, ResolvedAbility, TargetFilter, TargetRef, TurnOrderAnchor,
     TypedFilter, ZoneChoiceCandidateSource, ZoneChoiceChooser, ZoneChoiceGatherRole, ZoneOwner,
 };
@@ -299,13 +300,15 @@ pub fn resolve(
             })
             .collect();
         if candidates.len() >= 2 {
-            state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                 prior_choices: Default::default(),
                 player: ability.controller,
                 candidates,
                 ability: Box::new(ability.clone()),
                 purpose: crate::types::game_state::ZoneOpponentChooserPurpose::Ordinary,
-            };
+                outside_game_subset: None,
+                suspended_vote: None,
+            });
             events.push(GameEvent::EffectResolved {
                 kind: EffectKind::ChooseFromZone,
                 source_id: ability.source_id,
@@ -315,6 +318,9 @@ pub fn resolve(
         }
     }
     let choosing_player = resolve_chooser(state, ability, chooser)?;
+    let Some(choosing_player) = seat_living_chooser(state, ability, choosing_player) else {
+        return Ok(());
+    };
     present_zone_choice(
         state,
         ability,
@@ -326,6 +332,159 @@ pub fn resolve(
         reciprocal_role,
         events,
     )
+}
+
+/// CR 800.4g + CR 800.4h: who makes a single zone choice that belongs to
+/// `chooser`. A player still in the game makes their own. For one who has left,
+/// the controller of `ability`'s object — or, when the controller has left too,
+/// the next player in turn order after them — elects another player: the only
+/// one there is, or, with several, whoever the election raised here names
+/// (`None`). Its answer re-enters [`resolve_with_choosing_player`].
+pub(crate) fn seat_living_chooser(
+    state: &mut GameState,
+    ability: &ResolvedAbility,
+    chooser: PlayerId,
+) -> Option<PlayerId> {
+    if players::is_alive(state, chooser) {
+        return Some(chooser);
+    }
+    let election = substitute_zone_chooser(state, ability, chooser);
+    if let [only] = election.candidates[..] {
+        return Some(only);
+    }
+    state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
+        prior_choices: Default::default(),
+        player: election.elector,
+        candidates: election.candidates,
+        ability: Box::new(ability.clone()),
+        purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
+        outside_game_subset: None,
+        suspended_vote: None,
+    });
+    None
+}
+
+/// CR 800.4g + CR 800.4h: the election of a substitute for `original`, who has
+/// left with the single zone choice of `ability` still to make.
+pub(crate) fn substitute_zone_chooser(
+    state: &GameState,
+    ability: &ResolvedAbility,
+    original: PlayerId,
+) -> players::SubstituteChooserElection {
+    let controller = state
+        .resolving_stack_entry
+        .as_ref()
+        .filter(|entry| entry.source_id == ability.source_id)
+        .map_or(ability.controller, |entry| {
+            crate::game::stack::resolving_object_controller(state, entry)
+        });
+    players::substitute_chooser_election_for_controller(
+        state,
+        controller,
+        players::SubstituteChooserPreference::PreserveOpponentRelation { original },
+        players::is_alive,
+    )
+}
+
+/// CR 608.2c: whether `effect` chooses from a batch of objects handed to it as
+/// `targets` (an earlier instruction's objects or a trigger event's).
+pub(crate) fn chooses_from_parent_targets(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChooseFromZone {
+            candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+            ..
+        }
+    )
+}
+
+/// CR 608.2c: whether `effect` moves the object(s) the preceding choice picked.
+pub(crate) fn moves_the_pick(effect: &Effect) -> bool {
+    matches!(
+        effect,
+        Effect::ChangeZone {
+            target: TargetFilter::ParentTarget,
+            ..
+        } | Effect::Bounce {
+            target: TargetFilter::ParentTarget,
+            ..
+        }
+    )
+}
+
+/// CR 608.2d: the one object a mandatory "one of them" pick has left,
+/// with the move it feeds, so that the controller is not asked a question with
+/// one answer. `None` when the choice is real, or when what follows is not a
+/// plain move of the pick: an instruction after the move that reads the parent
+/// target means the unchosen objects ("the other", Cannibalize) and takes the
+/// prompt path, which supplies them.
+pub(crate) fn forced_parent_target_move<'a>(
+    state: &GameState,
+    ability: &'a ResolvedAbility,
+) -> Option<(ObjectId, &'a ResolvedAbility)> {
+    let Effect::ChooseFromZone {
+        count: 1,
+        chooser: ZoneChoiceChooser::Controller,
+        candidate_source: ZoneChoiceCandidateSource::ParentTargets,
+        reciprocal_role: None,
+        up_to: false,
+        selection: CardSelectionMode::Chosen,
+        ..
+    } = &ability.effect
+    else {
+        return None;
+    };
+    let mover = ability
+        .sub_ability
+        .as_deref()
+        .filter(|sub| moves_the_pick(&sub.effect))?;
+    let later = std::iter::successors(mover.sub_ability.as_deref(), |node| {
+        node.sub_ability.as_deref()
+    });
+    if later
+        .into_iter()
+        .any(|node| effect_refs_parent_target(&node.effect))
+    {
+        return None;
+    }
+    match zone_choice_candidates(state, ability).as_slice() {
+        [only] => Some((*only, mover)),
+        _ => None,
+    }
+}
+
+/// CR 608.2d: whether the single zone choice of `ability` has anything left to
+/// choose from.
+pub(crate) fn zone_choice_has_candidates(state: &GameState, ability: &ResolvedAbility) -> bool {
+    !zone_choice_candidates(state, ability).is_empty()
+}
+
+/// CR 608.2d: the objects the single zone choice of `ability` offers now.
+pub(crate) fn zone_choice_candidates(
+    state: &GameState,
+    ability: &ResolvedAbility,
+) -> Vec<ObjectId> {
+    let Effect::ChooseFromZone {
+        zone,
+        additional_zones,
+        zone_owner,
+        filter,
+        candidate_source,
+        ..
+    } = &ability.effect
+    else {
+        return Vec::new();
+    };
+    resolve_candidate_cards(
+        state,
+        ability,
+        *zone,
+        additional_zones,
+        *zone_owner,
+        filter.as_ref(),
+        *candidate_source,
+    )
+    .unwrap_or_default()
 }
 
 /// CR 608.2d: Re-entry point for the `ChooseFromZoneOpponentChooser` handler —
@@ -507,7 +666,7 @@ fn present_zone_choice(
             trigger_context.or_else(|| frame.pending.trigger_context.clone());
     }
 
-    state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+    state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
         prior_choices: Default::default(),
         player: choosing_player,
         cards,
@@ -516,7 +675,7 @@ fn present_zone_choice(
         constraint,
         source_id: ability.source_id,
         reciprocal_role,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::ChooseFromZone,
@@ -643,7 +802,7 @@ fn prompt_next_category_member(
         let count = 1usize;
         let choosing_player = resolve_chooser(state, ability, chooser.into())?;
 
-        state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+        state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
             prior_choices: Default::default(),
             player: choosing_player,
             cards,
@@ -652,7 +811,7 @@ fn prompt_next_category_member(
             constraint: None,
             source_id: ability.source_id,
             reciprocal_role: None,
-        };
+        });
         state.push_per_category_zone_choice(
             crate::types::game_state::PendingPerCategoryZoneChoice {
                 ability: Box::new(ability.clone()),
@@ -1146,7 +1305,13 @@ impl PerPlayerSpec {
                 })
                 .map(|reference| reference.object_id)
                 .collect();
-            return retain_matching_candidates(state, ability, candidates, self.filter.as_ref());
+            // CR 608.2c: "that player" is the iterated player, as in `pool`.
+            return retain_matching_candidates(
+                state,
+                &ability.scoped_to_player(owner),
+                candidates,
+                self.filter.as_ref(),
+            );
         }
         let mut cards = self.pool(state, ability, owner, iteration.tracked_pool);
         if matches!(self.chooser, ZoneChoiceChooser::Each(choice)
@@ -1170,6 +1335,13 @@ impl PerPlayerSpec {
         if self.count == 0 {
             return Vec::new();
         }
+        // CR 608.2c: within one iterated player's pool, "that player" is that player:
+        // the pool's filter, and any population it ranks against ("a creature with the
+        // greatest power among creatures that player controls" — Highcliff Felidar),
+        // reads `ControllerRef::ScopedPlayer` as `owner`. "You" stays the controller
+        // (CR 109.5).
+        let reader = ability.scoped_to_player(owner);
+        let ability = &reader;
         if self.zone_owner == ZoneOwner::AllOwners && self.zone == Zone::Battlefield {
             return retain_matching_candidates(
                 state,
@@ -1558,13 +1730,15 @@ fn advance_per_player_iteration(
                 }
                 NextPool::Elect { maker, candidates } => {
                     capture_per_player_trigger_context(state);
-                    state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+                    state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                         prior_choices: prior_choices.clone(),
                         player: maker,
                         candidates,
                         ability: Box::new(ability.clone()),
                         purpose: ZoneOpponentChooserPurpose::PerPlayerChoiceOrder,
-                    };
+                        outside_game_subset: None,
+                        suspended_vote: None,
+                    });
                     state.push_per_player_zone_choice(
                         PerPlayerCursor {
                             prior_choices,
@@ -1632,7 +1806,7 @@ fn advance_per_player_iteration(
     match maker {
         Some(maker) => {
             let cards = spec.reduced_pool(state, ability, owner, cursor.iteration());
-            state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
                 prior_choices: cursor.prior_choices.clone(),
                 player: maker,
                 count: spec.count.min(cards.len()),
@@ -1641,7 +1815,7 @@ fn advance_per_player_iteration(
                 constraint: spec.constraint.clone(),
                 source_id: ability.source_id,
                 reciprocal_role: None,
-            };
+            });
         }
         None => {
             // CR 800.4g + CR 800.4h: the object requires this pick of a player
@@ -1662,13 +1836,15 @@ fn advance_per_player_iteration(
                     events,
                 );
             }
-            state.waiting_for = WaitingFor::ChooseFromZoneOpponentChooser {
+            state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                 prior_choices: cursor.prior_choices.clone(),
                 player: election.elector,
                 candidates: election.candidates,
                 ability: Box::new(ability.clone()),
                 purpose: ZoneOpponentChooserPurpose::SubstituteChooser,
-            };
+                outside_game_subset: None,
+                suspended_vote: None,
+            });
         }
     }
     state.push_per_player_zone_choice(cursor.park(ability));
@@ -1750,7 +1926,8 @@ fn take_frame_for_prompt(
         }
         ZoneOpponentChooserPurpose::Ordinary
         | ZoneOpponentChooserPurpose::BindReciprocalConsume
-        | ZoneOpponentChooserPurpose::SubstituteArranger => false,
+        | ZoneOpponentChooserPurpose::SubstituteArranger
+        | ZoneOpponentChooserPurpose::OutsideGameSubset => false,
     };
     if !frame_awaits_prompt || frame.ability.source_id != prompt_ability.source_id {
         return Err(EffectError::InvalidParam(
@@ -2153,7 +2330,7 @@ pub(crate) fn settle_finished_per_player_iteration(
     } else {
         players::next_player_in_turn_order(state, controller)
     };
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     crate::game::engine::resume_pending_continuation_if_priority(state, events)
 }
 
@@ -2222,7 +2399,8 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         } if *source_id == frame.ability.source_id => cards.clone(),
         _ => return Ok(()),
     };
-    const UNESTABLISHED: &str = "legacy per-player pool owner cannot be established";
+    const UNESTABLISHED: &str =
+        "RESTORE_INCOMPATIBLE_POOL_OWNER: legacy per-player pool owner cannot be established";
     let scope = match &frame.ability.effect {
         Effect::ChooseFromZone {
             zone_owner: ZoneOwner::Each(scope),
@@ -2259,14 +2437,15 @@ pub(crate) fn migrate_legacy_per_player_frame_on_restore(
         })
         .all(|id| pool.contains(id));
     if !consistent {
-        return Err("legacy per-player pool prompt is inconsistent with its owner".to_string());
+        return Err("RESTORE_INCOMPATIBLE_POOL_OWNER: legacy per-player pool prompt is inconsistent with its owner".to_string());
     }
     let mut frame = state
+        .resolution_stack
         .take_active_per_player_zone_choice()
         .map_err(|e| e.to_string())?
         .expect("the active per-player frame was just read");
     frame.current = Some(owner);
-    state.push_per_player_zone_choice(frame);
+    state.resolution_stack.push_per_player_zone_choice(frame);
     Ok(())
 }
 
@@ -2481,8 +2660,10 @@ fn source_bound_candidates(
                 state, ability, candidates, filter,
             ))
         }
-        // CR 608.2c + CR 608.2d: the batch the preceding instruction handed
-        // over, still in the requested zone(s).
+        // CR 608.2c + CR 608.2d: the batch the preceding instruction or the
+        // trigger event handed over, still in the requested zone(s). CR 400.7: an
+        // object that left and came back is a new object, not one of them.
+        // CR 702.26b: a phased-out permanent can't be chosen.
         ZoneChoiceCandidateSource::ParentTargets => {
             let mut zones = Vec::with_capacity(1 + additional_zones.len());
             zones.push(zone);
@@ -2493,10 +2674,11 @@ fn source_bound_candidates(
                     continue;
                 };
                 if !candidates.contains(id)
-                    && state
-                        .objects
-                        .get(id)
-                        .is_some_and(|object| zones.contains(&object.zone))
+                    && keyed_target_pin_is_current(&ability.target_incarnations, *id, state)
+                    && state.objects.get(id).is_some_and(|object| {
+                        zones.contains(&object.zone)
+                            && (object.zone != Zone::Battlefield || object.is_phased_in())
+                    })
                 {
                     candidates.push(*id);
                 }
@@ -2534,7 +2716,7 @@ fn retain_matching_candidates(
         .collect()
 }
 
-/// CR 608.2c + CR 730.3c: the chain set's population for a chain-pool chooser:
+/// CR 608.2c + CR 731.3c: the chain set's population for a chain-pool chooser:
 /// the members, then the components this reader finds (D2, D7). `None` when
 /// there is no chain set.
 fn chain_tracked_set_cards(state: &GameState, ability: &ResolvedAbility) -> Option<Vec<ObjectId>> {
@@ -2876,7 +3058,7 @@ fn object_ids_in_player_zone(state: &GameState, player: PlayerId, zone: Zone) ->
             .copied()
             .collect(),
         // CR 108.2 + CR 109.1: the choice is among the cards the player owns
-        // in exile; the CR 722.3c retained prepare copy is not a card.
+        // in exile; the CR 723.3c retained prepare copy is not a card.
         Zone::Exile => state
             .exile
             .iter()
@@ -2911,7 +3093,8 @@ fn object_ids_in_player_zone(state: &GameState, player: PlayerId, zone: Zone) ->
 
 /// CR 608.2c-e: Resolve the `Chooser` enum to an actual `PlayerId`.
 /// For `Opponent`, first checks ability targets for a pre-targeted opponent player
-/// (handles "target opponent chooses"), then falls back to the first opponent in APNAP order.
+/// (definitions exported before "target opponent chooses" lowered to a
+/// `DeclaredPlayer` chooser), then falls back to the first opponent in APNAP order.
 fn resolve_chooser(
     state: &GameState,
     ability: &ResolvedAbility,
@@ -2989,13 +3172,65 @@ fn resolve_empty_reciprocal_producer(
     Ok(())
 }
 
+/// CR 709.4b vs CR 202.3d + CR 709.3a + CR 709.3c: how
+/// `ChooseFromZoneConstraint::TotalManaValue` reads each candidate's mana
+/// value. Off-stack card selections (CR 709.4b) use the combined off-stack mana
+/// value; spell-copy casts (CR 202.3d + CR 709.3c) evaluate against prospective
+/// castable spell faces via `casting::resolution_spell_face_mana_values`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TotalManaValueReading {
+    OffStackCard,
+    CastSpellFace,
+}
+
+fn continuation_chain_contains_cast_copy_of_card(chain: &ResolvedAbility) -> bool {
+    let mut cursor = Some(chain);
+    while let Some(node) = cursor {
+        if matches!(node.effect, Effect::CastCopyOfCard { .. }) {
+            return true;
+        }
+        cursor = node.sub_ability.as_deref();
+    }
+    false
+}
+
+pub(crate) fn choose_from_zone_total_mv_reading(state: &GameState) -> TotalManaValueReading {
+    if state
+        .active_ability_continuation()
+        .is_some_and(|cont| continuation_chain_contains_cast_copy_of_card(&cont.chain))
+    {
+        TotalManaValueReading::CastSpellFace
+    } else {
+        TotalManaValueReading::OffStackCard
+    }
+}
+
 pub fn selection_satisfies_constraint(
     state: &GameState,
     chosen: &[ObjectId],
     constraint: Option<&ChooseFromZoneConstraint>,
 ) -> bool {
+    selection_satisfies_constraint_with_mv_reading(
+        state,
+        chosen,
+        constraint,
+        TotalManaValueReading::OffStackCard,
+    )
+}
+
+pub(crate) fn selection_satisfies_constraint_with_mv_reading(
+    state: &GameState,
+    chosen: &[ObjectId],
+    constraint: Option<&ChooseFromZoneConstraint>,
+    mv_reading: TotalManaValueReading,
+) -> bool {
     match constraint {
         None => true,
+        Some(ChooseFromZoneConstraint::MatchEachFilter { filters }) => {
+            crate::game::effects::search_library::selection_matches_each_filter(
+                state, chosen, filters,
+            )
+        }
         Some(ChooseFromZoneConstraint::DistinctCardTypes { categories }) => {
             selected_cards_cover_distinct_card_types(state, chosen, categories)
         }
@@ -3020,16 +3255,208 @@ pub fn selection_satisfies_constraint(
             })
         }),
         Some(ChooseFromZoneConstraint::TotalManaValue { comparator, value }) => {
-            // CR 202.3 + CR 608.2d: validate the whole set before moving any
-            // card. Missing objects and arithmetic overflow cannot authorize a pick.
-            let total = chosen.iter().try_fold(0_i32, |total, id| {
-                let mana_value =
-                    i32::try_from(state.objects.get(id)?.effective_mana_value()).ok()?;
-                total.checked_add(mana_value)
-            });
-            total.is_some_and(|total| comparator.evaluate(total, *value))
+            match mv_reading {
+                TotalManaValueReading::OffStackCard => {
+                    // CR 202.3 + CR 709.4b + CR 608.2d: validate the whole set
+                    // using off-stack mana value before moving any card.
+                    let total = chosen.iter().try_fold(0_i32, |total, id| {
+                        let mana_value =
+                            i32::try_from(state.objects.get(id)?.effective_mana_value()).ok()?;
+                        total.checked_add(mana_value)
+                    });
+                    total.is_some_and(|total| comparator.evaluate(total, *value))
+                }
+                TotalManaValueReading::CastSpellFace => {
+                    // CR 202.3d + CR 709.3a + CR 709.3c + CR 716.2b + CR 716.3a:
+                    // for spell copies cast onto the stack, each card
+                    // contributes the mana value of one of its castable spell
+                    // faces, never the combined off-stack split-card total.
+                    let mut per_card_faces = Vec::with_capacity(chosen.len());
+                    for id in chosen {
+                        let faces =
+                            crate::game::casting::resolution_spell_face_mana_values(state, *id);
+                        if faces.is_empty() {
+                            return false;
+                        }
+                        per_card_faces.push(faces);
+                    }
+                    total_mana_value_faces_satisfy(
+                        per_card_faces.iter().map(Vec::as_slice),
+                        *comparator,
+                        *value,
+                    )
+                }
+            }
         }
     }
+}
+
+/// CR 202.3d + CR 709.3a + CR 709.3c + CR 716.3a + CR 721.3a: Single arithmetic
+/// authority deciding whether there exists a choice of one castable spell face
+/// per selected card whose summed mana value satisfies `comparator` against
+/// `value`. Shared by live submission validation
+/// ([`selection_satisfies_constraint_with_mv_reading`]) and prompt-scoped
+/// candidate enumeration ([`PreparedChooseFromZoneConstraint`]).
+fn total_mana_value_faces_satisfy<'a>(
+    per_card_faces: impl IntoIterator<Item = &'a [u32]>,
+    comparator: crate::types::ability::Comparator,
+    value: i32,
+) -> bool {
+    use crate::types::ability::Comparator;
+    match comparator {
+        Comparator::LE | Comparator::LT => {
+            let min_sum = per_card_faces.into_iter().try_fold(0_i32, |total, faces| {
+                let min_mv = faces.iter().copied().reduce(Ord::min)?;
+                let mv = i32::try_from(min_mv).ok()?;
+                total.checked_add(mv)
+            });
+            min_sum.is_some_and(|sum| comparator.evaluate(sum, value))
+        }
+        Comparator::GE | Comparator::GT => {
+            let max_sum = per_card_faces.into_iter().try_fold(0_i32, |total, faces| {
+                let max_mv = faces.iter().copied().reduce(Ord::max)?;
+                let mv = i32::try_from(max_mv).ok()?;
+                total.checked_add(mv)
+            });
+            max_sum.is_some_and(|sum| comparator.evaluate(sum, value))
+        }
+        Comparator::EQ | Comparator::NE => {
+            let mut reachable = vec![0_i32];
+            for faces in per_card_faces {
+                let mut next = Vec::new();
+                for &acc in &reachable {
+                    for &face_mv in faces {
+                        if let Ok(mv) = i32::try_from(face_mv) {
+                            if let Some(sum) = acc.checked_add(mv) {
+                                next.push(sum);
+                            }
+                        }
+                    }
+                }
+                next.sort_unstable();
+                next.dedup();
+                reachable = next;
+                if reachable.is_empty() {
+                    return false;
+                }
+            }
+            reachable
+                .into_iter()
+                .any(|sum| comparator.evaluate(sum, value))
+        }
+    }
+}
+
+/// Prompt-scoped precomputed view over a `ChooseFromZoneConstraint` for
+/// candidate enumeration (`ai_support::candidates`).
+///
+/// When `constraint` is `TotalManaValue` under `TotalManaValueReading::CastSpellFace`,
+/// precomputes `resolution_spell_face_mana_values` once per distinct card in the
+/// enumerated pool (`O(n)` instead of `O(n * 2^n)` across subset enumeration).
+/// Never stored on `GameState`; player submissions continue to validate live
+/// via [`selection_satisfies_constraint_with_mv_reading`].
+pub(crate) struct PreparedChooseFromZoneConstraint<'a> {
+    constraint: &'a ChooseFromZoneConstraint,
+    mv_reading: TotalManaValueReading,
+    cast_spell_face_mvs: std::collections::HashMap<ObjectId, Vec<u32>>,
+}
+
+impl<'a> PreparedChooseFromZoneConstraint<'a> {
+    pub(crate) fn new(
+        state: &GameState,
+        pool_cards: &[ObjectId],
+        constraint: &'a ChooseFromZoneConstraint,
+        mv_reading: TotalManaValueReading,
+    ) -> Self {
+        let mut cast_spell_face_mvs = std::collections::HashMap::new();
+        if matches!(
+            (constraint, mv_reading),
+            (
+                ChooseFromZoneConstraint::TotalManaValue { .. },
+                TotalManaValueReading::CastSpellFace
+            )
+        ) {
+            cast_spell_face_mvs.reserve(pool_cards.len());
+            for &id in pool_cards {
+                cast_spell_face_mvs.entry(id).or_insert_with(|| {
+                    crate::game::casting::resolution_spell_face_mana_values(state, id)
+                });
+            }
+        }
+        Self {
+            constraint,
+            mv_reading,
+            cast_spell_face_mvs,
+        }
+    }
+
+    pub(crate) fn satisfies(&self, state: &GameState, chosen: &[ObjectId]) -> bool {
+        match (self.constraint, self.mv_reading) {
+            (
+                ChooseFromZoneConstraint::TotalManaValue { comparator, value },
+                TotalManaValueReading::CastSpellFace,
+            ) => {
+                let mut per_card_faces = Vec::with_capacity(chosen.len());
+                for id in chosen {
+                    let Some(faces) = self.cast_spell_face_mvs.get(id) else {
+                        return false;
+                    };
+                    if faces.is_empty() {
+                        return false;
+                    }
+                    per_card_faces.push(faces.as_slice());
+                }
+                total_mana_value_faces_satisfy(per_card_faces, *comparator, *value)
+            }
+            (
+                ChooseFromZoneConstraint::TotalManaValue { .. },
+                TotalManaValueReading::OffStackCard,
+            )
+            | (ChooseFromZoneConstraint::DistinctCardTypes { .. }, _)
+            | (ChooseFromZoneConstraint::SharesQualities { .. }, _)
+            | (ChooseFromZoneConstraint::MatchEachFilter { .. }, _) => {
+                selection_satisfies_constraint_with_mv_reading(
+                    state,
+                    chosen,
+                    Some(self.constraint),
+                    self.mv_reading,
+                )
+            }
+        }
+    }
+}
+
+/// CR 205.2a + CR 300.1: Returns true iff the given objects' card-type lists
+/// admit an injective assignment to distinct card types in `categories`.
+/// Multi-type objects (e.g. an Artifact Creature) may satisfy any one of their
+/// card types. Shared by `ChooseFromZoneConstraint::DistinctCardTypes` and
+/// `TargetSelectionConstraint::DistinctCardTypes`.
+pub(crate) fn objects_cover_distinct_card_types<'a>(
+    object_core_types: impl IntoIterator<Item = &'a [CoreType]>,
+    categories: &[CoreType],
+) -> bool {
+    let mut card_options: Vec<Vec<usize>> = Vec::new();
+    for core_types in object_core_types {
+        if card_options.len() >= categories.len() {
+            return false;
+        }
+        let matching: Vec<usize> = categories
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, category)| core_types.contains(category).then_some(idx))
+            .collect();
+        if matching.is_empty() {
+            return false;
+        }
+        card_options.push(matching);
+    }
+    if card_options.is_empty() {
+        return true;
+    }
+
+    card_options.sort_by_key(Vec::len);
+    let mut used = vec![false; categories.len()];
+    assign_distinct_categories(&card_options, &mut used, 0)
 }
 
 fn selected_cards_cover_distinct_card_types(
@@ -3037,39 +3464,19 @@ fn selected_cards_cover_distinct_card_types(
     chosen: &[ObjectId],
     categories: &[CoreType],
 ) -> bool {
-    if chosen.is_empty() {
-        return true;
-    }
-    if chosen.len() > categories.len() {
-        return false;
-    }
-
-    let card_options: Option<Vec<Vec<usize>>> = chosen
+    let Some(core_types) = chosen
         .iter()
         .map(|id| {
-            state.objects.get(id).map(|obj| {
-                categories
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(idx, category)| {
-                        obj.card_types.core_types.contains(category).then_some(idx)
-                    })
-                    .collect::<Vec<_>>()
-            })
+            state
+                .objects
+                .get(id)
+                .map(|obj| obj.card_types.core_types.as_slice())
         })
-        .collect();
-
-    let mut card_options = match card_options {
-        Some(options) => options,
-        None => return false,
-    };
-    if card_options.iter().any(Vec::is_empty) {
+        .collect::<Option<Vec<_>>>()
+    else {
         return false;
-    }
-
-    card_options.sort_by_key(Vec::len);
-    let mut used = vec![false; categories.len()];
-    assign_distinct_categories(&card_options, &mut used, 0)
+    };
+    objects_cover_distinct_card_types(core_types, categories)
 }
 
 fn assign_distinct_categories(card_options: &[Vec<usize>], used: &mut [bool], idx: usize) -> bool {
@@ -3092,6 +3499,7 @@ fn assign_distinct_categories(card_options: &[Vec<usize>], used: &mut [bool], id
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{Chooser, TypeFilter, TypedFilter};
     use crate::types::counter::CounterType;
@@ -3159,6 +3567,263 @@ mod tests {
     }
 
     #[test]
+    fn total_mana_value_split_card_distinguishes_off_stack_from_cast_spell_face() {
+        use crate::game::game_object::BackFaceData;
+        use crate::types::ability::{Comparator, QuantityExpr};
+        use crate::types::card::LayoutKind;
+        use crate::types::mana::{ManaCost, ManaCostShard};
+
+        let mut state = GameState::new_two_player(42);
+        let hedron = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Hedron Archive".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&hedron).unwrap();
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.mana_cost = ManaCost::generic(4);
+        }
+        let divination = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Divination".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&divination).unwrap();
+            obj.card_types.core_types.push(CoreType::Sorcery);
+            obj.mana_cost = ManaCost::Cost {
+                generic: 2,
+                shards: vec![ManaCostShard::Blue],
+            };
+        }
+        // Fire // Ice: Fire ({1}{R}, MV 2) // Ice ({1}{U}, MV 2), combined off-stack MV 4.
+        let fire_ice = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Fire".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&fire_ice).unwrap();
+            obj.card_types.core_types.push(CoreType::Instant);
+            obj.mana_cost = ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Red],
+            };
+            obj.back_face = Some(BackFaceData {
+                name: "Ice".to_string(),
+                mana_cost: ManaCost::Cost {
+                    generic: 1,
+                    shards: vec![ManaCostShard::Blue],
+                },
+                card_types: crate::types::card_type::CardType {
+                    supertypes: Vec::new(),
+                    core_types: vec![CoreType::Instant],
+                    subtypes: Vec::new(),
+                },
+                layout_kind: Some(LayoutKind::Split),
+                ..Default::default()
+            });
+        }
+        let constraint = ChooseFromZoneConstraint::TotalManaValue {
+            comparator: Comparator::LE,
+            value: 6,
+        };
+
+        // CR 709.4b: Off-stack combined MV is 4 + 4 = 8 > 6.
+        assert!(!selection_satisfies_constraint_with_mv_reading(
+            &state,
+            &[hedron, fire_ice],
+            Some(&constraint),
+            TotalManaValueReading::OffStackCard,
+        ));
+        // CR 202.3d + CR 709.3c: Cast spell face MV is 4 + 2 = 6 <= 6.
+        assert!(selection_satisfies_constraint_with_mv_reading(
+            &state,
+            &[hedron, fire_ice],
+            Some(&constraint),
+            TotalManaValueReading::CastSpellFace,
+        ));
+        // Over-budget under both readings (4 + 3 = 7 > 6).
+        assert!(!selection_satisfies_constraint_with_mv_reading(
+            &state,
+            &[hedron, divination],
+            Some(&constraint),
+            TotalManaValueReading::OffStackCard,
+        ));
+        assert!(!selection_satisfies_constraint_with_mv_reading(
+            &state,
+            &[hedron, divination],
+            Some(&constraint),
+            TotalManaValueReading::CastSpellFace,
+        ));
+
+        // Continuation chain walk detects CastCopyOfCard at both head and nested sub_ability.
+        assert_eq!(
+            choose_from_zone_total_mv_reading(&state),
+            TotalManaValueReading::OffStackCard
+        );
+        let cast_copy = ResolvedAbility::new(
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                cost: ManaCost::zero(),
+                count: None,
+                constraint: Some(constraint.clone()),
+            },
+            Vec::new(),
+            hedron,
+            PlayerId(0),
+        );
+        assert!(continuation_chain_contains_cast_copy_of_card(&cast_copy));
+        let wrapped = ResolvedAbility::new(
+            Effect::Draw {
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::Controller,
+            },
+            Vec::new(),
+            hedron,
+            PlayerId(0),
+        )
+        .sub_ability(cast_copy);
+        assert!(continuation_chain_contains_cast_copy_of_card(&wrapped));
+        super::super::append_to_pending_continuation(&mut state, Some(Box::new(wrapped)));
+        assert_eq!(
+            choose_from_zone_total_mv_reading(&state),
+            TotalManaValueReading::CastSpellFace
+        );
+    }
+
+    #[test]
+    fn prepared_choose_from_zone_constraint_matches_live_validator_across_all_comparators() {
+        use crate::game::game_object::BackFaceData;
+        use crate::types::ability::Comparator;
+        use crate::types::card::LayoutKind;
+        use crate::types::mana::{ManaCost, ManaCostShard};
+
+        let mut state = GameState::new_two_player(77);
+        // Hedron Archive ({4}, MV 4)
+        let hedron = create_object(
+            &mut state,
+            CardId(1),
+            PlayerId(0),
+            "Hedron Archive".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&hedron).unwrap();
+            obj.card_types.core_types.push(CoreType::Artifact);
+            obj.mana_cost = ManaCost::generic(4);
+        }
+        // Fire // Ice ({1}{R} MV 2 // {1}{U} MV 2)
+        let fire_ice = create_object(
+            &mut state,
+            CardId(2),
+            PlayerId(0),
+            "Fire".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&fire_ice).unwrap();
+            obj.card_types.core_types.push(CoreType::Instant);
+            obj.mana_cost = ManaCost::Cost {
+                generic: 1,
+                shards: vec![ManaCostShard::Red],
+            };
+            obj.back_face = Some(BackFaceData {
+                name: "Ice".to_string(),
+                mana_cost: ManaCost::Cost {
+                    generic: 1,
+                    shards: vec![ManaCostShard::Blue],
+                },
+                card_types: crate::types::card_type::CardType {
+                    supertypes: Vec::new(),
+                    core_types: vec![CoreType::Instant],
+                    subtypes: Vec::new(),
+                },
+                layout_kind: Some(LayoutKind::Split),
+                ..Default::default()
+            });
+        }
+        // Beanstalk Giant // Fertile Footsteps ({6}{G} MV 7 // {2}{G} MV 3)
+        let beanstalk = create_object(
+            &mut state,
+            CardId(3),
+            PlayerId(0),
+            "Beanstalk Giant".to_string(),
+            Zone::Exile,
+        );
+        {
+            let obj = state.objects.get_mut(&beanstalk).unwrap();
+            obj.card_types.core_types.push(CoreType::Creature);
+            obj.mana_cost = ManaCost::Cost {
+                generic: 6,
+                shards: vec![ManaCostShard::Green],
+            };
+            obj.back_face = Some(BackFaceData {
+                name: "Fertile Footsteps".to_string(),
+                mana_cost: ManaCost::Cost {
+                    generic: 2,
+                    shards: vec![ManaCostShard::Green],
+                },
+                card_types: crate::types::card_type::CardType {
+                    supertypes: Vec::new(),
+                    core_types: vec![CoreType::Sorcery],
+                    subtypes: vec!["Adventure".to_string()],
+                },
+                layout_kind: Some(LayoutKind::Adventure),
+                ..Default::default()
+            });
+        }
+
+        let pool = [hedron, fire_ice, beanstalk];
+        let subsets: Vec<Vec<ObjectId>> = (0usize..(1 << pool.len()))
+            .map(|mask| {
+                pool.iter()
+                    .enumerate()
+                    .filter_map(|(i, &id)| ((mask & (1 << i)) != 0).then_some(id))
+                    .collect()
+            })
+            .collect();
+
+        for comparator in [
+            Comparator::LE,
+            Comparator::LT,
+            Comparator::GE,
+            Comparator::GT,
+            Comparator::EQ,
+            Comparator::NE,
+        ] {
+            for value in [0, 3, 5, 6, 7, 9, 13] {
+                let constraint = ChooseFromZoneConstraint::TotalManaValue { comparator, value };
+                let prepared = PreparedChooseFromZoneConstraint::new(
+                    &state,
+                    &pool,
+                    &constraint,
+                    TotalManaValueReading::CastSpellFace,
+                );
+                for subset in &subsets {
+                    assert_eq!(
+                        prepared.satisfies(&state, subset),
+                        selection_satisfies_constraint_with_mv_reading(
+                            &state,
+                            subset,
+                            Some(&constraint),
+                            TotalManaValueReading::CastSpellFace,
+                        ),
+                        "mismatch for comparator={comparator:?} value={value} subset={subset:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn total_mana_value_constraint_tagged_serde_and_existing_form_decode() {
         let constraint = ChooseFromZoneConstraint::TotalManaValue {
             comparator: crate::types::ability::Comparator::LE,
@@ -3182,6 +3847,101 @@ mod tests {
                 categories: vec![CoreType::Artifact, CoreType::Creature],
             }
         );
+    }
+
+    /// CR 608.2d + CR 205.2b: each chosen card claims its own slot.
+    #[test]
+    fn match_each_filter_assigns_one_card_per_slot() {
+        let mut state = GameState::new_two_player(42);
+        let mut make = |name: &str, types: &[CoreType]| {
+            let card_id = CardId(state.next_object_id);
+            let id = create_object(
+                &mut state,
+                card_id,
+                PlayerId(0),
+                name.to_string(),
+                Zone::Library,
+            );
+            state.objects.get_mut(&id).unwrap().card_types.core_types = types.to_vec();
+            id
+        };
+        let creature = make("Creature", &[CoreType::Creature]);
+        let creature2 = make("Creature B", &[CoreType::Creature]);
+        let land = make("Land", &[CoreType::Land]);
+        let land2 = make("Land B", &[CoreType::Land]);
+        let dual = make("Creature Land", &[CoreType::Land, CoreType::Creature]);
+        let dual2 = make("Creature Land B", &[CoreType::Land, CoreType::Creature]);
+
+        let slot = |filter: TypedFilter| TargetFilter::Typed(filter);
+        let slots = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![slot(TypedFilter::creature()), slot(TypedFilter::land())],
+        };
+        let legal = |chosen: &[ObjectId], constraint: &ChooseFromZoneConstraint| {
+            selection_satisfies_constraint(&state, chosen, Some(constraint))
+        };
+        for chosen in [
+            vec![],
+            vec![creature],
+            vec![land],
+            vec![creature, land],
+            vec![dual, land],
+            vec![land, dual],
+            vec![dual, creature],
+            vec![creature, dual],
+            vec![dual, dual2],
+        ] {
+            assert!(legal(&chosen, &slots), "{chosen:?}");
+        }
+        for chosen in [
+            vec![creature, creature2],
+            vec![land, land2],
+            vec![dual, creature, land],
+        ] {
+            assert!(!legal(&chosen, &slots), "{chosen:?}");
+        }
+
+        // A repeated slot takes two, and `[creature or land, land]` needs
+        // backtracking when the land is submitted first.
+        let lands = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![slot(TypedFilter::land()), slot(TypedFilter::land())],
+        };
+        assert!(legal(&[land, land2], &lands));
+        let either = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![
+                TargetFilter::Or {
+                    filters: vec![slot(TypedFilter::creature()), slot(TypedFilter::land())],
+                },
+                slot(TypedFilter::land()),
+            ],
+        };
+        assert!(legal(&[land, creature], &either));
+        assert!(!legal(&[creature, creature2], &either));
+    }
+
+    /// Older saved constraints still load, the new tag round-trips, and an
+    /// unknown tag is an error.
+    #[test]
+    fn match_each_filter_serde_is_additive() {
+        let old = serde_json::json!({ "type": "DistinctCardTypes", "categories": ["Land"] });
+        assert_eq!(
+            serde_json::from_value::<ChooseFromZoneConstraint>(old).unwrap(),
+            ChooseFromZoneConstraint::DistinctCardTypes {
+                categories: vec![CoreType::Land],
+            }
+        );
+        let slots = ChooseFromZoneConstraint::MatchEachFilter {
+            filters: vec![TargetFilter::Typed(TypedFilter::land())],
+        };
+        let value = serde_json::to_value(&slots).unwrap();
+        assert_eq!(value["type"], "MatchEachFilter");
+        assert_eq!(
+            serde_json::from_value::<ChooseFromZoneConstraint>(value).unwrap(),
+            slots
+        );
+        assert!(serde_json::from_value::<ChooseFromZoneConstraint>(
+            serde_json::json!({ "type": "NoSuchConstraint" })
+        )
+        .is_err());
     }
 
     /// Regression: `ChooseFromZoneConstraint` must serialize internally tagged
@@ -3245,14 +4005,15 @@ mod tests {
             );
             let obj = state.objects.get_mut(&suspended).unwrap();
             let suspend_kw = Keyword::Suspend {
-                count: time_counters,
+                count: crate::types::keywords::SuspendCount::Fixed(time_counters),
                 cost: ManaCost::generic(2),
             };
             // CR 702.62b: off-battlefield keyword queries read `base_keywords`
             // (the printed face), so the suspended card must carry Suspend there.
             obj.keywords.push(suspend_kw.clone());
             obj.base_keywords.push(suspend_kw);
-            obj.counters.insert(CounterType::Time, time_counters);
+            obj.counters_mut(Reader::Outside)
+                .insert(CounterType::Time, time_counters);
             obj.card_types.core_types.push(CoreType::Sorcery);
             obj.base_card_types.core_types.push(CoreType::Sorcery);
 
@@ -3261,6 +4022,7 @@ mod tests {
             // `DamageDealt` event (CR 510.2), not the aggregate
             // `CombatDamageDealtToPlayer` (which is for non-SelfRef observers).
             let event = GameEvent::DamageDealt {
+                damage_batch_id: Default::default(),
                 source_id: amy,
                 target: TargetRef::Player(PlayerId(1)),
                 amount: combat_damage,
@@ -3327,7 +4089,7 @@ mod tests {
         // and proves the §D rebinding put the counters on the chosen card, not Amy.
         assert_eq!(
             runner.state().objects[&suspended]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -3336,7 +4098,7 @@ mod tests {
         );
         assert_eq!(
             runner.state().objects[&amy]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -3376,7 +4138,7 @@ mod tests {
         // (CR 702.62a free-cast on last-counter removal is existing behavior).
         assert_eq!(
             runner.state().objects[&suspended]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Time)
                 .copied()
                 .unwrap_or(0),
@@ -3385,9 +4147,9 @@ mod tests {
         );
     }
 
-    /// CR 108.2 + CR 109.1 + CR 722.3c: choosing among the cards the
+    /// CR 108.2 + CR 109.1 + CR 723.3c: choosing among the cards the
     /// controller owns in exile offers the real cards only. A non-card copy of
-    /// a card (the CR 722.3c retained prepare copy's shape: `is_copy`, not a
+    /// a card (the CR 723.3c retained prepare copy's shape: `is_copy`, not a
     /// token, an Instant owned by P0) in the same exile is not offered.
     #[test]
     fn exile_card_population_choose_from_owned_exile_offers_only_cards() {
@@ -7253,7 +8015,11 @@ mod tests {
             .unwrap();
         frame.current = None;
         missing.push_per_player_zone_choice(frame);
-        assert!(migrate_legacy_per_player_frame_on_restore(&mut missing).is_err());
+        let refusal = migrate_legacy_per_player_frame_on_restore(&mut missing).unwrap_err();
+        assert!(
+            crate::types::game_state::is_incompatible_save_refusal(&refusal),
+            "{refusal}"
+        );
         for mutation in 0..10 {
             let mut invalid = valid.clone();
             let Effect::ChooseFromZone {
@@ -7739,7 +8505,7 @@ mod tests {
         );
     }
 
-    /// R8. CR 730.3c + CR 608.2c: a chain-pool "choose from among" reader offers
+    /// R8. CR 731.3c + CR 608.2c: a chain-pool "choose from among" reader offers
     /// every object the chain set finds, the components of a merged member
     /// included; a membership-only set offers its members only.
     ///

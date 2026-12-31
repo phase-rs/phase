@@ -3,6 +3,7 @@
 //!
 //! https://github.com/phase-rs/phase/issues/3878
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -21,14 +22,23 @@ fn go_shintai_takes_combat_damage() {
     let shintai = scenario.add_real_card(P1, "Go-Shintai of Life's Origin", Zone::Battlefield, db);
 
     let mut runner = scenario.build();
-    assert_eq!(runner.state().objects[&shintai].power, Some(3));
-    assert_eq!(runner.state().objects[&shintai].toughness, Some(4));
+    assert_eq!(
+        runner.state().objects[&shintai].power(Reader::Outside),
+        Some(3)
+    );
+    assert_eq!(
+        runner.state().objects[&shintai].toughness(Reader::Outside),
+        Some(4)
+    );
     let events =
         run_combat_and_collect_events(&mut runner, vec![attacker], vec![(shintai, attacker)]);
 
     assert_damage_dealt(&events, attacker, TargetRef::Object(shintai), 3, true);
     assert_damage_dealt(&events, shintai, TargetRef::Object(attacker), 3, true);
     assert_eq!(runner.state().objects[&shintai].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&shintai].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&shintai].damage_marked(Reader::Outside),
+        3
+    );
     assert_eq!(runner.state().objects[&attacker].zone, Zone::Graveyard);
 }

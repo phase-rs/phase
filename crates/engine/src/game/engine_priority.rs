@@ -3,7 +3,10 @@ use crate::types::game_state::{GameState, PendingCostMoveResume, WaitingFor};
 use crate::types::identifiers::ObjectId;
 use crate::types::player::PlayerId;
 
-use super::engine::{begin_pending_trigger_target_selection, check_exile_returns, EngineError};
+use super::engine::{
+    begin_pending_trigger_target_selection, check_exile_returns, CarrierSettlement, EngineError,
+    SpellFinalPartRun,
+};
 use super::match_flow;
 use super::players;
 use super::sba;
@@ -15,6 +18,50 @@ use super::triggers::DeferredTriggerDrainPolicy;
 enum SpellFinalPartBoundary {
     AtPassTop,
     RanBeforePass,
+}
+
+/// CR 117.3c + CR 117.4: how a completed priority-window action hands priority back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PriorityActionSettlement {
+    /// CR 117.3c + CR 117.4 (special actions CR 116.3, declarations CR 508.2/509.2,
+    /// and the ordinary actions `ordinary_priority_actor` names — including a mana
+    /// ability activated in one `ActivateAbility`, unchanged existing behavior):
+    /// the pass sequence starts over now.
+    RestartsPassSequence(PlayerId),
+    /// CR 117.3c + CR 117.5: a priority holder's mana ability finished by any other
+    /// route. The activator receives priority after any triggered ability is put on
+    /// the stack; the pass record is left as it is here, and
+    /// `priority::restart_pass_sequence_after_mana_ability` restarts it only when a
+    /// triggered ability was placed, is being constructed, or waits behind a
+    /// settlement pause, or the activator left the game.
+    ManaAbility(PlayerId),
+}
+
+impl PriorityActionSettlement {
+    /// The player who receives priority after the action (CR 117.3c).
+    pub(super) fn recipient(self) -> PlayerId {
+        match self {
+            Self::RestartsPassSequence(player) | Self::ManaAbility(player) => player,
+        }
+    }
+
+    /// CR 117.3c + CR 117.5 + CR 704.3: whether the owed seat is retained across a
+    /// settlement pause. An ordinary action always retains it (existing behavior). A
+    /// mana ability retains it only when a triggered ability waits to be put on the
+    /// stack after the pause; otherwise the pause is left exactly as before.
+    fn retains_recipient_across_pause(self, state: &GameState) -> bool {
+        match self {
+            Self::RestartsPassSequence(_) => true,
+            Self::ManaAbility(_) => !state.deferred_triggers.is_empty(),
+        }
+    }
+}
+
+/// CR 117.5 + CR 603.3 + CR 704.3: a settlement pause
+/// (`triggers::is_settlement_pass_prompt`) behind which a triggered ability waits
+/// to be put on the stack.
+pub(super) fn settlement_pause_holds_triggers(state: &GameState) -> bool {
+    triggers::is_settlement_pass_prompt(&state.waiting_for) && !state.deferred_triggers.is_empty()
 }
 
 pub(super) fn run_post_action_pipeline(
@@ -34,19 +81,29 @@ pub(super) fn run_post_action_pipeline(
     )
 }
 
-/// CR 117.3c + CR 117.4 + CR 117.5: a completed priority action starts
-/// a new pass sequence before state-based actions and trigger construction.
+/// CR 117.3c + CR 117.4 + CR 117.5: settle a completed priority action. An
+/// ordinary action (`PriorityActionSettlement::RestartsPassSequence`) starts a
+/// new pass sequence before state-based actions and trigger construction, and
+/// its recipient is kept across any settlement pause. A priority holder's mana
+/// ability finished by any other route (`PriorityActionSettlement::ManaAbility`)
+/// only names its activator as the recipient, kept across a settlement pause
+/// only when a triggered ability waits behind it; `apply_action` decides the
+/// pass sequence once the settlement has run.
 pub(super) fn run_post_action_pipeline_after_ordinary_action(
     state: &mut GameState,
     events: &mut Vec<GameEvent>,
     default_wf: &WaitingFor,
     skip_trigger_scan: bool,
     skip_deferred_trigger_drain: bool,
-    ordinary_action_actor: Option<PlayerId>,
+    settlement: Option<PriorityActionSettlement>,
 ) -> Result<WaitingFor, EngineError> {
-    if ordinary_action_actor.is_some() {
+    if matches!(
+        settlement,
+        Some(PriorityActionSettlement::RestartsPassSequence(_))
+    ) {
         super::priority::clear_priority_passes(state);
     }
+    let ordinary_action_actor = settlement.map(PriorityActionSettlement::recipient);
     let produced = run_post_action_pipeline_from_with_policy(
         state,
         events,
@@ -64,9 +121,11 @@ pub(super) fn run_post_action_pipeline_after_ordinary_action(
         None,
         ordinary_action_actor,
     )?;
-    if let Some(actor) = ordinary_action_actor {
-        if triggers::is_settlement_pass_prompt(&produced) {
-            let recipient = priority_recipient_after_departure(state, Some(actor));
+    if let Some(settlement) = settlement {
+        if triggers::is_settlement_pass_prompt(&produced)
+            && settlement.retains_recipient_across_pause(state)
+        {
+            let recipient = priority_recipient_after_departure(state, Some(settlement.recipient()));
             triggers::preserve_trigger_construction_priority_recipient(state, recipient);
         }
     }
@@ -228,7 +287,7 @@ pub(super) fn run_post_action_pipeline_after_resumed_resolution_cast(
     }
     // CR 603.2c: the answered action's announcement already claimed this
     // `SpellCast`, so settle queues it once and this pass's scan skips it.
-    state.waiting_for = wait.clone();
+    state.set_waiting_for(wait.clone());
     if !settle_pending_resolution_completion(state, events) {
         return Ok(state.waiting_for.clone());
     }
@@ -520,8 +579,14 @@ fn run_post_action_pipeline_core(
     // CR 117.3b + CR 117.5: set only when this pass retires its exact carrier.
     let mut completion_recipient = None;
     let carrier_before_final_part = state.resolving_stack_entry.as_ref().map(|entry| entry.id);
-    let final_part_ran = super::engine::run_spell_final_part_if_due(state, events)
+    let final_part_run =
+        super::engine::run_spell_final_part_if_due_for_priority_boundary(state, events);
+    let final_part_ran = !matches!(final_part_run, SpellFinalPartRun::NotRun)
         || final_part_boundary == SpellFinalPartBoundary::RanBeforePass;
+    let carrier_settlement_deferred = matches!(
+        final_part_run,
+        SpellFinalPartRun::Completed(CarrierSettlement::DeferredUntilAfterPlacement)
+    );
     if carrier_before_final_part.is_some()
         && state.resolving_stack_entry.is_none()
         && matches!(state.waiting_for, WaitingFor::Priority { .. })
@@ -793,14 +858,14 @@ fn run_post_action_pipeline_core(
     // loop runs on the next pipeline pass, once the choice is answered and
     // resolution settles back to Priority.
     //
-    // Player-loss SBAs remain covered mid-choice by `reconcile_terminal_result`
-    // (engine.rs), which deliberately runs the SBA loop even while paused on a
-    // replacement choice so the engine never waits on a player who has already
-    // lost (#962). That path is safe against the 0/0-destruction described above
-    // because `check_state_based_actions` itself honors the same CR 704.4
-    // exemption: it returns before the object-destroying SBAs whenever
-    // `pending_replacement` is set, so the mid-choice player-loss net processes
-    // the loss without sending the still-entering permanent to the graveyard.
+    // Player losses wait the same way while a resolution is paused on a choice.
+    // Outside a resolution, `reconcile_terminal_result` (engine.rs) can still run
+    // the SBA loop at a replacement choice so the engine never waits on a player
+    // who has already lost (#962). That path is safe against the 0/0-destruction
+    // described above because `check_state_based_actions` itself honors the same
+    // CR 704.4 exemption: it returns before the object-destroying SBAs whenever
+    // `pending_replacement` is set, so the player-loss net processes the loss
+    // without sending the still-entering permanent to the graveyard.
     while matches!(state.waiting_for, WaitingFor::Priority { .. }) {
         let events_before = events.len();
         // CR 702.145c + CR 702.145f: a permanent whose face disagrees with day or night
@@ -1038,7 +1103,7 @@ fn run_post_action_pipeline_core(
             triggers::can_drain_deferred_triggers(state, drain_policy)
         };
         if queue_drains {
-            batch.append(&mut state.deferred_triggers);
+            batch.extend(triggers::withdraw_deferred(state, |_, _| true));
         }
         // CR 603.12: the `Any` scope over an empty slice would expire every
         // live reflexive delayed trigger, so only real answer events select it.
@@ -1063,8 +1128,36 @@ fn run_post_action_pipeline_core(
             let state_triggers = triggers::collect_state_triggers(state, &batch);
             batch.extend(state_triggers);
         }
+        // CR 603.2c + CR 603.7b: the answer replay offers delayed watchers only
+        // the occurrences no delayed collector has claimed, the scan just above
+        // included.
+        let answer_delayed_events = answer_delayed_events.map(|raw| {
+            let mut claims = consumed_trigger_events.clone();
+            claims.extend_from_slice(&state.consumed_before_priority_trigger_events);
+            let unclaimed = triggers::unclaimed_trigger_events_from(
+                events,
+                event_start,
+                triggers::TriggerCollectionRequester::Delayed,
+                &claims,
+            )
+            .events
+            .into_iter()
+            .filter(|event| raw.contains(event))
+            .collect();
+            AnswerDelayedEvents { raw, unclaimed }
+        });
         if let Some(wf) = place_priority_batch(state, batch, answer_delayed_events, events) {
-            state.waiting_for = wf;
+            state.set_waiting_for(wf);
+        }
+        if carrier_settlement_deferred && matches!(state.waiting_for, WaitingFor::Priority { .. }) {
+            super::engine::settle_resolving_stack_entry_after_continuation_resume(state);
+            if carrier_before_final_part.is_some()
+                && state.resolving_stack_entry.is_none()
+                && matches!(state.waiting_for, WaitingFor::Priority { .. })
+            {
+                effective_default = state.waiting_for.clone();
+                completion_recipient = completed_priority_recipient(state);
+            }
         }
     }
 
@@ -1130,7 +1223,7 @@ fn run_post_action_pipeline_core(
             state.consumed_before_priority_trigger_events.clear();
             // CR 603.3c + CR 603.3d: a trigger this pass placed still announces its choices.
             if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
-                state.waiting_for = waiting_for;
+                state.set_waiting_for(waiting_for);
                 persist_carried_recipient_across_prompt(
                     state,
                     priority_recipient,
@@ -1168,7 +1261,7 @@ fn run_post_action_pipeline_core(
     }
 
     if let Some(waiting_for) = begin_pending_trigger_target_selection(state, events)? {
-        state.waiting_for = waiting_for.clone();
+        state.set_waiting_for(waiting_for.clone());
         persist_carried_recipient_across_prompt(state, priority_recipient, completion_recipient);
         return Ok(waiting_for);
     }
@@ -1249,21 +1342,32 @@ pub(crate) fn retained_cost_events(state: &GameState) -> Vec<GameEvent> {
         .unwrap_or_default()
 }
 
+/// CR 603.2c: an SBA-choice answer's events as the boundary's delayed replay
+/// reads them: all of them, and those no delayed collector has claimed.
+struct AnswerDelayedEvents<'a> {
+    raw: &'a [GameEvent],
+    unclaimed: Vec<GameEvent>,
+}
+
 /// CR 603.3b: place a priority boundary's one batch, returning the prompt it
 /// opens. `answer_delayed_events` carries an SBA-choice answer's events, which
 /// select the `Any` delayed-trigger scope.
 fn place_priority_batch(
     state: &mut GameState,
     batch: Vec<triggers::PendingTriggerContext>,
-    answer_delayed_events: Option<&[GameEvent]>,
+    answer_delayed_events: Option<AnswerDelayedEvents<'_>>,
     events: &mut Vec<GameEvent>,
 ) -> Option<WaitingFor> {
     if batch.is_empty() && answer_delayed_events.is_none() {
         return None;
     }
     let outcome = match answer_delayed_events {
-        Some(delayed) => triggers::process_collected_triggers_with_sba_answer_events(
-            state, batch, delayed, events,
+        Some(answer) => triggers::process_collected_triggers_with_sba_answer_events(
+            state,
+            batch,
+            answer.raw,
+            &answer.unclaimed,
+            events,
         ),
         None => triggers::process_collected_triggers_with_delayed_phase_events(
             state,
@@ -1296,9 +1400,10 @@ pub(crate) fn queue_collected_triggers(
     let origin = parked_batch_origin(&state.waiting_for);
     let mut contexts = Vec::new();
     collection.commit_into(state, &mut contexts);
-    let first_new_context = state.deferred_triggers.len();
-    state.deferred_triggers.extend(contexts);
-    triggers::stamp_deferred_triggers_from(state, first_new_context, origin);
+    for context in &mut contexts {
+        context.batch_origin = origin;
+    }
+    triggers::defer_pending(state, contexts);
     super::announcement_triggers::claim_ordinary_collected_span(state, events, 0, events.len());
 }
 
@@ -1431,7 +1536,8 @@ fn completed_priority_recipient(state: &GameState) -> Option<PlayerId> {
 /// The zone-change occurrences a paused logical zone-change owner retains for
 /// its own final settlement (CR 603.2c: collected once, by that owner). Under a
 /// merged permanent's linked component child this includes the announcing owner
-/// beneath it (CR 730.3).
+/// beneath it (CR 731.3), and a `ChangeZone` owner counts beneath the prompt its
+/// own move raised.
 pub(crate) fn retained_logical_zone_events(state: &GameState) -> Vec<GameEvent> {
     state
         .resolution_stack
@@ -1537,7 +1643,7 @@ fn ensure_terminal_cast_spell_triggers_collected(
     triggers::collect_triggers_into_deferred(state, &[event]);
 }
 
-fn flush_pending_priority_intercepts(
+pub(super) fn flush_pending_priority_intercepts(
     state: &mut GameState,
     outgoing: WaitingFor,
     semantic_caster: Option<crate::types::player::PlayerId>,
@@ -1638,8 +1744,9 @@ mod tests {
 
     fn minimal_pending_replacement(proposed: ProposedEvent) -> PendingReplacement {
         PendingReplacement {
+            damage_batch_id: Default::default(),
             damage_delivery_owner: None,
-            settled_damage_guards: Vec::new(),
+            settled_damage_guards: Default::default(),
             proposed,
             token_substitute: None,
             sacrifice_provenance: None,
@@ -1827,10 +1934,13 @@ mod tests {
             chosen: vec![ObjectId(3)],
             paused_at_index: 0,
             destination: Zone::Exile,
+            library_position: None,
             completion: PendingCostMoveCompletion::FinishPending,
             requested_cost_count: None,
             deferred_cost_events: vec![cast_cost_event.clone()],
             departure_record_indices: Vec::new(),
+            completed_action: None,
+            departure_snapshots: Vec::new(),
         });
         cast_cost_state.waiting_for = WaitingFor::ReplacementChoice {
             player: PlayerId(0),
@@ -1868,6 +1978,7 @@ mod tests {
             remaining_cost: None,
             deferred_cost_events: vec![turn_up_cost_event.clone()],
             departure_record_indices: Vec::new(),
+            departure_snapshots: Vec::new(),
         });
         turn_up_state.waiting_for = WaitingFor::ReplacementChoice {
             player: PlayerId(0),
@@ -1941,6 +2052,7 @@ mod tests {
         // Guard 1: parked combat damage batch owns delayed triggers; pipeline must skip.
         let (mut combat_state, mut combat_events) = make_state(20);
         combat_state.pending_combat_lifelink = Some(Box::new(PendingCombatLifelink {
+            damage_batch_id: Default::default(),
             remaining: VecDeque::new(),
             staged_gains: Vec::new(),
             awaiting_staged_gain: false,
@@ -1949,7 +2061,7 @@ mod tests {
             prevention_tally: Vec::new(),
             sub_step: CombatDamageSubStep::Regular,
             replacement: None,
-            unpreventable_counter_riders: Vec::new(),
+            unpreventable_damage_riders: Vec::new(),
             phase_c_remnant: None,
         }));
         let wf = combat_state.waiting_for.clone();
@@ -1969,6 +2081,7 @@ mod tests {
         let (mut ended_state, mut ended_events) = make_state(21);
         ended_state.game_end = Some(GameEnd {
             winner: Some(PlayerId(0)),
+            cause: crate::types::game_state::GameEndCause::Rules,
         });
         let wf = ended_state.waiting_for.clone();
         run_post_action_pipeline(&mut ended_state, &mut ended_events, &wf, true, false)
@@ -2027,11 +2140,11 @@ mod tests {
             {
                 let obj = state.objects.get_mut(&victim).unwrap();
                 obj.card_types.core_types.push(CoreType::Creature);
-                obj.base_power = Some(2);
-                obj.base_toughness = Some(2);
-                obj.power = Some(2);
-                obj.toughness = Some(2);
-                obj.damage_marked = 2;
+                obj.set_copiable_base_power(Some(2));
+                obj.set_copiable_base_toughness(Some(2));
+                obj.set_power(Some(2));
+                obj.set_toughness(Some(2));
+                obj.set_damage_marked(2);
             }
             // Exiled card linked "until victim leaves the battlefield" so
             // `check_exile_returns` runs and emits a `ZoneChanged` event between
@@ -2097,9 +2210,12 @@ mod tests {
                 source,
                 false,
             ));
+            // The SBA destruction stamps the incarnation it moves; an equal
+            // occurrence carries the same one.
             let destroy_event = GameEvent::CreatureDestroyed {
                 object_id: victim,
                 source_id: None,
+                incarnation: Some(state.objects[&victim].incarnation),
             };
             (state, victim, exiled, destroy_event)
         };
@@ -2346,6 +2462,9 @@ mod announcement_settlement_tests {
     /// takes the installing branch.
     fn construction_prompt(player: PlayerId) -> WaitingFor {
         WaitingFor::NamedChoice {
+            substituted_quality: None,
+            purpose: None,
+            prior_quality_choices: vec![],
             player,
             choice_type: crate::types::ability::ChoiceType::OddOrEven,
             options: Vec::new(),

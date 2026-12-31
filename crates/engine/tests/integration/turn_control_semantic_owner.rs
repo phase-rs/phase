@@ -1,11 +1,11 @@
-//! CR 723: the action boundary authorizes the player allowed to submit an
+//! CR 724: the action boundary authorizes the player allowed to submit an
 //! action while keying player-scoped state to the seat whose decision it is.
 //!
-//! CR 723.5 sends the controlled player's choices to the controller, CR 723.3
-//! leaves the decision seat its own, and CR 723.5a lets the controller spend
+//! CR 724.5 sends the controlled player's choices to the controller, CR 724.3
+//! leaves the decision seat its own, and CR 724.5a lets the controller spend
 //! only that seat's resources. `apply_as_current` derived one player and used
 //! it for both, and under control the `state.priority_player` sites wrote the
-//! controller's key while their paired sites wrote the seat's. CR 723.5b
+//! controller's key while their paired sites wrote the seat's. CR 724.5b
 //! bounds the redirect: an action that names the submitting seat is not a
 //! choice control redirects.
 
@@ -38,7 +38,7 @@ While an opponent is searching their library, they exile each card they find. Yo
 const TEST_TUTOR: &str =
     "Search your library for a card, put that card into your hand, then shuffle.";
 
-/// Put `seat` on a priority window, optionally under `controller`'s CR 723
+/// Put `seat` on a priority window, optionally under `controller`'s CR 724
 /// player control, re-deriving `priority_player` the way the engine does.
 fn install_priority(runner: &mut GameRunner, seat: PlayerId, controller: Option<PlayerId>) {
     let state = runner.state_mut();
@@ -124,13 +124,13 @@ fn engine_authored_tap(runner: &GameRunner, seat: PlayerId, land: ObjectId) -> G
         .find(|action| {
             matches!(
                 action,
-                GameAction::TapLandForMana { selection } if selection.source.object_id == land
+                GameAction::TapLandForMana { selection, .. } if selection.source.object_id == land
             )
         })
         .expect("the engine enumerates a land tap for the seat")
 }
 
-/// CR 723.5a: a `PassPriority` clears the manual mana tracking of the seat that
+/// CR 724.5a: a `PassPriority` clears the manual mana tracking of the seat that
 /// passed, not of the player authorized to submit that pass.
 #[test]
 fn a_pass_clears_the_controlled_seats_mana_tracking() {
@@ -161,7 +161,7 @@ fn a_pass_clears_its_own_seats_mana_tracking_without_control() {
     assert_eq!(tracked_seats(&runner), vec![P0, P2, P3]);
 }
 
-/// CR 723.9: an effect may give a player control of themselves, and that player
+/// CR 724.9: an effect may give a player control of themselves, and that player
 /// then makes their own decisions — indistinguishable from no control at all.
 #[test]
 fn self_control_clears_the_same_seat_as_no_control() {
@@ -174,7 +174,7 @@ fn self_control_clears_the_same_seat_as_no_control() {
     assert_eq!(tracked_seats(&runner), vec![P0, P2, P3]);
 }
 
-/// CR 723.5a: the collapsed entrypoints clear the manual mana tracking of the
+/// CR 724.5a: the collapsed entrypoints clear the manual mana tracking of the
 /// seat whose priority was passed, not of the player who submitted the pass.
 #[test]
 fn a_collapsed_pass_clears_the_controlled_seats_mana_tracking() {
@@ -209,7 +209,7 @@ fn a_collapsed_pass_clears_its_own_seats_mana_tracking_without_control() {
     }
 }
 
-/// CR 723.5: the controlled seat is not its own authorized submitter, so a
+/// CR 724.5: the controlled seat is not its own authorized submitter, so a
 /// collapsed form refuses its pass before any tracking is cleared.
 #[test]
 fn the_controlled_seat_may_not_submit_its_own_pass_through_a_collapsed_form() {
@@ -234,7 +234,7 @@ fn the_controlled_seat_may_not_submit_its_own_pass_through_a_collapsed_form() {
     assert_eq!(tracked_seats(&runner), vec![P0, P2, P3]);
 }
 
-/// CR 723.5 + CR 723.5a: the controller may submit the controlled seat's land
+/// CR 724.5 + CR 724.5a: the controller may submit the controlled seat's land
 /// tap through either boundary form, and the mana books to that seat.
 #[test]
 fn the_controllers_land_tap_is_accepted_and_books_to_the_controlled_seat() {
@@ -252,7 +252,7 @@ fn the_controllers_land_tap_is_accepted_and_books_to_the_controlled_seat() {
     assert_eq!(tracked_lands(&runner, P1), vec![forest]);
 }
 
-/// CR 723.5: while controlled, the seat itself is not an authorized submitter,
+/// CR 724.5: while controlled, the seat itself is not an authorized submitter,
 /// so its own tap must be refused.
 #[test]
 fn the_controlled_seat_may_not_submit_its_own_land_tap() {
@@ -286,7 +286,7 @@ fn an_uncontrolled_seat_taps_its_own_land_through_both_boundary_forms() {
     assert_eq!(tracked_lands(&runner, P1), vec![forest]);
 }
 
-/// CR 723.5a: an undoable land mana ability activated through `ActivateAbility`
+/// CR 724.5a: an undoable land mana ability activated through `ActivateAbility`
 /// books to the seat holding priority, never to its submitter or a bystander.
 #[test]
 fn a_controlled_seats_mana_ability_books_its_land_to_the_seat() {
@@ -326,7 +326,7 @@ fn an_uncontrolled_seats_mana_ability_books_its_land_to_the_seat() {
     assert_eq!(tracked_seats(&runner), vec![P1]);
 }
 
-/// CR 723.5a + CR 605.3b: the undo of a manual land tap looks the tap up under
+/// CR 724.5a + CR 605.3b: the undo of a manual land tap looks the tap up under
 /// the seat it booked to, so the round trip closes at a priority window.
 #[test]
 fn a_controlled_seats_land_tap_undoes_at_priority() {
@@ -439,7 +439,7 @@ fn an_untapped_second_land_is_still_refused_by_the_undo_guard() {
 }
 
 /// Build the Opposition Agent latch: an opponent's own-library search that
-/// CR 723.2 hands to the agent's controller, with no `turn_decision_controller`.
+/// CR 724.2 hands to the agent's controller, with no `turn_decision_controller`.
 fn opposition_agent_search(with_agent: bool) -> (GameRunner, ObjectId) {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
@@ -486,7 +486,7 @@ fn seed_auto_pass(runner: &mut GameRunner) {
     assert!(runner.state().auto_pass.contains_key(&P1));
 }
 
-/// CR 723.2 + CR 723.5: the search latch redirects the submitter with no
+/// CR 724.2 + CR 724.5: the search latch redirects the submitter with no
 /// `turn_decision_controller` set at all, and the searcher's own preference is
 /// what the search choice discharges.
 #[test]
@@ -529,7 +529,7 @@ fn an_unlatched_search_choice_discharges_the_searchers_preference() {
     assert!(runner.state().auto_pass.contains_key(&P0));
 }
 
-/// CR 723.2 + CR 723.5: the collapsed entrypoint discharges the preference of
+/// CR 724.2 + CR 724.5: the collapsed entrypoint discharges the preference of
 /// the searcher whose prompt it is, not of the agent's controller who submitted
 /// the choice.
 #[test]
@@ -578,7 +578,7 @@ fn a_collapsed_unlatched_search_choice_discharges_the_searchers_preference() {
     assert!(runner.state().auto_pass.contains_key(&P0));
 }
 
-/// CR 723.5b: a preference names its submitting seat, so it returns from the
+/// CR 724.5b: a preference names its submitting seat, so it returns from the
 /// reducer ahead of the prompt-keyed discharge even while the latch redirects.
 #[test]
 fn a_collapsed_preference_leaves_both_seats_modes_standing_under_a_latch() {
@@ -626,7 +626,7 @@ fn one_phase_stop() -> Vec<PhaseStop> {
     }]
 }
 
-/// CR 723.5b: a phase-stop preference is not a choice called for by the rules
+/// CR 724.5b: a phase-stop preference is not a choice called for by the rules
 /// or by an object, so it writes the submitting seat's slot and never the
 /// controlled seat's.
 #[test]
@@ -671,7 +671,7 @@ fn a_phase_stop_preference_writes_the_acting_seats_slot_without_control() {
     assert_eq!(runner.state().phase_stops.get(&P1), Some(&one_phase_stop()));
 }
 
-/// CR 723.5b bounds the exemption: `SetAutoPass` stores a mode for the priority
+/// CR 724.5b bounds the exemption: `SetAutoPass` stores a mode for the priority
 /// seat and immediately passes that priority, so it stays a rules choice and
 /// the controlled seat may not submit it.
 #[test]
@@ -741,7 +741,7 @@ fn zero_count_create() -> GameAction {
     })
 }
 
-/// CR 723.5b: a sandbox capability authorizes the submitting connection, so the
+/// CR 724.5b: a sandbox capability authorizes the submitting connection, so the
 /// gate reads the submitter even while that submitter controls another player.
 #[test]
 fn a_debug_action_is_gated_on_the_submitting_connection() {
@@ -795,7 +795,7 @@ fn a_zero_count_debug_action_is_gated_on_the_submitting_connection() {
     ));
 }
 
-/// CR 723.5b: the host-only grant guard compares the submitting connection, so
+/// CR 724.5b: the host-only grant guard compares the submitting connection, so
 /// controlling another player must not move the comparison onto that player.
 #[test]
 fn a_debug_permission_grant_is_authorized_against_the_submitting_host() {
@@ -813,7 +813,7 @@ fn a_debug_permission_grant_is_authorized_against_the_submitting_host() {
 
 const TEST_LIFE_GAIN: &str = "You gain 1 life.";
 
-/// Latch CR 723 control at the window the drive already opened.
+/// Latch CR 724 control at the window the drive already opened.
 /// `install_priority` would replace it with a fresh `Priority` window, which is
 /// the state the stack-resolution-session rows exist to avoid.
 fn latch_control(runner: &mut GameRunner, controller: Option<PlayerId>) {
@@ -936,7 +936,7 @@ fn stack_session_at_mana_payment(
     (runner, tap)
 }
 
-/// CR 723.3 + CR 723.5: the controlled seat's payment is that seat's action, so
+/// CR 724.3 + CR 724.5: the controlled seat's payment is that seat's action, so
 /// it revokes no frozen authorization belonging to the player who submitted it.
 #[test]
 fn a_controlled_payment_leaves_the_submitters_own_session_standing() {
@@ -988,7 +988,7 @@ fn an_uncontrolled_payment_leaves_the_representatives_session_standing() {
     ));
 }
 
-/// CR 723.3 + CR 723.5: with both keys outside the session's representatives
+/// CR 724.3 + CR 724.5: with both keys outside the session's representatives
 /// only the key itself can move, and the controlled seat's payment strips
 /// neither the submitter's standing mode nor the baseline entry a later
 /// teardown must give back.

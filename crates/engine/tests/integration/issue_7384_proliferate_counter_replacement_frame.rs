@@ -24,6 +24,7 @@
 //! actions ride `PendingCounterPostAction::ContinueProliferateActions` on the
 //! counter-additions completion.
 
+use engine::game::object_reads::Reader;
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, Effect, QuantityExpr, QuantityModification,
     ReplacementDefinition, ReplacementPlayerScope, ResolvedAbility, SearchSelectionConstraint,
@@ -107,7 +108,8 @@ fn issue_7384_proliferate_paused_by_counter_replacement_keeps_the_stack_clean() 
         .id();
 
     let mut runner = scenario.build();
-    let starting_counters = runner.state().objects[&grown].counters[&CounterType::Plus1Plus1];
+    let starting_counters =
+        runner.state().objects[&grown].counters(Reader::Outside)[&CounterType::Plus1Plus1];
 
     // Tekuthal's proliferate replacement makes two actions. CR 701.34a defines
     // each action; the first opens a choice with `remaining: 1` parked behind it.
@@ -191,7 +193,7 @@ fn issue_7384_proliferate_paused_by_counter_replacement_keeps_the_stack_clean() 
     // An exact total is what discriminates a dropped or duplicated addition out
     // of the parked `remaining` queue, which an inequality cannot.
     assert_eq!(
-        state.objects[&grown].counters[&CounterType::Plus1Plus1],
+        state.objects[&grown].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         9,
         "two proliferate actions, each placing one replacement-modified counter"
     );
@@ -275,6 +277,7 @@ fn issue_7384_tutor_after_paused_proliferate_does_not_panic() {
     // with PromptMismatch { frame: Proliferate, waiting_for: "SearchChoice" }.
     let mut search = ResolvedAbility::new(
         Effect::SearchLibrary {
+            zone_selection: Default::default(),
             source_zones: vec![engine::types::zones::Zone::Library],
             filter: TargetFilter::Any,
             count: QuantityExpr::Fixed { value: 1 },
@@ -416,7 +419,7 @@ fn issue_7384_proliferate_target_paused_by_counter_replacement_emits_no_keyword_
     // which is why each row pins its own measured total rather than sharing a
     // constant.)
     assert_eq!(
-        runner.state().objects[&grown].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&grown].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         4,
         "reach-guard: the replacement-modified counter must actually have landed"
     );

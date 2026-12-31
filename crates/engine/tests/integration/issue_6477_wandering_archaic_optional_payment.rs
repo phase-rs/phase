@@ -14,6 +14,7 @@
 //!   {2}. If they don't, you may copy that spell. You may choose new targets
 //!   for the copy.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -21,9 +22,13 @@ use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
+use engine::types::zones::Zone;
 
 const WANDERING_ARCHAIC_ORACLE: &str = "Whenever an opponent casts an instant or sorcery spell, \
     they may pay {2}. If they don't, you may copy that spell. You may choose new targets for the copy.";
+
+const KRARK_CLAN_IRONWORKS_ORACLE: &str = "Sacrifice an artifact: Add {C}{C}.";
 
 const SHOCK_ORACLE: &str = "Shock deals 2 damage to any target.";
 
@@ -43,7 +48,17 @@ fn floating_mana(units: &[ManaType]) -> Vec<ManaUnit> {
 /// resolution fizzle on an illegal target (CR 608.2b) and mask the copy
 /// under test as a false negative.
 fn build_scenario() -> (GameRunner, ObjectId, ObjectId) {
-    let mut scenario = GameScenario::new();
+    build_scenario_with(
+        GameScenario::new(),
+        &[ManaType::Red, ManaType::Colorless, ManaType::Colorless],
+    )
+}
+
+/// [`build_scenario`] on a prepared board, with `mana` in P1's pool.
+fn build_scenario_with(
+    mut scenario: GameScenario,
+    mana: &[ManaType],
+) -> (GameRunner, ObjectId, ObjectId) {
     scenario.at_phase(Phase::PreCombatMain);
     scenario.add_creature_from_oracle(P0, "Wandering Archaic", 4, 4, WANDERING_ARCHAIC_ORACLE);
     let target = scenario.add_creature(P0, "Target Dummy", 2, 10).id();
@@ -55,10 +70,7 @@ fn build_scenario() -> (GameRunner, ObjectId, ObjectId) {
             shards: vec![ManaCostShard::Red],
         })
         .id();
-    scenario.with_mana_pool(
-        P1,
-        floating_mana(&[ManaType::Red, ManaType::Colorless, ManaType::Colorless]),
-    );
+    scenario.with_mana_pool(P1, floating_mana(mana));
 
     let mut runner = scenario.build();
     runner.state_mut().active_player = P1;
@@ -246,7 +258,7 @@ fn wandering_archaic_declined_payment_lets_controller_copy_spell() {
         "resolution must settle with an empty stack"
     );
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         4,
         "the original Shock plus the accepted copy must deal 2 + 2 = 4 damage"
     );
@@ -301,8 +313,47 @@ fn wandering_archaic_paid_payment_suppresses_copy() {
         "resolution must settle with an empty stack"
     );
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         2,
         "paying the tax must suppress the copy — only the original Shock's 2 damage lands"
     );
+}
+
+/// CR 118.3 + CR 608.2g: P1 has no mana left for the {2}, but controls
+/// Krark-Clan Ironworks, so the payment is offered. P1 accepts without making
+/// the mana: they didn't pay, so P0 may copy Shock and the copy resolves.
+#[test]
+fn wandering_archaic_accepted_without_the_mana_lets_controller_copy_spell() {
+    let mut scenario = GameScenario::new();
+    let ironworks = scenario
+        .add_artifact_from_oracle(P1, "Krark-Clan Ironworks", KRARK_CLAN_IRONWORKS_ORACLE)
+        .id();
+    let (mut runner, shock, target) = build_scenario_with(scenario, &[ManaType::Red]);
+
+    cast_shock(&mut runner, shock, target);
+    drive_to_payment_prompt(&mut runner);
+    assert_offered_to(&runner, P1);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P1 accepts without making the mana");
+
+    assert_offered_to(&runner, P0);
+    assert_eq!(runner.state().objects[&ironworks].zone, Zone::Battlefield);
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("P0 accepts the copy");
+    drive_to_idle(&mut runner);
+
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        4,
+        "the original Shock and its copy must deal 2 + 2 = 4 damage"
+    );
+}
+
+fn assert_offered_to(runner: &GameRunner, expected: PlayerId) {
+    match &runner.state().waiting_for {
+        WaitingFor::OptionalEffectChoice { player, .. } => assert_eq!(*player, expected),
+        other => panic!("expected an optional choice for {expected:?}, got {other:?}"),
+    }
 }

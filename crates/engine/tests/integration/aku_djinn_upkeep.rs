@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
@@ -39,7 +40,7 @@ fn upkeep_counters_all_opposing_creatures_without_targeting_them() {
     assert_eq!(
         recipients.map(|id| {
             runner.state().objects[&id]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or_default()

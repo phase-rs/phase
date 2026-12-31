@@ -9,7 +9,7 @@ use crate::parser::oracle_nom::defender_exception::DefenderExceptionSegment;
 use crate::parser::oracle_nom::target::{controller_phrase_among_mixed_case, ControllerPhrase};
 use crate::parser::oracle_target::scope_target_spell_phrase;
 #[allow(unused_imports)]
-use crate::types::ability::AttachmentReferent;
+use crate::types::ability::{AttachmentReferent, DamageAssignmentBasis};
 
 /// CR 509.1b / CR 702.111b: "<N> or more creatures" minimum-blocker phrase.
 /// Composed from `parse_number` + `tag(" or more creatures")`.
@@ -2159,7 +2159,7 @@ pub(crate) fn try_parse_compound_subtypes(
 /// rather than <poss> power" predicate. CR 510.1a is the default ("assigns combat
 /// damage equal to its power"); this is a continuous rule-modification effect
 /// (CR 613.11) that substitutes toughness for power. All surface forms map to the
-/// same [`ContinuousModification::AssignDamageFromToughness`] rule.
+/// same [`ContinuousModification::AssignDamageFrom`] rule (basis `Toughness`).
 ///
 /// The phrase is decoupled into two independent axes rather than enumerated as
 /// whole-string permutations:
@@ -2192,8 +2192,8 @@ pub(crate) fn parse_assigns_damage_from_toughness_predicate(input: &str) -> Orac
     .parse(input)
 }
 
-/// CR 510.1c: Parse "each creature [you control] [with condition] assigns combat damage
-/// equal to its toughness rather than its power" patterns.
+/// CR 510.1a + CR 101.1: Parse "each creature [you control] [with condition] assigns combat
+/// damage equal to its toughness rather than its power" patterns.
 ///
 /// Supports Oracle patterns:
 /// - "each creature you control assigns combat damage equal to its toughness..."
@@ -2208,7 +2208,7 @@ pub(crate) fn parse_assigns_damage_from_toughness(
     let suffix = "assigns combat damage equal to its toughness rather than its power";
     let suffix_alt = "assign combat damage equal to their toughness rather than their power";
 
-    // CR 510.1c: Self-referential variant — "This creature assigns..." or
+    // CR 510.1a + CR 101.1: Self-referential variant — "This creature assigns..." or
     // the canonical "~ assigns..." form (post-self-noun normalization).
     if let Some(rest) =
         nom_tag_lower(lower, lower, "this creature ").or_else(|| nom_tag_lower(lower, lower, "~ "))
@@ -2218,7 +2218,9 @@ pub(crate) fn parse_assigns_damage_from_toughness(
             return Some(
                 StaticDefinition::continuous()
                     .affected(TargetFilter::SelfRef)
-                    .modifications(vec![ContinuousModification::AssignDamageFromToughness])
+                    .modifications(vec![ContinuousModification::AssignDamageFrom {
+                        basis: DamageAssignmentBasis::Toughness,
+                    }])
                     .description(text.to_string()),
             );
         }
@@ -2268,7 +2270,53 @@ pub(crate) fn parse_assigns_damage_from_toughness(
     Some(
         StaticDefinition::continuous()
             .affected(TargetFilter::Typed(filter))
-            .modifications(vec![ContinuousModification::AssignDamageFromToughness])
+            .modifications(vec![ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness,
+            }])
+            .description(text.to_string()),
+    )
+}
+
+/// CR 510.1a + CR 101.1 + CR 613.11: Parse the self-referential combat-damage
+/// assignment rule "~ assigns combat damage as though <poss> power were
+/// positive" and its conditional printed form "If ~'s power is negative, <nom>
+/// assigns combat damage as though <poss> power were positive" (Zimone the
+/// Calculating; Loot, the Anomaly). Both forms map to the same continuous rule
+/// modification: for nonnegative power the positive-magnitude rule equals power,
+/// so the leading negative-power guard is semantically redundant and the single
+/// typed modification covers both. Does not alter the creature's power.
+pub(crate) fn parse_assigns_damage_as_though_power_positive(
+    tp: &TextPair<'_>,
+    text: &str,
+) -> Option<StaticDefinition> {
+    type VE<'a> = OracleError<'a>;
+    let lower = tp.lower.trim().trim_end_matches('.').trim();
+    let self_ref = || alt((tag::<_, _, VE<'_>>("~"), tag("this creature")));
+    let self_possessive = || alt((tag::<_, _, VE<'_>>("~'s"), tag("this creature's")));
+    let bare = (
+        self_ref(),
+        tag(" assigns combat damage as though "),
+        parse_possessive_pronoun,
+        tag(" power were positive"),
+    );
+    let conditional = (
+        tag("if "),
+        alt((self_possessive(), parse_possessive_pronoun)),
+        tag(" power is negative, "),
+        alt((self_ref(), parse_nominative_pronoun)),
+        tag(" assigns combat damage as though "),
+        parse_possessive_pronoun,
+        tag(" power were positive"),
+    );
+    all_consuming(alt((value((), conditional), value((), bare))))
+        .parse(lower)
+        .ok()?;
+    Some(
+        StaticDefinition::continuous()
+            .affected(TargetFilter::SelfRef)
+            .modifications(vec![ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::PositivePower,
+            }])
             .description(text.to_string()),
     )
 }
@@ -2327,7 +2375,9 @@ pub(crate) fn parse_attached_assigns_damage_from_toughness(
             .affected(TargetFilter::Typed(
                 TypedFilter::creature().properties(vec![attachment_prop, condition_prop]),
             ))
-            .modifications(vec![ContinuousModification::AssignDamageFromToughness])
+            .modifications(vec![ContinuousModification::AssignDamageFrom {
+                basis: DamageAssignmentBasis::Toughness,
+            }])
             .description(text.to_string()),
     )
 }
@@ -3041,8 +3091,8 @@ pub(crate) fn parse_combat_tax_body(input: &str) -> OracleResult<'_, CombatTaxPa
     use crate::parser::oracle_nom::error::OracleError;
     use crate::types::ability::UnlessPayScaling;
 
-    // Subject: "[color] creatures " (opponents' creatures — the prison family,
-    // optionally narrowed by a color predicate), "enchanted creature " (aura
+    // Subject: "[color] creatures " (opponents' creatures when the tax protects
+    // "you", else every creature; optionally narrowed by a color predicate), "enchanted creature " (aura
     // form — Brainwash), "each creature with one or more counters on it "
     // (counter-gated form — Nils, Discipline Enforcer), or "~ " (self-referential
     // tax — Myr Prototype, Phyrexian Marauder). Each subject type drives the
@@ -3186,8 +3236,14 @@ pub(crate) fn parse_combat_tax_body(input: &str) -> OracleResult<'_, CombatTaxPa
                 )),
             ),
         ),
+        // War Tax / War Cadence: "for each attacking/blocking creature they
+        // control" counts the taxed creatures themselves.
         preceded(
-            tag_no_case(" for each attacking creature "),
+            (
+                tag_no_case(" for each "),
+                alt((tag_no_case("attacking"), tag_no_case("blocking"))),
+                tag_no_case(" creature "),
+            ),
             controller_phrase_among_mixed_case(&[ControllerPhrase::THEY_CONTROL]),
         ),
     )))
@@ -3212,9 +3268,20 @@ pub(crate) fn parse_combat_tax_body(input: &str) -> OracleResult<'_, CombatTaxPa
     };
     let dynamic_qty = dynamic_qty.or(for_each_qty);
 
+    // CR 509.1c: Block-side taxes never carry a defender scope (the "defender"
+    // for a CantBlock restriction is implicit — it's the static's controller
+    // who is being attacked, but the restriction governs blockers). Drop any
+    // scope that snuck in to keep the AST faithful to the rules.
+    let defended = match mode {
+        StaticMode::CantBlock => None,
+        _ => defended,
+    };
+
     // Subject-driven affected filter:
-    //   - `Creatures` (Ghostly Prison family): opponents' creatures. `ControllerRef::Opponent`
-    //     resolves against the static's controller (the player benefiting from the tax).
+    //   - `Creatures`: a tax that protects "you" (Ghostly Prison family) can only concern
+    //     opponents' creatures; `ControllerRef::Opponent` resolves against the static's
+    //     controller. A tax with no protected player (War Tax, War Cadence) names every
+    //     creature, the controller's own included.
     //   - `EnchantedCreature` (Brainwash): the attached-to creature — property `EnchantedBy`
     //     matches the aura's enchant target at runtime.
     //   - `EachCreatureWithCounters` (Nils): any creature carrying one or more counters of
@@ -3223,11 +3290,11 @@ pub(crate) fn parse_combat_tax_body(input: &str) -> OracleResult<'_, CombatTaxPa
     //     choose not to pay..." implying the static targets opponents in practice, but the
     //     rules text is controller-agnostic ("Each creature with one or more counters...").
     let affected = match subject {
-        // CR 105.2: opponents' creatures, optionally narrowed by a
+        // CR 105.2: creatures, optionally narrowed by a
         // color predicate ("Nonblack creatures" → NotColor, etc.).
         CombatTaxSubject::Creatures(color_prop) => TargetFilter::Typed(TypedFilter {
             type_filters: vec![TypeFilter::Creature],
-            controller: Some(ControllerRef::Opponent),
+            controller: defended.is_some().then_some(ControllerRef::Opponent),
             properties: color_prop.into_iter().collect(),
         }),
         CombatTaxSubject::EnchantedCreature => TargetFilter::Typed(TypedFilter {
@@ -3271,15 +3338,6 @@ pub(crate) fn parse_combat_tax_body(input: &str) -> OracleResult<'_, CombatTaxPa
         (true, None) => UnlessPayScaling::PerAffectedCreature,
         (false, Some(qty)) => UnlessPayScaling::PerQuantityRef { quantity: qty },
         (false, None) => UnlessPayScaling::Flat,
-    };
-
-    // CR 509.1c: Block-side taxes never carry a defender scope (the "defender"
-    // for a CantBlock restriction is implicit — it's the static's controller
-    // who is being attacked, but the restriction governs blockers). Drop any
-    // scope that snuck in to keep the AST faithful to the rules.
-    let defended = match mode {
-        StaticMode::CantBlock => None,
-        _ => defended,
     };
 
     Ok((
@@ -3546,6 +3604,53 @@ pub(crate) fn parse_block_shadow_as_though(
             .affected(affected)
             .description(description.to_string()),
     )
+}
+
+/// CR 509.1a + CR 609.4: the predicate "can block[ as though they were untapped]",
+/// through the end of the line.
+fn parse_can_block_while_tapped_predicate(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        all_consuming((
+            tag("can block"),
+            opt(tag(" as though they were untapped")),
+            opt(tag(".")),
+        )),
+    )
+    .parse(input)
+}
+
+/// CR 509.1a + CR 609.4: the subject of a "tapped <creatures> can block[ as though
+/// they were untapped]" line. The leading "tapped " is required, so another
+/// subject's bare "can block" never matches.
+fn split_can_block_while_tapped_subject(lower: &str) -> Option<&str> {
+    peek(tag::<_, _, OracleError<'_>>("tapped "))
+        .parse(lower)
+        .ok()?;
+    let (subject, (), _) =
+        nom_primitives::scan_preceded(lower, parse_can_block_while_tapped_predicate)?;
+    Some(subject)
+}
+
+/// CR 509.1a + CR 609.4: parse "Tapped creatures you control can block as though
+/// they were untapped" (Masako the Humorless) and "Tapped creatures can block"
+/// (Siege Elemental) into `StaticMode::CanBlockWhileTapped` on the subject.
+pub(crate) fn parse_can_block_while_tapped(
+    tp: &TextPair<'_>,
+    description: &str,
+) -> Option<StaticDefinition> {
+    let subject = split_can_block_while_tapped_subject(tp.lower)?;
+    let affected = parse_rule_static_subject_filter(tp.original[..subject.len()].trim())?;
+    Some(
+        StaticDefinition::new(StaticMode::CanBlockWhileTapped)
+            .affected(affected)
+            .description(description.to_string()),
+    )
+}
+
+pub(crate) fn is_can_block_while_tapped_static(lower: &str) -> bool {
+    split_can_block_while_tapped_subject(lower.trim())
+        .is_some_and(|subject| parse_rule_static_subject_filter(subject.trim()).is_some())
 }
 
 /// CR 508.1d / CR 509.1c: Parse subject-scoped "attack/block each combat if able" patterns.

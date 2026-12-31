@@ -5,7 +5,7 @@ use crate::types::game_state::{GameState, StackEntryKind};
 use crate::types::identifiers::ObjectId;
 use crate::types::zones::Zone;
 
-/// CR 724.1a / CR 724.2a: Triggered abilities that triggered before the
+/// CR 725.1a / CR 725.2a: Triggered abilities that triggered before the
 /// end-phase process began but have not been put onto the stack cease to exist.
 pub(super) fn clear_preexisting_unstacked_triggers(state: &mut GameState) {
     let mut terminal_firings = Vec::new();
@@ -31,7 +31,7 @@ pub(super) fn clear_preexisting_unstacked_triggers(state: &mut GameState) {
         );
     }
     terminal_firings.extend(
-        std::mem::take(&mut state.deferred_triggers)
+        crate::game::triggers::withdraw_deferred(state, |_, _| true)
             .into_iter()
             .map(|context| context.firing()),
     );
@@ -46,7 +46,7 @@ pub(super) fn clear_preexisting_unstacked_triggers(state: &mut GameState) {
     }
 }
 
-/// CR 724.1b / CR 724.2b: "Exile every object on the stack, including the
+/// CR 725.1b / CR 725.2b: "Exile every object on the stack, including the
 /// object that's resolving."
 ///
 /// The resolving instant or sorcery was popped from `state.stack` as it began
@@ -107,8 +107,9 @@ fn exile_spell_from_stack(
     ) {
         ZoneMoveResult::Done => true,
         ZoneMoveResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             false
         }
         ZoneMoveResult::NeedsAuraAttachmentChoice => false,

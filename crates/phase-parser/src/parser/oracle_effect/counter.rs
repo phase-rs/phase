@@ -671,6 +671,28 @@ pub(super) fn try_parse_put_chosen_counter(input: &str) -> Option<Effect> {
     })
 }
 
+/// CR 122.1 + CR 608.2c: "give <referent> another counter of that kind". The
+/// referent restates the instruction's own target, so it carries no filter.
+/// Giving a counter is putting one on a permanent or having a player get one
+/// (Skyship Plunderer ruling), so the caller maps this to a placement.
+pub(super) fn parse_give_another_counter_of_that_kind(input: &str) -> OracleResult<'_, ()> {
+    value(
+        (),
+        (
+            tag("give "),
+            alt((
+                tag("that permanent or player"),
+                tag("that permanent"),
+                tag("that player"),
+                tag("them"),
+                tag("it"),
+            )),
+            tag(" another counter of that kind"),
+        ),
+    )
+    .parse(input)
+}
+
 pub(super) fn try_parse_put_counter<'a>(
     lower: &str,
     text: &'a str,
@@ -814,11 +836,8 @@ pub(super) fn try_parse_put_counter<'a>(
                 // parse, fall through (return None) to preserve prior dispatch.
                 // Emitting a placeholder here would bind a wrong 0-count AND orphan
                 // the unparsed quantity / trailing conditional as a swallowed
-                // clause — the regression this guard prevents: Drizzt Do'Urden
-                // ("...equal to the difference") and Jared Carthalion ("...equal to
-                // the number of colors it is") left their following intervening-if
-                // / conditional clauses swallowed (Condition_If) when the count
-                // silently became a placeholder.
+                // clause. Amzu, Swarm's Hunger ("...equal to the greatest mana
+                // value among those cards") is such a clause today.
                 if nom_on_lower(trimmed, trimmed, |i| value((), tag("equal to ")).parse(i))
                     .is_some()
                 {
@@ -1153,12 +1172,9 @@ pub(super) fn try_parse_remove_counter(lower: &str, ctx: &mut ParseContext) -> O
 
     // CR 122.1: "remove all" uses sentinel count -1, resolved to actual count at runtime.
     // Also handle "up to N" prefix (player may remove fewer).
-    // CR 615.5 + CR 608.2h: "that many" / "that much" binds the prevented-damage
-    // amount of an enclosing prevention replacement (Protean Hydra class:
-    // "prevent that damage and remove that many +1/+1 counters from it"). The
-    // amount is the info the rider reads from the prevented event at resolution.
-    // Resolves to `EventContextAmount`, matching the `PutCounter` "that many"
-    // path used by the Vigor / Phyrexian Hydra cohort.
+    // CR 615.5 + CR 615.12: Parse the demonstrative as an event reference.
+    // The enclosing prevention parser binds it to the offered damage when
+    // the antecedent is the damage offered to the shield.
     let (count, rest) = if let Ok((rest, qty)) = nom_quantity::parse_that_much_or_many(after_remove)
     {
         (QuantityExpr::Ref { qty }, rest.trim_start())
@@ -2200,11 +2216,52 @@ fn parse_mana_color_from_text(text: &str) -> Option<ManaColor> {
 mod tests {
     use super::*;
     use crate::parser::oracle_ir::diagnostic::OracleDiagnostic;
-    use crate::types::ability::TargetChoiceTiming;
+    use crate::types::ability::{
+        AbilityKind, ContinuousModification, Duration, TargetChoiceTiming,
+    };
+    use crate::types::keywords::Keyword;
+    use crate::types::statics::StaticMode;
     use crate::types::{ControllerRef, FilterProp, TypeFilter, TypedFilter};
 
     fn default_ctx() -> ParseContext {
         ParseContext::default()
+    }
+
+    /// CR 122.1: every referent of the shared "give ... another counter of that
+    /// kind" clause is consumed whole, and nearby wordings are not.
+    ///
+    /// Only "that permanent or player" is printed (Animation Module, Skyship
+    /// Plunderer, Maulfist Revolutionary, Powerful Broker). The shorter referents are
+    /// synthetic; the shared clause already accepted them.
+    #[test]
+    fn give_another_counter_of_that_kind_reads_each_referent() {
+        for referent in [
+            "that permanent or player",
+            "that permanent",
+            "that player",
+            "them",
+            "it",
+        ] {
+            let text = format!("give {referent} another counter of that kind");
+            assert!(
+                all_consuming(parse_give_another_counter_of_that_kind)
+                    .parse(text.as_str())
+                    .is_ok(),
+                "{text}"
+            );
+        }
+        for text in [
+            "give that player a counter",
+            "give that player a counter of that kind",
+            "give that player another counter of that kind and draw a card",
+        ] {
+            assert!(
+                all_consuming(parse_give_another_counter_of_that_kind)
+                    .parse(text)
+                    .is_err(),
+                "{text}"
+            );
+        }
     }
 
     /// CR 608.2c + CR 122.1: Aven Courier's destination and chosen-counter
@@ -3186,81 +3243,48 @@ mod tests {
             "the trigger's execute sub-tree must be fully supported"
         );
 
-        // POSITIVE REACH-GUARD: the rest of the card still parses, so the trigger
-        // assertions above cannot pass because the card failed to parse at all.
-        assert!(
-            parsed.abilities.iter().any(|a| matches!(
-                &*a.effect,
-                Effect::PutCounter {
-                    counter_type: crate::types::counter::CounterType::Plus1Plus1,
-                    target: TargetFilter::SelfRef,
-                    ..
-                }
-            )),
-            "the Camouflage activated ability must still lower a PutCounter on the source: {:?}",
-            parsed
-                .abilities
-                .iter()
-                .map(|a| &a.effect)
-                .collect::<Vec<_>>()
-        );
-
-        // DISCLOSED, PINNED GAP (backlog root cause 14) — NOT fixed by this change.
-        // The Camouflage line's "He gains hexproof and becomes colorless until end
-        // of turn" conjoins a keyword grant with a COLOUR change, and only the
-        // keyword survives: `oracle_effect/subject.rs`'s
-        // `try_parse_become_color_modification` has no "colorless" arm (it handles
-        // "all colors" / "every color" / a chosen colour), so the colour conjunct is
-        // dropped silently. That is a different root cause from this change's
-        // counter doubling, at a different seam, and is left for its own fix — the
-        // card is listed under root cause 14 in `docs/parser-misparse-backlog.md`
-        // precisely so it is not lost.
-        //
-        // The measured shape is pinned rather than merely described: when a
-        // colour-setting arm lands, the second assertion FAILS and whoever adds it
-        // is told to drop the backlog entry in the same change. Without this the
-        // card reads as fully modelled (`cargo coverage` reports it supported once
-        // the trigger is fixed) while still being wrong about colour.
-        fn collect_mods(
-            def: &crate::types::ability::AbilityDefinition,
-            out: &mut Vec<crate::types::ability::ContinuousModification>,
-        ) {
-            if let Effect::GenericEffect {
-                static_abilities, ..
-            } = &*def.effect
-            {
-                for st in static_abilities {
-                    out.extend(st.modifications.iter().cloned());
-                }
+        // SHAPE. CR 201.5 + CR 608.2c: Camouflage puts the counter on its source first.
+        let camouflage = parsed
+            .abilities
+            .iter()
+            .find(|ability| ability.kind == AbilityKind::Activated)
+            .expect("expected the Camouflage activation");
+        assert!(matches!(
+            camouflage.effect.as_ref(),
+            Effect::PutCounter {
+                counter_type: CounterType::Plus1Plus1,
+                count: QuantityExpr::Fixed { value: 1 },
+                target: TargetFilter::SelfRef,
             }
-            if let Some(sub) = &def.sub_ability {
-                collect_mods(sub, out);
-            }
-            if let Some(other) = &def.else_ability {
-                collect_mods(other, out);
-            }
-        }
-        let mut grants = Vec::new();
-        for ability in &parsed.abilities {
-            collect_mods(ability, &mut grants);
-        }
-        assert!(
-            grants.iter().any(|m| matches!(
-                m,
-                crate::types::ability::ContinuousModification::AddKeyword { keyword }
-                    if *keyword == crate::types::keywords::Keyword::Hexproof
-            )),
-            "reach-guard: the hexproof half of the Camouflage grant must parse, or the              colour assertion below is vacuous: {grants:?}"
-        );
-        assert!(
-            !grants.iter().any(|m| matches!(
-                m,
-                crate::types::ability::ContinuousModification::SetColor { .. }
-            )),
-            "KNOWN GAP (parser-misparse-backlog root cause 14): the `becomes colorless` conjunct \
-             is still dropped. If this assertion now FAILS, a colour-setting arm landed — \
-             remove Ultimate Spider-Man from root cause 14 in \
-             docs/parser-misparse-backlog.md as part of that change: {grants:?}"
+        ));
+        // CR 115.10a + CR 611.2a: both temporary changes refer to that source without targeting.
+        let followup = camouflage
+            .sub_ability
+            .as_deref()
+            .expect("expected the grant");
+        let Effect::GenericEffect {
+            static_abilities,
+            duration: Some(Duration::UntilEndOfTurn),
+            target: None,
+            ..
+        } = followup.effect.as_ref()
+        else {
+            panic!("expected a temporary self grant, got {:?}", followup.effect);
+        };
+        let [grant] = static_abilities.as_slice() else {
+            panic!("expected one grant, got {static_abilities:?}");
+        };
+        assert_eq!(grant.mode, StaticMode::Continuous);
+        assert_eq!(grant.affected, Some(TargetFilter::SelfRef));
+        // CR 113.10 + CR 105.2c: grant hexproof and leave the source with no colors.
+        assert_eq!(
+            grant.modifications,
+            [
+                ContinuousModification::AddKeyword {
+                    keyword: Keyword::Hexproof
+                },
+                ContinuousModification::SetColor { colors: vec![] },
+            ]
         );
     }
 

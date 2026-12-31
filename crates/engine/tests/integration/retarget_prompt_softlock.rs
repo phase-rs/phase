@@ -15,6 +15,7 @@
 use engine::ai_support::candidate_actions;
 use engine::game::ability_utils::assign_targets_in_chain;
 use engine::game::effects::change_targets;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::parser::oracle::parse_oracle_text;
@@ -1333,50 +1334,43 @@ fn assert_multi_role_entry_is_live(runner: &GameRunner) {
 /// untouched. It is the outer-empty `slots` COMPAT branch alone that
 /// overwrites the whole vector and would truncate to length 1 — not this
 /// fixture's write, and not any LIVE production `Single` prompt, which is
-/// never built with an empty `slots` under Invariant SC.) Both subrules that
-/// reach this arm still prescribe DIFFERENT remedies for what a Single-scope
-/// submission may leave unaddressed — `RetargetScope::Single` is produced by
-/// two oracle templates (`try_parse_change_targets`,
-/// parser/oracle_effect/mod.rs), so a correctness fix must DISPATCH ON THE
-/// TEMPLATE rather than apply CR 115.7b's remedy uniformly:
+/// never built with an empty `slots` under Invariant SC.) The two subrules
+/// prescribe DIFFERENT remedies for what a one-target submission may leave
+/// unaddressed, and the parser tells their wordings apart
+/// (`try_parse_change_targets`, parser/oracle_effect/mod.rs):
 ///   - "change a target of " → CR 115.7b: "the process described in rule 115.7a
 ///     is followed, except that only one of those targets may be changed (rather
-///     than all of them or none of them)". This fixture's per-address write
-///     already matches this remedy exactly: one slot changes, the other stays
-///     in place, untouched.
-///   - "change the target of " → CR 115.7a, which ends: "If all the targets
-///     aren't changed to other legal targets, none of them are changed." Remedy
-///     for a multi-target entry: ALL-OR-NONE — changing only slot 0 while slot 1
+///     than all of them or none of them)". This is `RetargetScope::OneOf`, and
+///     both cards that print it name the new target, so it is asked as `ForcedTo`
+///     and never as this prompt.
+///   - "change the target of " → `RetargetScope::Single`, CR 115.7a, which ends:
+///     "If all the targets aren't changed to other legal targets, none of them are
+///     changed." Remedy for a multi-target entry: ALL-OR-NONE — changing only slot 0 while slot 1
 ///     stays as it was is WRONG under this subrule, even though nothing is lost
 ///     or corrupted. This is Bolt Bend's wording — the WORDING only. Bolt Bend
 ///     itself reads "with a single target", and of the 22 printed cards matching
-///     `o:"change the target of"`, the six omitting that literal phrase each
-///     restrict to one target by the equivalent "targets ONLY <x>" / "a single
-///     <x>" construction. No printed card on this template can therefore present
-///     a multi-target entry, which is why the fixture below is synthetic.
+///     `o:"change the target of"`, the six omitting that literal phrase each say
+///     "targets ONLY <x>" / "a single <x>". Such a card also finds a spell that
+///     names <x> several times (CR 115.9c: Torchling and Seeds of Strength). The
+///     fixture below is synthetic.
 ///
-/// So the length-1 acceptance below is CR-115.7b-correct for THIS fixture and
-/// only a concern under the unreachable-by-printed-card CR-115.7a template.
-/// Recorded here as OBSERVED CURRENT BEHAVIOUR rather than a blanket
-/// endorsement, because `RetargetScope::Single` itself cannot tell the two
-/// templates apart at this seam:
+/// So the length-1 acceptance below is recorded as OBSERVED CURRENT BEHAVIOUR,
+/// not as an endorsement:
 ///
 ///   DEFERRED(out-of-run): interactive Single-scope retarget cannot honor CR
-///   115.7a's all-or-none remedy for a synthetic multi-target entry reached
-///   through the "change the target of" template — upstream cause filter.rs
-///   FilterProp::HasSingleTarget is permissive with no resolution-time
-///   validation; fix needs filter.rs + interaction.rs, both outside phase 1's
-///   frozen scope.
+///   115.7a's all-or-none remedy for a multi-target entry reached
+///   through the "change the target of" template — the answer to a `Single`
+///   prompt carries one target, for the first position; fix needs the prompt and
+///   its answer to cover every position.
 ///
 /// The honest behavioural delta this phase knowingly takes: at BASE the AI froze
 /// on this class — the generator's sole proposal was rejected, so no actor could
 /// discharge the prompt. AFTER this change it PROGRESSES with a per-address,
 /// single-slot write that does not truncate or corrupt the target list; it is
-/// simply not a claim of CR-115.7a correctness for a synthetic "change the
+/// simply not a claim of CR-115.7a correctness for a "change the
 /// target of" entry. A genuinely CR-115.7a-correct submission for that template
 /// is not expressible against today's reducer contract at all, which is why the
-/// deferral above names two paths outside this run's frozen scope rather than a
-/// local repair.
+/// deferral above names the contract rather than a local repair.
 ///
 /// UPDATED (phase-rs/phase#8355, round 8): under Invariant SC a production
 /// `Single`-scope prompt is no longer built with an empty `slot_pools` — every
@@ -2017,7 +2011,7 @@ mod intervening_action {
             player,
             GameAction::TurnFaceUp {
                 object_id: id,
-                x: 0,
+                x: Some(0),
             },
         )
         .unwrap();
@@ -2141,15 +2135,15 @@ mod intervening_action {
         assert_eq!(runner.state().objects[&mutation_card].zone, Zone::Graveyard);
         assert_eq!(
             (
-                runner.state().objects[&bender].power,
-                runner.state().objects[&bender].toughness
+                runner.state().objects[&bender].power(Reader::Outside),
+                runner.state().objects[&bender].toughness(Reader::Outside)
             ),
             (Some(5), Some(6))
         );
         assert_eq!(
             (
-                runner.state().objects[&drover].power,
-                runner.state().objects[&drover].toughness
+                runner.state().objects[&drover].power(Reader::Outside),
+                runner.state().objects[&drover].toughness(Reader::Outside)
             ),
             (Some(2), Some(2))
         );
@@ -2157,8 +2151,8 @@ mod intervening_action {
         assert_eq!(runner.state().phase, Phase::Upkeep);
         assert_eq!(
             (
-                runner.state().objects[&bender].power,
-                runner.state().objects[&bender].toughness
+                runner.state().objects[&bender].power(Reader::Outside),
+                runner.state().objects[&bender].toughness(Reader::Outside)
             ),
             (Some(1), Some(2))
         );
@@ -2241,7 +2235,7 @@ mod intervening_action {
             assert!(rejected
                 .act(GameAction::TurnFaceUp {
                     object_id: id,
-                    x: 1
+                    x: Some(1)
                 })
                 .is_err());
             priority(&rejected, P2);
@@ -2282,7 +2276,7 @@ mod intervening_action {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: seer,
-                x: 0,
+                x: Some(0),
             })
             .unwrap();
         assert!(
@@ -2351,7 +2345,7 @@ mod intervening_action {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: id,
-                x: 0,
+                x: Some(0),
             })
             .unwrap();
         let result = runner
@@ -2586,7 +2580,7 @@ mod intervening_action {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: hydra,
-                x: 0,
+                x: Some(0),
             })
             .unwrap();
         let check = |runner: &GameRunner| {
@@ -2616,7 +2610,10 @@ mod intervening_action {
         let obj = &runner.state().objects[&hydra];
         assert!(!obj.face_down);
         assert_eq!(obj.zone, Zone::Battlefield);
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1), Some(&12));
+        assert_eq!(
+            obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+            Some(&12)
+        );
         assert!(construction_recipient(&runner).is_none());
         pass(&mut runner, P1);
         priority(&runner, P0);

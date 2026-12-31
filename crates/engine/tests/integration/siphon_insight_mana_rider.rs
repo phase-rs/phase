@@ -337,10 +337,10 @@ fn set_printed_types(
     }
     object.base_card_types = object.card_types.clone();
     if let Some((power, toughness)) = power_toughness {
-        object.power = Some(power);
-        object.toughness = Some(toughness);
-        object.base_power = Some(power);
-        object.base_toughness = Some(toughness);
+        object.set_power(Some(power));
+        object.set_toughness(Some(toughness));
+        object.set_copiable_base_power(Some(power));
+        object.set_copiable_base_toughness(Some(toughness));
     }
 }
 

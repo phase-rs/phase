@@ -138,13 +138,13 @@ fn co_dying_hawkeye_after_damage(reenter_hawkeye: bool) -> GameRunner {
         .objects
         .get_mut(&hawkeye)
         .unwrap()
-        .damage_marked = 3;
+        .set_damage_marked(3);
     runner
         .state_mut()
         .objects
         .get_mut(&victim)
         .unwrap()
-        .damage_marked = 2;
+        .set_damage_marked(2);
     let mut death_events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut death_events);
     assert!(
@@ -228,7 +228,7 @@ fn kill_untouched_victim(runner: &mut GameRunner, victim: ObjectId) {
         .objects
         .get_mut(&victim)
         .unwrap()
-        .damage_marked = 1;
+        .set_damage_marked(1);
     let mut sba_events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut sba_events);
     assert!(

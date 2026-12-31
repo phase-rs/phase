@@ -3,6 +3,7 @@
 //! https://github.com/phase-rs/phase/issues/1653
 
 use engine::game::layers::{evaluate_layers, flush_layers};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::{
     ChoiceType, ChosenAttribute, ContinuousModification, ControllerRef, FilterProp,
@@ -16,7 +17,7 @@ fn morophon_buff_filter() -> TargetFilter {
     TargetFilter::Typed(
         TypedFilter::creature()
             .controller(ControllerRef::You)
-            .properties(vec![FilterProp::Another, FilterProp::IsChosenCreatureType]),
+            .properties(vec![FilterProp::Another, FilterProp::CHOSEN_CREATURE_TYPE]),
     )
 }
 
@@ -81,11 +82,11 @@ fn morophon_buffs_creature_with_matching_subtype_among_many() {
 
     let bruse_obj = runner.state().objects.get(&bruse).unwrap();
     assert_eq!(
-        bruse_obj.power,
+        bruse_obj.power(Reader::Outside),
         Some(5),
         "Human Warrior must get +1/+1 when Morophon chose Human (#1653)"
     );
-    assert_eq!(bruse_obj.toughness, Some(4));
+    assert_eq!(bruse_obj.toughness(Reader::Outside), Some(4));
 }
 
 #[test]
@@ -107,10 +108,21 @@ fn morophon_creature_type_choice_marks_layers_dirty() {
     }
 
     evaluate_layers(runner.state_mut());
-    assert_eq!(runner.state().objects.get(&bruse).unwrap().power, Some(4));
+    assert_eq!(
+        runner
+            .state()
+            .objects
+            .get(&bruse)
+            .unwrap()
+            .power(Reader::Outside),
+        Some(4)
+    );
 
     let source = crate::support::exact_named_choice_source(runner.state(), morophon);
     runner.state_mut().waiting_for = WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
         player: P0,
@@ -130,7 +142,12 @@ fn morophon_creature_type_choice_marks_layers_dirty() {
     flush_layers(runner.state_mut());
 
     assert_eq!(
-        runner.state().objects.get(&bruse).unwrap().power,
+        runner
+            .state()
+            .objects
+            .get(&bruse)
+            .unwrap()
+            .power(Reader::Outside),
         Some(5),
         "buff must apply immediately after choosing Human"
     );
@@ -152,12 +169,20 @@ fn card_name_choice_marks_layers_dirty_for_chosen_name_static() {
 
     evaluate_layers(runner.state_mut());
     assert_eq!(
-        runner.state().objects.get(&llanowar).unwrap().power,
+        runner
+            .state()
+            .objects
+            .get(&llanowar)
+            .unwrap()
+            .power(Reader::Outside),
         Some(1)
     );
 
     let choice_source = crate::support::exact_named_choice_source(runner.state(), source);
     runner.state_mut().waiting_for = WaitingFor::NamedChoice {
+        substituted_quality: None,
+        purpose: None,
+        prior_quality_choices: vec![],
         decision_subject_id: None,
         free_entry: None,
         player: P0,
@@ -174,7 +199,12 @@ fn card_name_choice_marks_layers_dirty_for_chosen_name_static() {
     flush_layers(runner.state_mut());
 
     assert_eq!(
-        runner.state().objects.get(&llanowar).unwrap().power,
+        runner
+            .state()
+            .objects
+            .get(&llanowar)
+            .unwrap()
+            .power(Reader::Outside),
         Some(2),
         "chosen-name continuous effects must update immediately after CardName choice"
     );

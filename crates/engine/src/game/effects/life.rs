@@ -3,12 +3,13 @@ use std::collections::HashSet;
 
 use crate::game::arithmetic;
 use crate::game::engine::EngineError;
-use crate::game::quantity::resolve_quantity_with_targets;
+use crate::game::game_record::DamageNoteDealer;
+use crate::game::quantity::resolve_amount_with_targets;
 use crate::game::replacement::{self, ReplacementResult};
 use crate::types::ability::{
     Effect, EffectError, EffectKind, QuantityExpr, ResolvedAbility, TargetFilter, TargetRef,
 };
-use crate::types::events::{DamageResultSource, GameEvent, LifeTotalReading};
+use crate::types::events::{DamageResultSource, GameEvent, LifeChangePosition, LifeTotalReading};
 use crate::types::game_state::{
     GameState, IngressLifeWindow, PendingEffectResolutionEvent, PendingEffectResolved,
     PendingLifeTotalAssignment, ResidentDrainPolicy, StagedLifeGainSubstitute, StagedLifeGains,
@@ -178,9 +179,11 @@ pub fn resolve_gain(
         return Ok(());
     }
 
-    let final_amount = resolve_quantity_with_targets(state, amount, ability);
+    // CR 119.3 + CR 107.1b: the amount gained (a power/toughness Sum is exact;
+    // see resolve_amount_with_targets); a negative total gains nothing.
+    let final_amount = resolve_amount_with_targets(state, amount, ability);
 
-    if final_amount <= 0 {
+    if final_amount == 0 {
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::from(&ability.effect),
             source_id: ability.source_id,
@@ -191,7 +194,7 @@ pub fn resolve_gain(
 
     let proposed = ProposedEvent::LifeGain {
         player_id,
-        amount: final_amount as u32,
+        amount: final_amount,
         applied: HashSet::new(),
         damage_source: DamageResultSource::default(),
     };
@@ -220,8 +223,9 @@ pub fn resolve_gain(
             // player chooses which applies first. Unlike every other arm here, this
             // one returns WITHOUT pushing `EffectResolved`: the prompt owns the rest
             // of the resolution.
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
         }
     }
@@ -377,7 +381,12 @@ fn run_ingress_life_change(
 fn apply_life_change_core(
     state: &mut GameState,
     proposed: ProposedEvent,
-    settle: LifeSettleFn,
+    settle: impl FnOnce(
+        &mut GameState,
+        ProposedEvent,
+        UnrepresentablePolicy,
+        &mut Vec<GameEvent>,
+    ) -> Result<u32, LifeChangeError>,
     policy: UnrepresentablePolicy,
     events: &mut Vec<GameEvent>,
 ) -> Result<u32, LifeChangeError> {
@@ -423,8 +432,9 @@ fn apply_life_change_core(
                 state.ingress_life_window.is_none() || state.pending_replacement.is_some(),
                 "an ingress life change that parks must leave its stamped record pending"
             );
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             Err(LifeChangeError::Deferred(
                 ReplacementDeferred::ReplacementChoice,
             ))
@@ -512,10 +522,10 @@ pub(crate) enum StagedLifeGain {
     /// The final post-replacement `ProposedEvent::LifeGain`, NOT yet applied:
     /// the caller settles it later through [`apply_life_gain_after_replacement`].
     Final(ProposedEvent),
-    /// Nothing is left to settle: the gain never reached the pipeline (amount
-    /// 0, or CR 119.7 "can't gain life"), was fully replaced, or settled inline
-    /// for this amount because a substitute continuation had to run with it.
-    Settled(u32),
+    /// No gain is owed and no post-replacement action ran.
+    Suppressed,
+    /// A post-replacement action ran inline; nothing is left to settle.
+    SettledInline,
 }
 
 /// CR 101.4 + CR 616.1: run one life gain's replacement pipeline WITHOUT
@@ -543,7 +553,7 @@ pub(crate) fn stage_life_gain(
     events: &mut Vec<GameEvent>,
 ) -> Result<StagedLifeGain, ReplacementDeferred> {
     let Some(proposed) = proposed_life_gain(state, player_id, amount, damage_source) else {
-        return Ok(StagedLifeGain::Settled(0));
+        return Ok(StagedLifeGain::Suppressed);
     };
     match replacement::replace_event(state, proposed, events) {
         ReplacementResult::Execute(event) if !state.has_post_replacement_drain() => {
@@ -552,23 +562,27 @@ pub(crate) fn stage_life_gain(
         ReplacementResult::Execute(event) => {
             let applied = apply_life_gain_after_replacement(state, event, events);
             match drain_substitution_continuation(state, events) {
-                SubstitutionDrainOutcome::Completed => Ok(StagedLifeGain::Settled(applied)),
+                SubstitutionDrainOutcome::Completed => Ok(StagedLifeGain::SettledInline),
                 SubstitutionDrainOutcome::Deferred => {
                     Err(ReplacementDeferred::SubstitutionContinuation { applied })
                 }
             }
         }
+        ReplacementResult::Prevented if !state.has_post_replacement_drain() => {
+            Ok(StagedLifeGain::Suppressed)
+        }
         // CR 614.1a + CR 614.6: a cross-event substitute (Lich class).
         ReplacementResult::Prevented => match drain_substitution_continuation(state, events) {
-            SubstitutionDrainOutcome::Completed => Ok(StagedLifeGain::Settled(0)),
+            SubstitutionDrainOutcome::Completed => Ok(StagedLifeGain::SettledInline),
             SubstitutionDrainOutcome::Deferred => {
                 Err(ReplacementDeferred::SubstitutionContinuation { applied: 0 })
             }
         },
         // CR 616.1: competing replacements, the affected player chooses.
         ReplacementResult::NeedsChoice(player) => {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             Err(ReplacementDeferred::ReplacementChoice)
         }
     }
@@ -668,8 +682,9 @@ pub fn stage_life_gains(
                 staged.substitutes.extend(take_life_gain_substitute(state));
             }
             ReplacementResult::NeedsChoice(player) => {
-                state.waiting_for =
-                    crate::game::replacement::replacement_choice_waiting_for(player, state);
+                state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                    player, state,
+                ));
                 *paused_on = Some(recipient);
                 return StagedLifeGainOutcome::Deferred;
             }
@@ -760,21 +775,19 @@ fn drain_substitution_continuation(
     // not evidence that the replacement continuation deferred. Run the
     // substitute from a clean synchronous sentinel, then restore the caller's
     // prompt only when the substitute itself completed without raising one.
-    let prior_waiting_for = std::mem::replace(
-        &mut state.waiting_for,
-        WaitingFor::Priority {
-            player: state.active_player,
-        },
-    );
+    let prior_waiting_for = state.waiting_for.clone();
+    state.set_waiting_for(WaitingFor::Priority {
+        player: state.active_player,
+    });
     if let Some(waiting_for) =
         crate::game::engine_replacement::apply_pending_post_replacement_effect(
             state, None, None, None, events,
         )
     {
-        state.waiting_for = waiting_for;
+        state.set_waiting_for(waiting_for);
         SubstitutionDrainOutcome::Deferred
     } else {
-        state.waiting_for = prior_waiting_for;
+        state.set_waiting_for(prior_waiting_for);
         SubstitutionDrainOutcome::Completed
     }
 }
@@ -824,6 +837,7 @@ fn settle_life_gain(
         return Ok(0);
     }
 
+    let position = life_change_position(state, pid, gain_amount, |p| p.life_gained_this_turn);
     // CR 119.9: gaining 0 life is no life-gain event, so nothing is mutated or
     // journaled; the `LifeChanged` below still fires with amount 0, which no
     // gain trigger reads as a gain.
@@ -836,6 +850,7 @@ fn settle_life_gain(
         crate::game::layers::LayerInvalidationDimension::LifeTotal,
     );
     events.push(GameEvent::LifeChanged {
+        position,
         player_id: pid,
         amount: arithmetic::u32_to_i32_saturating(gain_amount),
         // CR 119.3 + CR 810.9a: each settled event carries its intermediate
@@ -867,10 +882,30 @@ pub(crate) fn max_representable_energy_spend(player: &crate::types::player::Play
         .min(i32::MAX as u32)
 }
 
+/// CR 119.3 + CR 119.9 + CR 702.15e: sample before the write, even within a batch.
+fn life_change_position(
+    state: &GameState,
+    player: PlayerId,
+    amount: u32,
+    prior: impl FnOnce(&crate::types::player::Player) -> u32,
+) -> LifeChangePosition {
+    match (
+        amount,
+        state.players.iter().find(|p| p.id == player).map(prior),
+    ) {
+        (0, _) | (_, None) => LifeChangePosition::Unreported,
+        (_, Some(0)) => LifeChangePosition::First,
+        _ => LifeChangePosition::Later,
+    }
+}
+
 /// CR 119.3: applies a final life change of `delta` through the writer as consecutive
 /// same-direction edits, each within the `i32` a journaled life edit carries. Saturating
 /// edits in one direction compose, so the result is that of one edit of `delta`.
 pub(crate) fn apply_final_life_change(state: &mut GameState, player: PlayerId, delta: i64) {
+    if delta > 0 {
+        crate::game::game_record::note_life_before_gain(state, player);
+    }
     let mut remaining = delta;
     while remaining != 0 {
         let step = arithmetic::i64_to_i32_saturating(remaining);
@@ -1140,13 +1175,46 @@ pub fn apply_damage_life_loss(
     amount: u32,
     events: &mut Vec<GameEvent>,
 ) -> Result<u32, ReplacementDeferred> {
-    let Some(mut proposed) = proposed_life_loss(state, player_id, amount) else {
+    apply_attributed_damage_life_loss(state, player_id, source_id, None, amount, events)
+}
+
+/// [`apply_damage_life_loss`] for a hit that may name its card as the final blow.
+pub(in crate::game) fn apply_attributed_damage_life_loss(
+    state: &mut GameState,
+    player_id: PlayerId,
+    source_id: ObjectId,
+    dealer: Option<DamageNoteDealer<'_>>,
+    amount: u32,
+    events: &mut Vec<GameEvent>,
+) -> Result<u32, ReplacementDeferred> {
+    let Some(proposed) = proposed_damage_life_loss(state, player_id, source_id, amount) else {
         return Ok(0);
     };
+    ordinary_life_outcome(apply_life_change_core(
+        state,
+        proposed,
+        |state, event, policy, events| {
+            // Additional replacement work can sit between this edit and damage delivery.
+            let dealer = dealer.filter(|_| !state.has_post_replacement_drain());
+            settle_life_loss_naming(state, event, policy, dealer, events)
+        },
+        UnrepresentablePolicy::IgnoreImpossible,
+        events,
+    ))
+}
+
+/// CR 120.3a: bind the hit's source before checking life-loss replacements.
+pub(super) fn proposed_damage_life_loss(
+    state: &GameState,
+    player_id: PlayerId,
+    source_id: ObjectId,
+    amount: u32,
+) -> Option<ProposedEvent> {
+    let mut proposed = proposed_life_loss(state, player_id, amount)?;
     if let ProposedEvent::LifeLoss { damage_source, .. } = &mut proposed {
         *damage_source = DamageResultSource(Some(source_id));
     }
-    apply_ordinary_life_loss(state, proposed, events)
+    Some(proposed)
 }
 
 /// CR 119.3: Settle a post-replacement `ProposedEvent::LifeLoss`: the loss twin
@@ -1155,6 +1223,16 @@ fn settle_life_loss(
     state: &mut GameState,
     event: ProposedEvent,
     policy: UnrepresentablePolicy,
+    events: &mut Vec<GameEvent>,
+) -> Result<u32, LifeChangeError> {
+    settle_life_loss_naming(state, event, policy, None, events)
+}
+
+fn settle_life_loss_naming(
+    state: &mut GameState,
+    event: ProposedEvent,
+    policy: UnrepresentablePolicy,
+    dealer: Option<DamageNoteDealer<'_>>,
     events: &mut Vec<GameEvent>,
 ) -> Result<u32, LifeChangeError> {
     let ProposedEvent::LifeLoss {
@@ -1204,9 +1282,12 @@ fn settle_life_loss(
         }
     }
 
+    let position = life_change_position(state, pid, loss_amount, |p| p.life_lost_this_turn);
     // A loss of 0 changes nothing: no state mutation and no journal command;
     // the event below still fires as before.
     if loss_amount != 0 {
+        // Note the pre-loss total using the dealer of the hit, if it can be named.
+        crate::game::game_record::note_life_loss(state, pid, dealer);
         let before = crate::game::players::team_life_total(state, pid);
         apply_final_life_change(state, pid, -i64::from(loss_amount));
         let after = crate::game::players::team_life_total(state, pid);
@@ -1227,6 +1308,7 @@ fn settle_life_loss(
         crate::game::layers::LayerInvalidationDimension::LifeTotal,
     );
     events.push(GameEvent::LifeChanged {
+        position,
         player_id: pid,
         amount: -arithmetic::u32_to_i32_saturating(loss_amount),
         // CR 119.3 + CR 810.9a: read the displayed pool after this individual
@@ -1378,9 +1460,9 @@ pub(crate) fn drain_pending_life_total_assignment(
     events: &mut Vec<GameEvent>,
 ) {
     while let Some(mut pending) = state.take_active_life_total_assignment() {
-        state.waiting_for = WaitingFor::Priority {
+        state.set_waiting_for(WaitingFor::Priority {
             player: pending.completion_player,
-        };
+        });
 
         let Some((pid, diff)) = pending.remaining.first().copied() else {
             complete_pending_life_total_assignment(state, pending, events);
@@ -1405,9 +1487,9 @@ fn complete_pending_life_total_assignment(
     pending: PendingLifeTotalAssignment,
     events: &mut Vec<GameEvent>,
 ) {
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: pending.completion_player,
-    };
+    });
 
     if let Some(PendingEffectResolved {
         kind,
@@ -1493,9 +1575,11 @@ fn loss_amount(
     if matches!(target, Some(TargetFilter::DefendingPlayer { .. })) {
         let mut scoped = ability.clone();
         scoped.scoped_player = Some(recipient);
-        return resolve_quantity_with_targets(state, amount, &scoped).max(0) as u32;
+        return resolve_amount_with_targets(state, amount, &scoped);
     }
-    resolve_quantity_with_targets(state, amount, ability).max(0) as u32
+    // CR 119.3 + CR 107.1: the exact amount reaches settlement, which takes
+    // the full u32. CR 107.1b: a negative total is 0.
+    resolve_amount_with_targets(state, amount, ability)
 }
 
 /// CR 608.2d: check whether the named player can lose life when the choice is
@@ -2920,9 +3004,9 @@ mod tests {
     }
 
     /// CR 101.4 + CR 616.1: `stage_life_gain` arms. (a) amount 0 and CR 119.7
-    /// "can't gain life" never reach the pipeline: `Settled(0)`, no change.
+    /// "can't gain life" never reach the pipeline: `Suppressed`, no change.
     /// (b) a cross-event substitute (Lich: "draw that many cards instead")
-    /// cannot be deferred: it finishes inline (`Settled(0)`, cards drawn), and
+    /// cannot be staged: it finishes inline (`SettledInline`, cards drawn), and
     /// an interactive substitute reports `SubstitutionContinuation`. (c) a
     /// plain gain under a lone doubler stages its FINAL event and writes
     /// nothing: no life change and no `LifeChanged` until the caller settles
@@ -2945,7 +3029,7 @@ mod tests {
                 DamageResultSource::default(),
                 &mut events
             ),
-            Ok(StagedLifeGain::Settled(0))
+            Ok(StagedLifeGain::Suppressed)
         );
         add_life_lock_permanent(
             &mut state,
@@ -2961,7 +3045,7 @@ mod tests {
                 DamageResultSource::default(),
                 &mut events
             ),
-            Ok(StagedLifeGain::Settled(0))
+            Ok(StagedLifeGain::Suppressed)
         );
         assert_eq!(state.players[0].life, 20);
         assert!(events.is_empty());
@@ -3008,7 +3092,7 @@ mod tests {
                 DamageResultSource::default(),
                 &mut Vec::new()
             ),
-            Ok(StagedLifeGain::Settled(0))
+            Ok(StagedLifeGain::SettledInline)
         );
         assert_eq!(state.players[0].hand.len(), hand_before + 3, "(b) drew 3");
         assert_eq!(state.players[0].life, 20);

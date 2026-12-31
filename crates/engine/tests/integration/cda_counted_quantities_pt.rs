@@ -8,6 +8,7 @@
 //! the Subgoyf `+1` toughness offset flips at least one assertion here.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::zones::create_object;
 use engine::types::ability::{
     CardTypeSetSource, ContinuousModification, CountScope, QuantityExpr, QuantityRef,
@@ -38,10 +39,10 @@ fn setup_cda_creature(
     if let Some(obj) = state.objects.get_mut(&id) {
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(0);
-        obj.toughness = Some(0);
-        obj.base_power = Some(0);
-        obj.base_toughness = Some(0);
+        obj.set_power(Some(0));
+        obj.set_toughness(Some(0));
+        obj.set_copiable_base_power(Some(0));
+        obj.set_copiable_base_toughness(Some(0));
 
         let def = StaticDefinition::continuous()
             .affected(TargetFilter::SelfRef)
@@ -99,20 +100,20 @@ fn control_win_condition_tracks_controller_turns_live() {
 
     // 0 turns taken -> 0/0.
     recompute(&mut state);
-    assert_eq!(state.objects[&creature].power, Some(0));
-    assert_eq!(state.objects[&creature].toughness, Some(0));
+    assert_eq!(state.objects[&creature].power(Reader::Outside), Some(0));
+    assert_eq!(state.objects[&creature].toughness(Reader::Outside), Some(0));
 
     // Controller has taken 3 turns -> 3/3.
     state.players[controller.0 as usize].turns_taken = 3;
     recompute(&mut state);
-    assert_eq!(state.objects[&creature].power, Some(3));
-    assert_eq!(state.objects[&creature].toughness, Some(3));
+    assert_eq!(state.objects[&creature].power(Reader::Outside), Some(3));
+    assert_eq!(state.objects[&creature].toughness(Reader::Outside), Some(3));
 
     // Opponent's turns must NOT count (per-player TurnsTaken, CR 500).
     state.players[opponent.0 as usize].turns_taken = 10;
     recompute(&mut state);
     assert_eq!(
-        state.objects[&creature].power,
+        state.objects[&creature].power(Reader::Outside),
         Some(3),
         "opponent turns must not raise a controller-scoped TurnsTaken CDA"
     );
@@ -121,11 +122,11 @@ fn control_win_condition_tracks_controller_turns_live() {
     state.players[controller.0 as usize].turns_taken = 4;
     recompute(&mut state);
     assert_eq!(
-        state.objects[&creature].power,
+        state.objects[&creature].power(Reader::Outside),
         Some(4),
         "CDA must recompute TurnsTaken live on the next layer pass"
     );
-    assert_eq!(state.objects[&creature].toughness, Some(4));
+    assert_eq!(state.objects[&creature].toughness(Reader::Outside), Some(4));
 }
 
 // --- Subgoyf: power == N distinct non-creature subtypes in all graveyards,
@@ -170,9 +171,9 @@ fn subgoyf_counts_distinct_noncreature_subtypes_plus_one_toughness() {
 
     // Empty graveyards: 0 distinct non-creature subtypes -> 0/1.
     recompute(&mut state);
-    assert_eq!(state.objects[&creature].power, Some(0));
+    assert_eq!(state.objects[&creature].power(Reader::Outside), Some(0));
     assert_eq!(
-        state.objects[&creature].toughness,
+        state.objects[&creature].toughness(Reader::Outside),
         Some(1),
         "empty-graveyard Subgoyf is 0/1 (N+1 toughness offset), not 0/0"
     );
@@ -189,13 +190,13 @@ fn subgoyf_counts_distinct_noncreature_subtypes_plus_one_toughness() {
     // Distinct non-creature subtypes across ALL graveyards: {Aura, Equipment} = 2.
     recompute(&mut state);
     assert_eq!(
-        state.objects[&creature].power,
+        state.objects[&creature].power(Reader::Outside),
         Some(2),
         "distinct non-creature subtypes across all graveyards (Aura, Equipment); \
          duplicate Aura counts once, creature-only cards excluded"
     );
     assert_eq!(
-        state.objects[&creature].toughness,
+        state.objects[&creature].toughness(Reader::Outside),
         Some(3),
         "toughness is N+1 = 3 (the +1 offset is a revert-failing discriminator)"
     );
@@ -204,11 +205,11 @@ fn subgoyf_counts_distinct_noncreature_subtypes_plus_one_toughness() {
     add_graveyard_card(&mut state, controller, 5, &["Arcane"]);
     recompute(&mut state);
     assert_eq!(
-        state.objects[&creature].power,
+        state.objects[&creature].power(Reader::Outside),
         Some(3),
         "new distinct non-creature subtype (Arcane) recomputes live"
     );
-    assert_eq!(state.objects[&creature].toughness, Some(4));
+    assert_eq!(state.objects[&creature].toughness(Reader::Outside), Some(4));
 }
 
 /// PRODUCTION-PATH regression: advancing a turn through the real `start_next_turn`
@@ -237,7 +238,7 @@ fn control_win_condition_invalidated_by_start_next_turn() {
     state.players[controller.0 as usize].turns_taken = 5;
     state.layers_dirty.mark_full();
     evaluate_layers(&mut state);
-    assert_eq!(state.objects[&creature].power, Some(5));
+    assert_eq!(state.objects[&creature].power(Reader::Outside), Some(5));
     assert!(
         !state.layers_dirty.is_dirty(),
         "precondition: the layer cache is clean before the turn advance"
@@ -263,11 +264,11 @@ fn control_win_condition_invalidated_by_start_next_turn() {
         evaluate_layers(&mut state);
     }
     assert_eq!(
-        state.objects[&creature].power,
+        state.objects[&creature].power(Reader::Outside),
         Some(6),
         "the Control Win Condition CDA re-derives to 6 through the real turn path"
     );
-    assert_eq!(state.objects[&creature].toughness, Some(6));
+    assert_eq!(state.objects[&creature].toughness(Reader::Outside), Some(6));
 }
 
 /// PRODUCTION-PATH regression: moving a card with a new non-creature subtype into
@@ -309,8 +310,8 @@ fn subgoyf_invalidated_by_graveyard_move() {
     // Clean layer cache at the empty-graveyard value: 0/1 (N+1 toughness).
     state.layers_dirty.mark_full();
     evaluate_layers(&mut state);
-    assert_eq!(state.objects[&creature].power, Some(0));
-    assert_eq!(state.objects[&creature].toughness, Some(1));
+    assert_eq!(state.objects[&creature].power(Reader::Outside), Some(0));
+    assert_eq!(state.objects[&creature].toughness(Reader::Outside), Some(1));
     assert!(
         !state.layers_dirty.is_dirty(),
         "precondition: the layer cache is clean before the graveyard move"
@@ -333,9 +334,9 @@ fn subgoyf_invalidated_by_graveyard_move() {
         evaluate_layers(&mut state);
     }
     assert_eq!(
-        state.objects[&creature].power,
+        state.objects[&creature].power(Reader::Outside),
         Some(1),
         "Subgoyf re-derives to power 1 (one new non-creature subtype in the graveyard)"
     );
-    assert_eq!(state.objects[&creature].toughness, Some(2));
+    assert_eq!(state.objects[&creature].toughness(Reader::Outside), Some(2));
 }

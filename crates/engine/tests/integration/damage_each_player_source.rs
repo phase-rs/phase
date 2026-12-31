@@ -17,6 +17,7 @@
 //! - V9: Origin of Thor Chapter III (`DamageSource::Target`, 1 target slot, illegal-target fizzle)
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::Effect;
@@ -1471,11 +1472,11 @@ fn v9_origin_of_thor_chapter_iii_single_target_slot_and_illegal_target_fizzle() 
         let _bears = scenario.add_real_card(P0, "Grizzly Bears", Zone::Battlefield, db);
 
         let mut runner = scenario.build();
-        // CR 714.3c: entering PreCombatMain adds the 3rd lore counter and triggers Chapter III.
+        // CR 715.3c: entering PreCombatMain adds the 3rd lore counter and triggers Chapter III.
         runner.advance_to_phase(Phase::PreCombatMain);
         assert_eq!(
             runner.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .copied()
                 .unwrap_or(0),
@@ -1561,7 +1562,7 @@ fn v9_origin_of_thor_chapter_iii_single_target_slot_and_illegal_target_fizzle() 
         runner.advance_to_phase(Phase::PreCombatMain);
         assert_eq!(
             runner.state().objects[&saga]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Lore)
                 .copied()
                 .unwrap_or(0),
@@ -1663,7 +1664,7 @@ fn eshki_temurs_roar_reads_cast_creature_spell_power_live_on_stack_and_countered
         );
         assert_eq!(
             runner.state().objects[&eshki]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1671,7 +1672,7 @@ fn eshki_temurs_roar_reads_cast_creature_spell_power_live_on_stack_and_countered
             "Eshki received a +1/+1 counter"
         );
         assert_eq!(
-            runner.state().objects[&eshki].power,
+            runner.state().objects[&eshki].power(Reader::Outside),
             Some(3),
             "Eshki is 3/3 after the +1/+1 counter"
         );
@@ -1743,7 +1744,7 @@ fn eshki_temurs_roar_reads_cast_creature_spell_power_live_on_stack_and_countered
 
         assert_eq!(
             runner.state().objects[&eshki]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1853,7 +1854,7 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
         let flip_res = runner
             .act(GameAction::TurnFaceUp {
                 object_id: stalker,
-                x: 0,
+                x: Some(0),
             })
             .expect("turn Glacial Stalker face up via Morph");
         assert!(
@@ -1868,7 +1869,10 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
             "reach-guard: TurnedFaceUp must stamp battlefield zone and turned-up permanent's incarnation"
         );
         assert!(!runner.state().objects[&stalker].face_down);
-        assert_eq!(runner.state().objects[&stalker].power, Some(4));
+        assert_eq!(
+            runner.state().objects[&stalker].power(Reader::Outside),
+            Some(4)
+        );
         assert_eq!(
             runner.state().stack.len(),
             1,
@@ -1879,7 +1883,7 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
         runner.cast(giant_growth).target_object(stalker).commit();
         resolve_top_entry_collecting_events(&mut runner);
         assert_eq!(
-            runner.state().objects[&stalker].power,
+            runner.state().objects[&stalker].power(Reader::Outside),
             Some(7),
             "reach-guard: Giant Growth pumped Glacial Stalker to 7/8 before Murder"
         );
@@ -1956,7 +1960,7 @@ fn pyrotechnic_performer_turned_face_up_source_uses_departed_and_blinked_lki() {
         runner
             .act(GameAction::TurnFaceUp {
                 object_id: stalker,
-                x: 0,
+                x: Some(0),
             })
             .expect("turn Glacial Stalker face up via Morph");
         assert_eq!(
@@ -2124,7 +2128,7 @@ fn ingris_simultaneous_attack_triggers_surface_controller_ordering_choice() {
 // A-F2 / B-F1 — Countered Stomp Adventure + Sorcerer Class + Chandra's Phoenix
 // ============================================================================
 
-/// CR 715.3 + CR 400.7 + CR 608.2h: Casting Bonecrusher Giant as its Adventure
+/// CR 716.3 + CR 400.7 + CR 608.2h: Casting Bonecrusher Giant as its Adventure
 /// face **Stomp** (red Instant) under Level 3 **Sorcerer Class**, then having P1
 /// counter Stomp with **Counterspell**, moves the card to P0's graveyard with
 /// its Creature face restored while capturing Stomp's red Instant stack LKI.
@@ -2192,7 +2196,7 @@ fn sorcerer_class_countered_stomp_adventure_retains_red_instant_lki_for_chandras
             .card_types
             .core_types
             .contains(&CoreType::Creature),
-        "reach-guard: CR 715.4 restored Bonecrusher Giant's Creature face in the graveyard"
+        "reach-guard: CR 716.4 restored Bonecrusher Giant's Creature face in the graveyard"
     );
     assert_eq!(
         runner.state().stack.len(),
@@ -2224,12 +2228,12 @@ fn sorcerer_class_countered_stomp_adventure_retains_red_instant_lki_for_chandras
         .expect("DamageRecord for countered Stomp must be recorded");
     assert!(
         record.source_core_types.contains(&CoreType::Instant),
-        "CR 715.3 + CR 608.2h: DamageRecord must snapshot Stomp's stack CoreType::Instant, got {:?}",
+        "CR 716.3 + CR 608.2h: DamageRecord must snapshot Stomp's stack CoreType::Instant, got {:?}",
         record.source_core_types
     );
     assert!(
         !record.source_core_types.contains(&CoreType::Creature),
-        "CR 715.3: DamageRecord must NOT read Bonecrusher Giant's graveyard Creature face, got {:?}",
+        "CR 716.3: DamageRecord must NOT read Bonecrusher Giant's graveyard Creature face, got {:?}",
         record.source_core_types
     );
     assert!(
@@ -2237,6 +2241,29 @@ fn sorcerer_class_countered_stomp_adventure_retains_red_instant_lki_for_chandras
         "DamageRecord must snapshot Stomp's Red color, got {:?}",
         record.source_colors
     );
+
+    // The count names Stomp, and has no picture: the zone change recorded the Giant's face.
+    let departure = runner
+        .state()
+        .zone_changes_this_turn
+        .iter()
+        .filter_map(|change| change.trigger_source_context.as_ref())
+        .find(|context| {
+            context.identity.reference.object_id == giant
+                && Some(context.identity.reference.incarnation) == record.source_incarnation
+        })
+        .expect("Stomp's zone change is recorded");
+    assert_eq!(departure.lki.name, "Bonecrusher Giant", "reach-guard");
+    assert!(departure.printed_ref.is_some(), "reach-guard");
+    let tally = runner.state().damage_tally.get().as_ref();
+    let [row] = tally.expect("a hit was counted").cards.as_slice() else {
+        panic!("one card dealt damage, got {tally:?}");
+    };
+    assert_eq!(
+        (row.player, row.card.name.as_str(), row.damage),
+        (P0, "Stomp", 1)
+    );
+    assert_eq!(row.card.printed_ref, None);
 
     // Chandra's Phoenix observed red Instant damage to an opponent and returned to P0's hand!
     assert_eq!(
@@ -2675,7 +2702,7 @@ fn pyrotechnic_performer_ignores_creation_of_avacyn_exile_reveal_but_fires_on_ba
     let flip_res = runner
         .act(GameAction::TurnFaceUp {
             object_id: stalker,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn Glacial Stalker face up on battlefield");
     assert!(
@@ -2737,7 +2764,7 @@ fn super_state_attributes_other_opponent_damage_to_enchanted_creature_not_aura()
         Some(engine::game::game_object::AttachTarget::Object(hawk))
     );
     assert_eq!(
-        runner.state().objects[&hawk].power,
+        runner.state().objects[&hawk].power(Reader::Outside),
         Some(9),
         "reach-guard: Super State sets enchanted Healer's Hawk to 9/9"
     );
@@ -2865,7 +2892,7 @@ fn arcbond_attributes_damage_to_damaged_creature_and_excludes_self_from_another(
         "CR 120.1: Arcbond's FilterProp::Another must exclude Nighthawk so it does not deal 2 to itself and die"
     );
     assert_eq!(
-        runner.state().objects[&nighthawk].damage_marked,
+        runner.state().objects[&nighthawk].damage_marked(Reader::Outside),
         2,
         "Nighthawk must have exactly Shock's 2 damage marked (zero self-damage, zero re-trigger)"
     );
@@ -3088,7 +3115,7 @@ fn v0138_arcbond_trusted_save_restores_stacked_and_delayed_damage_source() {
         "reach-guard: Arcbond's delayed trigger is pending on the stack"
     );
     assert_eq!(
-        runner.state().objects[&nighthawk].damage_marked,
+        runner.state().objects[&nighthawk].damage_marked(Reader::Outside),
         2,
         "reach-guard: Shock marked 2 damage on Nighthawk"
     );
@@ -3210,7 +3237,7 @@ fn v0138_arcbond_trusted_save_restores_stacked_and_delayed_damage_source() {
         "CR 120.2b: Nighthawk must survive on the battlefield after the first Arcbond firing"
     );
     assert_eq!(
-        restored_runner.state().objects[&nighthawk].damage_marked,
+        restored_runner.state().objects[&nighthawk].damage_marked(Reader::Outside),
         2,
         "Nighthawk must stay at 2 marked damage (must not damage itself)"
     );
@@ -3275,7 +3302,7 @@ fn v0138_arcbond_trusted_save_restores_stacked_and_delayed_damage_source() {
 /// casting Arcbond at `WaitingFor::TargetSelection` carry the unrecovered
 /// `CreateDelayedTrigger` payload inside `PendingCast::ability` (while the
 /// stack entry still holds `ability: None`). Restoring through
-/// `TrustedGameStateEnvelope` must recover `DamageSource::EventTarget` inside
+/// both persisted forms must recover `DamageSource::EventTarget` inside
 /// `PendingCast::ability` so completing the cast and hitting Vampire Nighthawk
 /// with Shock leaves Nighthawk alive at 2 marked damage and grants P0 +6 life.
 #[test]
@@ -3319,23 +3346,51 @@ fn v0138_arcbond_pending_cast_save_restores_delayed_damage_source() {
         runner.state().waiting_for
     );
 
-    // 2. Capture via `TrustedGameStateEnvelope` and strip `damage_source` from
-    // `waiting_for.pending_cast` and the Arcbond card object to reproduce the
-    // v0.138.0 mid-cast save shape.
     let envelope = TrustedGameStateEnvelope::capture(runner.state().clone());
-    let mut raw = serde_json::to_value(&envelope).expect("mid-cast trusted envelope serializes");
+    for save in [
+        serde_json::to_value(runner.state()).unwrap(),
+        serde_json::to_value(&envelope).unwrap(),
+    ] {
+        let restored = restore_legacy_arcbond_cast(save, arcbond);
+        finish_restored_arcbond_cast(GameRunner::from_state(restored), nighthawk, bears, shock);
+    }
+}
 
-    let pending_delayed_effect = raw["state"]["waiting_for"]["data"]["pending_cast"]["ability"]
+fn restore_legacy_arcbond_cast(
+    mut save: serde_json::Value,
+    arcbond: ObjectId,
+) -> engine::types::game_state::GameState {
+    use engine::types::ability::DamageSource;
+    use engine::types::game_state::{GameState, PersistedGameState, PersistedRestoreError};
+    use engine::types::resolved_commands::{
+        ResolvedRulesJournalError::{CommandOrdinalOverflow, SettlementNodeOrdinalOverflow},
+        RESTORE_ORDINAL_RESERVE,
+    };
+    let bare = save.get("state").is_none();
+    let at = |save: &serde_json::Value, allocator: &str, ordinal: u64| {
+        let mut save = save.clone();
+        let state = if bare { &mut save } else { &mut save["state"] };
+        state["resolved_rules_journal"][allocator] = ordinal.into();
+        save
+    };
+    let pristine = save.clone();
+    let state = if bare { &mut save } else { &mut save["state"] };
+
+    // Strip both sources to reproduce the v0.138.0 mid-cast save shape.
+    let pending_delayed_effect = state["waiting_for"]["data"]["pending_cast"]["ability"]
         ["sub_ability"]["effect"]["effect"]["effect"]
         .as_object_mut()
         .expect("PendingCast Arcbond CreateDelayedTrigger inner DamageAll must be a JSON object");
-    assert!(
-        pending_delayed_effect.remove("damage_source").is_some(),
-        "reach-guard: live PendingCast Arcbond carried damage_source before stripping"
+    let source = pending_delayed_effect
+        .remove("damage_source")
+        .expect("live cast has a source");
+    assert_eq!(
+        source,
+        serde_json::to_value(DamageSource::EventTarget).unwrap()
     );
 
     let arcbond_key = arcbond.0.to_string();
-    let card_delayed_effect = raw["state"]["objects"][&arcbond_key]["abilities"][0]["sub_ability"]
+    let card_delayed_effect = state["objects"][&arcbond_key]["abilities"][0]["sub_ability"]
         ["effect"]["effect"]["effect"]
         .as_object_mut()
         .expect("Arcbond card object ability definition must be a JSON object");
@@ -3344,11 +3399,66 @@ fn v0138_arcbond_pending_cast_save_restores_delayed_damage_source() {
         "reach-guard: live Arcbond card definition carried damage_source before stripping"
     );
 
-    // 3. Restore, select Vampire Nighthawk as Arcbond's target, resolve Arcbond,
-    // and cast & resolve Shock on Nighthawk.
-    let restored: TrustedGameStateEnvelope =
-        serde_json::from_value(raw).expect("v0.138.0 mid-cast Arcbond save must restore cleanly");
-    let mut restored_runner = GameRunner::from_state(restored.into_game_state());
+    for (allocator, ordinal, error) in [
+        ("next_command_ordinal", u64::MAX, CommandOrdinalOverflow),
+        ("next_command_ordinal", u64::MAX - 1, CommandOrdinalOverflow),
+        (
+            "next_settlement_node_ordinal",
+            u64::MAX,
+            SettlementNodeOrdinalOverflow,
+        ),
+    ] {
+        let expected = PersistedRestoreError::ExhaustedRulesJournal(error);
+        let clean = at(&pristine, allocator, ordinal);
+        let dirty = at(&save, allocator, ordinal);
+        if bare {
+            serde_json::from_value::<GameState>(clean.clone())
+                .expect("unchanged transport decodes");
+            let error = serde_json::from_value::<GameState>(dirty.clone()).unwrap_err();
+            assert!(error.to_string().contains(&expected.to_string()), "{error}");
+        }
+        let decoded = serde_json::from_value::<PersistedGameState>(clean)
+            .expect("the live source needs no repair");
+        assert_eq!(decoded.into_game_state().err(), Some(expected.clone()));
+        let error = serde_json::from_value::<PersistedGameState>(dirty).unwrap_err();
+        assert!(error.to_string().contains(&expected.to_string()), "{error}");
+    }
+
+    let limit = u64::MAX - RESTORE_ORDINAL_RESERVE;
+    let repaired =
+        serde_json::from_value::<PersistedGameState>(at(&save, "next_command_ordinal", limit))
+            .expect("the legacy repair is admitted");
+    assert_eq!(
+        repaired.into_game_state().err(),
+        Some(PersistedRestoreError::ExhaustedRulesJournal(
+            CommandOrdinalOverflow
+        ))
+    );
+    let check_source = |state: &GameState| {
+        let prompt = serde_json::to_value(&state.waiting_for).unwrap();
+        assert_eq!(
+            prompt["data"]["pending_cast"]["ability"]["sub_ability"]["effect"]["effect"]["effect"]
+                ["damage_source"],
+            source
+        );
+    };
+    if bare {
+        check_source(&serde_json::from_value::<GameState>(save.clone()).unwrap());
+    }
+    let restored = serde_json::from_value::<PersistedGameState>(save)
+        .unwrap()
+        .into_game_state()
+        .expect("v0.138.0 mid-cast Arcbond save restores");
+    check_source(&restored);
+    restored
+}
+
+fn finish_restored_arcbond_cast(
+    mut restored_runner: GameRunner,
+    nighthawk: ObjectId,
+    bears: ObjectId,
+    shock: ObjectId,
+) {
     restored_runner
         .act(GameAction::SelectTargets {
             targets: vec![TargetRef::Object(nighthawk)],
@@ -3397,7 +3507,10 @@ fn v0138_arcbond_pending_cast_save_restores_delayed_damage_source() {
         Zone::Battlefield,
         "Nighthawk must survive at 2 marked damage"
     );
-    assert_eq!(restored_runner.state().objects[&nighthawk].damage_marked, 2);
+    assert_eq!(
+        restored_runner.state().objects[&nighthawk].damage_marked(Reader::Outside),
+        2
+    );
     assert_eq!(
         restored_runner.state().objects[&bears].zone,
         Zone::Graveyard,

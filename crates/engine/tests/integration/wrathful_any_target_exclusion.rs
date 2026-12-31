@@ -1,4 +1,5 @@
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::ChosenAttribute;
@@ -172,10 +173,15 @@ fn dragon_prompt_offers_only_players_and_eligible_permanents() {
     let mut runner = scenario.build();
     let siege = runner.state_mut().objects.get_mut(&battle).unwrap();
     siege.chosen_attributes.push(ChosenAttribute::Player(P0));
-    siege.counters.insert(CounterType::Defense, 3);
+    siege
+        .counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, 3);
 
     damage_into_prompt(&mut runner, shock, recipient);
-    assert_eq!(runner.state().objects[&recipient].damage_marked, 2);
+    assert_eq!(
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
+        2
+    );
     let offered = legal_targets(&runner);
     for target in [
         TargetRef::Player(P0),
@@ -296,7 +302,10 @@ fn check_subtype_recheck(give_dragon_type: bool) {
             events.is_empty(),
             "illegal target received damage: {events:?}"
         );
-        assert_eq!(runner.state().objects[&bears].damage_marked, 0);
+        assert_eq!(
+            runner.state().objects[&bears].damage_marked(Reader::Outside),
+            0
+        );
         assert_eq!(runner.life(P0), before);
     } else {
         assert_eq!(events, [(recipient, TargetRef::Object(bears), 2, false)]);

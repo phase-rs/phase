@@ -6,7 +6,7 @@ use crate::types::ability::{
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
 
-/// CR 614.16: Add a game-level restriction to the game state.
+/// Add a game-level restriction to the game state (including CR 615.12).
 /// The restriction modifies how rules are applied (e.g., disabling damage prevention).
 pub fn resolve(
     state: &mut GameState,
@@ -20,7 +20,7 @@ pub fn resolve(
             if !fill_runtime_fields(state, &mut restriction, ability) {
                 continue;
             }
-            state.restrictions.push(restriction);
+            state.append_restriction(restriction);
         }
         events.push(GameEvent::EffectResolved {
             kind: EffectKind::AddRestriction,
@@ -99,6 +99,13 @@ fn fill_runtime_fields(
     restriction: &mut GameRestriction,
     ability: &ResolvedAbility,
 ) -> bool {
+    // CR 611.2a: no restriction expiry can name an added combat.
+    if matches!(
+        ability.duration,
+        Some(crate::types::ability::Duration::UntilEndOfAddedCombat { .. })
+    ) {
+        return false;
+    }
     // CR 109.5: "you" in a triggered ability remains the controller when it
     // triggered, even if the source later changes controller or leaves play.
     let original_controller = ability.original_controller.unwrap_or(ability.controller);

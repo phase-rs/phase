@@ -18,6 +18,7 @@
 //! Both replacements are constructed test-locally (parser fix is inert until
 //! card-data regen).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CounterReplacementSubject, Effect, QuantityExpr,
@@ -147,7 +148,7 @@ fn double_then_half_resumes_with_plus_three() {
 
     assert_activation_completed(&runner, pw);
     assert_eq!(
-        runner.state().objects[&pw].loyalty,
+        runner.state().objects[&pw].loyalty(Reader::Outside),
         Some(START_LOYALTY + 3),
         "double-then-half must net +3 loyalty (5 → 8)"
     );
@@ -168,7 +169,7 @@ fn half_then_double_resumes_with_plus_two() {
 
     assert_activation_completed(&runner, pw);
     assert_eq!(
-        runner.state().objects[&pw].loyalty,
+        runner.state().objects[&pw].loyalty(Reader::Outside),
         Some(START_LOYALTY + 2),
         "half-then-double must net +2 loyalty (5 → 7)"
     );

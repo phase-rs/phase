@@ -65,6 +65,7 @@ pub(crate) fn token_effect(
     enter_with_counters: Vec<(CounterType, QuantityExpr)>,
 ) -> Effect {
     Effect::Token {
+        attack_requirement: None,
         enters_blocking: None,
         attack_destination: engine::types::ability::TokenAttackDestination::ControllerChooses,
         name: "Fractal".to_string(),
@@ -269,8 +270,8 @@ fn add_object(
     object.card_types.core_types = core_types;
     object.mana_cost = mana_cost;
     if object.card_types.core_types.contains(&CoreType::Creature) {
-        object.power = Some(2);
-        object.toughness = Some(2);
+        object.set_power(Some(2));
+        object.set_toughness(Some(2));
     }
     id
 }

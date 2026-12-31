@@ -328,7 +328,7 @@
     "anonymous": "Anonym",
     "joining": "Tritt bei",
     "joinNeedsServer": "Wähle einen Server, bevor du einem Spiel beitrittst.",
-    "serverDraftJoinUnsupported": "Serverseitig gehosteten Draft-Pods kannst du nicht aus der Lobby beitreten.",
+    "serverDraftHostUnavailable": "Derzeit kann kein dedizierter Server einen Draft-Pod hosten.",
     "p2pDraftSpectateUnsupported": "Spielergehostete Draft-Pods können nicht beobachtet werden.",
     "alreadyInDraftPod": "Du bist bereits in einem Draft-Pod. Verlasse ihn, bevor du einem anderen beitrittst.",
     "invalidGameLink": "Dieser Spiellink ist ungültig oder unvollständig.",
@@ -368,6 +368,7 @@
   "p2pHordeNoAiRun_few": "Horde-Spiel kann nicht gestartet werden: kein Block aus {{count}} zusammenhängenden KI-Plätzen für die Horde — die Horde kann keinen menschlichen Platz übernehmen. Stelle {{count}} Plätze auf KI um oder hoste erneut mit zusätzlichen Plätzen für die KI.",
   "p2pHordeNoAiRun_many": "Horde-Spiel kann nicht gestartet werden: kein Block aus {{count}} zusammenhängenden KI-Plätzen für die Horde — die Horde kann keinen menschlichen Platz übernehmen. Stelle {{count}} Plätze auf KI um oder hoste erneut mit zusätzlichen Plätzen für die KI.",
   "p2pHordeNoAiRun_other": "Horde-Spiel kann nicht gestartet werden: kein Block aus {{count}} zusammenhängenden KI-Plätzen für die Horde — die Horde kann keinen menschlichen Platz übernehmen. Stelle {{count}} Plätze auf KI um oder hoste erneut mit zusätzlichen Plätzen für die KI.",
+  "p2pPlayerLeftDuringStart": "Ein Spieler hat das Spiel während des Starts verlassen",
   "terminalRecovery": {
     "finalViewsUnpublished": "Die Aufgabe hat einen Full-Endzustand erreicht, aber die nativen Endansichten konnten nicht veröffentlicht werden.",
     "concedeUnreconciled": "Das Ergebnis der Aufgabe konnte nicht abgeglichen werden; der Platz bleibt gesperrt.",

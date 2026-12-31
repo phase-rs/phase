@@ -428,13 +428,16 @@ pub fn reading_from_estimate(estimate: &BracketEstimate) -> CorpusReading {
 
 /// Which policy axes may gate corpus results rather than merely report them.
 ///
-/// Game Changers is armed because it comes from WotC's authoritative dated
-/// list. Mass Land Denial is reported because its names are assembled from the
-/// separately dated `mass_land_sweepers` and `mass_mana_denial` lists in
-/// `data/bracket_lists.json` version `2026-02-09-wotc`; completeness is what the
-/// corpus measures. Extra Turns is likewise curated and reported. Efficient
-/// Tutors remains evidence-only because WotC retired that restriction.
-pub const ARMED_RULES: &[BracketAxis] = &[BracketAxis::GameChangers];
+/// Game Changers and Permanent Fast Mana are armed because both are read from
+/// WotC's authoritative dated list (`data/bracket_lists.json` version
+/// `2026-12-14-wotc`; Permanent Fast Mana is a published category of the Game
+/// Changers list). Mass Land Denial is reported because its names are assembled
+/// from the separately curated `mass_land_sweepers` and `mass_mana_denial` lists;
+/// completeness is what the corpus measures. Extra Turns is likewise curated and
+/// reported. Efficient Tutors remains evidence-only because WotC retired that
+/// restriction.
+pub const ARMED_RULES: &[BracketAxis] =
+    &[BracketAxis::GameChangers, BracketAxis::PermanentFastMana];
 
 /// An exact rate. Floating point is exposed only by [`Self::as_f64`] for display.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -545,11 +548,15 @@ fn empty_error_splits() -> BTreeMap<CorpusSplit, u32> {
     .collect()
 }
 
-/// Score all fixtures while excluding designed and disputed rows from rates.
-/// Miss reports and fired distributions still include every row.
+/// Score all fixtures while excluding designed and disputed rows from rates, and
+/// scoring each axis only over the rows that label it. An absent label key is
+/// neither a hit nor a miss (the historic labels predate some categories);
+/// an explicit zero still counts. Miss reports still name every row that
+/// produces one, and the fired distribution still covers every row.
 pub fn score_corpus(fixtures: &[CorpusFixture], db: &CardDatabase) -> CorpusScore {
     struct AxisAccumulator {
         agreements: u32,
+        labeled: u32,
         errors_by_split: BTreeMap<CorpusSplit, u32>,
         fired_by_count: BTreeMap<u8, (u32, u32)>,
     }
@@ -561,6 +568,7 @@ pub fn score_corpus(fixtures: &[CorpusFixture], db: &CardDatabase) -> CorpusScor
                 axis,
                 AxisAccumulator {
                     agreements: 0,
+                    labeled: 0,
                     errors_by_split: empty_error_splits(),
                     fired_by_count: BTreeMap::new(),
                 },
@@ -615,6 +623,10 @@ pub fn score_corpus(fixtures: &[CorpusFixture], db: &CardDatabase) -> CorpusScor
         }
 
         for axis in BracketAxis::iter() {
+            // An absent label key is neither a hit nor a miss: the historic
+            // labels predate some categories (no row labels Permanent Fast
+            // Mana). An explicit zero is still a label and still counts.
+            let scored = fixture.label.axis_counts.contains_key(&axis);
             let labelled = fixture.label.axis_counts.get(&axis).copied().unwrap_or(0);
             let observed = reading.observed.get(&axis).copied().unwrap_or(0);
             let expected_names = fixture
@@ -631,32 +643,39 @@ pub fn score_corpus(fixtures: &[CorpusFixture], db: &CardDatabase) -> CorpusScor
             let count_matches = labelled == observed;
             let evidence_matches = missing_names.is_empty();
 
-            if !count_matches {
-                misses.push(CorpusMiss {
-                    id: fixture.id.clone(),
-                    axis,
-                    miss: AxisMiss::Count { labelled, observed },
-                });
-            }
-            if !evidence_matches {
-                misses.push(CorpusMiss {
-                    id: fixture.id.clone(),
-                    axis,
-                    miss: AxisMiss::MissingEvidence {
-                        names: missing_names,
-                    },
-                });
+            if scored {
+                if !count_matches {
+                    misses.push(CorpusMiss {
+                        id: fixture.id.clone(),
+                        axis,
+                        miss: AxisMiss::Count { labelled, observed },
+                    });
+                }
+                if !evidence_matches {
+                    misses.push(CorpusMiss {
+                        id: fixture.id.clone(),
+                        axis,
+                        miss: AxisMiss::MissingEvidence {
+                            names: missing_names,
+                        },
+                    });
+                }
             }
 
             let Some(accumulator) = accumulators.get_mut(&axis) else {
                 unreachable!("every BracketAxis accumulator is initialized");
             };
-            if count_matches && evidence_matches {
+            if scored {
                 if in_population {
-                    accumulator.agreements = accumulator.agreements.saturating_add(1);
+                    accumulator.labeled = accumulator.labeled.saturating_add(1);
                 }
-            } else {
-                *accumulator.errors_by_split.entry(split).or_default() += 1;
+                if count_matches && evidence_matches {
+                    if in_population {
+                        accumulator.agreements = accumulator.agreements.saturating_add(1);
+                    }
+                } else {
+                    *accumulator.errors_by_split.entry(split).or_default() += 1;
+                }
             }
 
             for ((rule_axis, _threshold), fired) in &reading.fired {
@@ -681,6 +700,10 @@ pub fn score_corpus(fixtures: &[CorpusFixture], db: &CardDatabase) -> CorpusScor
             } else {
                 CorpusRuleStatus::Reported
             };
+            // An axis is scored only over the rows that label it: the rate's
+            // denominator is the labelled in-population count, not the
+            // whole population.
+            let labeled = accumulator.labeled as usize;
             (
                 axis,
                 AxisScore {
@@ -688,9 +711,9 @@ pub fn score_corpus(fixtures: &[CorpusFixture], db: &CardDatabase) -> CorpusScor
                     status,
                     agreement: CorpusFraction {
                         numerator: accumulator.agreements,
-                        denominator,
+                        denominator: accumulator.labeled,
                     },
-                    regime: regime(population_n, MIN_AXIS_POPULATION_N),
+                    regime: regime(labeled, MIN_AXIS_POPULATION_N),
                     errors_by_split: accumulator.errors_by_split,
                     fired_by_count: accumulator.fired_by_count,
                 },
@@ -1253,7 +1276,7 @@ mod tests {
     }
 
     #[test]
-    fn reading_maps_both_game_changer_rule_rows() {
+    fn reading_maps_every_game_changer_rule_row() {
         let db = CardDatabase::default().with_bracket_lists(BracketLists::from_pairs(
             "test",
             &[(BracketCardClass::GameChangers, &[""])],
@@ -1275,6 +1298,10 @@ mod tests {
             reading.fired[&(BracketAxis::GameChangers, 4)],
             FiredState::Fired
         );
+        assert_eq!(
+            reading.fired[&(BracketAxis::GameChangers, 7)],
+            FiredState::NotFired
+        );
     }
 
     #[test]
@@ -1285,6 +1312,12 @@ mod tests {
         ));
         let mut designed = synthetic_fixture("designed", LabelBasis::RulesDerivation);
         designed.label.tier = CommanderBracketTier::Core;
+        // An explicit label the engine disagrees with: the miss is reported
+        // even though the row never enters a rate.
+        designed
+            .label
+            .axis_counts
+            .insert(BracketAxis::GameChangers, 0);
         let mut population = synthetic_fixture("population", LabelBasis::OwnerDeclared);
         population.label.tier = CommanderBracketTier::Upgraded;
         population

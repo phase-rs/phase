@@ -11,6 +11,7 @@
 //! (which never publishes per-event) while only the resumed member's
 //! published — one lone application of one, 1 + 1 = 2 counters.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -66,7 +67,11 @@ fn counters_on(runner: &GameRunner, obj: ObjectId) -> u32 {
         .state()
         .objects
         .get(&obj)
-        .and_then(|o| o.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|o| {
+            o.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -243,7 +248,12 @@ fn clobbering_redirected_twice_prevents_once_through_pause() {
         Zone::Battlefield
     );
     assert_eq!(
-        runner.state().objects.get(&squire).unwrap().damage_marked,
+        runner
+            .state()
+            .objects
+            .get(&squire)
+            .unwrap()
+            .damage_marked(Reader::Outside),
         0
     );
     // CR 615.13: ONE application of two → one trigger → two counters →

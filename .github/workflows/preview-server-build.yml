@@ -109,7 +109,10 @@ jobs:
     needs: [gate]
     if: needs.gate.outputs.already_published != 'true'
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 55
+    # Same ceiling as release.yml's build-server. The macOS leg took 17-48 min
+    # through Dec 16, then outran 55 after two days of engine growth; a run
+    # cancelled at the limit saves no cache, so the next one starts as cold.
+    timeout-minutes: 75
     env:
       PHASE_CHANNEL: preview
       PHASE_ENGINE_FINGERPRINT: ${{ inputs.fingerprint }}

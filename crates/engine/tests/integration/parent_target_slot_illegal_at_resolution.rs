@@ -8,6 +8,7 @@
 //! and attach (GainControl, Attach). Each target is made illegal by an
 //! opponent's instant cast in response.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{Effect, EffectKind};
 use engine::types::actions::GameAction;
@@ -58,12 +59,12 @@ fn controller(runner: &GameRunner, id: ObjectId) -> PlayerId {
 
 fn power(runner: &GameRunner, id: ObjectId) -> i32 {
     runner.state().objects[&id]
-        .power
+        .power(Reader::Outside)
         .expect("creature must have a power")
 }
 
 fn damage(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 /// A 2/10 creature you control, a 4/10 creature you don't control, Tail Swipe
@@ -188,11 +189,7 @@ fn goblin_welder_does_not_return_an_artifact_card_exiled_in_response() {
         .add_creature_to_graveyard(P1, "Scrap", 0, 1)
         .as_artifact()
         .id();
-    // The response must NOT be named "Exile": `normalize_card_name_refs` rewrites
-    // every occurrence of a card's own name to `~`, and "exile" is not one of the
-    // masked keyword actions, so a card named "Exile" parses its own verb away
-    // ("~ target card from a graveyard") and resolves as an inert
-    // `Effect::Unimplemented` — leaving the target legal and this row vacuous.
+    // Use a graveyard-exile response to invalidate the Welder target.
     let purge = scenario
         .add_spell_to_hand_from_oracle(P1, "Purge", true, EXILE_FROM_GRAVEYARD)
         .id();

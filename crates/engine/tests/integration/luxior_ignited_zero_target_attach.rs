@@ -26,6 +26,7 @@
 //! mixed-graveyard pair is accepted at announcement. The probe was measured and
 //! failed, so only the same-graveyard positive is kept.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
@@ -68,7 +69,7 @@ fn counters_of(outcome: &Outcome, id: ObjectId, counter: &CounterType) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|object| object.counters.get(counter))
+        .and_then(|object| object.counters(Reader::Outside).get(counter))
         .copied()
         .unwrap_or(0)
 }
@@ -333,7 +334,7 @@ fn aetherspark_plus_one_completes_when_the_only_hosts_owner_concedes() {
 
     assert_eq!(
         runner.state().objects[&spark]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied()
             .unwrap_or(0),
@@ -346,11 +347,9 @@ fn aetherspark_plus_one_completes_when_the_only_hosts_owner_concedes() {
         "no host survived, so the Attach declines"
     );
     assert!(
-        runner
-            .state()
-            .objects
-            .values()
-            .all(|object| !object.counters.contains_key(&CounterType::Plus1Plus1)),
+        runner.state().objects.values().all(|object| !object
+            .counters(Reader::Outside)
+            .contains_key(&CounterType::Plus1Plus1)),
         "the counter rider has no host and puts no counter anywhere"
     );
     assert!(

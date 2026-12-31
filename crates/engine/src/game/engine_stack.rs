@@ -140,7 +140,11 @@ fn place_trigger_targets(
         trigger.source_id,
         trigger.controller,
         Some(crate::types::events::Targeter::Ability(
-            crate::types::ability::StackAbilityKind::Triggered,
+            crate::types::events::AbilityTargeter {
+                kind: crate::types::ability::StackAbilityKind::Triggered,
+                // CR 603.3d: the entry was pushed before its targets were chosen.
+                stack_entry: state.pending_trigger_entry,
+            },
         )),
         events,
     );
@@ -570,7 +574,7 @@ pub(super) fn handle_multi_target_selection(
     let mut ability = pending_ability;
     ability.set_unpinned_targets(selected.iter().map(|&id| TargetRef::Object(id)).collect());
 
-    state.waiting_for = WaitingFor::Priority { player };
+    state.set_waiting_for(WaitingFor::Priority { player });
     state.priority_player = player;
     let events_before = events.len();
     let _ = effects::resolve_ability_chain(state, &ability, events, 0);
@@ -582,9 +586,9 @@ pub(super) fn handle_multi_target_selection(
         && !effects::mandatory_parent_effect_performed(&ability.effect, &events[events_before..])
     {
         if let Some(acceptor) = ability.context.accepting_player {
-            state
-                .player_actions_this_way
-                .remove(&(acceptor, PlayerActionKind::AcceptedOptionalEffect));
+            crate::game::effects::edit_player_actions_this_way(state, |set| {
+                set.remove(&(acceptor, PlayerActionKind::AcceptedOptionalEffect))
+            });
             if let Some(frame) = state
                 .active_ability_continuation_frame_mut()
                 .filter(|frame| frame.pending.chain.context.accepting_player == Some(acceptor))

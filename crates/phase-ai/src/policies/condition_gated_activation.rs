@@ -184,10 +184,10 @@ mod tests {
         let id = create_object(state, CardId(2), AI, "Bear".to_string(), Zone::Battlefield);
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(power);
-        obj.power = Some(power);
-        obj.base_toughness = Some(power);
-        obj.toughness = Some(power);
+        obj.set_copiable_base_power(Some(power));
+        obj.set_power(Some(power));
+        obj.set_copiable_base_toughness(Some(power));
+        obj.set_toughness(Some(power));
         id
     }
 

@@ -15,6 +15,7 @@
 //! them" anaphor after a token clause; before the fix the counters went
 //! nowhere.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::counter::{parse_counter_type, CounterType};
 use engine::types::game_state::{CastingVariant, GameState};
@@ -64,7 +65,7 @@ fn token_counters(state: &GameState, name: &str) -> Vec<u32> {
             o.zone == Zone::Battlefield && o.is_token && o.controller == P0 && o.name == name
         })
         .map(|o| {
-            o.counters
+            o.counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -262,10 +263,21 @@ fn assemble_the_entmoot_reach_counter_on_each_treefolk() {
     );
     for t in &treefolk {
         assert!(t.tapped, "each Treefolk enters tapped");
-        assert_eq!(t.power, Some(3), "X/X sized from 3 life gained");
-        assert_eq!(t.toughness, Some(3), "X/X sized from 3 life gained");
         assert_eq!(
-            t.counters.get(&reach).copied().unwrap_or(0),
+            t.power(Reader::Outside),
+            Some(3),
+            "X/X sized from 3 life gained"
+        );
+        assert_eq!(
+            t.toughness(Reader::Outside),
+            Some(3),
+            "X/X sized from 3 life gained"
+        );
+        assert_eq!(
+            t.counters(Reader::Outside)
+                .get(&reach)
+                .copied()
+                .unwrap_or(0),
             1,
             "each Treefolk gets a reach counter"
         );

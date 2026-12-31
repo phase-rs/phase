@@ -8,6 +8,7 @@
 //! only the two original targets and rejected the returned Bear ("Illegal
 //! target selected").
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
@@ -210,7 +211,7 @@ fn pacifism_still_asks_when_only_one_host_survives() {
     pacifism_attaches_after_departure(P1);
 }
 
-/// CR 601.2c + CR 733.1: the required target cannot be declared after both
+/// CR 601.2c + CR 734.1: the required target cannot be declared after both
 /// hosts leave together, so the announcement is reversed without casting.
 #[test]
 fn pacifism_cancels_when_both_hosts_leave() {
@@ -288,7 +289,7 @@ fn gemrazer_keeps_its_mutate_target_prompt_after_departure() {
     assert!(objects[&foreign].merged_components.is_empty());
 }
 
-/// CR 702.103b + CR 733.1: losing all hosts during announcement reverses the
+/// CR 702.103b + CR 734.1: losing all hosts during announcement reverses the
 /// Bestow choice. The resolution-time creature fallback doesn't apply yet.
 #[test]
 fn nyxborn_rollicker_losing_its_bestow_targets_restores_its_creature_form() {
@@ -466,7 +467,7 @@ fn a_conceding_control_source_rebuilds_the_casts_target_prompt() {
         "REACH: Ranger's Guile resolved"
     );
     assert_eq!(
-        runner.state().objects[&returned].power,
+        runner.state().objects[&returned].power(Reader::Outside),
         Some(3),
         "the spell's +1/+1 went to the returned Bear"
     );

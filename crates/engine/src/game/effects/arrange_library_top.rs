@@ -105,7 +105,7 @@ pub(super) fn resolve(state: &mut GameState, ability: &ResolvedAbility) -> Resul
         for set in &sets {
             state.record_private_look(chooser, &set.cards);
         }
-        state.waiting_for = WaitingFor::LibraryTopArrangement { chooser, sets };
+        state.set_waiting_for(WaitingFor::LibraryTopArrangement { chooser, sets });
     }
     Ok(())
 }

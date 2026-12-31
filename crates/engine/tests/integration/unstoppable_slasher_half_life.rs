@@ -16,6 +16,7 @@
 //!   * stack resolution stamps `scoped_player` from the triggering event so
 //!     the `ScopedPlayer` amount resolves to the damaged player.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::triggers::process_triggers;
 use engine::types::counter::CounterType;
@@ -104,7 +105,9 @@ fn unstoppable_slasher_dies_with_no_counters_returns_tapped_with_two_stun() {
         "Unstoppable Slasher must have triggers installed by the Oracle parser"
     );
     assert!(
-        runner.state().objects[&slasher].counters.is_empty(),
+        runner.state().objects[&slasher]
+            .counters(Reader::Outside)
+            .is_empty(),
         "precondition: the Slasher has no counters before dying"
     );
 
@@ -135,7 +138,10 @@ fn unstoppable_slasher_dies_with_no_counters_returns_tapped_with_two_stun() {
     );
     assert!(returned.tapped, "CR 614.1c: the Slasher returns tapped");
     assert_eq!(
-        returned.counters.get(&CounterType::Stun).copied(),
+        returned
+            .counters(Reader::Outside)
+            .get(&CounterType::Stun)
+            .copied(),
         Some(2),
         "CR 122.1d + CR 614.1c: the Slasher returns with two stun counters"
     );

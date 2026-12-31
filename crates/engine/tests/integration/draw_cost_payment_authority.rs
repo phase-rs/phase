@@ -14,6 +14,7 @@
 use engine::game::effects::resolve_ability_chain;
 use engine::game::engine::{apply, EngineError};
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CardSelectionMode, ControllerRef,
@@ -23,9 +24,9 @@ use engine::types::ability::{
 use engine::types::actions::{DebugAction, GameAction};
 use engine::types::events::GameEvent;
 use engine::types::game_state::{
-    AutoPassMode, CastPaymentMode, GameState, PayCostKind, PendingCostMoveResume,
-    PersistedGameState, PersistedRestoreError, StackEntry, StackEntryKind, UnpaidCostRemainder,
-    UnpaidCostSuffix, WaitingFor,
+    AbilityResolutionKey, AutoPassMode, CastPaymentMode, GameState, PayCostKind,
+    PaymentTransactionRoot, PendingCostMoveResume, PersistedGameState, PersistedRestoreError,
+    StackEntry, StackEntryKind, UnpaidCostRemainder, UnpaidCostSuffix, WaitingFor,
 };
 use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaType, ManaUnit};
@@ -33,6 +34,7 @@ use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::proposed_event::{ProposedEvent, ReplacementId};
 use engine::types::replacements::ReplacementEvent;
+use engine::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
 use engine::types::zones::Zone;
 
 /// Alms Collector, verbatim Oracle text: an instruction-level CR 121.2a
@@ -551,6 +553,65 @@ fn another_players_concession_does_not_unpay_a_three_leg_draw_cost() {
     );
 }
 
+/// CR 608.2c: replaying a paused staged payment continues the resolution in flight, so the ability
+/// counts one resolution however many recorded answers the payment replays.
+#[test]
+fn a_replayed_staged_payment_counts_one_resolution() {
+    let (mut runner, source) = concession_board();
+    let mut root = ResolvedAbility::new(pay_cost(draw_legs(2)), vec![], source, P0);
+    root.ability_index = Some(0);
+    root.sub_ability = Some(Box::new(ResolvedAbility::new(
+        Effect::GainLife {
+            amount: QuantityExpr::Fixed { value: 3 },
+            player: TargetFilter::Controller,
+        },
+        vec![],
+        source,
+        P0,
+    )));
+    let tally = |state: &GameState| {
+        state
+            .ability_resolutions_this_turn
+            .get(&AbilityResolutionKey::Indexed {
+                source,
+                ability_index: 0,
+            })
+            .copied()
+    };
+    let life_before = runner.life(P0);
+    let (hand_before, _) = hand_and_library(&runner, P0);
+    let state = runner.state_mut();
+    resolve_ability_chain(state, &root, &mut Vec::new(), 0).expect("the staged payment resolves");
+
+    // Reach guard: the payment paused, so the answers below settle it through the replay path.
+    assert!(state.payment_transaction.is_some(), "the payment is staged");
+    assert!(
+        is_dredge_prompt_for_p0(state),
+        "leg 1 raised its Dredge prompt"
+    );
+    assert_eq!(tally(state), Some(1), "the root counted its resolution");
+
+    for leg in 1..=2 {
+        assert!(
+            is_dredge_prompt_for_p0(state),
+            "leg {leg} raised its Dredge prompt"
+        );
+        apply(state, P0, GameAction::ChooseReplacement { index: 1 })
+            .unwrap_or_else(|error| panic!("declining Dredge on leg {leg}: {error:?}"));
+    }
+
+    assert!(state.payment_transaction.is_none(), "the payment committed");
+    assert!(matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0));
+    assert_eq!(
+        tally(state),
+        Some(1),
+        "the replay continues the resolution instead of counting a second one"
+    );
+    let (hand_after, _) = hand_and_library(&runner, P0);
+    assert_eq!(hand_after - hand_before, 2, "both draw legs were paid");
+    assert_eq!(runner.life(P0) - life_before, 3, "the rider ran once");
+}
+
 /// CR 104.3a + CR 800.4a + CR 614.17a + CR 614.17c + CR 118.12: P0 already answered leg 1's Dredge
 /// prompt (declined it, so the first draw happened and leg 2 opened) when P2 concedes. Humility leaves
 /// with P2, so Maralen's can't-draw applies again for the outstanding leg. The accepted prefix must
@@ -663,7 +724,9 @@ fn a_concession_after_one_declined_replacement_keeps_the_performed_draw() {
         .iter()
         .map(|event| match event {
             GameEvent::CardDrawn { player_id, .. } if *player_id == P0 => 1,
-            GameEvent::CardsDrawn { player_id, count } if *player_id == P0 => *count,
+            GameEvent::CardsDrawn {
+                player_id, count, ..
+            } if *player_id == P0 => *count,
             _ => 0,
         })
         .sum();
@@ -1998,7 +2061,10 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
         ],
     );
     engine::game::layers::flush_layers(runner.state_mut());
-    assert_eq!(runner.state().objects[&baloth].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&baloth].power(Reader::Outside),
+        Some(2)
+    );
     let incarnation = runner.state().objects[&baloth].incarnation;
     let stack_before = runner.state().stack.clone();
     let window_before = runner.state().priority_windows_opened;
@@ -2050,7 +2116,10 @@ fn a_concession_is_published_when_its_auto_pass_tail_overflows() {
         }})]
     );
     assert!(!runner.state().battlefield.contains(&norn));
-    assert_eq!(runner.state().objects[&baloth].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&baloth].power(Reader::Outside),
+        Some(4)
+    );
     let wire = serde_json::to_value(engine::game::derived_views::ClientGameStateRef::wrap(
         runner.state(),
         Some(P1),
@@ -2190,6 +2259,19 @@ fn a_recovered_payment_settles_without_undoing_the_priority_preference() {
             Some(&FullControl),
             "the mode to return to survives the settlement"
         );
+        let views = engine::game::derived_views::derive_views(&state, None);
+        let record = views.game_record.expect("P2's concession is recorded");
+        let left: Vec<_> = record
+            .departures
+            .iter()
+            .flat_map(|departure| &departure.players)
+            .map(|departed| departed.player)
+            .collect();
+        assert_eq!(
+            left,
+            [PlayerId(2)],
+            "the settled payment keeps the departure"
+        );
     }
 }
 
@@ -2227,6 +2309,108 @@ fn a_recovered_payment_reopens_through_checked_restore_and_settles() {
         _ => unreachable!(),
     };
     apply(&mut state, priority, GameAction::PassPriority).expect("the game goes on");
+}
+
+/// A counter event held with a parked payment keeps the permanent it names through a checked save
+/// and restore, and is published once, when the payment settles. A carrier test: the event is put
+/// into the checkpoint by hand. The nearest printed payment is Psychic Vortex's cumulative upkeep
+/// ("Draw a card") with Ormos, Archive Keeper, which puts counters in place of a draw.
+#[test]
+fn a_held_counter_event_keeps_its_number_through_restore_and_is_published_once() {
+    let (runner, drawn) = recovered_discard_checkpoint();
+    let mut parked = runner.state().clone();
+    let source = parked
+        .objects
+        .values()
+        .find(|object| object.name == "Draw Cost Source")
+        .expect("the paying creature")
+        .id;
+    let removal = serde_json::json!({
+        "type": "CounterRemoved",
+        "data": {
+            "object_id": source,
+            "counter_type": "P1P1",
+            "count": 1,
+            "battlefield_incarnation": 7,
+        },
+    });
+    let removals = |events: &[GameEvent]| -> Vec<(serde_json::Value, serde_json::Value)> {
+        events
+            .iter()
+            .map(|event| serde_json::to_value(event).expect("an event serializes"))
+            .filter(|event| {
+                event["type"] == "CounterRemoved" && event["data"]["object_id"] == source.0
+            })
+            .map(|mut event| {
+                let data = &mut event["data"];
+                (data["count"].take(), data["battlefield_incarnation"].take())
+            })
+            .collect()
+    };
+    let held = |state: &GameState| {
+        let transaction = state.payment_transaction.as_ref();
+        let checkpoint = transaction.and_then(|transaction| transaction.recovered.as_ref());
+        removals(&checkpoint.expect("the checkpoint is live").events)
+    };
+    let checkpoint_hand = |state: &GameState| -> Vec<_> {
+        let transaction = state.payment_transaction.as_ref();
+        let checkpoint = transaction.and_then(|transaction| transaction.recovered.as_ref());
+        let players = &checkpoint.expect("the checkpoint is live").state.players;
+        players[P0.0 as usize].hand.iter().copied().collect()
+    };
+    let expected = [(serde_json::json!(1), serde_json::json!(7))];
+
+    assert!(held(&parked).is_empty());
+    parked
+        .payment_transaction
+        .as_mut()
+        .and_then(|transaction| transaction.recovered.as_mut())
+        .expect("the checkpoint is live")
+        .events
+        .push(serde_json::from_value(removal).expect("a counter event"));
+    assert_eq!(held(&parked), expected, "before the save");
+    let mut state = checked_round_trip(&parked).expect("the recovered payment restores");
+    assert_eq!(held(&state), expected, "after the restore");
+
+    let mut order: Vec<_> = state.players[P0.0 as usize].hand.iter().copied().collect();
+    let hand_before = checkpoint_hand(&state);
+    assert!(hand_before.contains(&drawn) && !order.contains(&drawn));
+    let mut reordered = order.iter().rev();
+    let hand_after: Vec<_> = hand_before
+        .iter()
+        .map(|card| {
+            if order.contains(card) {
+                *reordered.next().expect("a card for each slot")
+            } else {
+                *card
+            }
+        })
+        .collect();
+    assert_ne!(hand_before, hand_after, "reach: the order changes");
+    order.reverse();
+    let early = apply(&mut state, P0, GameAction::ReorderHand { order })
+        .expect("the hand can be reordered while the payment is parked");
+    assert!(removals(&early.events).is_empty(), "not published early");
+    assert_eq!(
+        checkpoint_hand(&state),
+        hand_after,
+        "the held payment has the new hand order too"
+    );
+    assert_eq!(held(&state), expected, "still held");
+
+    let settled = apply(
+        &mut state,
+        P0,
+        GameAction::SelectCards { cards: vec![drawn] },
+    )
+    .expect("the restored prompt is answered");
+    assert!(state.payment_transaction.is_none(), "the payment settled");
+    assert_eq!(removals(&settled.events), expected, "published once");
+    let WaitingFor::Priority { player } = state.waiting_for else {
+        panic!("the game goes on, got {:?}", state.waiting_for);
+    };
+    let later = apply(&mut state, player, GameAction::PassPriority).expect("the game goes on");
+    assert!(removals(&later.events).is_empty(), "not published again");
 }
 
 /// CR 118.12 + CR 701.9a: a mandatory discard asks for more cards than the
@@ -2583,12 +2767,14 @@ fn checked_restore_drops_an_unbindable_restriction_inside_a_checkpoint() {
     };
     let runner = recovered_dredge_checkpoint();
     let mut state = runner.state().clone();
-    let source = state
+    let transaction = state
         .payment_transaction
         .as_ref()
-        .expect("reach guard: the payment is staged")
-        .root
-        .source_id;
+        .expect("reach guard: the payment is staged");
+    let PaymentTransactionRoot::Resolution(root) = &transaction.root else {
+        panic!("reach guard: the staged payment is a resolution root");
+    };
+    let source = root.source_id;
     state
         .payment_transaction
         .as_mut()
@@ -2685,12 +2871,14 @@ fn checked_restore_reads_a_checkpoints_handles_against_its_own_arenas() {
             state.replacement_continuations.is_empty(),
             "reach guard: the enclosing game's arena is empty"
         );
-        let source = state
+        let transaction = state
             .payment_transaction
             .as_ref()
-            .expect("reach guard: the payment is staged")
-            .root
-            .source_id;
+            .expect("reach guard: the payment is staged");
+        let PaymentTransactionRoot::Resolution(root) = &transaction.root else {
+            panic!("reach guard: the staged payment is a resolution root");
+        };
+        let source = root.source_id;
         let nested = &mut state
             .payment_transaction
             .as_mut()
@@ -2737,12 +2925,14 @@ fn checked_restore_refuses_a_checkpoint_whose_parked_payment_names_no_seat() {
     let runner = recovered_dredge_checkpoint();
     checked_round_trip(runner.state()).expect("reach guard: the checkpoint restores");
     let mut state = runner.state().clone();
-    let source = state
+    let transaction = state
         .payment_transaction
         .as_ref()
-        .expect("reach guard: the payment is staged")
-        .root
-        .source_id;
+        .expect("reach guard: the payment is staged");
+    let PaymentTransactionRoot::Resolution(root) = &transaction.root else {
+        panic!("reach guard: the staged payment is a resolution root");
+    };
+    let source = root.source_id;
     let checkpoint = state
         .payment_transaction
         .as_mut()
@@ -2783,7 +2973,7 @@ fn checked_restore_refuses_a_checkpoint_whose_parked_payment_names_no_seat() {
     );
 }
 
-/// CR 730.3c: a recovered payment is a second executable state. Its pinned
+/// CR 731.3c: a recovered payment is a second executable state. Its pinned
 /// boundary cannot supply a merge departure that its live proposal does not own.
 #[test]
 fn checked_restore_refuses_merge_authority_in_a_recovery_checkpoint() {
@@ -3157,6 +3347,54 @@ fn recovered_second_leg_checkpoint(second: AbilityCost) -> GameRunner {
     runner
 }
 
+/// CR 104.3a + CR 118.12: once a departure parks the payment on its recovery checkpoint, the
+/// committed journal holds each later answer once, two equal answers at two equal prompts included.
+#[test]
+fn a_recovered_payment_journals_each_answer_after_the_departure_once() {
+    let mut runner = recovered_second_leg_checkpoint(draw_cost(1));
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ),
+        "reach guard: leg 2's Dredge prompt, got {:?}",
+        runner.state().waiting_for
+    );
+    apply(
+        runner.state_mut(),
+        P0,
+        GameAction::ChooseReplacement { index: 1 },
+    )
+    .expect("declining leg 2's Dredge accepts the draw");
+    assert!(
+        runner.state().payment_transaction.is_none(),
+        "reach guard: the payment commits"
+    );
+    let answers: Vec<_> = runner
+        .state()
+        .resolved_rules_journal
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::PromptTransition(command)) => match &command.transition {
+                ResolvedPromptTransition::Answer { prompt, answer } => {
+                    Some((prompt.clone(), answer.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(answers.len(), 2, "{answers:?}");
+    for (prompt, answer) in &answers {
+        assert!(matches!(
+            prompt,
+            WaitingFor::ReplacementChoice { player: P0, .. }
+        ));
+        assert_eq!(*answer, GameAction::ChooseReplacement { index: 1 });
+    }
+}
+
 /// The live save with every object its checkpoint's prompt lists moved to
 /// exile inside the checkpoint, as an edited save holding objects that left
 /// would have them (CR 400.7: each is a new object).
@@ -3202,6 +3440,7 @@ fn checked_restore_refuses_a_tap_creatures_prompt_whose_creatures_left() {
         filter: TypedFilter::creature()
             .controller(ControllerRef::You)
             .into(),
+        direction: engine::types::ability::TapStateChange::Tap,
     });
     checked_round_trip(runner.state()).expect("reach guard: the tap prompt restores");
     let edited = save_with_listed_objects_exiled(&runner, |waiting| match waiting {
@@ -3460,6 +3699,7 @@ fn lent_creature_tap_prompt(
                     filter: TypedFilter::creature()
                         .controller(ControllerRef::You)
                         .into(),
+                    direction: engine::types::ability::TapStateChange::Tap,
                 },
             ],
         }),
@@ -3625,9 +3865,10 @@ fn a_concession_that_removes_a_listed_graveyard_card_rederives_the_zone_choice()
         scenario.with_library_top(PlayerId(player), &STAGED_LIBRARY);
     }
     let source = scenario.add_creature(P0, "Draw Cost Source", 1, 1).id();
-    scenario
+    let mine = scenario
         .add_creature_to_graveyard(P0, "Stinkweed Imp", 1, 2)
-        .from_oracle_text(STINKWEED_IMP_ORACLE);
+        .from_oracle_text(STINKWEED_IMP_ORACLE)
+        .id();
     let theirs = scenario
         .add_creature_to_graveyard(PlayerId(3), "Their Graveyard Creature", 1, 1)
         .id();
@@ -3639,7 +3880,7 @@ fn a_concession_that_removes_a_listed_graveyard_card_rederives_the_zone_choice()
                 AbilityCost::Exile {
                     count: 1,
                     zone: Some(Zone::Graveyard),
-                    filter: None,
+                    filter: Some(TargetFilter::Typed(TypedFilter::card())),
                 },
             ],
         }),
@@ -3657,10 +3898,9 @@ fn a_concession_that_removes_a_listed_graveyard_card_rederives_the_zone_choice()
             state.waiting_for
         );
     };
-    assert!(
-        cards.contains(&theirs),
-        "reach guard: P3's graveyard card is listed: {cards:?}"
-    );
+    assert_eq!(cards.len(), 2);
+    assert!(cards.contains(&mine));
+    assert!(cards.contains(&theirs));
     let hand_before = state.players[P0.0 as usize].hand.len();
 
     apply(
@@ -3681,11 +3921,7 @@ fn a_concession_that_removes_a_listed_graveyard_card_rederives_the_zone_choice()
     let WaitingFor::EffectZoneChoice { cards, .. } = &state.waiting_for else {
         panic!("leg 2 still asks: {:?}", state.waiting_for);
     };
-    assert!(
-        !cards.is_empty() && !cards.contains(&theirs),
-        "P3's card is no longer listed: {cards:?}"
-    );
-    let mine = cards[0];
+    assert_eq!(cards.as_slice(), &[mine]);
     let mut restored = checked_round_trip(state).expect("the re-derived prompt restores");
     apply(
         &mut restored,

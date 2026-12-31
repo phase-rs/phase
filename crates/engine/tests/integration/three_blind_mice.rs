@@ -21,9 +21,10 @@
 //! copy and silently no-opped.
 //!
 //! This test drives the real turn-based-action path that adds lore counters
-//! on the controller's precombat main phases (CR 714.3c) and resolves the
+//! on the controller's precombat main phases (CR 715.3c) and resolves the
 //! stack, verifying Chapter II actually creates a copy of the targeted token.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameScenario;
 use engine::game::zones::create_object;
 use engine::types::card_type::CoreType;
@@ -70,14 +71,15 @@ fn three_blind_mice_chapter_ii_copies_targeted_token_on_second_lore_counter() {
         let mouse = state.objects.get_mut(&mouse_id).unwrap();
         mouse.is_token = true;
         mouse.card_types.core_types.push(CoreType::Creature);
-        mouse.power = Some(1);
-        mouse.toughness = Some(1);
+        mouse.set_power(Some(1));
+        mouse.set_toughness(Some(1));
 
         let saga = state.objects.get_mut(&saga_id).unwrap();
-        saga.counters.insert(CounterType::Lore, 1);
+        saga.counters_mut(Reader::Outside)
+            .insert(CounterType::Lore, 1);
 
         // Park at the end of P0's turn 1 so the next precombat main phase we
-        // drive through belongs to P0 again (turn 3), where CR 714.3c adds
+        // drive through belongs to P0 again (turn 3), where CR 715.3c adds
         // the Saga's second lore counter.
         state.turn_number = 1;
         state.active_player = P0;
@@ -88,7 +90,7 @@ fn three_blind_mice_chapter_ii_copies_targeted_token_on_second_lore_counter() {
 
     // Walk through the rest of turn 1, all of P1's turn 2, and into P0's
     // turn 3 precombat main -- the turn-based action that adds the Saga's
-    // second lore counter (CR 714.3c) and triggers Chapter II.
+    // second lore counter (CR 715.3c) and triggers Chapter II.
     runner.advance_to_phase(Phase::PreCombatMain); // lands on P1's PreCombatMain (turn 2)
     runner.pass_both_players();
     runner.advance_to_phase(Phase::PreCombatMain); // lands on P0's PreCombatMain (turn 3)
@@ -97,7 +99,11 @@ fn three_blind_mice_chapter_ii_copies_targeted_token_on_second_lore_counter() {
         .state()
         .objects
         .get(&saga_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Lore).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Lore)
+                .copied()
+        })
         .unwrap_or(0);
     assert_eq!(
         lore, 2,

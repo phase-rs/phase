@@ -144,6 +144,7 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::types::ability::{
         Effect, QuantityExpr, QuantityRef, TargetFilter, ThisWayCause, TypeFilter, TypedFilter,
     };
@@ -250,7 +251,10 @@ mod tests {
             .find(|object| object.name == "Incubator")
             .expect("Sunfall creates an Incubator");
         assert_eq!(
-            incubator.counters.get(&CounterType::Plus1Plus1).copied(),
+            incubator
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             Some(4),
             "the Incubator must get one counter for each creature exiled"
         );
@@ -391,7 +395,10 @@ mod tests {
         // (post-replacement) counter count, not a pre-resolution state.
         let incubator = state.objects.get(&zone_change.0).unwrap();
         assert_eq!(
-            incubator.counters.get(&CounterType::Plus1Plus1).copied(),
+            incubator
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
             Some(count)
         );
     }
@@ -466,7 +473,12 @@ mod tests {
         assert!(inc.color.is_empty()); // colorless
         assert_eq!(inc.name, "Incubator");
         // 3 +1/+1 counters
-        assert_eq!(inc.counters.get(&CounterType::Plus1Plus1).copied(), Some(3));
+        assert_eq!(
+            inc.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(3)
+        );
         assert_eq!(inc.abilities.len(), 1);
         assert!(matches!(*inc.abilities[0].effect, Effect::Transform { .. }));
         assert!(inc.back_face.is_some());
@@ -489,7 +501,7 @@ mod tests {
         assert_eq!(incubators.len(), 1);
         assert_eq!(
             incubators[0]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied(),
             None

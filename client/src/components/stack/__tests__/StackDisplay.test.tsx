@@ -1,11 +1,14 @@
 import type { ReactNode } from "react";
 import type * as Motion from "framer-motion";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
-import type { CardPrinting, GameState, StackEntryDisplay } from "../../../adapter/types.ts";
+import type { CardPrinting, GameEvent, GameState, StackEntryDisplay } from "../../../adapter/types.ts";
 import { StackDisplay } from "../StackDisplay.tsx";
+import { stackSlideWaitMs } from "../../../animation/boardMotion.ts";
+import { normalizeEvents } from "../../../animation/eventNormalizer.ts";
 import { dispatchAction } from "../../../game/dispatch.ts";
+import { useAnimationStore } from "../../../stores/animationStore.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
@@ -158,12 +161,35 @@ function row(id: number) {
 
 let nextFrame = 0;
 const frames = new Map<number, FrameRequestCallback>();
+let ahead = 0;
 function frame() {
   act(() => {
     const pending = [...frames.values()];
     frames.clear();
-    for (const callback of pending) callback(performance.now());
+    for (const callback of pending) callback(performance.now() + ahead);
   });
+}
+/** Draws until every arrow has come out and has its strength. */
+function settleArrows() {
+  for (let count = 0; count < 12; count++) {
+    ahead += 50;
+    frame();
+  }
+}
+/** The arrow of a stack entry's first target: its strength, and where it starts and ends across. */
+function spellArrow(id: number) {
+  const arrow = document.querySelector(`[data-arrow-key="${id}-0"]`);
+  return arrow && {
+    strength: Number(arrow.getAttribute("opacity")),
+    startX: Number(arrow.querySelector("[data-arrow-line]")!.getAttribute("d")!.split(" ")[1]),
+    tipX: Number(/translate\((\S+)/.exec(arrow.querySelector("[data-arrow-head]")!.getAttribute("transform")!)![1]),
+  };
+}
+/** The one arrow at full strength is this entry's. */
+function expectActiveArrow(id: number) {
+  settleArrows();
+  const strong = Array.from(document.querySelectorAll("[data-arrow-key]")).filter((arrow) => arrow.getAttribute("opacity") === "1");
+  expect(strong.map((arrow) => arrow.getAttribute("data-arrow-key"))).toEqual([`${id}-0`]);
 }
 
 describe("StackDisplay real grouped surfaces", () => {
@@ -227,6 +253,145 @@ describe("StackDisplay real grouped surfaces", () => {
     }
   });
 
+  it("reports the stack-slide wait once for a countered spell leaving in two beats", () => {
+    const remand = 30;
+    const victim = 21;
+    const counter = 22;
+    const card = (id: number, name: string, zone: "Stack" | "Graveyard") => buildGameObject({
+      id, owner: 0, controller: 0, name, zone, display_visible_to_viewer: true,
+    });
+    const pre = buildGameState({
+      objects: buildObjectMap(
+        card(remand, "Remand", "Stack"),
+        card(victim, "Lightning Bolt", "Stack"),
+        card(counter, "Counterspell", "Stack"),
+      ),
+      stack: [remand, victim, counter].map((id) => buildStackEntry({ id, source_id: id, controller: 0 })),
+    });
+    const post = buildGameState({
+      objects: buildObjectMap(
+        card(remand, "Remand", "Stack"),
+        card(victim, "Lightning Bolt", "Graveyard"),
+        card(counter, "Counterspell", "Graveyard"),
+      ),
+      stack: [buildStackEntry({ id: remand, source_id: remand, controller: 0 })],
+    });
+    // The engine's order for a Counterspell: the victim leaves before the
+    // counter's resolution, and the counter itself leaves after it.
+    const events: GameEvent[] = [
+      { type: "SpellCountered", data: { object_id: victim, countered_by: counter } },
+      { type: "ZoneChanged", data: { object_id: victim, from: "Stack", to: "Graveyard" } },
+      { type: "EffectResolved", data: { kind: "Counter", source_id: counter } },
+      { type: "ZoneChanged", data: { object_id: counter, from: "Stack", to: "Graveyard" } },
+    ];
+    const steps = normalizeEvents(events);
+    expect(steps.map((step) => step.effects.map(({ event }) => event.type))).toEqual([
+      ["SpellCountered", "ZoneChanged"],
+      ["EffectResolved", "ZoneChanged"],
+    ]);
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.getAttribute("data-testid") === "stack-panel"
+        ? new DOMRect(200, 100, 240, 400)
+        : originalRect.call(this);
+    };
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const { unmount } = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    try {
+      act(() => {
+        useGameStore.setState({ gameState: pre, lastCommittedSeq: 0 });
+        const animation = useAnimationStore.getState();
+        animation.clearQueue();
+        animation.setAnimationNewState(post);
+        animation.enqueueSteps(steps, 1);
+      });
+      const step0 = useAnimationStore.getState().activeStep!;
+      const step1 = useAnimationStore.getState().queue[0]!;
+      expect(stackSlideWaitMs(step0)).toBe(400);
+      // Let the reservation land, then let the first beat end.
+      act(() => { vi.advanceTimersByTime(220); });
+      act(() => { useAnimationStore.getState().advanceStep(); });
+      const second = useAnimationStore.getState().activeStep!;
+      expect(second).not.toBe(step0);
+      expect(second.effects.map(({ event }) => event.type)).toEqual(step1.effects.map(({ event }) => event.type));
+      expect(stackSlideWaitMs(second)).toBe(0);
+    } finally {
+      unmount();
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      act(() => useAnimationStore.getState().clearQueue());
+      vi.useRealTimers();
+    }
+  });
+
+  it("records no stack-slide wait for a cancelled cast return with another entry remaining", () => {
+    const state = seed({ printings: [printingA, printingB], grouped: false, holdCatalog: true });
+    const next = buildGameState({ ...state, stack: [state.stack[1]!] });
+    const cancelled: GameEvent = {
+      type: "SpellCastCancelled",
+      data: { player_id: 0, object_id: 10, returned_to: "Hand" },
+    };
+    const steps = normalizeEvents([cancelled]);
+    expect(steps).toHaveLength(1);
+    expect(steps[0]?.effects).toHaveLength(1);
+    expect(steps[0]?.effects[0]).toMatchObject({ event: cancelled, duration: 0, boardFlightPacing: 1 });
+    expect(steps[0]?.duration).toBe(0);
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.getAttribute("data-testid") === "stack-panel"
+        ? new DOMRect(200, 100, 240, 400)
+        : originalRect.call(this);
+    };
+    const { unmount } = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    try {
+      act(() => {
+        useGameStore.setState({ lastCommittedSeq: 0 });
+        const animation = useAnimationStore.getState();
+        animation.clearQueue();
+        animation.setAnimationNewState(next);
+        animation.enqueueSteps(steps, 1);
+      });
+      const step = useAnimationStore.getState().activeStep!;
+      expect(step.effects).toEqual(steps[0]!.effects);
+      expect(stackSlideWaitMs(step)).toBe(0);
+    } finally {
+      unmount();
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      act(() => useAnimationStore.getState().clearQueue());
+    }
+  });
+
+  it("reports the stack-slide wait only while its slide is shown", () => {
+    const state = seed({ printings: [printingA], grouped: false, holdCatalog: true });
+    const next = buildGameState({
+      ...state,
+      stack: [...state.stack, buildStackEntry({ id: 99, source_id: 1099, controller: 0 })],
+    });
+    const cast = { type: "SpellCast", data: { card_id: 99, controller: 0, object_id: 99 } } as const;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      return this.getAttribute("data-testid") === "stack-panel"
+        ? new DOMRect(200, 100, 240, 400)
+        : originalRect.call(this);
+    };
+    const { unmount } = render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    try {
+      act(() => {
+        useGameStore.setState({ lastCommittedSeq: 0 });
+        const animation = useAnimationStore.getState();
+        animation.clearQueue();
+        animation.setAnimationNewState(next);
+        animation.enqueueSteps([{ effects: [{ event: cast, duration: 0, boardFlightPacing: 1 }], duration: 0 }], 1);
+      });
+      const step = useAnimationStore.getState().activeStep!;
+      expect(stackSlideWaitMs(step)).toBe(340);
+      unmount();
+      expect(stackSlideWaitMs(step)).toBeUndefined();
+    } finally {
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
+      act(() => useAnimationStore.getState().clearQueue());
+    }
+  });
+
   it("splits one Forest printing by delivered provenance", () => {
     const owner = { set_code: "m21", collector_number: "272" };
     const automatic = { ...owner, automatic_art_catalog_version: 1 };
@@ -254,7 +419,13 @@ describe("StackDisplay real grouped surfaces", () => {
     expect(renderedIds()).toEqual([10, 11, 12]);
     expect(screen.queryByText("×3")).toBeNull();
     expect(screen.getByText("Stack").parentElement).toHaveTextContent("3");
-    await waitFor(() => expect(container.querySelectorAll(`img[src="/${V}.jpg"]`)).toHaveLength(3));
+    // Each row shows art at once: the viewer's while the printings are held, or, once a printing is admitted (this file's gate
+    // opens once for all its tests), that printing's own image without waiting on the visual-pack repository.
+    await waitFor(() => {
+      const shown = Array.from(container.querySelectorAll("img[src]"), (img) => img.getAttribute("src"));
+      expect(shown).toHaveLength(3);
+      for (const src of shown) expect(src).toMatch(new RegExp(`^/${V}\\.jpg$|${A}|${B}`));
+    });
     admitCatalog();
     await waitFor(() => {
       expect(row(10).querySelector("img")).toHaveAttribute("src", `/${A}.jpg`);
@@ -656,20 +827,20 @@ describe("StackDisplay real grouped surfaces", () => {
         act(() => usePreferencesStore.getState().setShowOwnerPrintings(enabled));
         frame();
         expect(renderedIds()).toEqual(enabled ? [10, 11, 20] : [10, 20]);
-        const targetArc = Array.from(document.querySelectorAll<SVGPathElement>('path[fill="none"]'))
-          .find((path) => path.getAttribute("d")?.startsWith("M 840 460 "))!;
-        expect(targetArc).toHaveAttribute("d", expect.stringMatching(enabled ? / 440 160$/ : / 140 160$/));
+        settleArrows();
+        const { startX, tipX } = spellArrow(20)!;
+        expect(startX).toBeCloseTo(840, 0);
+        // On the drawn card that stands for the target: 11 itself, or 10 for its group.
+        expect(tipX).toBeGreaterThan(enabled ? 400 : 100);
+        expect(tipX).toBeLessThan(enabled ? 480 : 180);
         for (const id of renderedIds()) {
           fireEvent.mouseEnter(row(id));
           act(() => vi.advanceTimersByTime(200));
           frame();
           expect(row(id)).toHaveStyle({ zIndex: renderedIds().length + 1 });
-          const rectX = id === 10 ? 140 : id === 11 ? 440 : 840;
-          const active = Array.from(document.querySelectorAll<SVGPathElement>('path[fill="none"]'))
-            .find((path) => path.getAttribute("d")?.startsWith(`M ${rectX} `))!;
-          expect(active).toHaveAttribute("stroke", "#C9B037");
-          expect(active).toHaveAttribute("opacity", "1");
-          expect(document.querySelectorAll('path[fill="none"][stroke="#C9B037"]')).toHaveLength(1);
+          // The arrows answer a moment later than the card.
+          act(() => vi.advanceTimersByTime(200));
+          expectActiveArrow(id);
           fireEvent.mouseLeave(row(id));
         }
       }
@@ -703,12 +874,8 @@ describe("StackDisplay real grouped surfaces", () => {
     try {
       render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
       expect(renderedIds()).toEqual([10]);
-      frame();
-      const arc = Array.from(document.querySelectorAll<SVGPathElement>('path[fill="none"]'))
-        .find((path) => path.getAttribute("d")?.startsWith("M 140 160 "));
-      expect(arc).toBeDefined();
-      expect(arc).toHaveAttribute("stroke", "#C9B037");
-      expect(arc).toHaveAttribute("opacity", "1");
+      expectActiveArrow(10);
+      expect(spellArrow(10)!.startX).toBeCloseTo(140, 0);
     } finally {
       hud.remove();
     }
@@ -731,11 +898,11 @@ describe("StackDisplay real grouped surfaces", () => {
     const hud = document.createElement("div");
     hud.dataset.playerHud = "1";
     document.body.appendChild(hud);
+    // The arrows answer a moment later than the card.
     const expectActive = (id: number) => {
-      frame();
-      const active = document.querySelectorAll('path[fill="none"][stroke="#C9B037"]');
-      expect(active).toHaveLength(1);
-      expect(active[0]).toHaveAttribute("d", expect.stringMatching(`^M ${140 + (id - 10) * 300} 160 `));
+      act(() => vi.advanceTimersByTime(200));
+      expectActiveArrow(id);
+      expect(spellArrow(id)!.startX).toBeCloseTo(140 + (id - 10) * 300, 0);
     };
     // A covered row takes the hover once the pointer rests on it.
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
@@ -768,6 +935,46 @@ describe("StackDisplay real grouped surfaces", () => {
       vi.useRealTimers();
       hud.remove();
     }
+  });
+
+  it("keeps the bolt-opened bubble's entry when a press lands on the moving bubble", () => {
+    const ability = (id: number, name: string) => buildStackEntry({
+      id,
+      source_id: id,
+      controller: 0,
+      kind: { type: "TriggeredAbility", data: { source_id: id, ability: { targets: [] }, source_name: name } },
+    });
+    const state = buildGameState({
+      objects: {},
+      stack: [ability(10, "Eternal Witness"), ability(11, "Primeval Titan")],
+    });
+    act(() => useGameStore.setState({ gameMode: "local", gameState: state, waitingFor: state.waiting_for }));
+    render(<StackDisplay effectiveMultiplayerBoardLayout="focused" />);
+    expect(renderedIds()).toEqual([10, 11]);
+
+    // Claim the covered entry through its bolt: its bubble, not the top entry's, shows.
+    fireEvent.click(within(row(10)).getByTestId("stack-callout-toggle"));
+    expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(within(row(11)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
+    const bubble = screen.getByTestId("stack-callout");
+    expect(bubble).toHaveAttribute("data-stack-callout-moving");
+    expect(bubble).toHaveAttribute("aria-label", expect.stringContaining("Eternal Witness"));
+
+    const pressOn = (target: Element) => act(() => {
+      target.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, button: 0, clientX: 5, clientY: 5, pointerId: 1, pointerType: "mouse",
+      }));
+    });
+
+    pressOn(screen.getByTestId("stack-callout-content"));
+    expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(within(row(11)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByTestId("stack-callout")).toHaveAttribute("aria-label", expect.stringContaining("Eternal Witness"));
+
+    pressOn(document.body);
+    expect(within(row(10)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "false");
+    expect(within(row(11)).getByTestId("stack-callout-toggle")).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByTestId("stack-callout")).toHaveAttribute("aria-label", expect.stringContaining("Primeval Titan"));
   });
 });
 

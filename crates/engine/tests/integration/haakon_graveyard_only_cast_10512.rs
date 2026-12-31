@@ -15,9 +15,13 @@
 //! a refusal can only come from the restriction, and every refusal row is paired
 //! with a Grizzly Bears control through the same production route.
 
-use engine::game::scenario::{GameRunner, GameScenario, P0};
+use engine::game::object_reads::Reader;
+use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
-use engine::types::ability::{CastingRestriction, Effect, TargetFilter};
+use engine::types::ability::{
+    CastingRestriction, ContinuousModification, Effect, FilterProp, StaticDefinition, TargetFilter,
+    TypedFilter,
+};
 use engine::types::actions::{CastChoice, GameAction};
 use engine::types::game_state::{CastOfferKind, CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -31,6 +35,7 @@ use ManaType::{Black, Blue, Colorless, Green, Red, White};
 const HAAKON_NAME: &str = "Haakon, Stromgald Scourge";
 const HAAKON: &str = "You may cast this card from your graveyard, but not from anywhere else.\nAs long as Haakon is on the battlefield, you may cast Knight spells from your graveyard.\nWhen Haakon dies, you lose 2 life.";
 const BEARS: &str = "Grizzly Bears";
+const HUMILITY: &str = "All creatures lose all abilities and have base power and toughness 1/1.";
 const APPRAISER_NAME: &str = "Geological Appraiser";
 const APPRAISER: &str = "When this creature enters, if you cast it, discover 3. (Exile cards from the top of your library until you exile a nonland card with mana value 3 or less. Cast it without paying its mana cost or put it into your hand. Put the rest on the bottom in a random order.)";
 const SHIKO_NAME: &str = "Shiko, Paragon of the Way";
@@ -218,6 +223,76 @@ fn haakon_casts_from_graveyard() {
         "Haakon resolves"
     );
     assert!(pool_is_empty(&r), "Haakon's {{1}}{{B}}{{B}} was paid");
+}
+
+// --- Ability-removing effects ---------------------------------------------
+
+/// P1's battlefield permanent that removes abilities from everything `affected` matches.
+fn add_ability_remover(s: &mut GameScenario, name: &str, affected: TargetFilter) {
+    s.add_creature(engine::game::scenario::P1, name, 1, 1)
+        .with_static_definition(
+            StaticDefinition::continuous()
+                .affected(affected)
+                .modifications(vec![ContinuousModification::RemoveAllAbilities]),
+        );
+}
+
+fn haakon_in_graveyard_with(name: &str, affected: TargetFilter) -> (GameRunner, ObjectId) {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let haakon = add_haakon(&mut s, Zone::Graveyard);
+    add_ability_remover(&mut s, name, affected);
+    let mut r = build(s);
+    add_mana(&mut r, HAAKON_MANA);
+    (r, haakon)
+}
+
+/// CR 113.6 + CR 604.1 / CR 109.2: Yixlid Jailer ("Cards in graveyards lose all
+/// abilities.") reaches the graveyard, so Haakon's own permission is stripped
+/// through the shared graveyard-permission filter: not offered, not accepted.
+#[test]
+fn yixlid_jailer_stops_haakons_graveyard_cast() {
+    let (mut r, haakon) = haakon_in_graveyard_with(
+        "Yixlid Jailer",
+        TargetFilter::Typed(TypedFilter::card().properties(vec![FilterProp::InZone {
+            zone: Zone::Graveyard,
+        }])),
+    );
+    assert!(!offered(&r, haakon), "not offered under Jailer");
+    assert_cast_refused(&mut r, haakon);
+}
+
+/// CR 109.2: Humility ("All creatures lose all abilities...") names a bare
+/// card type, which means permanents on the battlefield; it can't reach Haakon
+/// in the graveyard, so his graveyard cast still works.
+#[test]
+fn humility_does_not_stop_haakons_graveyard_cast() {
+    let mut s = GameScenario::new();
+    s.at_phase(Phase::PreCombatMain);
+    let haakon = add_haakon(&mut s, Zone::Graveyard);
+    // Humility is an enchantment: its creature filter excludes itself, so its
+    // RemoveAllAbilities stays active instead of switching itself off.
+    let _humility = s.add_enchantment_from_oracle(P1, "Humility", HUMILITY).id();
+    let bears = s.add_real_card(P0, BEARS, Zone::Battlefield, db());
+    let mut r = build(s);
+    assert_haakon_parsed(&r, haakon);
+    // Verify that Humility's power/toughness effect makes Grizzly Bears 1/1.
+    r.state_mut().layers_dirty.mark_full();
+    engine::game::layers::flush_layers(r.state_mut());
+    let bears = &r.state().objects[&bears];
+    assert_eq!(
+        bears.power(Reader::Outside),
+        Some(1),
+        "Humility sets base power 1/1"
+    );
+    assert_eq!(
+        bears.toughness(Reader::Outside),
+        Some(1),
+        "Humility sets base toughness 1/1"
+    );
+    add_mana(&mut r, HAAKON_MANA);
+    cast_and_resolve(&mut r, haakon);
+    assert_eq!(names_in(&r, HAAKON_NAME, Zone::Battlefield), 1);
 }
 
 // --- Hand -----------------------------------------------------------------
@@ -656,7 +731,7 @@ fn control_shiko_casts_a_copy_of_bears() {
     );
 }
 
-// --- Cast a copy of a card through the legacy CopySpell -> CastFromZone chain ---
+// --- Cast a copy of a card through the CopySpell -> CastFromZone chain ---
 //
 // CR 707.12: Isochron Scepter copies its imprinted card in exile and casts the
 // copy. Haakon (a creature card) can't be a source on this route, so these rows
@@ -737,7 +812,7 @@ fn isochron_copy(card: Imprint) -> IsochronCopy {
             WaitingFor::OptionalEffectChoice { .. } => {
                 r.act(GameAction::DecideOptionalEffect { accept: true })
             }
-            WaitingFor::CopyRetarget { .. } => {
+            WaitingFor::TargetSelection { .. } => {
                 announced = true;
                 r.act(GameAction::ChooseTarget {
                     target: Some(engine::types::ability::TargetRef::Player(
@@ -765,14 +840,18 @@ struct IsochronCopy {
     r: GameRunner,
     imprint: ObjectId,
     events: Vec<engine::types::events::GameEvent>,
-    /// The copy's announcement walk (`CopyRetarget`) opened.
+    /// The copy's target prompt opened.
     announced: bool,
 }
 
-fn copied(events: &[engine::types::events::GameEvent], original: ObjectId) -> bool {
+/// CR 707.12: the Scepter made a copy of the card named `name`, in exile.
+fn copied(events: &[engine::types::events::GameEvent], name: &str) -> bool {
     events.iter().any(|e| {
-        matches!(e, engine::types::events::GameEvent::SpellCopied { original_id, .. }
-            if *original_id == original)
+        matches!(e, engine::types::events::GameEvent::EffectResolved {
+            kind: engine::types::ability::EffectKind::CopySpell,
+            subject: Some(copy),
+            ..
+        } if copy.name == name && copy.zone == Zone::Exile)
     })
 }
 
@@ -793,9 +872,8 @@ fn copies_left(r: &GameRunner, name: &str, original: ObjectId) -> usize {
         .count()
 }
 
-/// Targeted copy: an admitted copy completes through its announcement walk
-/// (`CopyRetarget`, CopyWalk::Announce). The graveyard-only copy, created in
-/// exile, is refused before that walk opens.
+/// Targeted copy: an admitted copy asks for its target. The graveyard-only copy,
+/// created in exile, is refused before that.
 #[test]
 fn isochron_cannot_cast_a_copy_restricted_to_the_graveyard() {
     let c = isochron_copy(Imprint::Synthetic("Graveyard Shock", GRAVEYARD_ONLY_SHOCK));
@@ -808,7 +886,7 @@ fn isochron_cannot_cast_a_copy_restricted_to_the_graveyard() {
         "reach: the imprint carries the restriction"
     );
     assert!(
-        copied(&c.events, c.imprint),
+        copied(&c.events, &c.r.state().objects[&c.imprint].name),
         "reach: Isochron copied the card"
     );
     assert!(!c.announced, "the refused copy must not be announced");
@@ -821,8 +899,7 @@ fn isochron_cannot_cast_a_copy_restricted_to_the_graveyard() {
     );
 }
 
-/// Untargeted copy (immediate completion, no announcement walk): refused the
-/// same way.
+/// Untargeted copy (no target prompt): refused the same way.
 #[test]
 fn isochron_cannot_cast_an_untargeted_copy_restricted_to_the_graveyard() {
     let c = isochron_copy(Imprint::Synthetic(
@@ -830,7 +907,7 @@ fn isochron_cannot_cast_an_untargeted_copy_restricted_to_the_graveyard() {
         GRAVEYARD_ONLY_INSIGHT,
     ));
     assert!(
-        copied(&c.events, c.imprint),
+        copied(&c.events, &c.r.state().objects[&c.imprint].name),
         "reach: Isochron copied the card"
     );
     assert!(!copy_cast(&c.r), "the copy must not be cast");
@@ -842,19 +919,15 @@ fn isochron_cannot_cast_an_untargeted_copy_restricted_to_the_graveyard() {
     );
 }
 
-/// Provenance: a copy restricted to exile, created in exile, is cast through
-/// its announcement walk.
+/// Provenance: a copy restricted to exile, created in exile, is cast.
 #[test]
 fn isochron_casts_a_copy_restricted_to_exile() {
     let c = isochron_copy(Imprint::Synthetic("Exile Shock", EXILE_ONLY_SHOCK));
     assert!(
-        copied(&c.events, c.imprint),
+        copied(&c.events, &c.r.state().objects[&c.imprint].name),
         "reach: Isochron copied the card"
     );
-    assert!(
-        c.announced,
-        "the copy completed through its announcement walk"
-    );
+    assert!(c.announced, "the copy asked for its target");
     assert!(copy_cast(&c.r), "the exile-origin copy is cast");
     assert_eq!(c.r.state().players[1].life, 18, "the copy dealt 2 damage");
 }
@@ -862,11 +935,11 @@ fn isochron_casts_a_copy_restricted_to_exile() {
 #[test]
 fn control_isochron_casts_a_copy_of_shock() {
     let c = isochron_copy(Imprint::Real("Shock"));
-    assert!(copied(&c.events, c.imprint), "reach: Isochron copied Shock");
     assert!(
-        c.announced,
-        "Shock's copy completed through its announcement walk"
+        copied(&c.events, &c.r.state().objects[&c.imprint].name),
+        "reach: Isochron copied Shock"
     );
+    assert!(c.announced, "Shock's copy asked for its target");
     assert!(copy_cast(&c.r));
     assert_eq!(c.r.state().players[1].life, 18);
 }
@@ -875,7 +948,7 @@ fn control_isochron_casts_a_copy_of_shock() {
 fn control_isochron_casts_an_untargeted_unrestricted_copy() {
     let c = isochron_copy(Imprint::Synthetic("Plain Insight", PLAIN_INSIGHT));
     assert!(
-        copied(&c.events, c.imprint),
+        copied(&c.events, &c.r.state().objects[&c.imprint].name),
         "reach: Isochron copied the card"
     );
     assert!(
@@ -904,6 +977,8 @@ struct TinybonesBoard {
     stolen: ObjectId,
     /// The paid-cast offer named the stolen card.
     offered: bool,
+    /// Any paid-cast offer opened during the trigger's resolution.
+    cast_offer_seen: bool,
 }
 
 /// P0's Tinybones attacks P1 unblocked; P1's graveyard holds `stolen` (and the
@@ -940,7 +1015,7 @@ fn tinybones_steals(steal_haakon: bool, mana: &[ManaType]) -> TinybonesBoard {
     r.declare_attackers(&[(tinybones, engine::game::combat::AttackTarget::Player(P1))])
         .expect("Tinybones attacks P1");
     let mut offered = false;
-    let mut cast_tried = false;
+    let mut cast_offer_seen = false;
     for _ in 0..40 {
         let result = match r.state().waiting_for.clone() {
             WaitingFor::DeclareBlockers { .. } => r.declare_blockers(&[]),
@@ -954,9 +1029,9 @@ fn tinybones_steals(steal_haakon: bool, mana: &[ManaType]) -> TinybonesBoard {
             WaitingFor::CastOffer {
                 kind: CastOfferKind::GraveyardPaidCast { hit_card, .. },
                 ..
-            } if !cast_tried => {
+            } if !cast_offer_seen => {
                 offered = hit_card == stolen;
-                cast_tried = true;
+                cast_offer_seen = true;
                 add_mana(&mut r, mana);
                 match r.act(GameAction::GraveyardPaidCastChoice {
                     choice: CastChoice::Cast,
@@ -986,7 +1061,7 @@ fn tinybones_steals(steal_haakon: bool, mana: &[ManaType]) -> TinybonesBoard {
         };
         result.expect("drive Tinybones' attack");
     }
-    assert!(cast_tried, "reach: Tinybones' paid-cast offer appeared");
+    assert_eq!(r.life(P1), 19, "reach: Tinybones dealt combat damage to P1");
     // The offering resolution and combat finished: the loop above can also stop
     // by running out of actions.
     assert!(
@@ -1004,14 +1079,24 @@ fn tinybones_steals(steal_haakon: bool, mana: &[ManaType]) -> TinybonesBoard {
         Phase::PostCombatMain,
         "combat must have finished"
     );
-    TinybonesBoard { r, stolen, offered }
+    TinybonesBoard {
+        r,
+        stolen,
+        offered,
+        cast_offer_seen,
+    }
 }
 
-/// CR 109.5 + CR 601.3: P0 can't cast P1's Haakon from P1's graveyard.
+/// CR 109.5 + CR 601.3 + CR 608.2d: P0 can't cast P1's Haakon from P1's
+/// graveyard, so the paid-cast offer never opens.
 #[test]
 fn tinybones_cannot_cast_an_opponents_haakon_from_their_graveyard() {
     let b = tinybones_steals(true, HAAKON_MANA);
-    assert!(b.offered, "reach: the offer named Haakon");
+    assert!(
+        !b.cast_offer_seen,
+        "CR 608.2d: an impossible cast must not open an offer"
+    );
+    assert!(!b.offered, "no paid-cast offer named Haakon");
     assert_haakon_parsed(&b.r, b.stolen);
     assert_eq!(
         b.r.state().objects[&b.stolen].zone,
@@ -1026,6 +1111,7 @@ fn tinybones_cannot_cast_an_opponents_haakon_from_their_graveyard() {
 #[test]
 fn control_tinybones_casts_an_opponents_bears_from_their_graveyard() {
     let b = tinybones_steals(false, BEARS_MANA);
+    assert!(b.cast_offer_seen, "reach: the paid-cast offer appeared");
     assert!(b.offered, "reach: the offer named the Bears");
     let bears = object_named_in(&b.r, BEARS, Zone::Battlefield);
     assert_eq!(

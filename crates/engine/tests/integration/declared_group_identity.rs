@@ -2,6 +2,7 @@
 //! delayed trigger's install (CR 608.2c, CR 115.1a, CR 603.7a). Three seats: caster P0,
 //! declared players P1 / P2.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{
     AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind, ChosenGroupId, Comparator,
@@ -211,7 +212,7 @@ impl Announced {
                 (
                     name.clone(),
                     self.runner.state().objects[id]
-                        .counters
+                        .counters(Reader::Outside)
                         .get(&CounterType::Plus1Plus1)
                         .copied()
                         .unwrap_or(0),
@@ -523,9 +524,8 @@ fn seed_records(state: &mut GameState) {
         .find(|o| o.name == "Bear" && o.controller == P1)
         .expect("P1's Bear")
         .id;
-    state
-        .counter_added_this_turn
-        .push_back(engine::types::game_state::CounterAddedRecord {
+    state.counter_added_this_turn.insert(
+        engine::types::game_state::CounterAddedRecord {
             actor: P1,
             object_id: bear,
             incarnation: Some(0),
@@ -536,14 +536,13 @@ fn seed_records(state: &mut GameState) {
             subtypes: vec![],
             supertypes: vec![],
             keywords: vec![],
-            power: Some(2),
-            toughness: Some(2),
             colors: vec![],
             mana_value: 0,
             controller: P1,
             owner: P1,
-            counters: Default::default(),
-        });
+        },
+        std::num::NonZeroU32::MIN,
+    );
     state
         .damage_dealt_this_turn
         .push_back(engine::types::game_state::DamageRecord {
@@ -1455,6 +1454,7 @@ fn may_draw() -> AbilityDefinition {
 fn unless_lose() -> AbilityDefinition {
     let mut payload = def(lose(dp(G)));
     payload.unless_pay = Some(UnlessPayModifier {
+        kind: Default::default(),
         cost: AbilityCost::Mana {
             cost: ManaCost::generic(1),
         },
@@ -2059,6 +2059,7 @@ fn damage_dealt(comparator: Comparator, n: i32) -> AbilityCondition {
             group_by: None,
             damage_kind: engine::types::ability::DamageKindFilter::Any,
             channel: engine::types::ability::DamageChannel::Total,
+            window: engine::types::ability::TurnWindow::ThisTurn,
         },
         comparator,
         n,

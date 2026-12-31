@@ -4,6 +4,7 @@
 //! https://github.com/phase-rs/phase/issues/1135
 
 use engine::game::game_object::PhaseOutCause;
+use engine::game::object_reads::Reader;
 use engine::game::phasing::phase_out_object;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::identifiers::ObjectId;
@@ -91,7 +92,7 @@ fn ents_fury_fights_boosted_creature_against_opponent_creature() {
         "the wolf deals 2 noncombat fight damage back to the bear; observed damage events: {damage_events:?}"
     );
     assert_eq!(
-        outcome.state().objects[&bear].damage_marked,
+        outcome.state().objects[&bear].damage_marked(Reader::Outside),
         2,
         "wolf must deal its power in fight damage back to bear"
     );
@@ -132,12 +133,12 @@ fn ents_fury_fight_fizzles_when_opponent_phases_out_before_resolution() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&wolf].damage_marked,
+        runner.state().objects[&wolf].damage_marked(Reader::Outside),
         0,
         "phased-out opponent must not take fight damage"
     );
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         0,
         "ally must not fight when explicit opponent target is illegal"
     );

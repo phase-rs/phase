@@ -300,11 +300,11 @@ pub fn resolve(
         let Some(prompt_player) = prompt_recipient else {
             return Ok(());
         };
-        state.waiting_for = WaitingFor::ChooseManaColor {
+        state.set_waiting_for(WaitingFor::ChooseManaColor {
             player: prompt_player,
             choice,
             context: ManaChoiceContext::ResolvingEffect(Box::new(ability.clone())),
-        };
+        });
         return Ok(());
     }
 
@@ -456,30 +456,39 @@ fn complete_triggered_mana_production(
     if !is_triggered_mana_inline || total == 0 {
         return;
     }
-    let trigger_state = match state.loop_detection {
-        LoopDetectionMode::Off => ManaAbilityTriggerState::ObserversOnly,
-        LoopDetectionMode::Interactive => ManaAbilityTriggerState::Pending,
+    // CR 605.4a: every other triggered mana ability resolves right after this one, so Tournament
+    // announces the production as Interactive does whatever key is held.
+    let announces = match state.loop_detection {
+        LoopDetectionMode::Off => false,
+        LoopDetectionMode::Interactive | LoopDetectionMode::Tournament => true,
     };
-    let event = GameEvent::ManaAbilityProduced {
+    let event = |trigger_state| GameEvent::ManaAbilityProduced {
         player_id: recipient,
         source_id: ability.source_id,
-        produced,
+        produced: produced.clone(),
         resolution: ManaResolutionShare::WholeResolution { total },
         trigger_state,
     };
-    // CR 104.4b + CR 732.4: a mandatory self-retrigger inside one mana resolution
-    // (CR 605.4a) is a loop of mandatory actions.
-    if trigger_state.is_pending()
+    // CR 104.4b + CR 733.4: a mandatory self-retrigger inside one mana resolution is a loop of
+    // mandatory actions, drawn only while a recording window is open; outside every window it is
+    // left to Off's reading.
+    let retriggers = announces
         && crate::game::triggers::mana_production_retriggers_itself_mandatorily(
-            state, ability, &event,
-        )
-    {
+            state,
+            ability,
+            &event(ManaAbilityTriggerState::Pending),
+        );
+    if retriggers && state.records_loops() {
         if state.game_end.is_none() {
             super::declare_mandatory_loop_draw(state, events);
         }
-    } else {
-        events.push(event);
+        return;
     }
+    events.push(event(if announces && !retriggers {
+        ManaAbilityTriggerState::Pending
+    } else {
+        ManaAbilityTriggerState::ObserversOnly
+    }));
 }
 
 /// CR 106.3 + CR 608.2d: Complete a mana-choice prompt created while a spell
@@ -600,9 +609,9 @@ pub fn handle_choose_mana_effect(
     // player receiving mana does not thereby gain priority). Kept as prior
     // behavior rather than migrated to the active player (CR 117.3b) to stay
     // scoped to the mana-recipient fix.
-    state.waiting_for = WaitingFor::Priority {
+    state.set_waiting_for(WaitingFor::Priority {
         player: ability.controller,
-    };
+    });
     state.priority_player = ability.controller;
     super::drain_pending_continuation(state, events);
     Ok(state.waiting_for.clone())
@@ -2179,7 +2188,7 @@ mod tests {
             "Firebender".to_string(),
             Zone::Battlefield,
         );
-        state.objects.get_mut(&source).unwrap().power = Some(4);
+        state.objects.get_mut(&source).unwrap().set_power(Some(4));
         let mut ability = ResolvedAbility::new(
             Effect::Mana {
                 produced: ManaProduction::AnyOneColor {
@@ -3798,7 +3807,7 @@ mod tests {
     /// again mandatorily, so the resolution ends the game in a draw instead of emitting it.
     #[test]
     fn a_caged_sun_land_under_interactive_draws_at_its_production() {
-        use crate::types::game_state::{GameEnd, LoopDetectionMode};
+        use crate::types::game_state::{GameEnd, GameEndCause, LoopDetectionMode};
 
         let (mut state, sun, ability, forest_event) =
             sun_board(true, LoopDetectionMode::Interactive, real_caged_sun);
@@ -3810,7 +3819,13 @@ mod tests {
         );
         assert!(produced_by(&events, sun).is_empty());
         assert_eq!(game_overs(&events), 1);
-        assert_eq!(state.game_end, Some(GameEnd { winner: None }));
+        assert_eq!(
+            state.game_end,
+            Some(GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            })
+        );
         assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: None });
     }
 
@@ -3819,7 +3834,7 @@ mod tests {
     #[test]
     fn an_answered_echo_that_retriggers_itself_ends_the_game_without_resuming() {
         use crate::game::scenario::P0;
-        use crate::types::game_state::{GameEnd, LoopDetectionMode};
+        use crate::types::game_state::{GameEnd, GameEndCause, LoopDetectionMode};
 
         let (mut state, _, mut ability, mut event) =
             sun_board(true, LoopDetectionMode::Interactive, |sc| {
@@ -3876,7 +3891,13 @@ mod tests {
             1,
             "reach: the echo added the chosen type"
         );
-        assert_eq!(state.game_end, Some(GameEnd { winner: None }));
+        assert_eq!(
+            state.game_end,
+            Some(GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            })
+        );
         assert_eq!(wait, WaitingFor::GameOver { winner: None });
         assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: None });
         assert!(state.active_ability_continuation().is_some());
@@ -3894,7 +3915,7 @@ mod tests {
         use crate::game::scenario_db::GameScenarioDbExt;
         use crate::types::ability::ChosenAttribute;
         use crate::types::actions::GameAction;
-        use crate::types::game_state::{GameEnd, LoopDetectionMode};
+        use crate::types::game_state::{GameEnd, GameEndCause, LoopDetectionMode};
 
         let db = crate::test_support::shared_card_db();
         let mut sc = GameScenario::new();
@@ -3925,7 +3946,7 @@ mod tests {
             crate::game::mana_sources::activatable_mana_actions_for_player(runner.state(), P0)
                 .into_iter()
                 .find(|action| {
-                    matches!(action, GameAction::TapLandForMana { selection }
+                    matches!(action, GameAction::TapLandForMana { selection, .. }
                     | GameAction::ActivateManaSource { selection }
                     if selection.source.object_id == chamber)
                 })
@@ -3950,7 +3971,13 @@ mod tests {
                 count: 1,
             })
             .expect("the type choice applies");
-        assert_eq!(runner.state().game_end, Some(GameEnd { winner: None }));
+        assert_eq!(
+            runner.state().game_end,
+            Some(GameEnd {
+                winner: None,
+                cause: GameEndCause::MandatoryLoop,
+            })
+        );
         assert_eq!(answered.waiting_for, WaitingFor::GameOver { winner: None });
         assert_eq!(
             runner.state().waiting_for,
@@ -4120,6 +4147,7 @@ mod tests {
             let expected_state = match mode {
                 LoopDetectionMode::Off => ManaAbilityTriggerState::ObserversOnly,
                 LoopDetectionMode::Interactive => ManaAbilityTriggerState::Pending,
+                LoopDetectionMode::Tournament => unreachable!(),
             };
             assert!(
                 matches!(

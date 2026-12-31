@@ -1266,7 +1266,13 @@ fn a_face_down_permanent_turned_face_up_closes_the_window() {
     let face_down = &runner.state().objects[&willbender];
     assert_eq!(face_down.zone, Zone::Battlefield);
     assert!(face_down.face_down, "reach guard: cast face down");
-    assert_eq!((face_down.power, face_down.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            face_down.power(engine::game::object_reads::Reader::Outside),
+            face_down.toughness(engine::game::object_reads::Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     assert!(
         runner.state().players[0].mana_pool.is_empty(),
         "the face-down cast spent {{3}}"
@@ -1283,7 +1289,7 @@ fn a_face_down_permanent_turned_face_up_closes_the_window() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: willbender,
-            x: 0,
+            x: Some(0),
         })
         .expect("Willbender turns face up for its morph cost");
     let turned = &runner.state().objects[&willbender];
@@ -1473,7 +1479,7 @@ fn turning_morph_face_up_closes_undo_and_later_bounce_to_hand_redacts_identity()
         &mut runner,
         GameAction::TurnFaceUp {
             object_id: craghorn,
-            x: 0,
+            x: Some(0),
         },
     );
     assert!(!runner.state().objects[&craghorn].face_down);

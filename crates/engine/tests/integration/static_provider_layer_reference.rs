@@ -2,6 +2,7 @@
 //! March of the Machines changes Sol Ring's type in layer 4; Marvin's printed
 //! static ability must then see Sol Ring as a creature in layer 6.
 
+use engine::game::object_reads::Reader;
 use engine::types::game_state::CastPaymentMode;
 use std::sync::Arc;
 
@@ -1568,7 +1569,10 @@ fn power_toughness(
     id: engine::types::identifiers::ObjectId,
 ) -> (Option<i32>, Option<i32>) {
     let object = &runner.state().objects[&id];
-    (object.power, object.toughness)
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
 }
 
 fn self_pump() -> StaticDefinition {
@@ -2165,7 +2169,7 @@ fn prototype_color_joins_pure_grant_host_late() {
         flush_layers(runner.state_mut());
 
         if prototyped {
-            // CR 718.3b: the prototyped golem is a red 1/1 before the grant
+            // CR 719.3b: the prototyped golem is a red 1/1 before the grant
             // starts in layer 6 (CR 613.6), so it gets +1/+1.
             assert_eq!(power_toughness(&runner, golem), (Some(2), Some(2)));
             assert!(holds_static(&runner, golem, &inner));

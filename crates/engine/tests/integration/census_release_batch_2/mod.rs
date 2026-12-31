@@ -6,6 +6,7 @@
 //! Murder, Hover Barrier); only textless filler creatures and the textless planeswalker are synthetic.
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -154,12 +155,16 @@ fn target_opponent_or_planeswalker_spell() {
     let (mut r, sp, c, _pw) = opp_or_pw("Inferno Jet", INFERNO_JET);
     r.cast(sp).target_player(P1).resolve();
     assert_eq!(r.life(P1), 14, "opponent player takes 6");
-    assert_eq!(r.state().objects[&c].damage_marked, 0, "creature untouched");
+    assert_eq!(
+        r.state().objects[&c].damage_marked(Reader::Outside),
+        0,
+        "creature untouched"
+    );
     let (mut r, sp, _c, pw) = opp_or_pw("Inferno Jet", INFERNO_JET);
     r.cast(sp).target_object(pw).resolve();
     assert_eq!(r.life(P1), 20, "planeswalker target: no life loss");
     assert!(
-        r.state().objects[&pw].loyalty.unwrap_or(0) < 5,
+        r.state().objects[&pw].loyalty(Reader::Outside).unwrap_or(0) < 5,
         "planeswalker lost loyalty"
     );
 }
@@ -186,13 +191,17 @@ fn target_opponent_or_planeswalker_with_life_gain_vampiric_touch_planeswalker() 
     let (mut r, sp, c, pw) = opp_or_pw("Vampiric Touch", VAMPIRIC_TOUCH);
     r.cast(sp).target_object(pw).resolve();
     assert_eq!(
-        r.state().objects[&pw].loyalty,
+        r.state().objects[&pw].loyalty(Reader::Outside),
         Some(3),
         "planeswalker lost 2 loyalty"
     );
     assert_eq!(r.life(P1), 20, "the opposing player lost no life");
     assert_eq!(r.life(P0), 22, "the caster gained 2 life");
-    assert_eq!(r.state().objects[&c].damage_marked, 0, "creature untouched");
+    assert_eq!(
+        r.state().objects[&c].damage_marked(Reader::Outside),
+        0,
+        "creature untouched"
+    );
 }
 
 #[test]
@@ -218,7 +227,7 @@ fn target_opponent_activated_ability() {
     r.activate(sif, 0).target_object(their_creature).resolve();
     assert_eq!(r.life(P1), 17, "power 3 damage went to the opponent player");
     assert_eq!(
-        r.state().objects[&their_creature].damage_marked,
+        r.state().objects[&their_creature].damage_marked(Reader::Outside),
         0,
         "the opposing creature was not a legal target"
     );
@@ -237,7 +246,7 @@ fn target_opponent_or_planeswalker_activated_ability_syndicate_guildmage() {
     r.activate(g, 1).target_player(P1).resolve();
     assert_eq!(r.life(P1), 18, "damage went to the opponent player");
     assert_eq!(
-        r.state().objects[&c].damage_marked,
+        r.state().objects[&c].damage_marked(Reader::Outside),
         0,
         "the opposing creature took nothing"
     );
@@ -251,12 +260,16 @@ fn target_opponent_or_planeswalker_activated_ability_syndicate_guildmage_planesw
     let (mut r, g, c, pw) = guildmage_board();
     r.activate(g, 1).target_object(pw).resolve();
     assert_eq!(
-        r.state().objects[&pw].loyalty,
+        r.state().objects[&pw].loyalty(Reader::Outside),
         Some(3),
         "planeswalker lost 2 loyalty"
     );
     assert_eq!(r.life(P1), 20, "the opposing player lost no life");
-    assert_eq!(r.state().objects[&c].damage_marked, 0, "creature untouched");
+    assert_eq!(
+        r.state().objects[&c].damage_marked(Reader::Outside),
+        0,
+        "creature untouched"
+    );
 }
 
 // ---- Shape 2: "Whenever this creature deals damage to an opponent, you may draw a card."
@@ -312,7 +325,7 @@ fn heretic_cards_drawn(blocked: bool) -> (usize, u32) {
     );
     (
         r.state().players[0].hand.len() - before,
-        r.state().objects[&blocker].damage_marked,
+        r.state().objects[&blocker].damage_marked(Reader::Outside),
     )
 }
 
@@ -398,7 +411,8 @@ fn combat(preventer: Preventer, blocked: bool) -> (i32, u32) {
     r.combat_damage();
     (
         r.life(P1),
-        r.state().objects[&b].damage_marked + r.state().objects[&a].damage_marked,
+        r.state().objects[&b].damage_marked(Reader::Outside)
+            + r.state().objects[&a].damage_marked(Reader::Outside),
     )
 }
 
@@ -472,8 +486,8 @@ fn barracks_tokens(use_barracks: bool) -> Vec<TokenFacts> {
             (
                 o.color.clone(),
                 types.contains(&CoreType::Artifact) && types.contains(&CoreType::Creature),
-                o.power,
-                o.toughness,
+                o.power(Reader::Outside),
+                o.toughness(Reader::Outside),
             )
         })
         .collect()
@@ -581,7 +595,7 @@ fn entering_creature_power_arni_pump() {
         enter_creature("Arni, Renowned Champion", (1, 5), ARNI, (4, 4), false, 0);
     enter_and_settle(&mut r, e);
     assert_eq!(
-        r.state().objects[&arni].power,
+        r.state().objects[&arni].power(Reader::Outside),
         Some(5),
         "1 + entering creature's power 4"
     );
@@ -599,7 +613,7 @@ fn entering_creature_power_arni_ignores_an_opponents_creature() {
     let mut r = s.build();
     enter_and_settle(&mut r, e);
     assert_eq!(
-        r.state().objects[&arni].power,
+        r.state().objects[&arni].power(Reader::Outside),
         Some(1),
         "opponent's creature entering does not pump Arni"
     );
@@ -616,7 +630,10 @@ fn entering_creature_power_hamletback_counters() {
         0,
     );
     enter_and_settle(&mut r, e);
-    let counters: u32 = r.state().objects[&h].counters.values().sum();
+    let counters: u32 = r.state().objects[&h]
+        .counters(Reader::Outside)
+        .values()
+        .sum();
     assert_eq!(counters, 3, "entering creature's power, not the host's 6");
 }
 
@@ -633,7 +650,7 @@ fn entering_creature_pt_eldrazi_mimic() {
     enter_and_settle(&mut r, e);
     let o = &r.state().objects[&m];
     assert_eq!(
-        (o.power, o.toughness),
+        (o.power(Reader::Outside), o.toughness(Reader::Outside)),
         (Some(5), Some(4)),
         "Mimic became 5/4"
     );
@@ -653,7 +670,7 @@ fn entering_creature_pt_eldrazi_mimic_ignores_a_colored_creature() {
     enter_and_settle(&mut r, e);
     let o = &r.state().objects[&m];
     assert_eq!(
-        (o.power, o.toughness),
+        (o.power(Reader::Outside), o.toughness(Reader::Outside)),
         (Some(2), Some(1)),
         "colored enterer: no change"
     );
@@ -678,7 +695,11 @@ fn entering_creature_power_yorvo_compare() {
     for (pt, green, want, why) in cases {
         let (mut r, y, e) = enter_creature("Yorvo, Lord of Garenbrig", (0, 0), text, pt, green, 4);
         enter_and_settle(&mut r, e);
-        assert_eq!(r.state().objects[&y].power, Some(want), "{why}");
+        assert_eq!(
+            r.state().objects[&y].power(Reader::Outside),
+            Some(want),
+            "{why}"
+        );
     }
 }
 
@@ -900,7 +921,10 @@ fn vision_and_scarlet_witch_cast_trigger_uses_the_stack() {
     );
     drop(c);
     settle(&mut r);
-    let counters: u32 = r.state().objects[&v].counters.values().sum();
+    let counters: u32 = r.state().objects[&v]
+        .counters(Reader::Outside)
+        .values()
+        .sum();
     assert_eq!(counters, 1, "counter added");
     assert_eq!(r.state().players[0].mana_pool.total(), 1, "{{R}} added");
 }
@@ -925,7 +949,7 @@ fn give_priority(r: &mut GameRunner, player: PlayerId) {
 
 fn counters_on(r: &GameRunner, id: ObjectId, kind: &CounterType) -> u32 {
     r.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(kind)
         .copied()
         .unwrap_or(0)

@@ -45,6 +45,8 @@ use super::choose_creature_and_opponent_flip::{
     change_controller_effect_count, seed_for_flip, seed_for_mixed_pair,
 };
 
+use crate::support::only_coin_set;
+
 const P2: PlayerId = PlayerId(2);
 
 const RISKY_MOVE: &str = "At the beginning of each player's upkeep, that player gains control of this enchantment.\nWhen you gain control of this enchantment from another player, choose a creature you control and an opponent. Flip a coin. If you lose the flip, that opponent gains control of that creature.";
@@ -322,7 +324,7 @@ impl Board {
         self.events
             .iter()
             .filter_map(|event| match event {
-                GameEvent::CoinFlipped { player_id, won } => Some((*player_id, *won)),
+                GameEvent::CoinFlipped { player_id, won, .. } => Some((*player_id, *won)),
                 _ => None,
             })
             .collect()
@@ -364,17 +366,12 @@ impl Board {
         };
         let state = self.runner.state_mut();
         state.rng_seed = seed;
-        state.rng_word_pos = 0;
         state.rng = GameRng::seed_from_u64(seed);
         self.act(GameAction::ChooseOption {
             choice: opponent.0.to_string(),
         });
         if keep_prompt {
-            let WaitingFor::CoinFlipKeepChoice {
-                player,
-                results,
-                keep_count,
-            } = &self.state().waiting_for
+            let WaitingFor::CoinFlipKeepChoice { player, sets, .. } = &self.state().waiting_for
             else {
                 panic!("required Krark keep choice: {:?}", self.state().waiting_for);
             };
@@ -382,7 +379,7 @@ impl Board {
                 *player, chooser,
                 "the flipper keeps, not the old controller"
             );
-            assert_eq!(*keep_count, 1);
+            let results = only_coin_set(sets);
             assert_eq!(results.len(), 2);
             assert_ne!(results[0], results[1], "reach: the forced pair is mixed");
             let index = results.iter().position(|&result| result == won).unwrap();

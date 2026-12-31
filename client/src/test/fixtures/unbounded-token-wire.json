@@ -2,13 +2,11 @@
   "unbounded_families": [
     {
       "family": "tokens",
-      "player": 0,
-      "state": {
-        "data": {
-          "prompted": 0
-        },
-        "type": "Scheduled"
-      }
+      "player": 0
+    },
+    {
+      "family": "casts",
+      "player": 0
     }
   ],
   "unbounded_pile": [
@@ -16,11 +14,16 @@
     403,
     404,
     406,
-    407
+    407,
+    411
   ],
   "unbounded_resources": [
     {
       "axis": "TokensCreated",
+      "player": 0
+    },
+    {
+      "axis": "Casts",
       "player": 0
     }
   ]

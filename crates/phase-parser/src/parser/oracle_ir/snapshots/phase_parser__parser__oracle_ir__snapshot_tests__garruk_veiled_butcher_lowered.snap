@@ -1,0 +1,299 @@
+---
+source: crates/phase-parser/src/parser/oracle_ir/snapshot_tests.rs
+expression: "&lowered"
+---
+{
+  "abilities": [
+    {
+      "kind": "Activated",
+      "effect": {
+        "type": "Pump",
+        "power": {
+          "type": "Fixed",
+          "value": -4
+        },
+        "toughness": {
+          "type": "Fixed",
+          "value": -1
+        },
+        "target": {
+          "type": "Typed",
+          "type_filters": [
+            "Creature"
+          ],
+          "controller": null,
+          "properties": []
+        }
+      },
+      "cost": {
+        "type": "Loyalty",
+        "amount": 2
+      },
+      "sub_ability": null,
+      "duration": {
+        "UntilNextTurnOf": {
+          "player": {
+            "type": "Controller"
+          }
+        }
+      },
+      "description": "[+2]: Up to one target creature gets -4/-1 until your next turn.",
+      "target_prompt": null,
+      "activation_restrictions": [
+        {
+          "type": "AsSorcery"
+        }
+      ],
+      "condition": null,
+      "optional_targeting": false,
+      "optional": false,
+      "multi_target": {
+        "min": 0,
+        "max": {
+          "type": "Fixed",
+          "value": 1
+        }
+      },
+      "forward_result": false
+    },
+    {
+      "kind": "Activated",
+      "effect": {
+        "type": "Sacrifice",
+        "target": {
+          "type": "Typed",
+          "type_filters": [
+            "Creature"
+          ],
+          "controller": null,
+          "properties": []
+        },
+        "count": {
+          "type": "Fixed",
+          "value": 1
+        }
+      },
+      "cost": {
+        "type": "Loyalty",
+        "amount": -2
+      },
+      "sub_ability": {
+        "kind": "Spell",
+        "effect": {
+          "type": "Token",
+          "name": "Beast",
+          "power": {
+            "type": "Fixed",
+            "value": 4
+          },
+          "toughness": {
+            "type": "Fixed",
+            "value": 4
+          },
+          "types": [
+            "Creature",
+            "Beast"
+          ],
+          "colors": [
+            "Green"
+          ],
+          "keywords": [
+            "Trample"
+          ],
+          "tapped": false,
+          "count": {
+            "type": "Fixed",
+            "value": 1
+          },
+          "owner": {
+            "type": "Controller"
+          },
+          "enters_attacking": false
+        },
+        "cost": null,
+        "sub_ability": null,
+        "duration": null,
+        "description": null,
+        "target_prompt": null,
+        "condition": {
+          "type": "CostPaidObjectMatchesFilter",
+          "filter": {
+            "type": "Typed",
+            "type_filters": [
+              "Creature"
+            ],
+            "controller": null,
+            "properties": []
+          }
+        },
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false,
+        "sub_link": "SequentialSibling"
+      },
+      "duration": null,
+      "description": "[−2]: Each player sacrifices a creature of their choice. If you sacrificed a creature this way, create a 4/4 green Beast creature token with trample.",
+      "target_prompt": null,
+      "activation_restrictions": [
+        {
+          "type": "AsSorcery"
+        }
+      ],
+      "condition": null,
+      "optional_targeting": false,
+      "optional": false,
+      "forward_result": false,
+      "player_scope": {
+        "type": "All"
+      }
+    },
+    {
+      "kind": "Activated",
+      "effect": {
+        "type": "Discard",
+        "count": {
+          "type": "Fixed",
+          "value": 2
+        },
+        "target": {
+          "type": "Controller"
+        }
+      },
+      "cost": {
+        "type": "Loyalty",
+        "amount": -3
+      },
+      "sub_ability": {
+        "kind": "Spell",
+        "effect": {
+          "type": "Draw",
+          "count": {
+            "type": "Fixed",
+            "value": 1
+          },
+          "target": {
+            "type": "OriginalController"
+          }
+        },
+        "cost": null,
+        "sub_ability": null,
+        "duration": null,
+        "description": null,
+        "target_prompt": null,
+        "condition": {
+          "type": "And",
+          "conditions": [
+            {
+              "type": "Not",
+              "condition": {
+                "type": "QuantityCheck",
+                "lhs": {
+                  "type": "Ref",
+                  "qty": {
+                    "type": "FilteredTrackedSetSize",
+                    "filter": {
+                      "type": "Typed",
+                      "type_filters": [
+                        "Card",
+                        {
+                          "Non": "Land"
+                        }
+                      ],
+                      "controller": null,
+                      "properties": []
+                    },
+                    "caused_by": "Discarded"
+                  }
+                },
+                "comparator": "GE",
+                "rhs": {
+                  "type": "Fixed",
+                  "value": 2
+                }
+              }
+            },
+            {
+              "type": "ScopedPlayerMatches",
+              "filter": {
+                "type": "Opponent"
+              }
+            }
+          ]
+        },
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false,
+        "player_scope": {
+          "type": "Opponent"
+        },
+        "sub_link": "SequentialSibling"
+      },
+      "duration": null,
+      "description": "[−3]: Each opponent discards two cards. For each opponent who didn't discard two nonland cards this way, you draw a card.",
+      "target_prompt": null,
+      "activation_restrictions": [
+        {
+          "type": "AsSorcery"
+        }
+      ],
+      "condition": null,
+      "optional_targeting": false,
+      "optional": false,
+      "forward_result": false,
+      "player_scope": {
+        "type": "Opponent"
+      }
+    }
+  ],
+  "triggers": [],
+  "statics": [],
+  "replacements": [
+    {
+      "event": "Moved",
+      "execute": {
+        "kind": "Spell",
+        "effect": {
+          "type": "ChangeZone",
+          "origin": null,
+          "destination": "Exile",
+          "target": {
+            "type": "SelfRef"
+          },
+          "owner_library": false,
+          "enter_transformed": false,
+          "enter_tapped": false,
+          "enters_attacking": false
+        },
+        "cost": null,
+        "sub_ability": null,
+        "duration": null,
+        "description": null,
+        "target_prompt": null,
+        "condition": null,
+        "optional_targeting": false,
+        "optional": false,
+        "forward_result": false
+      },
+      "mode": {
+        "type": "Mandatory"
+      },
+      "valid_card": {
+        "type": "Typed",
+        "type_filters": [
+          "Creature"
+        ],
+        "controller": "Opponent",
+        "properties": [
+          {
+            "type": "InZone",
+            "zone": "Battlefield"
+          }
+        ]
+      },
+      "description": "If a creature an opponent controls would die, exile it instead.",
+      "condition": null,
+      "destination_zone": "Graveyard"
+    }
+  ],
+  "extractedKeywords": []
+}

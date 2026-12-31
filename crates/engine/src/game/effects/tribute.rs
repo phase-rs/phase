@@ -74,11 +74,11 @@ pub fn resolve(
         return Ok(());
     };
 
-    state.waiting_for = WaitingFor::TributeChoice {
+    state.set_waiting_for(WaitingFor::TributeChoice {
         player: opponent,
         source_id,
         count,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Tribute,
@@ -145,6 +145,7 @@ fn record_outcome(
 mod tests {
     use super::*;
     use crate::game::game_object::GameObject;
+    use crate::game::object_reads::Reader;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
     use crate::types::zones::Zone;
@@ -171,7 +172,7 @@ mod tests {
 
         let obj = state.objects.get(&ObjectId(500)).unwrap();
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -192,7 +193,7 @@ mod tests {
 
         let obj = state.objects.get(&ObjectId(501)).unwrap();
         assert_eq!(
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&crate::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),

@@ -234,7 +234,7 @@ function EmblemCard({ group, label }: { group: GroupedEmblem; label: string }) {
       // column) within the support column so its tooltip paints on top.
       className={`group relative select-none drop-shadow-[0_3px_5px_rgba(0,0,0,0.6)] hover:z-50 ${
         isActivatable
-          ? `cursor-pointer rounded-[6px] ${priorityPauseLit ? "ring-1 ring-amber-300/70 hover:ring-2 hover:ring-amber-200" : ""}`
+          ? `command-emblem-action cursor-pointer rounded-[6px] ${priorityPauseLit ? "ring-1 ring-amber-300/70 hover:ring-2 hover:ring-amber-200" : ""}`
           : ""
       }`}
       style={{

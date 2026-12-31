@@ -82,10 +82,10 @@ pub fn resolve(
     // the surveilling player.
     state.record_private_look(surveil_player, &cards);
 
-    state.waiting_for = WaitingFor::SurveilChoice {
+    state.set_waiting_for(WaitingFor::SurveilChoice {
         player: surveil_player,
         cards,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),

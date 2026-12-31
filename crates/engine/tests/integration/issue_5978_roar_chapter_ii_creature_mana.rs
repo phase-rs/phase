@@ -10,6 +10,7 @@
 //! granted tap-for-mana ability at runtime.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::ability::{AbilityCost, AbilityKind, Effect};
@@ -28,7 +29,11 @@ fn lore_count(runner: &GameRunner, saga_id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&saga_id)
-        .and_then(|obj| obj.counters.get(&CounterType::Lore).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Lore)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -50,7 +55,7 @@ fn trigger_chapter_two_via_saga_lore_counter(runner: &mut GameRunner, saga_id: O
     assert_eq!(
         lore_count(runner, saga_id),
         2,
-        "CR 714.3c must add the Saga's second lore counter before chapter II fires"
+        "CR 715.3c must add the Saga's second lore counter before chapter II fires"
     );
     assert!(
         !runner.state().stack.is_empty(),
@@ -129,7 +134,7 @@ fn roar_chapter_two_creature_taps_for_granted_mana_via_saga_pipeline() {
         .objects
         .get_mut(&saga_id)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Lore, 1);
 
     trigger_chapter_two_via_saga_lore_counter(&mut runner, saga_id);

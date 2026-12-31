@@ -14,6 +14,7 @@
 //! Revert guard: with the tail split back out, the draw resolves
 //! unconditionally — the decline leg draws a card it must not.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -35,7 +36,7 @@ fn hand_count(runner: &GameRunner, player: PlayerId) -> usize {
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

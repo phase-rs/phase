@@ -15,14 +15,19 @@
 //! existing `up_to` submit gate accepts the empty selection.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
+use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zones::create_object;
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::{CardId, ObjectId};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+
+use crate::support::shared_card_db as load_db;
 
 /// Verbatim Oracle text — a paraphrase can take a different parser branch and
 /// go green while the real card stays broken.
@@ -197,8 +202,12 @@ fn choco_decline_hand_keep_puts_forest_tapped() {
     // Choco's landfall resolved: 3/5 becomes 4/5 until end of turn.
     engine::game::layers::evaluate_layers(runner.state_mut());
     let choco_obj = &runner.state().objects[&choco];
-    assert_eq!(choco_obj.power, Some(4), "landfall +1/+0 resolved");
-    assert_eq!(choco_obj.toughness, Some(5));
+    assert_eq!(
+        choco_obj.power(Reader::Outside),
+        Some(4),
+        "landfall +1/+0 resolved"
+    );
+    assert_eq!(choco_obj.toughness(Reader::Outside), Some(5));
 }
 
 /// Hostile: two Birds attack, so look at two. Decline the hand keep, take the
@@ -480,6 +489,67 @@ fn choco_hand_takes_only_land_leaves_empty_land_prompt() {
     // No land entered, so no landfall fired: Choco stays 3/5.
     engine::game::layers::evaluate_layers(runner.state_mut());
     let choco_obj = &runner.state().objects[&choco];
-    assert_eq!(choco_obj.power, Some(3));
-    assert_eq!(choco_obj.toughness, Some(5));
+    assert_eq!(choco_obj.power(Reader::Outside), Some(3));
+    assert_eq!(choco_obj.toughness(Reader::Outside), Some(5));
+}
+
+fn dig_offer(runner: &GameRunner) -> (Vec<ObjectId>, usize, Option<Zone>) {
+    match runner.state().waiting_for.clone() {
+        WaitingFor::DigChoice {
+            selectable_cards,
+            keep_count,
+            kept_destination,
+            ..
+        } => (selectable_cards, keep_count, kept_destination),
+        other => panic!("expected DigChoice, got {other:?}"),
+    }
+}
+
+/// CR 608.2c + CR 800.4a + CR 614.17d: the land keep is judged when it is applied, so once the
+/// Grafdigger's Cage controller concedes, the looked-at Dryad Arbor can be put onto the
+/// battlefield tapped.
+#[test]
+fn choco_land_keep_takes_a_caged_land_creature_once_the_cage_leaves() {
+    const P2: PlayerId = PlayerId(2);
+    let db = load_db().expect("fixture db");
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    let choco = add_choco(&mut scenario);
+    scenario.add_real_card(P2, "Grafdigger's Cage", Zone::Battlefield, db);
+    let arbor = scenario.add_real_card(P0, "Dryad Arbor", Zone::Library, db);
+    let below = scenario.add_real_card(P0, "Forest", Zone::Library, db);
+    let mut runner = scenario.build();
+
+    attack(&mut runner, &[choco]);
+    runner.advance_until_stack_empty();
+    let (selectable, _, destination) = dig_offer(&runner);
+    assert_eq!(destination, Some(Zone::Hand));
+    assert_eq!(selectable, vec![arbor], "the hand keep is not entry-gated");
+    runner
+        .act(GameAction::SelectCards { cards: vec![] })
+        .expect("decline the hand keep");
+
+    assert_eq!(dig_offer(&runner), (vec![], 0, Some(Zone::Battlefield)));
+    let WaitingFor::DigChoice { entry_withheld, .. } = runner.state().waiting_for.clone() else {
+        unreachable!();
+    };
+    assert_eq!(
+        entry_withheld.map(|withheld| withheld.cards),
+        Some(vec![arbor])
+    );
+    runner
+        .act(GameAction::Concede { player_id: P2 })
+        .expect("concede");
+    assert_eq!(
+        dig_offer(&runner),
+        (vec![arbor], 1, Some(Zone::Battlefield))
+    );
+    runner
+        .act(GameAction::SelectCards { cards: vec![arbor] })
+        .expect("keep the Arbor");
+    runner.advance_until_stack_empty();
+    let st = runner.state();
+    assert_eq!(st.objects[&arbor].zone, Zone::Battlefield);
+    assert!(st.objects[&arbor].tapped, "the Arbor entered tapped");
+    assert_eq!(st.objects[&below].zone, Zone::Library);
 }

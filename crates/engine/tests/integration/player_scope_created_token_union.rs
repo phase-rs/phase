@@ -7,6 +7,7 @@
 //! (CR 616.1). A token that left the battlefield before the instruction reads
 //! the referent is a new object and is not included (CR 400.7, CR 609.3).
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 
 use engine::game::ability_utils::build_resolved_from_def;
@@ -498,6 +499,7 @@ fn war_games_two_pauses_goad_every_seat() {
 /// A tapped 1/1 white creature token effect named `name` (and of that subtype).
 fn vanilla_token(name: &str, count: i32) -> Effect {
     Effect::Token {
+        attack_requirement: None,
         enters_blocking: None,
         attack_destination: engine::types::ability::TokenAttackDestination::ControllerChooses,
         name: name.to_string(),
@@ -778,7 +780,7 @@ fn count_warriors_created() -> QuantityExpr {
 /// The +1/+1 counters on `id`.
 fn plus_one_counters(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -819,6 +821,7 @@ fn roll_then_gain_per_created() -> Effect {
 /// payload whose `affected` reads the live created-token ledger (CR 611.3a).
 fn emblem_pumping_created() -> Effect {
     Effect::CreateEmblem {
+        kind: Default::default(),
         statics: vec![StaticDefinition::continuous()
             .affected(TargetFilter::LastCreated)
             .modifications(vec![ContinuousModification::AddPower { value: 1 }])],
@@ -940,7 +943,9 @@ fn paused_fan_out_emblem_static_reads_every_seats_tokens() {
     let warriors = all_tokens(state, "Warrior");
     assert_eq!(warriors.len(), 7);
     assert!(
-        warriors.iter().all(|id| state.objects[id].power == Some(2)),
+        warriors
+            .iter()
+            .all(|id| state.objects[id].power(Reader::Outside) == Some(2)),
         "every seat's Warrior gets +1/+0"
     );
 }
@@ -969,7 +974,7 @@ fn sync_fan_out_emblem_static_reads_every_seats_tokens() {
     let state = runner.state();
     assert!(all_tokens(state, "Warrior")
         .iter()
-        .all(|id| state.objects[id].power == Some(2)));
+        .all(|id| state.objects[id].power(Reader::Outside) == Some(2)));
 }
 
 // ---------------------------------------------------------------------------
@@ -986,6 +991,7 @@ fn sync_fan_out_emblem_static_reads_every_seats_tokens() {
 /// An untapped 1/1 green creature token effect named `name` (and of that subtype).
 fn untapped_token(name: &str) -> Effect {
     Effect::Token {
+        attack_requirement: None,
         enters_blocking: None,
         attack_destination: engine::types::ability::TokenAttackDestination::ControllerChooses,
         name: name.to_string(),
@@ -1226,7 +1232,7 @@ fn p0_fractal_power_and_grants(cast: &mut UnionCast) -> (Option<i32>, usize) {
                 .contains(&ContinuousModification::AddPower { value: 1 })
         })
         .count();
-    (state.objects[&fractal[0]].power, grants)
+    (state.objects[&fractal[0]].power(Reader::Outside), grants)
 }
 
 /// PR-2 — a fixed grant gated by "the number of those tokens is prime": the

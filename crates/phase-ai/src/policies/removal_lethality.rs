@@ -29,8 +29,8 @@
 //!
 //! The pending spell's damage is therefore reduced to a typed [`DamageOutcome`]
 //! (marked damage + -1/-1 counters + deathtouch) resolved per damage source,
-//! and only then judged against the target in [`outcome_is_lethal`], which
-//! mirrors the state-based-action precedence in `engine::game::sba`. Where the
+//! and only then judged against the target in [`DamageOutcome::kills`], which
+//! uses the engine's live lethal-damage basis. Where the
 //! source is not knowable while a target is still being chosen, the term
 //! reports [`PendingDamage::Unresolved`] and the policy stays neutral rather
 //! than scoring a guess.
@@ -44,25 +44,33 @@
 //! modelled damage to the target, so `-X/-X`, destroy, and exile removal are
 //! untouched.
 
+use std::borrow::Cow;
+
+use engine::game::ability_utils::build_resolved_from_def;
+use engine::game::casting::effects_currently_carried_out;
+use engine::game::effects::deal_damage::{CreatureDamageForecast, DivisionDamage};
 use engine::game::filter::{matches_target_filter, FilterContext};
 use engine::game::game_object::GameObject;
-use engine::game::keywords::object_has_effective_keyword_kind;
+use engine::game::object_reads::Reader;
 use engine::game::players::is_opponent;
-use engine::game::quantity::{resolve_quantity, resolve_quantity_with_targets_slice};
+use engine::game::quantity::{
+    resolve_quantity, resolve_quantity_with_targets, resolve_quantity_with_targets_slice,
+};
 use engine::game::targeting::find_legal_targets;
 use engine::types::ability::{
-    ControllerRef, DamageSource, Effect, QuantityExpr, TargetFilter, TargetRef, TypeFilter,
-    TypedFilter,
+    AbilityCondition, AbilityKind, ControllerRef, DamageSource, Effect, QuantityExpr,
+    ResolvedAbility, TargetFilter, TargetRef, TypeFilter, TypedFilter,
 };
+use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
 use engine::types::game_state::{DistributionUnit, WaitingFor};
 use engine::types::identifiers::ObjectId;
-use engine::types::keywords::{Keyword, KeywordKind};
+use engine::types::keywords::Keyword;
 
-use super::context::PolicyContext;
+use super::context::{collect_resolved_abilities, PolicyContext, PolicySweep};
 use super::effect_classify::{
-    effect_polarity, effect_targets_object, extract_target_filter, targets_creatures_only,
-    EffectPolarity,
+    effect_polarity, effect_targets_object, extract_target_filter, filter_admits_player,
+    targets_creatures, targets_creatures_only, EffectPolarity,
 };
 
 /// Reward for a target the removal spell actually kills — a clean kill is worth
@@ -196,19 +204,45 @@ pub(crate) struct DamageOutcome {
     pub(crate) deathtouch: bool,
 }
 
+impl DamageOutcome {
+    fn kills(&self, damage: &mut DivisionDamage<'_>, target: ObjectId) -> bool {
+        damage.aggregate_kills(
+            target,
+            CreatureDamageForecast {
+                marked: self.marked,
+                minus_counters: Some(self.minus_counters),
+                deathtouch: self.deathtouch,
+            },
+        )
+    }
+}
+
 /// What the pending spell or ability does to one candidate object, resolved
 /// against live game state (so `X` and dynamic amounts are concrete).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PendingDamage {
+pub(crate) enum PendingDamage<T = DamageOutcome> {
     /// No damage effect on the pending spell reaches this object — the signal
     /// the caller uses to stay inert for non-damage removal.
     None,
-    /// A damage effect reaches (or may reach) this object, but its source — and
-    /// therefore its result — is not modellable during target selection. The
-    /// caller stays neutral instead of scoring a guess.
+    /// The source or result is unknown during target selection, including counter
+    /// placement subject to replacements or prohibitions. The caller stays neutral.
     Unresolved,
-    /// Fully modelled damage results.
-    Dealt(DamageOutcome),
+    /// Known damage results, sufficient to prove lethality if counters are uncertain.
+    Dealt(T),
+}
+
+/// CR 107.3a + CR 601.2b: the ability whose targets are being chosen. Its X is
+/// already announced, and only the ability itself carries it.
+fn announced_ability<'a>(ctx: &PolicyContext<'a>) -> Option<&'a ResolvedAbility> {
+    match &ctx.decision.waiting_for {
+        WaitingFor::TargetSelection { pending_cast, .. } => Some(&pending_cast.ability),
+        WaitingFor::TriggerTargetSelection { .. } => ctx
+            .state
+            .pending_trigger
+            .as_ref()
+            .map(|trigger| trigger.ability.as_ref()),
+        _ => None,
+    }
 }
 
 /// CR 120.3: resolve one `DealDamage` effect's amount against live game state.
@@ -218,12 +252,13 @@ pub(crate) enum PendingDamage {
 /// power — the same bound source object the caller resolved.
 /// `resolve_quantity_with_targets_slice` resolves `QuantityRef::Power { scope:
 /// Target }` against the first entry of the passed slice, which is the declared
-/// source already bound in `selection.selected_slots[0]`. All other sources
+/// source already bound in `selection.selected_slots[0]`. An amount that reads X
+/// resolves against the [`announced_ability`] that carries it. All other sources
 /// resolve the amount against the source object (CR 120.3 default) or a fixed
 /// value.
 ///
 /// The single authority for "how many points does this effect deal", shared by
-/// the per-target [`pending_damage_to_object`] and the divided-damage pool in
+/// the per-target [`pending_damage_to_object_in_sweep`] and the divided-damage pool in
 /// [`divided_damage_facts`] so the two can never disagree about an amount.
 fn resolve_damage_amount(
     ctx: &PolicyContext<'_>,
@@ -239,30 +274,101 @@ fn resolve_damage_amount(
             source_id,
             &bound_target_slice(ctx),
         )
+    } else if let Some(ability) = announced_ability(ctx).filter(|_| amount.contains_x()) {
+        resolve_quantity_with_targets(ctx.state, amount, ability)
     } else {
         resolve_quantity(ctx.state, amount, ctx.ai_player, source_id)
     };
     u32::try_from(resolved.max(0)).unwrap_or(u32::MAX)
 }
 
-/// Reduce every damage effect on the pending spell that reaches `target` into a
+/// The ability being cast, or the one whose targets are being chosen. `None` for an
+/// activation and for a spell with modes or several spell abilities.
+fn candidate_ability<'a>(ctx: &PolicyContext<'a>) -> Option<Cow<'a, ResolvedAbility>> {
+    if !matches!(ctx.candidate.action, GameAction::CastSpell { .. }) {
+        return announced_ability(ctx).map(Cow::Borrowed);
+    }
+    let spell = ctx.source_object()?;
+    let mut abilities = spell
+        .abilities
+        .iter()
+        .filter(|ability| ability.kind == AbilityKind::Spell);
+    let ability = abilities.next()?;
+    (abilities.next().is_none() && ability.mode_abilities.is_empty())
+        .then(|| Cow::Owned(build_resolved_from_def(ability, spell.id, ctx.ai_player)))
+}
+
+/// CR 608.2c: whether what the spell being cast does is known already. An "instead" may
+/// be settled by the current board (delirium). Any other condition leaves the spell open,
+/// such as "if this spell was kicked" (Goblin Barrage), as does an "instead" that waits
+/// for a cost or a target still to be chosen.
+pub(super) fn cast_damage_is_settled(ctx: &PolicyContext<'_>) -> bool {
+    candidate_ability(ctx).is_some_and(|ability| {
+        collect_resolved_abilities(&ability).iter().all(|node| {
+            matches!(
+                node.condition,
+                None | Some(AbilityCondition::ConditionInstead { .. })
+            )
+        }) && effects_currently_carried_out(ctx.state, &ability).is_some()
+    })
+}
+
+/// Whether nothing but creatures is worth pointing this harmful effect at: it targets
+/// creatures only, or it is damage that cannot hit a player and the opponents have no
+/// noncreature permanent it could hit (Unholy Heat with no planeswalker in play).
+pub(super) fn harms_only_creatures_here(ctx: &PolicyContext<'_>, effect: &Effect) -> bool {
+    if targets_creatures_only(effect) {
+        return true;
+    }
+    let (Effect::DealDamage { target, .. }, Some(source)) = (effect, ctx.source_object()) else {
+        return false;
+    };
+    // The same object as an earlier effect is no target of its own.
+    !matches!(target, TargetFilter::ParentTarget)
+        && !filter_admits_player(target)
+        && targets_creatures(effect)
+        && !find_legal_targets(ctx.state, target, ctx.ai_player, source.id)
+            .iter()
+            .any(|target| {
+                matches!(target, TargetRef::Object(id) if ctx.state.objects.get(id).is_some_and(
+                    |object| is_opponent(ctx.state, ctx.ai_player, object.controller)
+                        && !object.card_types.core_types.contains(&CoreType::Creature)
+                ))
+            })
+}
+
+/// [`damage_to_object`] for the pending spell or ability, with each "instead" that the
+/// board settles read one way only. Where one is not settled, every effect counts.
+fn pending_damage_to_object_in_sweep(
+    ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+    target_id: ObjectId,
+) -> PendingDamage<(DamageOutcome, bool)> {
+    let ability = candidate_ability(ctx);
+    let effects = ability
+        .as_deref()
+        .and_then(|ability| effects_currently_carried_out(ctx.state, ability))
+        .unwrap_or_else(|| ctx.effects());
+    damage_to_object(ctx, sweep, &effects, target_id)
+}
+
+/// Reduce every damage effect in `effects` that reaches `target` into a
 /// single typed [`PendingDamage`].
 ///
 /// CR 120.3d / CR 120.3e: each effect's amount is routed to -1/-1 counters or
-/// to marked damage according to ITS OWN source's wither/infect, so a spell
-/// mixing sources aggregates correctly.
-pub(crate) fn pending_damage_to_object(
+/// to marked damage according to the source and recipient of each hit.
+fn damage_to_object(
     ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+    effects: &[&Effect],
     target_id: ObjectId,
-    target: &GameObject,
-) -> PendingDamage {
-    // CR 120.3d: only a creature converts wither/infect damage into -1/-1
-    // counters; other permanents take the damage by their own rules.
-    let is_creature = target.card_types.core_types.contains(&CoreType::Creature);
+) -> PendingDamage<(DamageOutcome, bool)> {
     let mut outcome = DamageOutcome::default();
     let mut found = false;
+    let mut lethal = None;
+    let mut uncertain_counters = false;
 
-    for effect in ctx.effects() {
+    for &effect in effects {
         match effect {
             Effect::DealDamage {
                 amount,
@@ -279,33 +385,31 @@ pub(crate) fn pending_damage_to_object(
                     return PendingDamage::Unresolved;
                 };
                 found = true;
-                let dealt = resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id);
-                // CR 120.3d + CR 702.80a + CR 702.90c: wither/infect damage to a
-                // creature is dealt as -1/-1 counters and is never marked.
-                if is_creature
-                    && (object_has_effective_keyword_kind(
-                        ctx.state,
-                        source_id,
-                        KeywordKind::Wither,
-                    ) || object_has_effective_keyword_kind(
-                        ctx.state,
-                        source_id,
-                        KeywordKind::Infect,
-                    ))
-                {
-                    outcome.minus_counters = outcome.minus_counters.saturating_add(dealt);
-                } else {
-                    // CR 120.3e: otherwise the damage is marked on the creature.
-                    outcome.marked = outcome.marked.saturating_add(dealt);
+                let amount = resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id);
+                if amount == 0 {
+                    continue;
                 }
-                // CR 702.2b: the deathtouch flag comes from the source that
-                // actually dealt damage, mirroring `dealt_deathtouch_damage`.
-                outcome.deathtouch |= dealt > 0
-                    && object_has_effective_keyword_kind(
-                        ctx.state,
-                        source_id,
-                        KeywordKind::Deathtouch,
-                    );
+                // CR 120.4b + CR 120.4c: aggregate only results the engine
+                // forecasts at this recipient after replacements.
+                let damage = sweep.damage(source_id);
+                let forecast = damage.forecast(&TargetRef::Object(target_id), amount);
+                let Some(hit) = forecast.creature_damage else {
+                    return PendingDamage::Unresolved;
+                };
+                outcome.deathtouch |= hit.deathtouch;
+                outcome.marked = outcome.marked.saturating_add(hit.marked);
+                if let Some(count) = hit.minus_counters {
+                    outcome.minus_counters = outcome.minus_counters.saturating_add(count);
+                } else {
+                    uncertain_counters = true;
+                }
+                // A single hit already has an engine verdict. Only combined
+                // damage needs another check on the same prepared board.
+                lethal = Some(if lethal.is_none() {
+                    forecast.kills_creature
+                } else {
+                    outcome.kills(damage, target_id)
+                });
             }
             // CR 120.1: multi-source batches and mass damage put damage on this
             // object from sources this policy does not model per-source. Bail
@@ -319,14 +423,18 @@ pub(crate) fn pending_damage_to_object(
         }
     }
 
-    if found {
-        PendingDamage::Dealt(outcome)
+    let lethal = lethal.unwrap_or(false);
+    if uncertain_counters && !lethal {
+        PendingDamage::Unresolved
+    } else if found {
+        PendingDamage::Dealt((outcome, lethal))
     } else {
         PendingDamage::None
     }
 }
 
-/// Does `outcome` kill `target` at the next state-based action check?
+/// State-free toughness estimate for stack awareness, including hypothetical
+/// pumped objects. Target selection uses [`DamageOutcome::kills`] with live statics.
 ///
 /// Ordered to match the precedence in `engine::game::sba`:
 ///
@@ -342,7 +450,7 @@ pub(crate) fn pending_damage_to_object(
 /// A creature already at 0 or less toughness is dying to its own CR 704.5f
 /// state-based action, not to this spell, so it does not count as killed here.
 pub(crate) fn outcome_is_lethal(target: &GameObject, outcome: &DamageOutcome) -> bool {
-    if target.toughness.unwrap_or(0) <= 0 {
+    if target.toughness(Reader::Outside).unwrap_or(0) <= 0 {
         return false;
     }
     let reduced = reduced_toughness(target, outcome);
@@ -354,7 +462,9 @@ pub(crate) fn outcome_is_lethal(target: &GameObject, outcome: &DamageOutcome) ->
     if target.has_keyword(&Keyword::Indestructible) {
         return false;
     }
-    let marked = target.damage_marked.saturating_add(outcome.marked);
+    let marked = target
+        .damage_marked(Reader::Outside)
+        .saturating_add(outcome.marked);
     // CR 704.5h + CR 702.2b: deathtouch damage is lethal regardless of amount.
     if outcome.deathtouch {
         return true;
@@ -369,7 +479,10 @@ pub(crate) fn outcome_is_lethal(target: &GameObject, outcome: &DamageOutcome) ->
 /// body a non-lethal spell failed to kill.
 fn reduced_toughness(target: &GameObject, outcome: &DamageOutcome) -> i32 {
     let counters = i32::try_from(outcome.minus_counters).unwrap_or(i32::MAX);
-    target.toughness.unwrap_or(0).saturating_sub(counters)
+    target
+        .toughness(Reader::Outside)
+        .unwrap_or(0)
+        .saturating_sub(counters)
 }
 
 /// Lethality contribution for pointing a damage removal spell at `target`.
@@ -381,19 +494,23 @@ fn reduced_toughness(target: &GameObject, outcome: &DamageOutcome) -> i32 {
 /// * No modelled damage reaches the target, or the damage source is not
 ///   resolvable during target selection → `0.0`, leaving that targeting
 ///   decision exactly as it was.
-pub(crate) fn lethality_bonus(
+pub(crate) fn lethality_bonus_in_sweep(
     ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
     target_id: ObjectId,
     target: &GameObject,
 ) -> f64 {
-    let PendingDamage::Dealt(outcome) = pending_damage_to_object(ctx, target_id, target) else {
+    let PendingDamage::Dealt((outcome, lethal)) =
+        pending_damage_to_object_in_sweep(ctx, sweep, target_id)
+    else {
         return 0.0;
     };
-    if outcome.marked == 0 && outcome.minus_counters == 0 {
-        return 0.0;
-    }
-    if outcome_is_lethal(target, &outcome) {
+    let has_damage_or_counters = outcome.marked > 0 || outcome.minus_counters > 0;
+    if lethal {
         return LETHAL_BONUS;
+    }
+    if !has_damage_or_counters {
+        return 0.0;
     }
     let survived = reduced_toughness(target, &outcome).max(0);
     -(f64::from(survived) * WASTE_PENALTY_MULT).min(WASTE_PENALTY_MAX)
@@ -413,7 +530,7 @@ pub(crate) fn lethality_bonus(
 /// per slot, so there is no already-declared prefix to price a remaining budget
 /// against. Only the step-wise `TargetSelection` / `TriggerTargetSelection`
 /// arms are covered.
-fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
+pub(super) fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
     let unit = match &ctx.decision.waiting_for {
         WaitingFor::TargetSelection { pending_cast, .. } => pending_cast.distribute.as_ref(),
         WaitingFor::TriggerTargetSelection { .. } => ctx
@@ -429,14 +546,10 @@ fn pending_ability_distributes_damage(ctx: &PolicyContext<'_>) -> bool {
 /// CR 120.3 + CR 601.2d: everything a divided-damage pool's lethality maths
 /// needs from the damage SOURCE, hoisted ONCE per candidate so the per-share
 /// scans below never repeat a keyword lookup.
-struct DividedDamageFacts {
+struct DividedDamageFacts<'s, 'a> {
     /// CR 601.2d: the WHOLE pool being divided, not a per-target share.
     total: u32,
-    /// CR 120.3d + CR 702.80a + CR 702.90c: the source has wither or infect, so
-    /// its damage to a creature becomes -1/-1 counters instead of marked damage.
-    wither_or_infect: bool,
-    /// CR 702.2b: the source has deathtouch, so any damage it deals is lethal.
-    deathtouch: bool,
+    damage: &'s mut DivisionDamage<'a>,
 }
 
 /// CR 601.2d: the divided-damage pool and its source facts for the effect that
@@ -444,89 +557,68 @@ struct DividedDamageFacts {
 /// itself — a player candidate has no object to match). `None` when no modelled
 /// damage effect applies or the source is unresolvable (CR 120.3) —
 /// the caller then stays neutral rather than scoring a guess.
-fn divided_damage_facts(
+fn divided_damage_facts<'s, 'a>(
     ctx: &PolicyContext<'_>,
+    sweep: &'s mut PolicySweep<'a>,
     target_id: Option<ObjectId>,
-) -> Option<DividedDamageFacts> {
-    ctx.effects().into_iter().find_map(|effect| {
-        let Effect::DealDamage {
-            amount,
-            damage_source,
-            ..
-        } = effect
-        else {
-            return None;
-        };
-        // A player candidate has no object to match against the filter; the
-        // pool and its source facts are properties of the effect either way.
-        if target_id.is_some_and(|id| !effect_targets_object(ctx, effect, id)) {
-            return None;
-        }
-        let EffectDamageSource::Object(source_id) =
-            effect_damage_source(ctx, damage_source.as_ref())
-        else {
-            return None;
-        };
-        Some(DividedDamageFacts {
-            total: resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id),
-            wither_or_infect: object_has_effective_keyword_kind(
-                ctx.state,
+) -> Option<DividedDamageFacts<'s, 'a>> {
+    ctx.effects()
+        .into_iter()
+        .find_map(|effect| {
+            let Effect::DealDamage {
+                amount,
+                damage_source,
+                ..
+            } = effect
+            else {
+                return None;
+            };
+            // A player candidate has no object to match against the filter; the
+            // pool and its source facts are properties of the effect either way.
+            if target_id.is_some_and(|id| !effect_targets_object(ctx, effect, id)) {
+                return None;
+            }
+            let EffectDamageSource::Object(source_id) =
+                effect_damage_source(ctx, damage_source.as_ref())
+            else {
+                return None;
+            };
+            Some((
+                resolve_damage_amount(ctx, amount, damage_source.as_ref(), source_id),
                 source_id,
-                KeywordKind::Wither,
-            ) || object_has_effective_keyword_kind(
-                ctx.state,
-                source_id,
-                KeywordKind::Infect,
-            ),
-            deathtouch: object_has_effective_keyword_kind(
-                ctx.state,
-                source_id,
-                KeywordKind::Deathtouch,
-            ),
+            ))
         })
-    })
-}
-
-/// CR 120.3d / CR 120.3e: route `dealt` points of a divided pool onto one
-/// recipient according to the hoisted source facts.
-fn divided_outcome(facts: &DividedDamageFacts, target: &GameObject, dealt: u32) -> DamageOutcome {
-    // CR 120.3d: only a creature converts wither/infect damage into -1/-1
-    // counters; other permanents take the damage by their own rules.
-    let is_creature = target.card_types.core_types.contains(&CoreType::Creature);
-    DamageOutcome {
-        marked: if is_creature && facts.wither_or_infect {
-            0
-        } else {
-            dealt
-        },
-        minus_counters: if is_creature && facts.wither_or_infect {
-            dealt
-        } else {
-            0
-        },
-        // CR 702.2b: the deathtouch flag comes from the source that actually
-        // dealt damage, so a zero share carries none.
-        deathtouch: facts.deathtouch && dealt > 0,
-    }
+        .map(|(total, source_id)| DividedDamageFacts {
+            total,
+            damage: sweep.damage(source_id),
+        })
 }
 
 /// CR 601.2d + CR 704.5f/g/h: the smallest share of a divided pool that kills
-/// `target`, or `None` when no share within `budget` does.
-///
-/// [`outcome_is_lethal`] is MONOTONE in the share for a fixed source — more
-/// marked damage only crosses the CR 704.5g threshold, more -1/-1 counters only
-/// lower the CR 704.5f toughness — and a share equal to the creature's
-/// toughness is already lethal under either routing whenever any share is. The
-/// scan is therefore bounded by the toughness, never by the pool: a 100-point
-/// Fireball still costs O(toughness), not O(100).
+/// `target`, or `Ok(None)` when no share within `budget` does.
+/// Uncertain damage delivery or counter placement makes the requirement unknown.
 fn divided_lethal_requirement(
-    facts: &DividedDamageFacts,
+    facts: &mut DividedDamageFacts<'_, '_>,
     target: &GameObject,
     budget: u32,
-) -> Option<u32> {
-    let toughness = u32::try_from(target.toughness.unwrap_or(0)).unwrap_or(0);
-    (1..=budget.min(toughness))
-        .find(|&dealt| outcome_is_lethal(target, &divided_outcome(facts, target, dealt)))
+) -> Result<Option<u32>, ()> {
+    if budget == 0 || target.toughness(Reader::Outside).unwrap_or(0) <= 0 {
+        return Ok(None);
+    }
+    let recipient = TargetRef::Object(target.id);
+    if let Some(share) = facts.damage.lethal_share(&recipient, budget) {
+        return Ok(Some(share));
+    }
+    // Do not veto a target or commit its reserve on an unresolved result.
+    let hit = facts.damage.try_forecast(&recipient, budget).ok_or(())?;
+    // A lethal upper bound without a minimum means the search ran out of probes.
+    if hit.kills_creature {
+        return Err(());
+    }
+    hit.creature_damage
+        .and_then(|hit| hit.minus_counters)
+        .ok_or(())?;
+    Ok(None)
 }
 
 /// CR 601.2d: how much of the pool the ALREADY-DECLARED targets have committed.
@@ -544,21 +636,25 @@ fn divided_lethal_requirement(
 fn declared_targets_reserve(
     ctx: &PolicyContext<'_>,
     declared: &[TargetRef],
-    facts: &DividedDamageFacts,
-) -> u32 {
-    declared
-        .iter()
-        .map(|target| match target {
+    facts: &mut DividedDamageFacts<'_, '_>,
+) -> Option<u32> {
+    declared.iter().try_fold(0u32, |total, target| {
+        let creature = match target {
             TargetRef::Object(id) => ctx
                 .state
                 .objects
                 .get(id)
-                .filter(|object| object.card_types.core_types.contains(&CoreType::Creature))
-                .and_then(|object| divided_lethal_requirement(facts, object, facts.total))
+                .filter(|object| object.card_types.core_types.contains(&CoreType::Creature)),
+            TargetRef::Player(_) => None,
+        };
+        let reserved = match creature {
+            Some(creature) => divided_lethal_requirement(facts, creature, facts.total)
+                .ok()?
                 .unwrap_or(1),
-            _ => 1,
-        })
-        .fold(0u32, u32::saturating_add)
+            None => 1,
+        };
+        Some(total.saturating_add(reserved))
+    })
 }
 
 /// CR 601.2d: what a divided-damage pool can still do to one more target.
@@ -577,13 +673,17 @@ pub(crate) enum DividedDamage {
 /// `None` when the pending ability does not divide damage, when the damage
 /// source is not resolvable during target selection (CR 120.3), or when NO
 /// target has been declared yet — with nothing reserved there is no "extra"
-/// target and nothing for one to eat into.
+/// target and nothing for one to eat into. A reserve subject to a counter
+/// replacement or prohibition also leaves the budget unknown.
 ///
 /// `Some(0)` is the exhausted pool: every declared target already holds exactly
 /// the share that kills it, so any further target — a player or planeswalker
 /// just as much as a creature — must be given its mandatory one point
 /// (CR 601.2d) out of a reserve that was killing something.
-pub(crate) fn divided_damage_remaining_budget(ctx: &PolicyContext<'_>) -> Option<u32> {
+pub(crate) fn divided_damage_remaining_budget_in_sweep(
+    ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
+) -> Option<u32> {
     if !pending_ability_distributes_damage(ctx) {
         return None;
     }
@@ -591,11 +691,11 @@ pub(crate) fn divided_damage_remaining_budget(ctx: &PolicyContext<'_>) -> Option
     if declared.is_empty() {
         return None;
     }
-    let facts = divided_damage_facts(ctx, None)?;
+    let mut facts = divided_damage_facts(ctx, sweep, None)?;
     Some(
         facts
             .total
-            .saturating_sub(declared_targets_reserve(ctx, &declared, &facts)),
+            .saturating_sub(declared_targets_reserve(ctx, &declared, &mut facts)?),
     )
 }
 
@@ -603,8 +703,8 @@ pub(crate) fn divided_damage_remaining_budget(ctx: &PolicyContext<'_>) -> Option
 /// already-declared targets have taken their lethal reserves?
 ///
 /// `None` when the pending ability does not divide damage (every non-divided
-/// damage spell is untouched) or the damage source is not resolvable during
-/// target selection (CR 120.3).
+/// damage spell is untouched), the damage source is unresolved during target
+/// selection (CR 120.3), or a counter placement can change the result.
 ///
 /// This is what stops the "add every creature until the slot maximum" pathology
 /// on the Bogardan Hellkite class: the per-candidate lethality term prices each
@@ -612,21 +712,25 @@ pub(crate) fn divided_damage_remaining_budget(ctx: &PolicyContext<'_>) -> Option
 /// toughness ≤ the pool looks killable, and CR 601.2d then forces a
 /// one-point-each split that kills nothing. Covers every "divided as you
 /// choose" damage source, not one card.
-pub(crate) fn divided_damage_verdict(
+pub(crate) fn divided_damage_verdict_in_sweep(
     ctx: &PolicyContext<'_>,
+    sweep: &mut PolicySweep<'_>,
     target_id: ObjectId,
     target: &GameObject,
 ) -> Option<DividedDamage> {
     if !pending_ability_distributes_damage(ctx) {
         return None;
     }
-    let facts = divided_damage_facts(ctx, Some(target_id))?;
+    let mut facts = divided_damage_facts(ctx, sweep, Some(target_id))?;
     let declared = bound_target_slice(ctx);
     let remaining = facts
         .total
-        .saturating_sub(declared_targets_reserve(ctx, &declared, &facts));
+        .saturating_sub(declared_targets_reserve(ctx, &declared, &mut facts)?);
     Some(
-        if divided_lethal_requirement(&facts, target, remaining).is_some() {
+        if divided_lethal_requirement(&mut facts, target, remaining)
+            .ok()?
+            .is_some()
+        {
             DividedDamage::Lethal
         } else {
             DividedDamage::CannotKill
@@ -637,7 +741,7 @@ pub(crate) fn divided_damage_verdict(
 /// Cast-commit lethality guard: does the pending spell's targeted creature
 /// damage have ANY legal target it can actually kill?
 ///
-/// The cast-commit dual of [`lethality_bonus`] (which ranks targets during
+/// The cast-commit dual of [`lethality_bonus_in_sweep`] (which ranks targets during
 /// selection). Prevents cases where a burn spell whose damage is provably
 /// non-lethal against every legal target gets cast and pointed at the biggest
 /// body, wasting the card. This gate tells the cast-commit whiff check
@@ -671,8 +775,9 @@ pub(crate) fn divided_damage_verdict(
 ///
 /// It returns `false` (veto) **only** when at least one legal object target was
 /// fully modelled as [`PendingDamage::Dealt`] and **every** modelled target is
-/// provably non-lethal per [`outcome_is_lethal`] (CR 704.5f / 704.5g / 704.5h).
-pub(crate) fn can_kill_any_legal_target(ctx: &PolicyContext<'_>) -> bool {
+/// survives (CR 704.5f / 704.5g / 704.5h) without gaining -1/-1 counters
+/// (CR 120.3d).
+pub(crate) fn may_have_useful_creature_damage(ctx: &PolicyContext<'_>) -> bool {
     // CR 120.3: to resolve a damage source the caster's source object must be
     // known. Without it, no filter controller and no resolvable source — fail
     // open rather than veto on something we cannot reason about.
@@ -710,17 +815,26 @@ pub(crate) fn can_kill_any_legal_target(ctx: &PolicyContext<'_>) -> bool {
     // CR 107.3a: X is chosen by the caster at announcement and cannot be
     // known at the commit decision. Therefore, no damage-only X spell is
     // ever a provable total whiff. Scan every `DealDamage`.
-    if effects
-        .iter()
-        .any(|effect| matches!(effect, Effect::DealDamage { amount, .. } if amount.contains_x()))
-    {
+    // CR 601.2b + CR 601.2h: the object a cost is paid with (Monstrous Emergence's
+    // chosen creature) is unknown at the commit decision as well.
+    if effects.iter().any(|effect| {
+        matches!(effect, Effect::DealDamage { amount, .. }
+            if amount.contains_x() || amount.references_cost_paid_object())
+    }) {
         return true;
     }
 
+    let mut sweep = PolicySweep::new(ctx.state, ctx.decision);
     let mut modelled_any_target = false;
+    let ability = candidate_ability(ctx);
+    let carried_out = ability
+        .as_deref()
+        .and_then(|ability| effects_currently_carried_out(ctx.state, ability));
+    let carried_out = carried_out.as_deref().unwrap_or(&effects);
 
     for effect in effects.iter().copied().filter(|effect| {
-        matches!(effect_polarity(effect), EffectPolarity::Harmful) && targets_creatures_only(effect)
+        matches!(effect_polarity(effect), EffectPolarity::Harmful)
+            && harms_only_creatures_here(ctx, effect)
     }) {
         // No usable target filter (or a filter this policy can't analyse) — fail
         // open, mirroring `harmful_effect_has_opponent_creature_target`.
@@ -736,21 +850,20 @@ pub(crate) fn can_kill_any_legal_target(ctx: &PolicyContext<'_>) -> bool {
             // (anti-self-harm, handled separately). Mirror the gating
             // `has_targetable_opponent_creature` via `players::is_opponent`
             // (CR 102.2 / CR 102.3: team-aware — a teammate is not an opponent).
-            let Some(object) = ctx.state.objects.get(&object_id).filter(|object| {
+            if !ctx.state.objects.get(&object_id).is_some_and(|object| {
                 is_opponent(ctx.state, ctx.ai_player, object.controller)
                     && object.card_types.core_types.contains(&CoreType::Creature)
-            }) else {
+            }) {
                 continue;
             };
-            match pending_damage_to_object(ctx, object_id, object) {
+            match damage_to_object(ctx, &mut sweep, carried_out, object_id) {
                 // CR 120.3: source not resolvable at cast-commit, or this is
                 // non-damage removal — inconclusive, no veto.
                 PendingDamage::Unresolved | PendingDamage::None => return true,
-                PendingDamage::Dealt(outcome) => {
+                PendingDamage::Dealt((outcome, lethal)) => {
                     modelled_any_target = true;
-                    // CR 704.5f/g/h: even one legal target this spell can kill
-                    // means the cast is not a total whiff.
-                    if outcome_is_lethal(object, &outcome) {
+                    // CR 120.3d: -1/-1 counters persist even on a survivor.
+                    if lethal || outcome.minus_counters > 0 {
                         return true;
                     }
                 }
@@ -939,6 +1052,55 @@ fn filter_has_unbound_player_controller(filter: &TargetFilter) -> bool {
 }
 
 #[cfg(test)]
+pub(crate) fn pending_damage_to_object(
+    ctx: &PolicyContext<'_>,
+    target_id: ObjectId,
+) -> PendingDamage {
+    match pending_damage_to_object_in_sweep(
+        ctx,
+        &mut PolicySweep::new(ctx.state, ctx.decision),
+        target_id,
+    ) {
+        PendingDamage::Dealt((outcome, _)) => PendingDamage::Dealt(outcome),
+        PendingDamage::None => PendingDamage::None,
+        PendingDamage::Unresolved => PendingDamage::Unresolved,
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn lethality_bonus(
+    ctx: &PolicyContext<'_>,
+    target_id: ObjectId,
+    target: &GameObject,
+) -> f64 {
+    lethality_bonus_in_sweep(
+        ctx,
+        &mut PolicySweep::new(ctx.state, ctx.decision),
+        target_id,
+        target,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn divided_damage_verdict(
+    ctx: &PolicyContext<'_>,
+    target_id: ObjectId,
+    target: &GameObject,
+) -> Option<DividedDamage> {
+    divided_damage_verdict_in_sweep(
+        ctx,
+        &mut PolicySweep::new(ctx.state, ctx.decision),
+        target_id,
+        target,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn divided_damage_remaining_budget(ctx: &PolicyContext<'_>) -> Option<u32> {
+    divided_damage_remaining_budget_in_sweep(ctx, &mut PolicySweep::new(ctx.state, ctx.decision))
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::Arc;
 
@@ -986,8 +1148,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.power = Some(power);
-        obj.toughness = Some(toughness);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(toughness));
         id
     }
 
@@ -1065,7 +1227,7 @@ mod tests {
     }
 
     /// Slash-of-Light-shaped whiff: 1 damage, an opponent 3/3 that survives.
-    /// Nothing to kill → `can_kill_any_legal_target` must return false (veto).
+    /// Nothing to kill → `may_have_useful_creature_damage` must return false (veto).
     #[test]
     fn can_kill_vetoes_when_every_legal_target_survives() {
         let mut state = make_state();
@@ -1075,7 +1237,7 @@ mod tests {
         // 1 damage, undamaged 3/3 survives (CR 704.5g) → veto.
         with_damage_spell(&mut state, QuantityExpr::Fixed { value: 1 }, |ctx| {
             assert!(
-                !can_kill_any_legal_target(ctx),
+                !may_have_useful_creature_damage(ctx),
                 "1 damage with no lethal legal opponent target must veto the whiff"
             );
         });
@@ -1090,7 +1252,7 @@ mod tests {
 
         with_damage_spell(&mut state, QuantityExpr::Fixed { value: 4 }, |ctx| {
             assert!(
-                can_kill_any_legal_target(ctx),
+                may_have_useful_creature_damage(ctx),
                 "4 damage killing the 3/3 must NOT veto the cast"
             );
         });
@@ -1108,7 +1270,7 @@ mod tests {
 
         with_damage_spell(&mut state, QuantityExpr::Fixed { value: 2 }, |ctx| {
             assert!(
-                can_kill_any_legal_target(ctx),
+                may_have_useful_creature_damage(ctx),
                 "2 damage that can kill the opponent 2/2 must NOT veto (partial whiff)"
             );
         });
@@ -1126,7 +1288,7 @@ mod tests {
             },
         };
         with_damage_spell(&mut state, amount, |ctx| {
-            assert!(can_kill_any_legal_target(ctx));
+            assert!(may_have_useful_creature_damage(ctx));
         });
     }
 
@@ -1143,7 +1305,7 @@ mod tests {
         with_damage_spell(&mut state, QuantityExpr::Fixed { value: 1 }, |ctx| {
             // Empty opponent-target set → fail open (no veto); the whiff is
             // handled by the sibling no-opponent-target branch instead.
-            assert!(can_kill_any_legal_target(ctx));
+            assert!(may_have_useful_creature_damage(ctx));
         });
     }
 
@@ -1198,7 +1360,7 @@ mod tests {
             cast_facts: None,
             search_depth: crate::policies::context::SearchDepth::Root,
         };
-        assert!(can_kill_any_legal_target(&ctx));
+        assert!(may_have_useful_creature_damage(&ctx));
     }
 
     /// Mixed removal spell: "deal 1 damage to target creature; destroy target
@@ -1269,7 +1431,7 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "mixed deal-1 + destroy must fail open: the Destroy half is a useful \
              removal line, so the spell is not a total damage whiff even though \
              1 damage alone cannot kill the 3/3"
@@ -1345,7 +1507,7 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "mixed deal-1 + destroy-all must fail open: `DestroyAll` (CR 701.8) \
              resolves a real opposing population (the 3/3) through the \
              resolver-mirroring mass population path \
@@ -1445,7 +1607,7 @@ mod tests {
         // (c) The mixed spell is not vetoed (the unknown wipe rescues the
         // non-lethal damage half).
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "mixed deal-1 + player-relative wipe must not be vetoed when the \
              population is unknown at cast-commit"
         );
@@ -1525,7 +1687,7 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "mixed deal-1 + default-population destroy-all must fail open: the \
              resolver's default population (`None` -> all creatures, destroy.rs \
              `resolve_all`) makes the 3/3 a wipe target (CR 701.8) even though \
@@ -1611,7 +1773,7 @@ mod tests {
              with no target-legality exemptions"
         );
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "destroy-all vs a hexproof-only opposing board must fail open: the \
              wipe is non-targeted (CR 115.10a), so hexproof does not protect \
              the 3/3 from the mass-removal line"
@@ -1641,7 +1803,7 @@ mod tests {
             }),
             |ctx| {
                 assert!(
-                    !can_kill_any_legal_target(ctx),
+                    !may_have_useful_creature_damage(ctx),
                     "an own-controller-constrained control line (CR 108.4/109.5) must \
                      NOT be credited as opposing removal: the You filter names only the \
                      caster's own bear, so only the whiff 1-damage half remains and \
@@ -1716,7 +1878,7 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "mixed deal-1 + gain control of a creature must fail open: the \
              control half (CR 613.1b, Layer 2) is a useful line even though \
              1 damage alone cannot kill the 3/3"
@@ -1788,7 +1950,7 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "mixed deal-1 + gain control of a permanent must fail open: the \
              permanent-stealing half (CR 613.1b, Layer 2) is useful against the \
              opponent's artifact even though 1 damage alone cannot kill the 3/3"
@@ -1888,7 +2050,7 @@ mod tests {
             }),
             |ctx| {
                 assert!(
-                    can_kill_any_legal_target(ctx),
+                    may_have_useful_creature_damage(ctx),
                     "nested AnyOf(AnyOf(artifact, creature)) control half must fail \
                      open: the outer disjunction wraps a disjunction naming the \
                      opponent's artifact (CR 613.1b, Layer 2), a useful control line \
@@ -1911,7 +2073,7 @@ mod tests {
             }),
             |ctx| {
                 assert!(
-                    can_kill_any_legal_target(ctx),
+                    may_have_useful_creature_damage(ctx),
                     "AnyOf(Non(Land), Non(Creature)) control half must fail open: \
                      the Non(Land) alternative matches the opponent's artifact \
                      (CR 613.1b, Layer 2), a useful control line the recursive \
@@ -1940,7 +2102,7 @@ mod tests {
             }),
             |ctx| {
                 assert!(
-                    can_kill_any_legal_target(ctx),
+                    may_have_useful_creature_damage(ctx),
                     "Non(Land) control half must fail open: the negation matches \
                      the opponent's artifact (CR 613.1b, Layer 2), so the mixed \
                      spell is not a total whiff"
@@ -1970,7 +2132,7 @@ mod tests {
             },
             |ctx| {
                 assert!(
-                    can_kill_any_legal_target(ctx),
+                    may_have_useful_creature_damage(ctx),
                     "Or(permanent, player) control half must fail open: the \
                      permanent branch is a useful control line against the \
                      opponent's artifact (CR 613.1b, Layer 2)"
@@ -2053,7 +2215,7 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         assert!(
-            can_kill_any_legal_target(&ctx),
+            may_have_useful_creature_damage(&ctx),
             "a sibling non-creature-only deal-X means X is castable-lethal; the \
              spell must fail open despite the creature-only half being a whiff"
         );
@@ -2317,6 +2479,489 @@ mod tests {
             search_depth: crate::policies::context::SearchDepth::Root,
         };
         f(&ctx)
+    }
+
+    fn torment_target_scores<T>(
+        name: &str,
+        instant: bool,
+        oracle: &str,
+        cost: &str,
+        score: impl Fn(&PolicyContext<'_>, ObjectId, &GameObject) -> T,
+    ) -> [T; 2] {
+        use engine::game::scenario::{GameScenario, P0, P1};
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
+        );
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, name, instant, oracle)
+            .with_mana_cost(parse_mtgjson_mana_cost(cost))
+            .id();
+        scenario.add_enchantment_from_oracle(
+            P0, "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+        );
+        scenario.add_enchantment_from_oracle(
+            P1,
+            "Glorious Anthem",
+            "Creatures you control get +1/+1.",
+        );
+        let hydra = scenario.add_creature_from_oracle(
+            P1, "Phytohydra", 1, 1,
+            "If damage would be dealt to this creature, put that many +1/+1 counters on it instead.",
+        ).id();
+        let plate = scenario
+            .add_artifact_from_oracle(
+                P1,
+                "Darksteel Plate",
+                "Indestructible\nEquipped creature has indestructible.\nEquip {2}",
+            )
+            .with_subtypes(vec!["Equipment"])
+            .id();
+        let myr = scenario.add_creature(P1, "Darksteel Myr", 0, 1)
+            .as_artifact_creature().from_oracle_text_with_keywords(
+                &["Indestructible"],
+                r#"Indestructible (Damage and effects that say "destroy" don't destroy this creature. If its toughness is 0 or less, it still dies.)"#,
+            ).id();
+        let mut runner = scenario.build();
+        engine::game::effects::attach::attach_to(runner.state_mut(), plate, hydra);
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("announce damage spell");
+        [hydra, myr].map(|id| {
+            let object = &runner.state().objects[&id];
+            assert_eq!(object.toughness(Reader::Outside), Some(2));
+            assert!(object.has_keyword(&Keyword::Indestructible));
+            with_cast_target(runner.state(), TargetRef::Object(id), |ctx| {
+                score(ctx, id, object)
+            })
+        })
+    }
+
+    fn with_cast_target<T>(
+        state: &GameState,
+        target: TargetRef,
+        score: impl FnOnce(&PolicyContext<'_>) -> T,
+    ) -> T {
+        use engine::game::scenario::P0;
+
+        assert!(matches!(
+            state.waiting_for,
+            WaitingFor::TargetSelection { player: P0, .. }
+        ));
+        let decision = engine::ai_support::build_decision_context(state);
+        let action = GameAction::ChooseTarget {
+            target: Some(target),
+        };
+        let candidate = decision
+            .candidates
+            .iter()
+            .find(|c| c.action == action)
+            .expect("legal target candidate");
+        let config = AiConfig::default();
+        let context = crate::context::AiContext::empty(&config.weights);
+        score(&PolicyContext {
+            state,
+            decision: &decision,
+            candidate,
+            ai_player: P0,
+            config: &config,
+            context: &context,
+            cast_facts: None,
+            search_depth: crate::policies::context::SearchDepth::Root,
+        })
+    }
+
+    fn furnace_scenario(
+        name: &str,
+        instant: bool,
+        oracle: &str,
+        cost: &str,
+    ) -> (engine::game::scenario::GameScenario, ObjectId) {
+        use engine::game::scenario::{GameScenario, P0};
+        use engine::types::mana::{parse_mtgjson_mana_cost, ManaType, ManaUnit};
+        use engine::types::phase::Phase;
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        scenario.with_mana_pool(
+            P0,
+            vec![ManaUnit::new(ManaType::Red, ObjectId(0), false, vec![]); 3],
+        );
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, name, instant, oracle)
+            .with_mana_cost(parse_mtgjson_mana_cost(cost))
+            .id();
+        scenario.add_enchantment_from_oracle(
+            P0, "Furnace of Rath",
+            "If a source would deal damage to a permanent or player, it deals double that damage to that permanent or player instead.",
+        );
+        (scenario, spell)
+    }
+
+    fn furnace_cast(
+        name: &str,
+        instant: bool,
+        oracle: &str,
+        cost: &str,
+        add_target: impl FnOnce(&mut engine::game::scenario::GameScenario) -> ObjectId,
+    ) -> (engine::game::scenario::GameRunner, ObjectId) {
+        let (mut scenario, spell) = furnace_scenario(name, instant, oracle, cost);
+        let target = add_target(&mut scenario);
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        runner
+            .act(GameAction::CastSpell {
+                object_id: spell,
+                card_id: runner.state().objects[&spell].card_id,
+                targets: vec![],
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("announce damage spell");
+        (runner, target)
+    }
+
+    fn add_watchwolves(scenario: &mut engine::game::scenario::GameScenario) -> ObjectId {
+        use engine::game::scenario::P1;
+
+        for _ in 1..40 {
+            scenario.add_creature(P1, "Watchwolf", 3, 3);
+        }
+        scenario.add_creature(P1, "Watchwolf", 3, 3).id()
+    }
+
+    fn assert_bounded_furnace_decision(runner: &mut engine::game::scenario::GameRunner) {
+        use crate::config::{create_config, AiDifficulty, Platform};
+        use crate::search::choose_action_with_issued_contract;
+        use crate::session::AiSession;
+        use engine::ai_support::AiDecisionContract;
+        use engine::game::effects::deal_damage::MAX_DIVISION_PROBES;
+        use engine::game::replacement::measure_replacement_work;
+        use engine::game::scenario::P0;
+        use rand::{rngs::SmallRng, SeedableRng};
+
+        let state = runner.state();
+        let contract = AiDecisionContract::issue(state, P0);
+        let session = AiSession::arc_from_game(state);
+        let mut rng = SmallRng::seed_from_u64(42);
+        // One real heuristic ranking, without rollouts or opponent-turn projections.
+        let mut config = create_config(AiDifficulty::VeryEasy, Platform::Native);
+        config.search.time_budget_ms = Some(0);
+        let (action, work) = measure_replacement_work(|| {
+            choose_action_with_issued_contract(state, &config, &mut rng, &session, &contract)
+        });
+        let action = action.expect("the AI owes a decision");
+        assert!(contract.permits(state, P0, &action), "{action:?}");
+        assert_eq!(
+            work.pipeline_entries, MAX_DIVISION_PROBES as u64,
+            "{work:?}"
+        );
+        assert_eq!(work.index_rebuilds, 1, "{work:?}");
+        runner.act(action).expect("apply the issued AI action");
+    }
+
+    /// CR 120.4b + CR 704.5g: one creature makes Outnumber deal two after
+    /// doubling. No Watchwolf dies, so the cast scan cannot stop at a kill.
+    #[test]
+    fn production_cast_commit_bounds_furnace_forecasts() {
+        use engine::game::scenario::P0;
+
+        // A dynamic amount reaches the scan past the fixed-damage whiff check.
+        let (mut scenario, spell) = furnace_scenario(
+            "Outnumber",
+            true,
+            "Outnumber deals damage to target creature equal to the number of creatures you control.",
+            "{R}",
+        );
+        scenario.add_creature(P0, "Grizzly Bears", 2, 2);
+        add_watchwolves(&mut scenario);
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::Priority { player: P0 }
+        ));
+        assert!(engine::ai_support::build_decision_context(runner.state()).candidates.iter().any(
+            |candidate| matches!(candidate.action, GameAction::CastSpell { object_id, .. } if object_id == spell)
+        ));
+        assert_bounded_furnace_decision(&mut runner);
+    }
+
+    /// CR 601.2d: while selecting targets, the chooser must price shares
+    /// from the same pool across all eligible recipients.
+    #[test]
+    fn production_divided_target_bounds_furnace_forecasts() {
+        let (mut runner, _) = furnace_cast(
+            "Arc Lightning",
+            false,
+            "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.",
+            "{2}{R}",
+            add_watchwolves,
+        );
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::TargetSelection { .. }
+        ));
+        assert_bounded_furnace_decision(&mut runner);
+    }
+
+    #[test]
+    fn target_selection_shares_bounded_furnace_forecasts() {
+        use crate::policies::context::{PriorsEnv, SearchDepth};
+        use crate::policies::registry::PolicyRegistry;
+        use engine::game::effects::deal_damage::MAX_DIVISION_PROBES;
+        use engine::game::replacement::measure_replacement_work;
+        use engine::game::scenario::P0;
+
+        let registry = PolicyRegistry::for_tests(vec![Box::new(EvasionRemovalPriorityPolicy)]);
+        let config = AiConfig::default();
+        let mut context = crate::context::AiContext::empty(&config.weights);
+        // Exclude unrelated opponent-turn projections from the work count.
+        context.deadline = engine::util::Deadline::after(0);
+        for (name, instant, oracle, cost, probes_per_kill) in [
+            ("Shock", true, "Shock deals 2 damage to any target.", "{R}", 1),
+            ("Arc Lightning", false, "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.", "{2}{R}", 3),
+        ] {
+            let (runner, _) = furnace_cast(name, instant, oracle, cost, add_watchwolves);
+            let state = runner.state();
+            let decision = engine::ai_support::build_decision_context(state);
+            let targets: Vec<_> = decision.candidates.iter().filter(|candidate| matches!(
+                candidate.action, GameAction::ChooseTarget { target: Some(TargetRef::Object(_)) }
+            )).cloned().collect();
+            assert_eq!(targets.len(), 40);
+            let env = PriorsEnv { state, decision: &decision, ai_player: P0, config: &config, context: &context, search_depth: SearchDepth::Root };
+            let (priors, work) = measure_replacement_work(|| registry.priors(&env, &targets));
+            assert_eq!(work.index_rebuilds, 1, "{name}: {work:?}");
+            assert_eq!(work.pipeline_entries, MAX_DIVISION_PROBES as u64, "{name}: {work:?}");
+            assert_eq!(priors.len(), targets.len());
+            assert!(priors.iter().all(|p| p.prior.is_finite() && p.prior > 0.0));
+            let (credited, unknown) = priors.split_at(MAX_DIVISION_PROBES / probes_per_kill);
+            assert!(credited.iter().all(|p| p.prior > unknown[0].prior), "{name}");
+            assert!(unknown.iter().all(|p| p.prior == unknown[0].prior), "{name}");
+        }
+    }
+
+    /// CR 120.4b + CR 704.5g + CR 101.1: Shock marks four damage, short
+    /// of Zilortha's power-based lethal threshold.
+    #[test]
+    fn shock_gets_lethal_credit_under_furnace_of_rath() {
+        use engine::game::scenario::P1;
+
+        for zilortha in [false, true] {
+            let (mut runner, target) = furnace_cast(
+                "Shock",
+                true,
+                "Shock deals 2 damage to any target.",
+                "{R}",
+                |scenario| {
+                    if zilortha {
+                        scenario.add_creature(P1, "Zilortha, Strength Incarnate", 7, 3)
+                        .as_legendary().from_oracle_text_with_keywords(
+                            &["Trample"],
+                            "Trample\nLethal damage dealt to creatures you control is determined by their power rather than their toughness.",
+                        ).id()
+                    } else {
+                        scenario.add_creature(P1, "Grizzly Bears", 2, 2).id()
+                    }
+                },
+            );
+            let action = with_cast_target(runner.state(), TargetRef::Object(target), |ctx| {
+                let bonus = lethality_bonus(ctx, target, &ctx.state.objects[&target]);
+                if zilortha {
+                    assert!(
+                        bonus <= 0.0,
+                        "four damage cannot kill a seven-power Zilortha"
+                    );
+                } else {
+                    assert_eq!(bonus, LETHAL_BONUS);
+                }
+                let PendingDamage::Dealt(damage) = pending_damage_to_object(ctx, target) else {
+                    panic!("expected a known Shock hit");
+                };
+                assert_eq!(damage.marked, 4);
+                ctx.candidate.action.clone()
+            });
+            runner.act(action).expect("target creature");
+            assert_eq!(runner.state().stack.len(), 1);
+            runner.resolve_top();
+            let state = runner.state();
+            assert!(state.stack.is_empty());
+            assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+            if zilortha {
+                assert_eq!(state.objects[&target].zone, Zone::Battlefield);
+                assert_eq!(state.objects[&target].damage_marked(Reader::Outside), 4);
+            } else {
+                assert_eq!(state.objects[&target].zone, Zone::Graveyard);
+            }
+        }
+    }
+
+    /// CR 601.2d + CR 120.4b: one assigned point delivers two to the Bears.
+    #[test]
+    fn arc_lightning_reserves_one_for_bears_under_furnace_of_rath() {
+        use engine::game::scenario::{P0, P1};
+
+        let (mut runner, bears) = furnace_cast(
+            "Arc Lightning",
+            false,
+            "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.",
+            "{2}{R}",
+            |scenario| scenario.add_creature(P1, "Grizzly Bears", 2, 2).id(),
+        );
+        let first = with_cast_target(runner.state(), TargetRef::Object(bears), |ctx| {
+            assert_eq!(
+                divided_damage_verdict(ctx, bears, &ctx.state.objects[&bears]),
+                Some(DividedDamage::Lethal)
+            );
+            ctx.candidate.action.clone()
+        });
+        runner.act(first).expect("target Bears first");
+        let second = with_cast_target(runner.state(), TargetRef::Player(P1), |ctx| {
+            assert_eq!(divided_damage_remaining_budget(ctx), Some(2));
+            ctx.candidate.action.clone()
+        });
+        runner.act(second).expect("target P1 second");
+        runner
+            .act(GameAction::ChooseTarget { target: None })
+            .expect("decline the third target");
+        assert!(matches!(
+            runner.state().waiting_for,
+            WaitingFor::DistributeAmong {
+                player: P0,
+                unit: DistributionUnit::Damage,
+                total: 3,
+                ..
+            }
+        ));
+        runner
+            .act(GameAction::DistributeAmong {
+                distribution: vec![(TargetRef::Object(bears), 1), (TargetRef::Player(P1), 2)],
+            })
+            .expect("commit the reserved share");
+        assert_eq!(runner.state().stack.len(), 1);
+        runner.resolve_top();
+        let state = runner.state();
+        assert!(state.stack.is_empty());
+        assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
+        assert_eq!(state.objects[&bears].zone, Zone::Graveyard);
+        assert_eq!(state.players[1].life, 16);
+    }
+
+    /// CR 614.6 + CR 120.3d: only the Myr actually takes wither damage.
+    #[test]
+    fn shock_target_lethality_requires_delivered_damage() {
+        let [hydra, myr] = torment_target_scores(
+            "Shock",
+            true,
+            "Shock deals 2 damage to any target.",
+            "{R}",
+            lethality_bonus,
+        );
+        assert_eq!(hydra, 0.0);
+        assert_eq!(myr, LETHAL_BONUS);
+    }
+
+    /// CR 120.4b + CR 704.5f: only delivered shares can reduce toughness to zero.
+    #[test]
+    fn arc_lightning_target_lethality_requires_delivered_damage() {
+        let [hydra, myr] = torment_target_scores(
+            "Arc Lightning",
+            false,
+            "Arc Lightning deals 3 damage divided as you choose among one, two, or three targets.",
+            "{2}{R}",
+            divided_damage_verdict,
+        );
+        assert_eq!(hydra, None);
+        assert_eq!(myr, Some(DividedDamage::Lethal));
+    }
+
+    #[test]
+    fn torment_divided_damage_is_unknown_when_solemnity_forbids_counters() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        scenario.add_enchantment_from_oracle(
+            P0, "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+        );
+        scenario.add_enchantment_from_oracle(
+            P1, "Solemnity",
+            "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+        );
+        let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        let mut runner = scenario.build();
+        let state = runner.state_mut();
+        engine::game::layers::evaluate_layers(state);
+        with_divided_damage_trigger(
+            state,
+            Some(DistributionUnit::Damage),
+            &[],
+            Some(TargetRef::Object(giant)),
+            |ctx| {
+                assert_eq!(
+                    divided_damage_verdict(ctx, giant, &ctx.state.objects[&giant]),
+                    None
+                )
+            },
+        );
+        with_divided_damage_trigger(
+            state,
+            Some(DistributionUnit::Damage),
+            &[giant],
+            Some(TargetRef::Player(P1)),
+            |ctx| assert_eq!(divided_damage_remaining_budget(ctx), None),
+        );
+    }
+
+    #[test]
+    fn divided_deathtouch_needs_one_damage_when_solemnity_forbids_counters() {
+        use engine::game::scenario::{GameScenario, P0, P1};
+
+        let mut scenario = GameScenario::new();
+        scenario.add_enchantment_from_oracle(
+            P0, "Everlasting Torment",
+            "Players can't gain life.\nDamage can't be prevented.\nAll damage is dealt as though its source had wither. (A source with wither deals damage to creatures in the form of -1/-1 counters.)",
+        );
+        scenario.add_enchantment_from_oracle(
+            P1, "Solemnity",
+            "Players can't get counters.\nCounters can't be put on artifacts, creatures, enchantments, or lands.",
+        );
+        scenario.add_creature_from_oracle(
+            P0, "Archetype of Finality", 2, 3,
+            "Creatures you control have deathtouch.\nCreatures your opponents control lose deathtouch and can't have or gain deathtouch.",
+        );
+        let hellkite = scenario.add_creature_from_oracle(
+            P0, "Bogardan Hellkite", 5, 5,
+            "Flash\nFlying\nWhen this creature enters, it deals 5 damage divided as you choose among any number of targets.",
+        ).id();
+        let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let mut runner = scenario.build();
+        engine::game::layers::evaluate_layers(runner.state_mut());
+        let state = runner.state();
+        let mut facts = DividedDamageFacts {
+            total: 5,
+            damage: &mut DivisionDamage::from_source(state, hellkite),
+        };
+        assert!(engine::game::keywords::object_has_effective_keyword_kind(
+            state,
+            hellkite,
+            engine::types::keywords::KeywordKind::Deathtouch,
+        ));
+        assert_eq!(
+            divided_lethal_requirement(&mut facts, &state.objects[&bears], 5),
+            Ok(Some(1)),
+        );
     }
 
     /// CR 601.2d, first step: nothing is declared yet, so the whole 5-point pool

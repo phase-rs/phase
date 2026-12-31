@@ -13,6 +13,7 @@
 //!
 //! CR 107.3a + CR 107.3c + CR 107.3i + CR 107.3k + CR 608.2h + CR 615.1a + CR 615.3 + CR 615.7.
 
+use engine::game::object_reads::Reader;
 use std::io::Cursor;
 
 use engine::database::CardDatabase;
@@ -355,7 +356,10 @@ fn atalya_modal_activated_x2_prevents_two_on_creature() {
             .any(|e| matches!(e, GameEvent::DamagePrevented { amount: 2, .. })),
         "X=2 must prevent both points on the chosen creature, got {events:?}"
     );
-    assert_eq!(runner.state().objects[&target].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// R5 sibling: Atalya's life mode installs no shield; the reach guard is the
@@ -429,7 +433,7 @@ fn battlefield_medic_where_x_binder_overrides_the_word_x() {
         "the Cleric-count binder must yield a 3-point shield (the Medic and two other Clerics), got {events:?}"
     );
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         1,
         "4 damage minus the 3-point shield leaves 1 marked on the target"
     );
@@ -612,7 +616,7 @@ fn battlefield_medic_where_x_count_is_read_at_resolution_not_activation() {
         "the 2-point shield prevents two, got {events:?}"
     );
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         1,
         "3 damage minus the 2-point shield leaves 1 marked on the target"
     );
@@ -714,7 +718,10 @@ fn temper_export_round_trip_through_both_native_loaders_prevents_two() {
             .any(|e| matches!(e, GameEvent::DamagePrevented { amount: 2, .. })),
         "the round-tripped X=2 shield must prevent both points, got {events:?}"
     );
-    assert_eq!(runner.state().objects[&target].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&target].damage_marked(Reader::Outside),
+        0
+    );
 }
 
 /// R8: X is bound per cast, not globally — two casts with different X each keep
@@ -861,7 +868,7 @@ fn serras_hymn_sacrificed_source_counts_its_verse_counters_by_lki() {
     assert_eq!(runner.state().objects[&hymn].zone, Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&hymn]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("verse".to_string()))
             .copied()
             .unwrap_or(0),
@@ -880,7 +887,7 @@ fn serras_hymn_sacrificed_source_counts_its_verse_counters_by_lki() {
     assert_eq!(runner.state().objects[&hymn].zone, Zone::Graveyard);
     assert_eq!(
         runner.state().objects[&hymn]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("verse".to_string()))
             .copied()
             .unwrap_or(0),
@@ -915,7 +922,7 @@ fn serras_hymn_sacrificed_source_counts_its_verse_counters_by_lki() {
         "all three shield points prevent, got {events:?}"
     );
     assert_eq!(
-        runner.state().objects[&target].damage_marked,
+        runner.state().objects[&target].damage_marked(Reader::Outside),
         2,
         "the remaining two of five damage is dealt"
     );

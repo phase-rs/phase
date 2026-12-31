@@ -10,6 +10,7 @@
 //! The Comet, Stellar Pup runtime rows (the verbatim face-6 roll) are covered end
 //! to end in `comet_stellar_pup.rs`.
 
+use engine::game::object_reads::Reader;
 use engine::game::planeswalker::can_activate_loyalty_ability;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::{layers, turns, zones};
@@ -170,8 +171,9 @@ fn grant_events(events: &[GameEvent]) -> usize {
 /// permanent would be gone for a reason that has nothing to do with the grant.
 fn reseed_loyalty(runner: &mut GameRunner, id: ObjectId, loyalty: u32) {
     let obj = runner.state_mut().objects.get_mut(&id).unwrap();
-    obj.loyalty = Some(loyalty);
-    obj.counters.insert(CounterType::Loyalty, loyalty);
+    obj.set_loyalty(Some(loyalty));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, loyalty);
 }
 
 /// Blink `id`: exile it and return it, so the same storage id is a new object.

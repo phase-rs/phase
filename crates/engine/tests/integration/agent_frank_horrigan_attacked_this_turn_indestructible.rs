@@ -36,6 +36,7 @@
 //! must survive).
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::types::ability::{
     ContinuousModification, FilterProp, StaticCondition, StaticDefinition, TargetFilter,
     TypedFilter,
@@ -255,7 +256,7 @@ fn horrigan_survives_lethal_damage_after_attacking() {
 
     let outcome = runner.combat_damage();
     assert_eq!(
-        outcome.state().objects[&wall].damage_marked,
+        outcome.state().objects[&wall].damage_marked(Reader::Outside),
         5,
         "reach guard: the combat damage step ran and Horrigan's 5 power landed"
     );

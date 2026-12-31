@@ -15,6 +15,7 @@
 //! actor-vs-recipient axis itself is discriminated where actor != recipient in
 //! `effects::counters::tests::actor_scoped_doubler_applies_when_actor_differs_from_recipient`.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, CounterReplacementSubject, Effect, QuantityExpr,
@@ -97,13 +98,13 @@ fn opponent_vorinclex_halves_own_loyalty_activation() {
     let state = runner.state();
     // Halving fired (opponent's Vorinclex), doubling did not: 5 + floor(2/2) = 6.
     assert_eq!(
-        state.objects[&pw].loyalty,
+        state.objects[&pw].loyalty(Reader::Outside),
         Some(6),
         "opponent's Vorinclex must halve +2 → +1 (doubling present but must not fire)"
     );
     assert_eq!(
         state.objects[&pw]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied(),
         Some(6)
@@ -167,7 +168,7 @@ fn own_vorinclex_doubles_own_loyalty_activation() {
     let state = runner.state();
     // Doubling fired (your own Vorinclex), halving did not: 5 + 2*2 = 9.
     assert_eq!(
-        state.objects[&pw].loyalty,
+        state.objects[&pw].loyalty(Reader::Outside),
         Some(9),
         "your own Vorinclex must double +2 → +4 (halving present but must not fire)"
     );

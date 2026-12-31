@@ -4,7 +4,7 @@
 //! reducer's own gate); the walk is truncated at the first pick the restored
 //! board refuses and re-asks from there. A fresh-copy announcement with no
 //! legal announcement fails closed (it is not resumable, and its recorded cast
-//! is not silently undone, CR 733.1).
+//! is not silently undone, CR 734.1).
 
 use std::sync::Arc;
 
@@ -54,7 +54,10 @@ fn walk_wire(value: &mut serde_json::Value) -> &mut serde_json::Map<String, serd
                 if map.contains_key("target_slots") && map.contains_key("copy_id") {
                     return Some(map);
                 }
-                map.values_mut().find_map(find)
+                // A pre-mode journal held no prompt commands, so its copies have no legacy shape.
+                map.iter_mut()
+                    .filter(|(key, _)| *key != "resolved_rules_journal")
+                    .find_map(|(_, child)| find(child))
             }
             serde_json::Value::Array(values) => values.iter_mut().find_map(find),
             _ => None,
@@ -339,7 +342,7 @@ fn copy_retarget_keep_controls_restore_the_bulk_choice_after_a_replacement() {
     ));
 }
 
-/// CR 723.5: turn control changes who can answer, while the copy belongs to P0.
+/// CR 724.5: turn control changes who can answer, while the copy belongs to P0.
 #[test]
 fn copy_retarget_keep_controls_follow_the_authorized_submitter() {
     let board = hex_board();
@@ -589,7 +592,7 @@ fn paradigm_announce_board() -> (GameRunner, ObjectId, ObjectId) {
 /// §3, Main's ruling (a): an old-format Paradigm announcement whose restored
 /// board has no legal announcement fails closed before the state is
 /// published, with a non-resumable error. The copy's cast is already recorded
-/// (CR 733.1), so it is neither resumed nor silently undone.
+/// (CR 734.1), so it is neither resumed nor silently undone.
 #[test]
 fn legacy_announcement_with_no_feasible_target_fails_closed() {
     let (mut runner, copy_id, v) = paradigm_announce_board();

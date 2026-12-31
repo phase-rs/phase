@@ -1,6 +1,7 @@
 //! CR 608.2c: "They" after a multi-slot target list names the objects of every
 //! slot, not only the last one.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::phase::Phase;
 use engine::types::zones::Zone;
@@ -28,7 +29,7 @@ fn plural_back_reference_animates_every_returned_slot() {
     outcome.assert_zone(&[creature, land], Zone::Battlefield);
     for (label, id) in [("creature slot", creature), ("land slot", land)] {
         assert_eq!(
-            outcome.state().objects[&id].power,
+            outcome.state().objects[&id].power(Reader::Outside),
             Some(5),
             "{label} must be a 5/5 Elemental"
         );

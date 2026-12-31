@@ -2,6 +2,7 @@
 //! counter before the optional free-cast sub-ability filters hand spells by
 //! the post-counter mana value (1 on first activation, not 0).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::ability::Effect;
 use engine::types::counter::CounterType;
@@ -95,7 +96,7 @@ fn brain_in_a_jar_puts_counter_before_optional_cast_filters_cmc_one() {
 
     let jar = &runner.state().objects[&jar_id];
     assert_eq!(
-        jar.counters
+        jar.counters(Reader::Outside)
             .get(&CounterType::Generic("charge".to_string())),
         Some(&1),
         "Brain in a Jar must have one charge counter after resolving the put-counter clause"

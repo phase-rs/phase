@@ -1,7 +1,7 @@
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::types::ability::{
-    Effect, EffectError, EffectKind, ReplacementDefinition, ResolvedAbility, TargetFilter,
-    TargetRef,
+    Effect, EffectError, EffectKind, EffectScope, ReplacementDefinition, ResolvedAbility,
+    TargetFilter, TargetRef,
 };
 use crate::types::events::GameEvent;
 use crate::types::game_state::GameState;
@@ -17,7 +17,16 @@ pub fn resolve(
     events: &mut Vec<GameEvent>,
 ) -> Result<(), EffectError> {
     let targets: Vec<_> = match &ability.effect {
-        Effect::Regenerate { target } => {
+        // CR 115.10a + CR 608.2h: "regenerate each/all ..." names no target; the
+        // population is read once, now, and inherited targets never narrow it.
+        Effect::Regenerate {
+            target,
+            scope: EffectScope::All,
+        } => crate::game::effects::resolved_battlefield_population_ids(state, ability, target),
+        Effect::Regenerate {
+            target,
+            scope: EffectScope::Single,
+        } => {
             let use_self = matches!(target, TargetFilter::None | TargetFilter::SelfRef)
                 || (matches!(target, TargetFilter::Any) && ability.targets.is_empty());
 
@@ -106,6 +115,7 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
@@ -140,16 +150,17 @@ mod tests {
                 .core_types
                 .push(crate::types::card_type::CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
             obj.base_characteristics_initialized = true;
         }
 
         let ability = ResolvedAbility::new(
             Effect::Regenerate {
                 target: TargetFilter::SelfRef,
+                scope: EffectScope::Single,
             },
             vec![],
             bear,
@@ -227,6 +238,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::Regenerate {
                 target: TargetFilter::SelfRef,
+                scope: EffectScope::Single,
             },
             vec![],
             obj_id,
@@ -260,6 +272,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::Regenerate {
                 target: TargetFilter::Any,
+                scope: EffectScope::Single,
             },
             vec![TargetRef::Object(target_id)],
             ObjectId(100),
@@ -288,6 +301,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::Regenerate {
                 target: TargetFilter::Any,
+                scope: EffectScope::Single,
             },
             vec![TargetRef::Object(obj_id)],
             ObjectId(100),
@@ -316,6 +330,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::Regenerate {
                 target: TargetFilter::Any,
+                scope: EffectScope::Single,
             },
             vec![], // no explicit targets
             obj_id,
@@ -349,8 +364,15 @@ mod tests {
             Zone::Battlefield,
         );
 
-        let ability =
-            ResolvedAbility::new(Effect::Regenerate { target }, vec![], obj_id, PlayerId(0));
+        let ability = ResolvedAbility::new(
+            Effect::Regenerate {
+                target,
+                scope: EffectScope::Single,
+            },
+            vec![],
+            obj_id,
+            PlayerId(0),
+        );
         let mut events = Vec::new();
 
         resolve(&mut state, &ability, &mut events).unwrap();
@@ -391,6 +413,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::Regenerate {
                 target: TargetFilter::SelfRef,
+                scope: EffectScope::Single,
             },
             vec![],
             obj_id,
@@ -429,6 +452,7 @@ mod tests {
         let ability = ResolvedAbility::new(
             Effect::Regenerate {
                 target: TargetFilter::SelfRef,
+                scope: EffectScope::Single,
             },
             vec![],
             obj_id,
@@ -550,7 +574,7 @@ mod tests {
             .objects
             .get_mut(&mamba_id)
             .unwrap()
-            .damage_marked = 3;
+            .set_damage_marked(3);
         let mut events = Vec::new();
         check_state_based_actions(runner.state_mut(), &mut events);
 
@@ -562,7 +586,8 @@ mod tests {
             mamba.zone,
         );
         assert_eq!(
-            mamba.damage_marked, 0,
+            mamba.damage_marked(Reader::Outside),
+            0,
             "regenerate must clear marked damage"
         );
         assert!(mamba.tapped, "regenerate must tap the permanent");
@@ -611,7 +636,7 @@ mod tests {
             .objects
             .get_mut(&bear_id)
             .unwrap()
-            .damage_marked = 4;
+            .set_damage_marked(4);
         let mut events = Vec::new();
         check_state_based_actions(runner.state_mut(), &mut events);
         assert!(
@@ -625,7 +650,7 @@ mod tests {
             .objects
             .get_mut(&bear_id)
             .unwrap()
-            .damage_marked = 4;
+            .set_damage_marked(4);
         let mut events2 = Vec::new();
         check_state_based_actions(runner.state_mut(), &mut events2);
         assert!(
@@ -818,6 +843,7 @@ mod tests {
             &ResolvedAbility::new(
                 Effect::Regenerate {
                     target: TargetFilter::SelfRef,
+                    scope: EffectScope::Single,
                 },
                 vec![],
                 id_a,
@@ -849,6 +875,7 @@ mod tests {
             &ResolvedAbility::new(
                 Effect::Regenerate {
                     target: TargetFilter::Any,
+                    scope: EffectScope::Single,
                 },
                 vec![],
                 id_b,
@@ -910,7 +937,7 @@ mod tests {
             .objects
             .get_mut(&bear_id)
             .unwrap()
-            .damage_marked = 99;
+            .set_damage_marked(99);
         let mut events = Vec::new();
         check_state_based_actions(runner.state_mut(), &mut events);
 

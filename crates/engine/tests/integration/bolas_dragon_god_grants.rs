@@ -25,6 +25,7 @@
 //!        donates nothing either.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::GameScenario;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
 use engine::parser::oracle::parse_oracle_text;
@@ -174,7 +175,7 @@ fn bolas_activates_donated_loyalty_ability_through_public_api() {
         })
         .expect("printed +1 must activate in the same harness");
     assert_eq!(
-        runner.state().objects[&bolas].loyalty,
+        runner.state().objects[&bolas].loyalty(Reader::Outside),
         Some(5),
         "printed +1 pays on Bolas (4→5)"
     );

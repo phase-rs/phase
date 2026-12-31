@@ -16,11 +16,19 @@
 //! hexproof from that color); Leyline of the Guildpact (each nonland permanent
 //! you control is all colors); Shimmerwilds Growth (enchanted land is the chosen
 //! color).
+//!
+//! Also here: spell-cast triggers that filter on the cast spell's colors
+//! (Questing Druid; Battlegate, Nightsky, Riverfall, Shorecrasher and Woodlurker
+//! Mimic). Those tests cast spells through the real cast pipeline and assert
+//! whether the trigger resolved; a test labeled as a guard also passes without the
+//! parser arm.
 
 use engine::game::ability_utils::{build_resolved_from_def, build_resolved_from_def_with_targets};
+use engine::game::combat::can_block_pair;
 use engine::game::effects::resolve_ability_chain;
 use engine::game::game_object::AttachTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -32,8 +40,9 @@ use engine::types::counter::CounterType;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
 use engine::types::keywords::{HexproofFilter, Keyword};
-use engine::types::mana::{ManaColor, ManaType, ManaUnit};
+use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::zones::Zone;
 
 const WUBRG: [ManaColor; 5] = [
     ManaColor::White,
@@ -233,7 +242,7 @@ fn possessed_goat_adds_black_in_addition_to_existing_colors() {
     // The +1/+1 counters from the sibling conjunct must still land (proves the
     // split kept the counter clause intact rather than swallowing it).
     assert_eq!(
-        *obj.counters
+        *obj.counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1)
             .unwrap_or(&0),
         3,
@@ -648,7 +657,7 @@ fn cast_spell(runner: &mut GameRunner, spell: ObjectId) {
 
 fn counters_on(runner: &GameRunner, id: ObjectId) -> u32 {
     *runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .unwrap_or(&0)
 }
@@ -700,4 +709,334 @@ fn questing_druid_triggers_only_on_listed_spell_colors() {
         1,
         "a red spell must trigger Questing Druid (red is one of white/blue/black/red)"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Battlegate, Nightsky, Riverfall, Shorecrasher and Woodlurker Mimic —
+// "Whenever you cast a spell that's both <color> and <color>, ..." CR 105.2 +
+// CR 601.2i.
+// ---------------------------------------------------------------------------
+
+const BATTLEGATE_MIMIC: &str = "Whenever you cast a spell that's both red and white, this creature has base power and toughness 4/2 until end of turn and gains first strike until end of turn.";
+const NIGHTSKY_MIMIC: &str = "Whenever you cast a spell that's both white and black, this creature has base power and toughness 4/4 until end of turn and gains flying until end of turn.";
+const RIVERFALL_MIMIC: &str = "Whenever you cast a spell that's both blue and red, this creature has base power and toughness 3/3 until end of turn and can't be blocked this turn.";
+const SHORECRASHER_MIMIC: &str = "Whenever you cast a spell that's both green and blue, this creature has base power and toughness 5/3 until end of turn and gains trample until end of turn.";
+const WOODLURKER_MIMIC: &str = "Whenever you cast a spell that's both black and green, this creature has base power and toughness 4/5 until end of turn and gains wither until end of turn. (It deals damage to creatures in the form of -1/-1 counters.)";
+
+/// A real creature card as printed. `oracle` is empty for a card with no text.
+struct PrintedCreature {
+    name: &'static str,
+    generic: u32,
+    shards: &'static [ManaCostShard],
+    power: i32,
+    toughness: i32,
+    oracle: &'static str,
+}
+
+const GOBLIN_PIKER: PrintedCreature = PrintedCreature {
+    name: "Goblin Piker",
+    generic: 1,
+    shards: &[ManaCostShard::Red],
+    power: 2,
+    toughness: 1,
+    oracle: "",
+};
+const SAVANNAH_LIONS: PrintedCreature = PrintedCreature {
+    name: "Savannah Lions",
+    generic: 0,
+    shards: &[ManaCostShard::White],
+    power: 2,
+    toughness: 1,
+    oracle: "",
+};
+const WALKING_CORPSE: PrintedCreature = PrintedCreature {
+    name: "Walking Corpse",
+    generic: 1,
+    shards: &[ManaCostShard::Black],
+    power: 2,
+    toughness: 2,
+    oracle: "",
+};
+const MERFOLK_OF_THE_PEARL_TRIDENT: PrintedCreature = PrintedCreature {
+    name: "Merfolk of the Pearl Trident",
+    generic: 0,
+    shards: &[ManaCostShard::Blue],
+    power: 1,
+    toughness: 1,
+    oracle: "",
+};
+const GRIZZLY_BEARS: PrintedCreature = PrintedCreature {
+    name: "Grizzly Bears",
+    generic: 1,
+    shards: &[ManaCostShard::Green],
+    power: 2,
+    toughness: 2,
+    oracle: "",
+};
+const HEARTHFIRE_HOBGOBLIN: PrintedCreature = PrintedCreature {
+    name: "Hearthfire Hobgoblin",
+    generic: 0,
+    shards: &[
+        ManaCostShard::RedWhite,
+        ManaCostShard::RedWhite,
+        ManaCostShard::RedWhite,
+    ],
+    power: 2,
+    toughness: 2,
+    oracle: "Double strike",
+};
+const MOONRISE_CLERIC: PrintedCreature = PrintedCreature {
+    name: "Moonrise Cleric",
+    generic: 1,
+    shards: &[ManaCostShard::WhiteBlack, ManaCostShard::WhiteBlack],
+    power: 2,
+    toughness: 3,
+    oracle: "Flying\nWhenever this creature attacks, you gain 1 life.",
+};
+const FROSTBURN_WEIRD: PrintedCreature = PrintedCreature {
+    name: "Frostburn Weird",
+    generic: 0,
+    shards: &[ManaCostShard::BlueRed, ManaCostShard::BlueRed],
+    power: 1,
+    toughness: 4,
+    oracle: "{U/R}: This creature gets +1/-1 until end of turn.",
+};
+const SLIPPERY_BOGLE: PrintedCreature = PrintedCreature {
+    name: "Slippery Bogle",
+    generic: 0,
+    shards: &[ManaCostShard::GreenBlue],
+    power: 1,
+    toughness: 1,
+    oracle: "Hexproof (This creature can't be the target of spells or abilities your opponents control.)",
+};
+const MOLDERING_KAROK: PrintedCreature = PrintedCreature {
+    name: "Moldering Karok",
+    generic: 2,
+    shards: &[ManaCostShard::Black, ManaCostShard::Green],
+    power: 3,
+    toughness: 3,
+    oracle: "Trample, lifelink",
+};
+const MANTIS_RIDER: PrintedCreature = PrintedCreature {
+    name: "Mantis Rider",
+    generic: 0,
+    shards: &[
+        ManaCostShard::Blue,
+        ManaCostShard::Red,
+        ManaCostShard::White,
+    ],
+    power: 3,
+    toughness: 3,
+    oracle: "Flying, vigilance, haste",
+};
+
+/// Put `card` in P0's hand. Its colors come from its printed mana cost
+/// (CR 202.2c for several colored symbols, CR 202.2d for hybrid symbols).
+fn add_printed_creature_to_hand(scenario: &mut GameScenario, card: &PrintedCreature) -> ObjectId {
+    let mut builder = scenario.add_creature_to_hand(P0, card.name, card.power, card.toughness);
+    if !card.oracle.is_empty() {
+        builder.from_oracle_text(card.oracle);
+    }
+    builder.with_mana_cost(ManaCost::Cost {
+        generic: card.generic,
+        shards: card.shards.to_vec(),
+    });
+    builder.id()
+}
+
+/// Five mana of each color.
+fn five_of_each_color() -> Vec<ManaUnit> {
+    [
+        ManaType::White,
+        ManaType::Blue,
+        ManaType::Black,
+        ManaType::Red,
+        ManaType::Green,
+    ]
+    .into_iter()
+    .flat_map(|color| (0..5).map(move |_| ManaUnit::new(color, ObjectId(0), false, vec![])))
+    .collect()
+}
+
+fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
+    let obj = &runner.state().objects[&id];
+    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
+}
+
+/// Cast the creature card `spell`, resolve it and every trigger, and check that
+/// it entered the battlefield.
+fn cast_creature(runner: &mut GameRunner, spell: ObjectId, name: &str) {
+    runner.cast(spell).resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(
+        runner.state().objects[&spell].zone,
+        Zone::Battlefield,
+        "{name} must resolve"
+    );
+}
+
+/// What a Mimic gains besides its base power and toughness.
+enum Rider {
+    Keyword(Keyword),
+    CantBeBlocked,
+}
+
+/// CR 105.2 + CR 601.2i: a spell of only one listed color must not trigger a
+/// Mimic; a spell of both must. Without the parser arm the color qualifier is
+/// dropped, so the first one-color cast already sets the base power and
+/// toughness (CR 613.4b) and the "still 2/1" assertion fails.
+#[test]
+fn mimics_trigger_only_on_spells_of_both_colors() {
+    // Every Mimic is printed 2/1. Columns: name, Oracle text, two one-color
+    // spells, a spell of both colors, resulting power/toughness, rider.
+    let cases = [
+        (
+            "Battlegate Mimic",
+            BATTLEGATE_MIMIC,
+            [GOBLIN_PIKER, SAVANNAH_LIONS],
+            HEARTHFIRE_HOBGOBLIN,
+            (4, 2),
+            Rider::Keyword(Keyword::FirstStrike),
+        ),
+        (
+            "Nightsky Mimic",
+            NIGHTSKY_MIMIC,
+            [SAVANNAH_LIONS, WALKING_CORPSE],
+            MOONRISE_CLERIC,
+            (4, 4),
+            Rider::Keyword(Keyword::Flying),
+        ),
+        (
+            "Riverfall Mimic",
+            RIVERFALL_MIMIC,
+            [MERFOLK_OF_THE_PEARL_TRIDENT, GOBLIN_PIKER],
+            FROSTBURN_WEIRD,
+            (3, 3),
+            Rider::CantBeBlocked,
+        ),
+        (
+            "Shorecrasher Mimic",
+            SHORECRASHER_MIMIC,
+            [GRIZZLY_BEARS, MERFOLK_OF_THE_PEARL_TRIDENT],
+            SLIPPERY_BOGLE,
+            (5, 3),
+            Rider::Keyword(Keyword::Trample),
+        ),
+        (
+            "Woodlurker Mimic",
+            WOODLURKER_MIMIC,
+            [WALKING_CORPSE, GRIZZLY_BEARS],
+            MOLDERING_KAROK,
+            (4, 5),
+            Rider::Keyword(Keyword::Wither),
+        ),
+    ];
+
+    for (name, oracle, one_color, both_colors, (power, toughness), rider) in cases {
+        assert_zero_unimplemented(oracle, name, &creature_types(), &[]);
+
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mimic = scenario
+            .add_creature_from_oracle(P0, name, 2, 1, oracle)
+            .id();
+        let blocker = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+        let one_color_spells = one_color.map(|card| {
+            (
+                card.name,
+                add_printed_creature_to_hand(&mut scenario, &card),
+            )
+        });
+        let both_colors_spell = add_printed_creature_to_hand(&mut scenario, &both_colors);
+        scenario.with_mana_pool(P0, five_of_each_color());
+        let mut runner = scenario.build();
+
+        // CR 509.1b: "can't be blocked" restricts the blocker/attacker pair.
+        let has_rider = |runner: &GameRunner| match &rider {
+            Rider::Keyword(keyword) => runner.state().objects[&mimic].has_keyword(keyword),
+            Rider::CantBeBlocked => !can_block_pair(runner.state(), blocker, mimic),
+        };
+        assert!(!has_rider(&runner), "{name} starts without its rider");
+
+        for (spell_name, spell) in one_color_spells {
+            cast_creature(&mut runner, spell, spell_name);
+            assert_eq!(
+                power_toughness(&runner, mimic),
+                (Some(2), Some(1)),
+                "{name} must not trigger on {spell_name}"
+            );
+            assert!(
+                !has_rider(&runner),
+                "{name} must not gain its rider from {spell_name}"
+            );
+        }
+
+        cast_creature(&mut runner, both_colors_spell, both_colors.name);
+        assert_eq!(
+            power_toughness(&runner, mimic),
+            (Some(power), Some(toughness)),
+            "{name} must trigger on {}",
+            both_colors.name
+        );
+        assert!(
+            has_rider(&runner),
+            "{name} must gain its rider from {}",
+            both_colors.name
+        );
+    }
+}
+
+/// Guard, not a regression test for the parser arm: this also passes when the
+/// color qualifier is dropped. It rejects reading "both" as "exactly these
+/// colors". Ruling: "It doesn't matter whether that spell also happens to be any
+/// other colors."
+#[test]
+fn battlegate_mimic_ignores_extra_colors_and_accepts_gold() {
+    let setup = || {
+        let mut scenario = GameScenario::new();
+        scenario.at_phase(Phase::PreCombatMain);
+        let mimic = scenario
+            .add_creature_from_oracle(P0, "Battlegate Mimic", 2, 1, BATTLEGATE_MIMIC)
+            .id();
+        scenario.with_mana_pool(P0, five_of_each_color());
+        (scenario, mimic)
+    };
+    let assert_triggered = |runner: &GameRunner, mimic: ObjectId, spell_name: &str| {
+        assert_eq!(
+            power_toughness(runner, mimic),
+            (Some(4), Some(2)),
+            "Battlegate Mimic must trigger on {spell_name}"
+        );
+        assert!(
+            runner.state().objects[&mimic].has_keyword(&Keyword::FirstStrike),
+            "Battlegate Mimic must gain first strike from {spell_name}"
+        );
+    };
+
+    // Blue, red and white creature spell.
+    let (mut scenario, mimic) = setup();
+    let rider = add_printed_creature_to_hand(&mut scenario, &MANTIS_RIDER);
+    let mut runner = scenario.build();
+    cast_creature(&mut runner, rider, MANTIS_RIDER.name);
+    assert_triggered(&runner, mimic, MANTIS_RIDER.name);
+
+    // Red and white instant.
+    let (mut scenario, mimic) = setup();
+    let helix = scenario
+        .add_spell_to_hand_from_oracle(
+            P0,
+            "Lightning Helix",
+            true,
+            "Lightning Helix deals 3 damage to any target and you gain 3 life.",
+        )
+        .with_mana_cost(ManaCost::Cost {
+            generic: 0,
+            shards: vec![ManaCostShard::Red, ManaCostShard::White],
+        })
+        .id();
+    let mut runner = scenario.build();
+    runner.cast(helix).target_player(P1).resolve();
+    runner.advance_until_stack_empty();
+    assert_eq!(runner.life(P1), 17, "Lightning Helix must resolve");
+    assert_triggered(&runner, mimic, "Lightning Helix");
 }

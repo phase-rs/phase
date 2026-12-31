@@ -10,6 +10,7 @@
 //! exactly as production sees it.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -27,7 +28,7 @@ const ANTI_VENOM_ORACLE: &str = "When Anti-Venom enters, if he was cast, return 
 /// Count of +1/+1 counters on an object (CR 122.1), `0` if absent.
 fn plus1_counters(runner: &GameRunner, obj: engine::types::ObjectId) -> u32 {
     runner.state().objects[&obj]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -96,7 +97,7 @@ fn anti_venom_prevents_combat_damage_and_grows() {
         "CR 615.1: the prevented 3 damage must become three +1/+1 counters"
     );
     assert_eq!(
-        runner.state().objects[&anti_venom].damage_marked,
+        runner.state().objects[&anti_venom].damage_marked(Reader::Outside),
         0,
         "CR 615.6: prevented damage is not marked on Anti-Venom"
     );
@@ -151,7 +152,7 @@ fn anti_venom_gang_block_prevents_each_instance_and_grows() {
         "CR 615.1 + CR 510.2: each prevented 2-damage instance must grow Anti-Venom"
     );
     assert_eq!(
-        runner.state().objects[&anti_venom].damage_marked,
+        runner.state().objects[&anti_venom].damage_marked(Reader::Outside),
         0,
         "CR 615.6: no combat damage may be marked on Anti-Venom"
     );
@@ -203,7 +204,7 @@ fn anti_venom_blocking_prevents_lethal_damage_and_grows() {
         "reach-guard: the 7/7 attacker survives"
     );
     assert_eq!(
-        runner.state().objects[&attacker].damage_marked,
+        runner.state().objects[&attacker].damage_marked(Reader::Outside),
         5,
         "reach-guard: Anti-Venom dealt its 5 combat damage to the attacker"
     );
@@ -214,7 +215,7 @@ fn anti_venom_blocking_prevents_lethal_damage_and_grows() {
         "CR 615.1: the prevented 7 damage must become seven +1/+1 counters"
     );
     assert_eq!(
-        runner.state().objects[&anti_venom].damage_marked,
+        runner.state().objects[&anti_venom].damage_marked(Reader::Outside),
         0,
         "CR 615.6: prevented damage is not marked on Anti-Venom"
     );
@@ -257,7 +258,7 @@ fn anti_venom_prevents_noncombat_damage_and_grows() {
         "CR 615.1: the prevented 3 noncombat damage must become three +1/+1 counters"
     );
     assert_eq!(
-        runner.state().objects[&anti_venom].damage_marked,
+        runner.state().objects[&anti_venom].damage_marked(Reader::Outside),
         0,
         "CR 615.6: prevented damage is not marked on Anti-Venom"
     );

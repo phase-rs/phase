@@ -8,6 +8,7 @@
 //! bounds, and the cost→effect tracked-set binding (CR 608.2c) that X reads
 //! off the stack.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario};
 use engine::game::zones::create_object;
 use engine::parser::oracle::parse_oracle_text;
@@ -141,8 +142,8 @@ fn painbringer_exile_two_shrinks_target_by_two() {
         .expect("Painbringer activates");
     drive(&mut runner, target, &gy[..2]);
     let state = runner.state();
-    assert_eq!(state.objects[&target].power, Some(1));
-    assert_eq!(state.objects[&target].toughness, Some(1));
+    assert_eq!(state.objects[&target].power(Reader::Outside), Some(1));
+    assert_eq!(state.objects[&target].toughness(Reader::Outside), Some(1));
     assert_eq!(state.objects[&gy[0]].zone, Zone::Exile);
     assert_eq!(state.objects[&gy[1]].zone, Zone::Exile);
     assert_eq!(state.objects[&gy[2]].zone, Zone::Graveyard);
@@ -163,8 +164,8 @@ fn painbringer_exile_zero_resolves_without_shrinking() {
         .expect("Painbringer activates");
     drive(&mut runner, target, &[]);
     let state = runner.state();
-    assert_eq!(state.objects[&target].power, Some(3));
-    assert_eq!(state.objects[&target].toughness, Some(3));
+    assert_eq!(state.objects[&target].power(Reader::Outside), Some(3));
+    assert_eq!(state.objects[&target].toughness(Reader::Outside), Some(3));
     for id in &gy {
         assert_eq!(state.objects[id].zone, Zone::Graveyard);
     }
@@ -405,8 +406,11 @@ fn painbringer_back_to_back_activations_read_only_their_own_sets() {
         .expect("Painbringer activates");
     drive(&mut runner, target_one, &gy[..2]);
     let state = runner.state();
-    assert_eq!(state.objects[&target_one].power, Some(1));
-    assert_eq!(state.objects[&target_one].toughness, Some(1));
+    assert_eq!(state.objects[&target_one].power(Reader::Outside), Some(1));
+    assert_eq!(
+        state.objects[&target_one].toughness(Reader::Outside),
+        Some(1)
+    );
 
     // Untap for the second activation (test-harness upkeep, not game flow).
     runner
@@ -427,10 +431,16 @@ fn painbringer_back_to_back_activations_read_only_their_own_sets() {
         .expect("Painbringer activates again");
     drive(&mut runner, target_two, &gy[2..]);
     let state = runner.state();
-    assert_eq!(state.objects[&target_two].power, Some(2));
-    assert_eq!(state.objects[&target_two].toughness, Some(2));
-    assert_eq!(state.objects[&target_one].power, Some(1));
-    assert_eq!(state.objects[&target_one].toughness, Some(1));
+    assert_eq!(state.objects[&target_two].power(Reader::Outside), Some(2));
+    assert_eq!(
+        state.objects[&target_two].toughness(Reader::Outside),
+        Some(2)
+    );
+    assert_eq!(state.objects[&target_one].power(Reader::Outside), Some(1));
+    assert_eq!(
+        state.objects[&target_one].toughness(Reader::Outside),
+        Some(1)
+    );
     for id in &gy {
         assert_eq!(state.objects[id].zone, Zone::Exile);
     }

@@ -1,5 +1,6 @@
 use crate::support::shared_card_db;
 use engine::ai_support::legal_actions;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -112,11 +113,23 @@ fn devourer_pumps_when_its_controller_foretells_and_ignores_the_later_cast() {
     assert!(runner.state().stack.is_empty());
     assert_no_devourer_trigger(&runner, devourer, P0);
     let object = &runner.state().objects[&devourer];
-    assert_eq!((object.power, object.toughness), (Some(2), Some(3)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(3))
+    );
 
     advance_to_next_main(&mut runner, P1);
     let object = &runner.state().objects[&devourer];
-    assert_eq!((object.power, object.toughness), (Some(0), Some(3)));
+    assert_eq!(
+        (
+            object.power(Reader::Outside),
+            object.toughness(Reader::Outside)
+        ),
+        (Some(0), Some(3))
+    );
 
     advance_to_next_main(&mut runner, P0);
     tap_forest(&mut runner, forest);

@@ -36,6 +36,7 @@
 //! whether it died due to having 0 toughness or something else."
 
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -288,7 +289,7 @@ fn scintillating_encore_board() -> (GameRunner, ObjectId, ObjectId) {
     let mut runner = scenario.build();
     cast_at(&mut runner, encore, bears);
     assert_eq!(
-        runner.state().objects[&bears].power,
+        runner.state().objects[&bears].power(Reader::Outside),
         Some(4),
         "reach-guard: the perpetual +2/+0 must have resolved"
     );
@@ -590,7 +591,7 @@ fn assert_stays_dead(runner: &GameRunner, guardian: ObjectId) {
     assert_eq!(dead.name, "Golden Guardian");
 }
 
-/// R-GG1 — ruling 3 + CR 701.14a + CR 603.7e + CR 712.14a: Golden Guardian
+/// R-GG1 — ruling 3 + CR 701.14a + CR 603.7e + CR 712.11a: Golden Guardian
 /// dies in its own fight and returns transformed under its controller.
 #[test]
 fn golden_guardian_dying_in_its_fight_returns_it_transformed() {

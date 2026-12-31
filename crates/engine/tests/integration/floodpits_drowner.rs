@@ -11,6 +11,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects;
+use engine::game::object_reads::Reader;
 use engine::game::zones::create_object;
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{
@@ -88,7 +89,7 @@ fn etb_tap_and_stun_counter() {
 
     // Assert: creature has a stun counter
     let stun_count = state.objects[&target_id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Stun)
         .copied()
         .unwrap_or(0);
@@ -149,7 +150,8 @@ fn activated_shuffle_both_into_owners_libraries() {
     {
         let obj = state.objects.get_mut(&target_id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.counters.insert(CounterType::Stun, 1);
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 1);
     }
 
     // Build the first ChangeZone (SelfRef) with sub_ability for second (targeted)
@@ -292,7 +294,9 @@ fn parsed_compound_shuffle_tracks_mixed_owners() {
         let object = state.objects.get_mut(&stolen).expect("target exists");
         object.controller = PlayerId(0);
         object.card_types.core_types.push(CoreType::Creature);
-        object.counters.insert(CounterType::Stun, 1);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Stun, 1);
     }
 
     let definition = parse_effect_chain(

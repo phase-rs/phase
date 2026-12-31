@@ -2,6 +2,7 @@
 
 use engine::game::keywords::has_keyword_kind;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{
@@ -110,8 +111,9 @@ fn effective_pt(runner: &mut engine::game::scenario::GameRunner, id: ObjectId) -
     evaluate_layers(runner.state_mut());
     let obj = &runner.state().objects[&id];
     (
-        obj.power.expect("creature has power"),
-        obj.toughness.expect("creature has toughness"),
+        obj.power(Reader::Outside).expect("creature has power"),
+        obj.toughness(Reader::Outside)
+            .expect("creature has toughness"),
     )
 }
 

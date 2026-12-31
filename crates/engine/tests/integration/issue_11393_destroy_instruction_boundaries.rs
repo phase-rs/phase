@@ -2,6 +2,7 @@
 
 use crate::support::shared_card_db;
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastCommit, GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{Effect, InstructionJoin};
@@ -125,7 +126,7 @@ fn assert_settled(state: &GameState, chainsaw: ObjectId, revs: u32) {
     assert_eq!(chainsaw.zone, Zone::Battlefield);
     assert_eq!(
         chainsaw
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("rev".into()))
             .copied()
             .unwrap_or_default(),

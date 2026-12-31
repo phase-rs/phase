@@ -251,7 +251,9 @@ pub(crate) fn is_reversal_barrier(
     scope: HiddenZoneScope,
 ) -> bool {
     match command {
-        ResolvedRulesCommand::LibraryShuffle(_) => true,
+        ResolvedRulesCommand::LibraryShuffle(_) | ResolvedRulesCommand::LibraryArrangement(_) => {
+            true
+        }
         ResolvedRulesCommand::ZoneChange(change) => {
             change.to == Zone::Library || (scope.covers(change.from) && change.to != Zone::Stack)
         }
@@ -289,7 +291,7 @@ pub(crate) fn is_reversal_barrier(
         ResolvedRulesCommand::ManaInsert(_)
         | ResolvedRulesCommand::ManaSpend(_)
         | ResolvedRulesCommand::PlayerEdit(_)
-        | ResolvedRulesCommand::ObjectStatus(_)
+        | ResolvedRulesCommand::ObjectEdit(_)
         | ResolvedRulesCommand::ObjectCounter(_)
         | ResolvedRulesCommand::ObjectTransform(_)
         | ResolvedRulesCommand::Attachment(_)
@@ -297,17 +299,23 @@ pub(crate) fn is_reversal_barrier(
         | ResolvedRulesCommand::ContinuousEffect(_)
         | ResolvedRulesCommand::CombatMembership(_)
         | ResolvedRulesCommand::ControllerOverride(_)
-        | ResolvedRulesCommand::EntryProvenance(_)
+        | ResolvedRulesCommand::ObjectProvenance(_)
         | ResolvedRulesCommand::ObjectCease(_)
         | ResolvedRulesCommand::PlayerLeave(_)
         | ResolvedRulesCommand::TokenCreation(_)
+        | ResolvedRulesCommand::CopyCreation(_)
         | ResolvedRulesCommand::LedgerEdit(_)
+        | ResolvedRulesCommand::RandomDraw(_)
         | ResolvedRulesCommand::FrameTransition(_)
+        | ResolvedRulesCommand::PromptTransition(_)
         | ResolvedRulesCommand::TriggerCollection(_)
         | ResolvedRulesCommand::StackPush(_)
         | ResolvedRulesCommand::StackEntryFinalize(_)
         | ResolvedRulesCommand::UncommittedTriggerRemoval(_)
-        | ResolvedRulesCommand::StackRemoval(_) => false,
+        | ResolvedRulesCommand::StackRemoval(_)
+        | ResolvedRulesCommand::StackEntryEdit(_)
+        | ResolvedRulesCommand::ZoneRecord(_)
+        | ResolvedRulesCommand::ManaPoolEdit(_) => false,
     }
 }
 

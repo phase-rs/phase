@@ -1,9 +1,9 @@
 //! Modal Saga chapters through the production pipeline.
 //!
 //! A chapter whose body is "Choose one —" followed by bullets is a modal
-//! triggered ability (CR 700.2, CR 714.2b): exactly one mode resolves. These
+//! triggered ability (CR 700.2, CR 715.2b): exactly one mode resolves. These
 //! tests drive the real Saga pipeline — the lore counter added after the draw
-//! step (CR 714.3c) fires the chapter-I `CounterAdded` trigger, the mode is
+//! step (CR 715.3c) fires the chapter-I `CounterAdded` trigger, the mode is
 //! chosen as it is put on the stack (CR 700.2b), and the chapter resolves —
 //! rather than inspecting parsed definitions.
 //!
@@ -12,6 +12,7 @@
 //! never applied its chosen mode alone, and Summon: Magus Sisters gained 3 life
 //! on every chapter with no shield counter and no +1/+1 counters.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::actions::GameAction;
@@ -27,14 +28,14 @@ const MAGUS_SISTERS: &str = "(As this Saga enters and after your draw step, add 
 
 fn lore_count(runner: &GameRunner, saga: ObjectId) -> u32 {
     runner.state().objects[&saga]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)
 }
 
 /// Advance from P0's upkeep, through the draw step, into P0's precombat main,
-/// where CR 714.3c adds a lore counter and chapter I triggers. Parking in P0's
+/// where CR 715.3c adds a lore counter and chapter I triggers. Parking in P0's
 /// own upkeep keeps the opponent's turn (and its combat) out of the way. Then
 /// choose `mode` if the game asks (a chosen-mode chapter), take the first legal
 /// target for every target prompt, and resolve the stack.
@@ -52,11 +53,11 @@ fn fire_chapter_one(runner: &mut GameRunner, saga: ObjectId, mode: Option<usize>
     assert_eq!(
         lore_count(runner, saga),
         1,
-        "CR 714.3c must add the first lore counter, firing chapter I; saga: zone={:?} \
+        "CR 715.3c must add the first lore counter, firing chapter I; saga: zone={:?} \
          types={:?} counters={:?} phase={:?} turn={} active={:?}",
         runner.state().objects[&saga].zone,
         runner.state().objects[&saga].card_types,
-        runner.state().objects[&saga].counters,
+        runner.state().objects[&saga].counters(Reader::Outside),
         runner.state().phase,
         runner.state().turn_number,
         runner.state().active_player,
@@ -129,7 +130,7 @@ fn chosen_mode_of_a_modal_chapter_resolves_alone() {
 
     let obj = &runner.state().objects[&bears];
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(4), Some(4)),
         "only the chosen +2/+2 mode may apply; the -1/-1 mode must not"
     );
@@ -179,7 +180,7 @@ fn magus_chapter_one_mode(seed: u64) -> MagusMode {
         state
             .objects
             .get(&id)
-            .and_then(|obj| obj.counters.get(&counter).copied())
+            .and_then(|obj| obj.counters(Reader::Outside).get(&counter).copied())
             .unwrap_or(0)
     };
     let combine_powers = [saga, ours]
@@ -189,7 +190,7 @@ fn magus_chapter_one_mode(seed: u64) -> MagusMode {
         .iter()
         .any(|&id| counters_on(id, CounterType::Shield) == 1);
     let fight = state.objects[&theirs].zone != Zone::Battlefield
-        || state.objects[&theirs].damage_marked > 0;
+        || state.objects[&theirs].damage_marked(Reader::Outside) > 0;
     let gained_life = state.players[0].life == life_before + 3;
 
     let applied = [combine_powers, defense, fight]
@@ -306,7 +307,7 @@ fn fire_optional_chapter(accept: bool) -> (bool, (Option<i32>, Option<i32>), i32
     let obj = &runner.state().objects[&bears];
     (
         mode_prompted,
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         runner.state().players[0].life - life_before,
     )
 }
@@ -462,7 +463,7 @@ const BEARS_OF_LITTJARA: &str = "(As this Saga enters and after your draw step, 
 
 fn base_pt(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
     let obj = &runner.state().objects[&id];
-    (obj.power, obj.toughness)
+    (obj.power(Reader::Outside), obj.toughness(Reader::Outside))
 }
 
 /// The Bears of Littjara at one lore counter beside two 2/2 Shapeshifters;
@@ -492,7 +493,7 @@ fn bears_chapter_two() -> (GameRunner, ObjectId, ObjectId, ObjectId) {
         .objects
         .get_mut(&saga)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Lore, 1);
     {
         let state = runner.state_mut();

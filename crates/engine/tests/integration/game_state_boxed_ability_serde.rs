@@ -415,7 +415,7 @@ fn boxed_abilities_round_trip_through_serde() {
 
     let json = serde_json::to_string(&state).expect("canonical state serializes");
     let mut restored: GameState = serde_json::from_str(&json).expect("and deserializes");
-    restored.rng = state.rng.clone(); // skipped by serde; not under test here
+    restored.rng = state.rng.clone(); // the generator is not under test here
 
     assert_eq!(
         state, restored,

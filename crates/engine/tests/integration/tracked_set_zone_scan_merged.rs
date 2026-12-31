@@ -1,4 +1,4 @@
-//! CR 730.3c: "If an effect can find the new object that a merged permanent
+//! CR 731.3c: "If an effect can find the new object that a merged permanent
 //! becomes as it leaves the battlefield, it finds all of those objects." These
 //! rows pin where that finding must NOT happen: readers whose tracked-set
 //! reference is cause-bound to a different action (D4), reads through a carried
@@ -14,6 +14,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::merge::{merge_object_onto, MergeSide};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     CardPlayMode, CastingPermission, Duration, Effect, TargetFilter, ThisWayCause,
@@ -196,7 +197,7 @@ fn timothar_bat_token_topped_does_not_return_the_merged_component() {
 /// Day of the Dragons under Rest in Peace, with Gemrazer merged under the
 /// Dragon token. Disenchant destroys Day; its leaves-the-battlefield ability
 /// sacrifices the Dragon, and Rest in Peace exiles the sacrificed survivor and
-/// each component instead of putting them into a graveyard: CR 730.3 puts each
+/// each component instead of putting them into a graveyard: CR 731.3 puts each
 /// component into its zone, and Rest in Peace's replacement applies to each card
 /// or token (CR 614.1a + CR 614.6). Day's "return the exiled cards" reads `ExiledBySource` with origin Exile (CR 607.2a), so the scan reaches Exile, where Gemrazer sits. Gemrazer was sacrificed with the Dragon and put into exile by Rest in Peace's replacement (CR 614.6), not by Day's linked ETB, so no exile link names Day as its source and it stays in exile. Child of Night, which the ETB exiled, returns.
 ///
@@ -274,10 +275,10 @@ fn day_of_the_dragons_under_rest_in_peace_keeps_the_merged_component_exiled() {
 /// `ChangeZoneAll { origin: None }` over `TrackedSetFiltered { caused_by: Exiled }`, which the
 /// linked-exile binding leaves unchanged because the chain holds an exile publisher. Rest in
 /// Peace redirects the sacrifice of the Bears to exile and, with it, its component Gemrazer
-/// (CR 730.3 puts each component into its zone with the survivor, CR 614.6 replaces the
+/// (CR 731.3 puts each component into its zone with the survivor, CR 614.6 replaces the
 /// graveyard move). The set's member (the Bears) is stamped `Sacrificed`, because the cause is
 /// the action, not the landing zone; Gemrazer inherits that stamp (D4), so the reader does not
-/// find it even though it sits in exile (CR 730.3c + CR 608.2c). Child of Night, exiled this
+/// find it even though it sits in exile (CR 731.3c + CR 608.2c). Child of Night, exiled this
 /// way, returns.
 ///
 /// SYNTHETIC STEP: the merge is staged with `merge_object_onto`.
@@ -329,7 +330,7 @@ fn living_death_under_rest_in_peace_keeps_the_merged_component_exiled() {
     assert_eq!(
         zone_of(&runner, gemrazer),
         Some(Zone::Exile),
-        "D4: Gemrazer's member was sacrificed, not exiled this way, so it is not put onto the battlefield (CR 730.3c + CR 608.2c + CR 614.6)"
+        "D4: Gemrazer's member was sacrificed, not exiled this way, so it is not put onto the battlefield (CR 731.3c + CR 608.2c + CR 614.6)"
     );
 }
 
@@ -619,9 +620,9 @@ fn fortune_offers_its_saddler_after_an_unrelated_merged_sacrifice() {
 /// be put into a graveyard from anywhere, exile it instead."); the damaged
 /// player's library is empty. The trigger exiles nothing and sacrifices the
 /// token (CR 701.21a); Rest in Peace exiles the token and its component
-/// instead (CR 614.1a, CR 730.3). The set holds only the token.
+/// instead (CR 614.1a, CR 731.3). The set holds only the token.
 ///
-/// CR 730.3c + CR 608.2c: "the exiled card" is what the library exile
+/// CR 731.3c + CR 608.2c: "the exiled card" is what the library exile
 /// produced; the grant binds the Exiled-caused members of the chain set, and
 /// Gemrazer's member (the token) is stamped `Sacrificed`, so the component
 /// inherits that stamp (D4) and Gemrazer, an exiled card the trigger never
@@ -724,7 +725,7 @@ fn reno_and_rude_grant_does_not_reach_a_sacrificed_tokens_component() {
         !gem.casting_permissions
             .iter()
             .any(|p| matches!(p, CastingPermission::PlayFromExile { .. })),
-        "CR 730.3c + CR 608.2c + CR 614.6: Gemrazer's member was published by the sacrifice, not by the library exile the grant names, so the grant does not find it: {:?}",
+        "CR 731.3c + CR 608.2c + CR 614.6: Gemrazer's member was published by the sacrifice, not by the library exile the grant names, so the grant does not find it: {:?}",
         gem.casting_permissions
     );
 }
@@ -1108,7 +1109,7 @@ fn black_widow_grant_reaches_only_the_exiled_nonland_card() {
     );
     assert_eq!(
         state.objects[&widow]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -1163,7 +1164,7 @@ fn black_widow_grant_reaches_only_the_exiled_nonland_card() {
 /// Voyager Staff's delayed return is bound to the creature it exiled (CR
 /// 603.7c): the delayed trigger carries a concrete `TrackedSet` id for that
 /// creature and its recorded incarnation, and releases the set once it returns
-/// it. The binding never reads the resolution's own chain, so the CR 730.3c
+/// it. The binding never reads the resolution's own chain, so the CR 731.3c
 /// finding cannot widen it.
 ///
 /// A plain creature (no merge) pins the unchanged binding shape exactly.

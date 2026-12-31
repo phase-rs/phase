@@ -128,7 +128,7 @@ pub fn resolve(
     let finalize = ResolvedAbility::new(Effect::HeistExile, vec![], source_id, controller);
     state.park_ability_continuation(PendingContinuation::new(Box::new(finalize), state));
 
-    state.waiting_for = WaitingFor::ChooseFromZoneChoice {
+    state.set_waiting_for(WaitingFor::ChooseFromZoneChoice {
         prior_choices: Default::default(),
         player: controller,
         cards: candidates,
@@ -137,7 +137,7 @@ pub fn resolve(
         constraint: None,
         source_id,
         reciprocal_role: None,
-    };
+    });
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::Heist,
@@ -172,6 +172,10 @@ pub fn resolve_exile(
         })
         .collect();
 
+    crate::game::layers::flush_remote_ability_recipients_before_zone_exit(
+        state,
+        chosen.iter().copied(),
+    );
     for obj_id in chosen {
         // Only finalize a card still in a library (the look step did not move
         // it). A card that left the library via a replacement before this step
@@ -187,14 +191,15 @@ pub fn resolve_exile(
         // CR 406.3 + CR 614.6: exile via the zone-change pipeline so a board-wide
         // redirect is consulted (mirrors `discover.rs`). Park on a needs-choice
         // replacement rather than proceeding past a parked prompt.
-        let result = zone_pipeline::move_object(
+        let result = zone_pipeline::move_object_with_prepared_exit_layers(
             state,
             ZoneMoveRequest::effect(obj_id, Zone::Exile, source_id),
             events,
         );
         if let zone_pipeline::ZoneMoveResult::NeedsChoice(player) = result {
-            state.waiting_for =
-                crate::game::replacement::replacement_choice_waiting_for(player, state);
+            state.set_waiting_for(crate::game::replacement::replacement_choice_waiting_for(
+                player, state,
+            ));
             return Ok(());
         }
 

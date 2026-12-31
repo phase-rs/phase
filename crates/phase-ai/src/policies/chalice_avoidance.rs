@@ -39,6 +39,7 @@ use engine::game::functioning_abilities::{
     active_static_definitions, is_self_referential_prohibition,
 };
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::players::is_opponent;
 use engine::game::static_abilities::{check_static_ability, StaticCheckContext};
 use engine::types::ability::{
@@ -99,7 +100,7 @@ impl ChaliceMatch<'_> {
                 facts.mana_value
                     == self
                         .permanent
-                        .counters
+                        .counters(Reader::Outside)
                         .get(counter_type)
                         .copied()
                         .unwrap_or(0)
@@ -319,21 +320,22 @@ fn spell_trap_gate(trigger: &TriggerDefinition) -> Option<SpellTrapGate<'_>> {
 /// CR 603.2: a spell-cast trigger fires only for casts by a player its
 /// `valid_target` covers — `trigger_matchers::valid_player_matches` checks the
 /// CASTING player against that filter, treating a missing filter as "any
-/// player". This policy only ever scores the AI's own casts, so the question is
-/// whether `caster` (the AI) is in scope for a trap controlled by
-/// `source_controller`.
+/// player". The question is whether `caster` is in scope for a trigger
+/// controlled by `source_controller`. Read here for counter-on-cast traps and by
+/// `tactical_gate::cast_trigger_may_pay` for triggers that reward the AI's cast.
 ///
 /// This is a PARTIAL mirror of `trigger_matchers::player_matches_filter`: it
-/// covers only the caster scopes counter-on-cast triggers actually carry in
+/// covers the caster scopes counter-on-cast triggers actually carry in
 /// card-data — of the 31 such triggers, 20 have no `valid_target` (Chalice,
 /// Vexing Bauble), 9 are `Typed { controller: Opponent }` (Lavinia, Boromir) and
 /// 2 are `Controller`. The engine's four remaining explicit arms
 /// (`SourceChosenPlayer`, `AttachedTo`, `ParentTargetController`,
 /// `PlayerMatching`) need a `TriggerSourceContext` this policy does not have and
-/// appear on no card in this class, so they fall to `_` alongside the engine's
+/// appear on no card in that class, so they fall to `_` alongside the engine's
 /// own fail-OPEN tail: an unrecognised player scope matches every player there,
-/// so the trigger would fire and the cast would be countered.
-fn scope_covers_cast_by(
+/// so the trigger would fire and the cast would be countered. For the gate the
+/// same answer counts such a trigger as a possible payoff.
+pub(crate) fn scope_covers_cast_by(
     state: &GameState,
     trigger: &TriggerDefinition,
     source_controller: PlayerId,
@@ -436,7 +438,8 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Artifact);
-        obj.counters.insert(charge(), charge_count);
+        obj.counters_mut(Reader::Outside)
+            .insert(charge(), charge_count);
         let trigger = TriggerDefinition::new(TriggerMode::SpellCast)
             .valid_card(TargetFilter::Typed(TypedFilter {
                 type_filters: Vec::new(),
@@ -800,7 +803,7 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Artifact);
-        obj.counters.insert(charge(), 2);
+        obj.counters_mut(Reader::Outside).insert(charge(), 2);
         let trigger = TriggerDefinition::new(TriggerMode::SpellCast)
             .valid_card(TargetFilter::Typed(TypedFilter {
                 type_filters: Vec::new(),

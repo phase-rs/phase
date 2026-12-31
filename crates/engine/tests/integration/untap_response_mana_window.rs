@@ -46,6 +46,7 @@ use engine::game::effects::attach::attach_to;
 use engine::game::engine::apply_verified_ai_priority_pass;
 use engine::game::layers::{evaluate_layers, flush_layers};
 use engine::game::mana_abilities::is_mana_ability;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::period_confirm::performed_for_tests;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -311,7 +312,7 @@ fn the_monolith_loop_plays_by_hand_when_the_client_follows_the_recommendation() 
     assert_eq!(mana_in_pool(&rig.runner, ManaType::Colorless), 3);
 }
 
-/// CR 732.2a: the optional {2}, the copy and the mid-stack mana spend all fit
+/// CR 733.2a: the optional {2}, the copy and the mid-stack mana spend all fit
 /// the live detector, so one cycle played by hand is an offer.
 #[test]
 fn one_played_cycle_is_offered_as_a_mana_loop() {
@@ -328,7 +329,7 @@ fn one_played_cycle_is_offered_as_a_mana_loop() {
             assert_eq!(*proposer, P0);
             assert_eq!(
                 certificate.unbounded,
-                vec![ResourceAxis::Mana(ManaType::Colorless)]
+                vec![ResourceAxis::Mana(P0, ManaType::Colorless)]
             );
             assert_eq!(certificate.win_kind, Some(WinKind::Advantage));
         }
@@ -357,7 +358,7 @@ fn one_played_cycle_is_offered_as_a_mana_loop() {
         .get(&P0)
         .is_some_and(|axes| axes
             .iter()
-            .any(|axis| matches!(axis, ResourceAxis::Mana(_)))));
+            .any(|axis| matches!(axis, ResourceAxis::Mana(..)))));
 }
 
 /// The route that already worked: Full Control refuses every pass, so the same
@@ -474,7 +475,7 @@ fn untapped_monolith_with_its_untap_on_the_stack(
             .objects
             .get_mut(&monolith)
             .expect("Monolith is on the battlefield")
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(parse_counter_type("stun"), 1);
     }
     let untap = untap_ability_index(&runner, monolith);
@@ -515,7 +516,7 @@ fn a_stunned_source_gets_no_second_tap_from_its_untap() {
         );
         assert!(
             !state.objects[&monolith]
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&parse_counter_type("stun")),
             "the untap removed the stun counter instead"
         );

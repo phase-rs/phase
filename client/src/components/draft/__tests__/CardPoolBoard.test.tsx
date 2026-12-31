@@ -10,14 +10,16 @@ import {
   activateWorkspaceInstance,
   buildCardPoolBoardModel,
   createDraftWorkspaceState,
+  deliveredGroupsProjection,
   moveWorkspaceInstance,
   normalizeWorkspaceForBoardGeometry,
   rebuildWorkspaceZone,
   resolveAvailableBoardSort,
   resolveWorkspacePickPlacement,
   resolveWorkspaceSortColumn,
+  NO_DECK_ONLY_IDS,
 } from "../workspace/workspacePlacement";
-import type { DraftWorkspaceState } from "../workspace/types";
+import type { DraftWorkspaceState, DraftZone } from "../workspace/types";
 import type { DraftBoardPreferences } from "../workspace/workspacePreferences";
 import { CardPoolBoard } from "../workspace/CardPoolBoard";
 import { WorkspaceCard } from "../workspace/WorkspaceCard";
@@ -79,6 +81,19 @@ afterEach(() => {
   workspaceImageState.advanceFailedSource.mockReset();
   workspaceAlternateFaceState.values = {};
 });
+
+
+/** Lays a zone out from the engine's delivered groups: its projection without a secondary order. */
+function arrange(
+  state: DraftWorkspaceState,
+  zone: DraftZone,
+  pool: readonly DraftCardInstance[],
+  poolGroups: DraftPoolGroups,
+  preferences: DraftBoardPreferences,
+): DraftWorkspaceState {
+  const sort = resolveAvailableBoardSort(preferences.sort, poolGroups.workspace_capabilities);
+  return rebuildWorkspaceZone(state, zone, pool, poolGroups, preferences, deliveredGroupsProjection(sort, poolGroups));
+}
 
 function card(instanceId: string): DraftCardInstance {
   return {
@@ -157,6 +172,7 @@ function placedState(
 }
 
 const preferences: DraftBoardPreferences = {
+  order: "none",
   sort: "cmc",
   columnCount: 3,
   rows: "two",
@@ -171,8 +187,11 @@ function createDragController(
   return {
     announcement: "",
     activeTarget: null,
-    dragPreview: null,
+    liftedDrag: null,
     geometryRevision: 0,
+    registerLiftedElement: vi.fn(),
+    registerDropPlaceholder: vi.fn(),
+    landLiftedDrag: vi.fn(),
     handlePointerDown: vi.fn(),
     handleWorkspacePointerDown: vi.fn(),
     handlePointerMove: vi.fn(),
@@ -209,6 +228,7 @@ describe("card pool board primitives", () => {
     workspaceImageState.isLoading = true;
     render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={groups(["first"])}
@@ -298,7 +318,6 @@ describe("card pool board primitives", () => {
       canonicalTarget: { zone: "deck" as const, column: 0, row: 0 },
       previewWidth: 90,
       previewHeight: 126,
-      origin: { left: 0, top: 0, width: 90, height: 126 },
       onDrop: vi.fn(),
     };
     const makeSource = vi.fn(() => returnedSource);
@@ -340,7 +359,6 @@ describe("card pool board primitives", () => {
       90,
       126,
       { src: "/card.png", alt: "first" },
-      { left: 0, top: 0, width: 90, height: 126 },
     );
     expect(controller.handleWorkspacePointerDown).toHaveBeenCalledWith(
       expect.objectContaining({ type: "pointerdown" }),
@@ -359,6 +377,7 @@ describe("card pool board primitives", () => {
     const onWorkspaceChange = vi.fn();
     render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={groups(["first"])}
@@ -396,7 +415,6 @@ describe("card pool board primitives", () => {
       canonicalTarget: { zone: "deck", column: 0, row: 0 },
       previewWidth: 92,
       previewHeight: 128,
-      origin: { left: 0, top: 0, width: 92, height: 128 },
       onDrop: expect.any(Function),
     });
     expect(controller.handlePointerMove).toHaveBeenCalledOnce();
@@ -407,6 +425,73 @@ describe("card pool board primitives", () => {
       placements: expect.objectContaining({
         first: expect.objectContaining({ zone: "deck", column: 0, row: 1 }),
       }),
+    }));
+  });
+
+  // R9/R11: the registered drop and the cross-zone keyboard move follow the
+  // engine's Deck-only capability supplied to the board -- by identity, so the
+  // same raw grant fixture moves or stays only as that capability says.
+  it("follows_the_engine_deck_only_capability_on_registered_drops_and_keyboard_moves", () => {
+    const pool = [{ ...card("piper-twin"), name: "The Prismatic Piper" }];
+    const workspace: DraftWorkspaceState = {
+      ...placedState(["piper-twin", "piper-virtual", "island"]),
+      virtualBasics: [
+        { instanceId: "piper-virtual", name: "The Prismatic Piper" },
+        { instanceId: "island", name: "Island" },
+      ],
+    };
+    const controller = createDragController();
+    const onWorkspaceChange = vi.fn(() => true);
+    const board = (deckOnlyIds: ReadonlySet<string>) => (
+      <CardPoolBoard
+        deckOnlyIds={deckOnlyIds}
+        zone="deck"
+        pool={pool}
+        poolGroups={groups(["piper-twin"])}
+        workspace={workspace}
+        preferences={preferences}
+        cardPreviewMode="none"
+        cardPreviewHoverDelayMs={0}
+        dragController={controller}
+        onWorkspaceChange={onWorkspaceChange}
+        onPreferencesChange={vi.fn()}
+      />
+    );
+    const { rerender } = render(board(new Set(["piper-virtual", "island"])));
+    const sourceFor = (instanceId: string) => {
+      vi.mocked(controller.handleWorkspacePointerDown).mockClear();
+      const element = document.querySelector<HTMLElement>(`[data-instance-id="${instanceId}"] button`)!;
+      fireEvent.pointerDown(element, { pointerId: 4, pointerType: "mouse" });
+      return vi.mocked(controller.handleWorkspacePointerDown).mock.calls[0][1];
+    };
+    const toPool = { zone: "sideboard", column: 0, row: 0 } as const;
+
+    expect(sourceFor("piper-virtual").onDrop(toPool)).toBe(false);
+    expect(sourceFor("island").onDrop(toPool)).toBe(false);
+    expect(onWorkspaceChange).not.toHaveBeenCalled();
+    expect(sourceFor("piper-twin").onDrop(toPool)).toBe(true);
+    expect(onWorkspaceChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      placements: expect.objectContaining({ "piper-twin": expect.objectContaining({ zone: "sideboard" }) }),
+    }));
+
+    // The keyboard's cross-zone move goes through the same dispatch.
+    onWorkspaceChange.mockClear();
+    const virtualButton = document.querySelector<HTMLElement>('[data-instance-id="piper-virtual"] button')!;
+    fireEvent.keyDown(virtualButton, { key: "ArrowDown", ctrlKey: true, shiftKey: true });
+    expect(onWorkspaceChange).not.toHaveBeenCalled();
+
+    // Only the supplied capability changed: the ordinary addition now moves.
+    rerender(board(new Set(["piper-virtual"])));
+    expect(sourceFor("island").onDrop(toPool)).toBe(true);
+    expect(onWorkspaceChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      placements: expect.objectContaining({ island: expect.objectContaining({ zone: "sideboard" }) }),
+    }));
+
+    // Activating the protected virtual copy still removes it.
+    onWorkspaceChange.mockClear();
+    fireEvent.click(document.querySelector<HTMLElement>('[data-instance-id="piper-virtual"] button')!, { detail: 1 });
+    expect(onWorkspaceChange).toHaveBeenLastCalledWith(expect.objectContaining({
+      virtualBasics: [{ instanceId: "island", name: "Island" }],
     }));
   });
 
@@ -455,7 +540,7 @@ describe("card pool board primitives", () => {
       placements: { deck: deckPlacement, sideboard: sideboardPlacement },
     };
 
-    const rebuilt = rebuildWorkspaceZone(
+    const rebuilt = arrange(
       state,
       "deck",
       [card("deck"), card("sideboard")],
@@ -485,6 +570,7 @@ describe("card pool board primitives", () => {
       boardPreferences,
       "moving",
       { zone: "sideboard", column: 1, beforeInstanceId: null },
+      NO_DECK_ONLY_IDS,
     );
 
     expect(moved.placements.first).toEqual({ zone: "sideboard", row: 1, column: 1, order: 1 });
@@ -510,6 +596,7 @@ describe("card pool board primitives", () => {
       boardPreferences,
       "moving",
       { zone: "deck", column: 1, beforeInstanceId: null },
+      NO_DECK_ONLY_IDS,
     )).toBe(state);
     expect(moveWorkspaceInstance(
       state,
@@ -518,6 +605,7 @@ describe("card pool board primitives", () => {
       boardPreferences,
       "moving",
       { zone: "deck", column: 1, row: 1, beforeInstanceId: null },
+      NO_DECK_ONLY_IDS,
     )).toBe(state);
   });
 
@@ -539,6 +627,7 @@ describe("card pool board primitives", () => {
       boardPreferences,
       "moving",
       { zone: "deck", column: 2, row: targetRow, beforeInstanceId: null },
+      NO_DECK_ONLY_IDS,
     );
 
     expect(moved.placements.moving).toEqual({
@@ -593,6 +682,7 @@ describe("card pool board primitives", () => {
       { deck: deckPreferences, sideboard: preferences },
       "moving",
       { zone: "deck", column: 1, row, beforeInstanceId: null },
+      NO_DECK_ONLY_IDS,
     );
 
     expect(moved).toBe(state);
@@ -630,6 +720,7 @@ describe("card pool board primitives", () => {
         boardPreferences,
         "moving",
         { zone: "deck", column: 1, beforeInstanceId },
+        NO_DECK_ONLY_IDS,
       )).toBe(state);
     }
     expect(moveWorkspaceInstance(
@@ -639,6 +730,7 @@ describe("card pool board primitives", () => {
       boardPreferences,
       "moving",
       { zone: "invalid", column: 1, beforeInstanceId: null } as never,
+      NO_DECK_ONLY_IDS,
     )).toBe(state);
   });
 
@@ -660,6 +752,7 @@ describe("card pool board primitives", () => {
       boardPreferences,
       "third",
       { zone: "deck", column: 0, beforeInstanceId: "second" },
+      NO_DECK_ONLY_IDS,
     );
 
     expect(Object.entries(moved.placements)
@@ -676,7 +769,7 @@ describe("card pool board primitives", () => {
         { kind: "blue" as const, total: 2, cards: ids.slice(5).map((instanceId) => ({ card: card(instanceId), count: 1, instance_ids: [instanceId] })) },
       ],
     };
-    const rebuilt = rebuildWorkspaceZone(
+    const rebuilt = arrange(
       placedState(ids),
       "deck",
       ids.map(card),
@@ -729,7 +822,7 @@ describe("card pool board primitives", () => {
       "gold-spell": { zone: "deck", row: 1, column: 1, order: 0 },
     };
 
-    const rebuilt = rebuildWorkspaceZone(
+    const rebuilt = arrange(
       workspace,
       "deck",
       pool,
@@ -774,7 +867,7 @@ describe("card pool board primitives", () => {
       third: { zone: "deck", row: 1, column: 1, order: 1 },
     };
 
-    const rebuilt = rebuildWorkspaceZone(
+    const rebuilt = arrange(
       workspace,
       "deck",
       pool,
@@ -829,6 +922,7 @@ describe("card pool board primitives", () => {
     };
     render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={[multicolorCard]}
         poolGroups={poolGroups}
@@ -854,7 +948,7 @@ describe("card pool board primitives", () => {
       cardWithCmc("two", 2),
       cardWithCmc("seven", 7),
     ];
-    const next = rebuildWorkspaceZone(
+    const next = arrange(
       placedState(pool.map((card) => card.instance_id)),
       "deck",
       pool,
@@ -878,7 +972,7 @@ describe("card pool board primitives", () => {
         cards: [{ card: card(instanceId), count: 1, instance_ids: [instanceId] }],
       })),
     };
-    const next = rebuildWorkspaceZone(
+    const next = arrange(
       placedState(ids),
       "deck",
       ids.map(card),
@@ -900,7 +994,7 @@ describe("card pool board primitives", () => {
         cards: ids.map((instanceId) => ({ card: card(instanceId), count: 1, instance_ids: [instanceId] })),
       }],
     };
-    const next = rebuildWorkspaceZone(
+    const next = arrange(
       placedState(ids),
       "deck",
       ids.map(card),
@@ -999,6 +1093,7 @@ describe("card pool board primitives", () => {
       { deck: fixedPreferences, sideboard: fixedPreferences },
       "two-drop",
       { zone: "deck", column: 3, beforeInstanceId: null },
+      NO_DECK_ONLY_IDS,
     );
     const model = buildCardPoolBoardModel(
       "deck",
@@ -1053,8 +1148,10 @@ describe("card pool board primitives", () => {
     const poolGroups = groups(["first"]);
     const workspace = placedState(["first"]);
     const onPreferencesChange = vi.fn();
+    const onResort = vi.fn();
     const rendered = render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={poolGroups}
@@ -1063,15 +1160,19 @@ describe("card pool board primitives", () => {
         cardPreviewMode="none"
         cardPreviewHoverDelayMs={0}
         onWorkspaceChange={vi.fn()}
+        onResort={onResort}
         onPreferencesChange={onPreferencesChange}
       />,
     );
 
+    // A new column count is laid out through the engine, with the board's order.
     fireEvent.click(screen.getByRole("button", { name: "Add column" }));
-    expect(onPreferencesChange).toHaveBeenCalledWith({ ...preferences, columnCount: 20 });
+    expect(onResort).toHaveBeenCalledWith({ ...preferences, columnCount: 20 });
+    expect(onPreferencesChange).not.toHaveBeenCalled();
 
     rendered.rerender(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={poolGroups}
@@ -1214,7 +1315,7 @@ describe("card pool board primitives", () => {
   it("falls_back_only_unsupported_rarity_and_preserves_rows_while_sorting_by_type", () => {
     const unsupported = { rarity_group_order: null } as const;
     const supported = { rarity_group_order: [] };
-    expect(resolveAvailableBoardSort("rarity", unsupported)).toBe("cmc");
+    expect(resolveAvailableBoardSort("rarity", unsupported)).toBe("color");
     expect(resolveAvailableBoardSort("rarity", supported)).toBe("rarity");
     expect(["cmc", "color", "type"].map((sort) => (
       resolveAvailableBoardSort(sort as DraftBoardPreferences["sort"], unsupported)
@@ -1228,7 +1329,7 @@ describe("card pool board primitives", () => {
         cards: [{ card: card("spell"), count: 1, instance_ids: ["spell"] }],
       }],
     };
-    const next = rebuildWorkspaceZone(
+    const next = arrange(
       placedState(["spell"]),
       "deck",
       [card("spell")],
@@ -1264,6 +1365,7 @@ describe("card pool board primitives", () => {
       const [layout, setLayout] = useState<DraftBoardPreferences>({ ...preferences, rows: "one" });
       return (
         <CardPoolBoard
+          deckOnlyIds={NO_DECK_ONLY_IDS}
           zone="deck"
           pool={pool}
           poolGroups={poolGroups}
@@ -1274,6 +1376,14 @@ describe("card pool board primitives", () => {
           onWorkspaceChange={(next) => {
             workspaceChanges(next);
             setWorkspace(next);
+          }}
+          onResort={(ordering) => {
+            const next = { ...layout, ...ordering };
+            const rebuilt = arrange(workspace, "deck", pool, poolGroups, next);
+            workspaceChanges(rebuilt);
+            setWorkspace(rebuilt);
+            setLayout(next);
+            return Promise.resolve(true);
           }}
           onPreferencesChange={setLayout}
         />
@@ -1309,9 +1419,8 @@ describe("card pool board primitives", () => {
       }),
     }));
 
-    fireEvent.change(screen.getByRole("combobox", { name: "Group by" }), {
-      target: { value: "color" },
-    });
+    fireEvent.click(screen.getByRole("button", { name: "Group by" }));
+    fireEvent.click(screen.getByRole("option", { name: "Color" }));
 
     expect(screen.getByRole("button", { name: "Inspect creature" }).closest("[data-board-row]"))
       .toHaveAttribute("data-board-row", "0");
@@ -1578,6 +1687,7 @@ describe("card pool board primitives", () => {
       const [layout, setLayout] = useState(preferences);
       return (
         <CardPoolBoard
+          deckOnlyIds={NO_DECK_ONLY_IDS}
           zone="deck"
           pool={pool}
           poolGroups={poolGroups}
@@ -1622,6 +1732,7 @@ describe("card pool board primitives", () => {
     const deckChanges = vi.fn();
     render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={[draftedLand]}
         poolGroups={poolGroups}
@@ -1645,6 +1756,7 @@ describe("card pool board primitives", () => {
     const sideboardChanges = vi.fn();
     render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="sideboard"
         pool={[draftedLand]}
         poolGroups={poolGroups}
@@ -1670,6 +1782,7 @@ describe("card pool board primitives", () => {
     virtualWorkspace.virtualBasics = [{ instanceId: "virtual-land", name: "Island" }];
     render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={[]}
         poolGroups={groups([])}
@@ -1694,6 +1807,7 @@ describe("card pool board primitives", () => {
     let registeredBoard: HTMLElement | null = null;
     const { container } = render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={groups(["first"])}
@@ -1733,6 +1847,7 @@ describe("card pool board primitives", () => {
     };
     const { container, rerender } = render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={groups(pool.map((entry) => entry.instance_id))}
@@ -1760,6 +1875,7 @@ describe("card pool board primitives", () => {
 
     rerender(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={groups(pool.map((entry) => entry.instance_id))}
@@ -1783,6 +1899,7 @@ describe("card pool board primitives", () => {
     let registeredBoard: HTMLElement | null = null;
     const { container } = render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={groups(pool.map((entry) => entry.instance_id))}
@@ -1810,6 +1927,7 @@ describe("card pool board primitives", () => {
     const pool = [card("first")];
     const { container } = render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={groups(["first"])}
@@ -1844,6 +1962,7 @@ describe("card pool board primitives", () => {
     const pool = [card("first")];
     const { container, rerender } = render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={groups(["first"])}
@@ -1874,6 +1993,7 @@ describe("card pool board primitives", () => {
 
     rerender(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={groups(["first"])}
@@ -1893,6 +2013,7 @@ describe("card pool board primitives", () => {
     const pool = [card("first")];
     const { container, rerender } = render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={groups(["first"])}
@@ -1915,6 +2036,7 @@ describe("card pool board primitives", () => {
 
     rerender(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={groups(["first"])}
@@ -1935,6 +2057,7 @@ describe("card pool board primitives", () => {
     const pool = [card("first"), card("second")];
     render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={groups(["first", "second"])}
@@ -1984,6 +2107,7 @@ describe("card pool board primitives", () => {
       workspaceImageState.faceSources = { "Front // Back:1": "/back.png" };
       render(
         <CardPoolBoard
+          deckOnlyIds={NO_DECK_ONLY_IDS}
           zone={zone}
           pool={[doubleFaced]}
           poolGroups={groups(["dfc"])}
@@ -2014,6 +2138,7 @@ describe("card pool board primitives", () => {
     workspaceImageState.faceSources = { "Front // Back:1": null };
     render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={[doubleFaced]}
         poolGroups={groups(["dfc"])}
@@ -2037,6 +2162,7 @@ describe("card pool board primitives", () => {
     const poolGroups = { ...groups(["blue-card", "red-card"]), color_groups: [blueGroup, redGroup] };
     const { rerender } = render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={poolGroups}
@@ -2066,6 +2192,7 @@ describe("card pool board primitives", () => {
 
     rerender(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={poolGroups}
@@ -2093,6 +2220,7 @@ describe("card pool board primitives", () => {
     ]);
     const { rerender } = render(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={poolGroups}
@@ -2111,6 +2239,7 @@ describe("card pool board primitives", () => {
 
     rerender(
       <CardPoolBoard
+        deckOnlyIds={NO_DECK_ONLY_IDS}
         zone="deck"
         pool={pool}
         poolGroups={poolGroups}
@@ -2157,7 +2286,35 @@ describe("card pool board primitives", () => {
     expect(columnHeader({})).toMatchObject({ manaValue: 3, presentation: { text: "3" } });
   });
 
-  it("announces_the_final_column_removed_from_a_header_control", () => {
+  it.each([true, false])("moves down after the last visible neighbour with hidden tail %s", (hidden) => {
+    const ids = hidden ? ["a", "b", "c"] : ["a", "b"];
+    const changed = vi.fn();
+    const board = (workspace: DraftWorkspaceState) => <CardPoolBoard zone="deck" deckOnlyIds={NO_DECK_ONLY_IDS} pool={ids.map((id) => card(id))}
+      poolGroups={groups(ids)} workspace={workspace} preferences={{ ...preferences, rows: "one" }}
+      visiblePoolIds={hidden ? new Set(["a", "b"]) : undefined} cardPreviewMode="none" cardPreviewHoverDelayMs={0}
+      onWorkspaceChange={changed} onPreferencesChange={vi.fn()} />;
+    const { rerender } = render(board(placedState(ids)));
+    const moved = () => screen.getByRole("button", { name: "Inspect a" });
+    moved().focus();
+    fireEvent.keyDown(moved(), { key: "ArrowDown", ctrlKey: true });
+    expect(changed).toHaveBeenCalledOnce();
+    rerender(board(changed.mock.calls[0][0]));
+    expect(moved()).toHaveFocus();
+    expect(changed.mock.calls[0][0].placements).toMatchObject({ b: { order: 0 }, a: { order: 1 } });
+    if (hidden) expect(changed.mock.calls[0][0].placements.c.order).toBe(2);
+  });
+
+  it("sizes both the column remove target and its clipping header for touch", () => {
+    render(<CardPoolBoard zone="deck" deckOnlyIds={NO_DECK_ONLY_IDS} pool={[card("first")]}
+      poolGroups={groups(["first"])} workspace={placedState(["first"])} preferences={preferences}
+      cardPreviewMode="none" cardPreviewHoverDelayMs={0} onWorkspaceChange={vi.fn()} onPreferencesChange={vi.fn()} />);
+    const remove = screen.getByRole("button", { name: "Remove column 1" });
+    expect(remove).toHaveClass("max-[1200px]:min-h-11", "max-[1200px]:min-w-11");
+    expect(remove.closest("header")).toHaveClass("max-[1200px]:min-h-[45px]");
+  });
+
+  it("announces_the_final_column_removed_from_a_header_control", async () => {
+    const arrange = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const pool = [card("first")];
     const poolGroups = groups(["first"]);
 
@@ -2166,6 +2323,7 @@ describe("card pool board primitives", () => {
       const [layout, setLayout] = useState({ ...preferences, columnCount: 5 });
       return (
         <CardPoolBoard
+          deckOnlyIds={NO_DECK_ONLY_IDS}
           zone="deck"
           pool={pool}
           poolGroups={poolGroups}
@@ -2175,14 +2333,21 @@ describe("card pool board primitives", () => {
           cardPreviewHoverDelayMs={0}
           onWorkspaceChange={setState}
           onPreferencesChange={setLayout}
+          onResort={arrange}
         />
       );
     }
 
     const { container } = render(<Harness />);
-    fireEvent.click(screen.getByRole("button", { name: "Remove column 3" }));
-    expect(container.querySelector('[aria-atomic="true"]')).toHaveTextContent(
+    const remove = screen.getByRole("button", { name: "Remove column 3" });
+    remove.focus();
+    fireEvent.click(remove);
+    await waitFor(() => expect(arrange).toHaveBeenCalledOnce());
+    expect(remove).toHaveFocus();
+    expect(container.querySelector('[aria-atomic="true"]')).toBeEmptyDOMElement();
+    fireEvent.click(remove);
+    await waitFor(() => expect(container.querySelector('[aria-atomic="true"]')).toHaveTextContent(
       "Removed column 5 and rebuilt the board.",
-    );
+    ));
   });
 });

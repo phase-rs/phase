@@ -13,14 +13,19 @@ import {
   type ActiveQuickDraftMeta,
 } from "../services/quickDraftPersistence";
 import {
+  inspectActiveNativeDraft,
   loadActiveDraftGuest,
-  loadActiveDraftPod,
+  loadResolvedActiveDraftPod,
+  onActiveDraftPodChange,
   type ActiveDraftGuestMeta,
   type ActiveDraftPodMeta,
   type ActiveDraftPodPhase,
+  type ActiveNativeDraftPointer,
 } from "../services/draftPersistence";
 import { loadGame } from "../services/gamePersistence";
 import { useEffectiveOffline } from "../stores/connectivityStore";
+import type { HostedPodRouteState } from "../stores/draftPodStore";
+import { assertNever } from "../utils/assertNever";
 
 const SET_LABELS: Record<string, string> = {
   otj: "Outlaws of Thunder Junction",
@@ -72,6 +77,26 @@ function formatRelativeTime(timestamp: number, t: TFunction<"draft">): string {
   return t("relativeTime.days", { count: Math.floor(hours / 24) });
 }
 
+/**
+ * The tab's server-hosted seat, current or lapsed, or `null` when it holds
+ * none. A lapsed pointer still names a record the server may hold, and the
+ * route's seat recovery resumes it. Reads only: the route clears what it
+ * cannot use.
+ */
+function activeNativeDraftPointer(): ActiveNativeDraftPointer | null {
+  const active = inspectActiveNativeDraft();
+  switch (active.type) {
+    case "present":
+    case "lapsed":
+      return active.pointer;
+    case "absent":
+    case "invalid":
+      return null;
+    default:
+      return assertNever(active);
+  }
+}
+
 export function DraftLandingPage() {
   const { t } = useTranslation("draft");
   // The shared bento tile's "Enter" CTA lives in the menu namespace; reuse it
@@ -82,11 +107,30 @@ export function DraftLandingPage() {
   const [activeDraft, setActiveDraft] = useState<ActiveQuickDraftMeta | null>(null);
   const [activePod, setActivePod] = useState<ActiveDraftPodMeta | null>(null);
   const [activeGuestPod, setActiveGuestPod] = useState<ActiveDraftGuestMeta | null>(null);
+  const [activeNativePod, setActiveNativePod] = useState<ActiveNativeDraftPointer | null>(null);
 
   useEffect(() => {
+    // The hosted pod card shows the pod its Resume opens, which the saved-pod
+    // resume reads from the stored locator by the same rule, and reads it again
+    // whenever that may have changed. A reply that arrives after this mount
+    // ended, or after a later read's reply, is dropped.
+    let cancelled = false;
+    let reads = 0;
+    const readActivePod = () => {
+      const read = ++reads;
+      void loadResolvedActiveDraftPod().then((pod) => {
+        if (!cancelled && read === reads) setActivePod(pod);
+      });
+    };
     setActiveDraft(loadActiveQuickDraft());
-    setActivePod(loadActiveDraftPod());
+    readActivePod();
+    const unsubscribe = onActiveDraftPodChange(readActivePod);
     setActiveGuestPod(loadActiveDraftGuest());
+    setActiveNativePod(activeNativeDraftPointer());
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
   }, []);
 
   return (
@@ -106,6 +150,7 @@ export function DraftLandingPage() {
           {activeDraft && <ActiveDraftCard meta={activeDraft} />}
           {activePod && <ActivePodCard meta={activePod} />}
           {activeGuestPod && <ActiveGuestPodCard meta={activeGuestPod} />}
+          {activeNativePod && <ActiveNativePodCard pointer={activeNativePod} />}
 
           <div className="flex flex-col gap-3">
             <h2 className="text-[0.68rem] font-semibold uppercase tracking-[0.22em] text-fg-meta">
@@ -215,6 +260,8 @@ function ActivePodCard({ meta }: { meta: ActiveDraftPodMeta }) {
   // rendering, shared with the pod lobby header.
   const kindLabel = draftKindLabels(t);
   const presentation = activePodCardPresentation(meta.phase, t);
+  // The entry opens this pod or nothing.
+  const routeState: HostedPodRouteState = { hostedPod: { id: meta.id, roomCode: meta.roomCode } };
 
   return (
     <div className="mb-8">
@@ -223,7 +270,7 @@ function ActivePodCard({ meta }: { meta: ActiveDraftPodMeta }) {
       </h2>
       <button
         type="button"
-        onClick={() => navigate("/draft-pod?entry=host")}
+        onClick={() => navigate("/draft-pod?entry=host", { state: routeState })}
         className="group flex w-full cursor-pointer items-center gap-5 rounded-[20px] border border-cyan-300/20 bg-cyan-400/[0.06] p-5 text-left transition-colors hover:border-cyan-300/35 hover:bg-cyan-400/[0.10]"
       >
         <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-white/8 bg-black/24">
@@ -291,6 +338,41 @@ function ActiveGuestPodCard({ meta }: { meta: ActiveDraftGuestMeta }) {
   );
 }
 
+/** The tab's server-hosted seat; the native route's seat recovery reopens it. */
+function ActiveNativePodCard({ pointer }: { pointer: ActiveNativeDraftPointer }) {
+  const { t } = useTranslation("draft");
+  const navigate = useNavigate();
+
+  return (
+    <div className="mb-8">
+      <h2 className="mb-3 text-[0.68rem] font-semibold uppercase tracking-[0.22em] text-fg-meta">
+        {t("landing.serverPodInProgress")}
+      </h2>
+      <button
+        type="button"
+        onClick={() => navigate("/draft-pod?entry=native")}
+        className="group flex w-full cursor-pointer items-center gap-5 rounded-[20px] border border-emerald-300/20 bg-emerald-400/[0.06] p-5 text-left transition-colors hover:border-emerald-300/35 hover:bg-emerald-400/[0.10]"
+      >
+        <div className="flex h-14 w-14 shrink-0 items-center justify-center rounded-2xl border border-white/8 bg-black/24">
+          <PodIcon />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-lg font-semibold text-white">{t("landing.serverPodLabel")}</div>
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-white/45">
+            <span>{t("landing.roomLabel", { code: pointer.draftCode })}</span>
+            <span>{formatRelativeTime(pointer.timestamp, t)}</span>
+          </div>
+        </div>
+        <div className="flex items-center self-stretch pl-2">
+          <div className="rounded-full border border-emerald-300/15 bg-emerald-400/10 px-4 py-2 text-sm font-medium text-emerald-100 transition-colors group-hover:border-emerald-300/30 group-hover:bg-emerald-400/18">
+            {t("landing.reconnect")}
+          </div>
+        </div>
+      </button>
+    </div>
+  );
+}
+
 function ActiveDraftCard({ meta }: { meta: ActiveQuickDraftMeta }) {
   const { t } = useTranslation("draft");
   const navigate = useNavigate();
@@ -313,7 +395,7 @@ function ActiveDraftCard({ meta }: { meta: ActiveQuickDraftMeta }) {
     if (!meta.currentGameId) return;
     loadGame(meta.currentGameId).then((saved) => {
       if (saved) setMidMatchGameId(meta.currentGameId!);
-    });
+    }).catch(() => { /* The optional mid-match label can wait for a readable save. */ });
   }, [meta.currentGameId]);
 
   function getPhaseLabel(): string {

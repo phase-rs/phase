@@ -12,6 +12,7 @@
 //! `a2_12c_trigger_context_excess_binder_stays_honest`; the synthetic
 //! replacement definitions are not Oracle text.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -111,7 +112,7 @@ fn seed_jace_token(runner: &mut GameRunner, owner: PlayerId, loyalty: u32) -> Ob
     let created = runner.state().last_created_token_ids.clone();
     assert_eq!(created.len(), 1, "exactly one seeded Jace token");
     assert_eq!(
-        runner.state().objects[&created[0]].loyalty,
+        runner.state().objects[&created[0]].loyalty(Reader::Outside),
         Some(loyalty),
         "reach-guard: the seeded token carries its entry loyalty"
     );
@@ -135,7 +136,7 @@ fn jace_tokens(state: &GameState, controller: PlayerId) -> Vec<ObjectId> {
 }
 
 fn loyalty(state: &GameState, id: ObjectId) -> Option<u32> {
-    state.objects[&id].loyalty
+    state.objects[&id].loyalty(Reader::Outside)
 }
 
 /// Ids named by `TokenCreated` events, in event order.
@@ -1255,7 +1256,7 @@ fn a2_9_loyalty_observer_triggers_once_per_empower() {
     );
     assert_eq!(
         state.objects[&tethermage]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied(),
         Some(1),
@@ -1493,6 +1494,9 @@ fn decline_optional_apply_parallel_lives(
                 .expect("Parallel Lives is an ordering candidate"),
             ReplacementChoiceKind::SearchFoundDestination => {
                 panic!("a token creation offers no found-card destination")
+            }
+            ReplacementChoiceKind::DamageBatch => {
+                panic!("a token creation offers no damage replacement")
             }
         };
         sequence.push(index);

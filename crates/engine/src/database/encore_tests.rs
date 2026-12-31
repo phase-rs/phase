@@ -2,6 +2,7 @@
 //! `database/mod.rs` so the implementation module (`encore.rs`) and the resolver
 //! (`game/effects/encore.rs`) stay free of inline test scaffolding.
 
+use crate::game::object_reads::Reader;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -109,10 +110,10 @@ fn setup_graveyard_source(state: &mut GameState, cost: ManaCost) -> ObjectId {
     );
     {
         let obj = state.objects.get_mut(&source).unwrap();
-        obj.power = Some(3);
-        obj.base_power = Some(3);
-        obj.toughness = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(3));
+        obj.set_copiable_base_power(Some(3));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types.core_types.push(CoreType::Creature);
         obj.card_types.subtypes.push("Goblin".to_string());
@@ -187,8 +188,8 @@ fn encore_activation_creates_attacking_haste_copy_per_opponent() {
     assert!(state.battlefield.contains(&token), "token on battlefield");
     assert!(tok.is_token, "created object is a token");
     // Copies the source's copiable values (3/2 red Goblin).
-    assert_eq!(tok.power, Some(3));
-    assert_eq!(tok.toughness, Some(2));
+    assert_eq!(tok.power(Reader::Outside), Some(3));
+    assert_eq!(tok.toughness(Reader::Outside), Some(2));
     assert!(tok.card_types.subtypes.iter().any(|i| i == "Goblin"));
     // CR 702.141a: "The tokens gain haste."
     assert!(

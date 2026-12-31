@@ -111,7 +111,11 @@ async function checkLayouts(page: Page, dialog: Locator, action: string, stage: 
       continue;
     }
     if (scale === 1) {
-      expect({ label, ...layout }).toEqual({ label, ...baseline });
+      // Chromium can report 47.99994px for the same 48px action after
+      // resizing. Keep the rest of the unscaled geometry exact.
+      expect({ label, ...layout }).toEqual({
+        label, ...baseline, actionHeight: expect.closeTo(baseline.actionHeight, 3),
+      });
       continue;
     }
     // Fractional zoom snaps borders and font metrics to physical pixels.

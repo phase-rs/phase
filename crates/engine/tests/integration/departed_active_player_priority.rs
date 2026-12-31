@@ -8,6 +8,7 @@ use engine::game::deck_loading::create_scheme_deck_card;
 use engine::game::effects::attach::attach_to_player;
 use engine::game::engine::EngineError;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::trigger_index::reindex_object_triggers;
@@ -624,6 +625,20 @@ fn a_remaining_teammate_is_the_active_player() {
         }
         engine::game::engine::apply(runner.state_mut(), declarer, declaration)
             .expect("the active player declares");
+        // CR 805.10b: the declarer's share may be partial, so teammates are
+        // prompted in turn — stage empty shares until the merged declaration
+        // commits and combat proceeds.
+        for _ in 0..16 {
+            if !matches!(
+                runner.state().waiting_for,
+                WaitingFor::DeclareAttackers { .. }
+            ) {
+                break;
+            }
+            runner
+                .declare_attackers(&[])
+                .expect("teammate stages an empty share");
+        }
         walk(&mut runner, |state| state.turn_number == 2);
         assert_eq!(runner.state().players[0].life, 38);
         assert_eq!(
@@ -693,7 +708,10 @@ fn the_remaining_horde_seat_is_the_active_player() {
                     valid_attacker_ids,
                     ..
                 } => {
-                    declared = Some((player, valid_attacker_ids));
+                    // Record the initial declarer and eligible attackers before any handoff.
+                    if declared.is_none() {
+                        declared = Some((player, valid_attacker_ids));
+                    }
                     runner
                         .act(GameAction::DeclareAttackers {
                             attacks: vec![],
@@ -1105,7 +1123,7 @@ fn a_departed_players_unanswered_mana_order_passes_to_the_next_ordering_player()
 }
 
 fn counters(state: &GameState, id: ObjectId) -> u32 {
-    state.objects[&id].counters.values().sum()
+    state.objects[&id].counters(Reader::Outside).values().sum()
 }
 
 /// What triggers while P0's turn runs to its end, answering every prompt: the names in the first
@@ -1728,7 +1746,7 @@ fn each_players_upkeep_triggers_once_for_each_player_of_the_active_team() {
         .objects
         .get_mut(&archive)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     let before = libraries(&runner, &[P0, P1]);
     let stacked = answer_while(&mut runner, |s| {
@@ -1768,7 +1786,7 @@ fn each_players_upkeep_triggers_once_when_it_does_not_refer_to_that_player() {
         .objects
         .get_mut(&archive)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     let stacked = answer_while(&mut runner, |s| {
         !(s.active_player == P0 && s.phase == Phase::Draw)
@@ -1805,7 +1823,11 @@ fn each_opponents_upkeep_triggers_once_when_only_your_graveyard_is_read() {
     let placed: u32 = state
         .battlefield
         .iter()
-        .filter_map(|id| state.objects[id].counters.get(&CounterType::Plus1Plus1))
+        .filter_map(|id| {
+            state.objects[id]
+                .counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+        })
         .sum();
     assert_eq!(placed, 1);
 }
@@ -1930,7 +1952,7 @@ fn an_enchanted_players_step_is_that_players_on_a_team_turn() {
     }
 }
 
-/// CR 728.1 + CR 805.4d: the rad-counter rule trigger of "each player's precombat main phase"
+/// CR 729.1 + CR 805.4d: the rad-counter rule trigger of "each player's precombat main phase"
 /// triggers for each player of the active team with rad counters.
 #[test]
 fn each_player_of_the_active_team_processes_its_rad_counters() {
@@ -1965,7 +1987,7 @@ fn your_draw_step_is_each_team_members() {
     assert_eq!(drawn(&runner, &before), [2, 3]);
 }
 
-/// CR 725.2 + CR 805.4: "At the beginning of the monarch's end step, that player draws a card"
+/// CR 726.2 + CR 805.4: "At the beginning of the monarch's end step, that player draws a card"
 /// triggers in the team's end step whichever of its players is the monarch.
 #[test]
 fn the_monarchs_end_step_is_its_teams() {
@@ -2023,7 +2045,7 @@ fn priority_to(runner: &mut GameRunner, seat: PlayerId) {
     state.waiting_for = WaitingFor::Priority { player: seat };
 }
 
-/// CR 726.2 + CR 805.4: "At the beginning of the upkeep of the player who has the initiative,
+/// CR 727.2 + CR 805.4: "At the beginning of the upkeep of the player who has the initiative,
 /// that player ventures into Undercity" triggers in the team's upkeep whichever of its players has
 /// the initiative.
 #[test]

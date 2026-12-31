@@ -3,6 +3,7 @@
 use super::rules::{GameAction, GameRunner, GameScenario, ObjectId, Phase, WaitingFor, P0, P1};
 use engine::game::game_object::DisplayIdentity;
 use engine::game::layers::flush_layers;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::printed_cards::intrinsic_copiable_values;
 use engine::types::ability::{
@@ -31,7 +32,7 @@ fn scenario() -> GameScenario {
 }
 
 fn power(r: &GameRunner, id: ObjectId) -> i32 {
-    r.state().objects[&id].power.unwrap()
+    r.state().objects[&id].power(Reader::Outside).unwrap()
 }
 
 fn fund(r: &mut GameRunner, color: ManaType, count: usize) {
@@ -133,7 +134,7 @@ fn first_combat_static_that_removes_its_own_ability_ends_with_an_untouched_natur
     assert_eq!(cached, 2);
 }
 
-// CR 724.2d + CR 611.3a: Mandate of Peace ends an untouched combat.
+// CR 725.2d + CR 611.3a: Mandate of Peace ends an untouched combat.
 #[test]
 fn first_combat_static_ends_when_an_untouched_combat_phase_is_ended() {
     let mut s = scenario();
@@ -160,7 +161,7 @@ fn first_combat_static_ends_when_an_untouched_combat_phase_is_ended() {
     assert_eq!(power(&r, id), 2);
 }
 
-// CR 724.1d + CR 611.3a: ending the turn during an untouched combat.
+// CR 725.1d + CR 611.3a: ending the turn during an untouched combat.
 #[test]
 fn first_combat_static_ends_when_the_turn_ends_during_an_untouched_combat() {
     let mut s = scenario();

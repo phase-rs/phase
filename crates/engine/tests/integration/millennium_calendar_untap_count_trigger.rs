@@ -22,7 +22,7 @@
 //! already-supported win half of the card while leg 1 drives the fix.
 //!
 //! CR references (verified against docs/MagicCompRules.txt, edition effective
-//! September 25, 2026):
+//! November 6, 2026):
 //!   - CR 502.3: the untap step's turn-based action untaps the active player's
 //!     permanents simultaneously.
 //!   - CR 502.4: no player receives priority during the untap step; abilities
@@ -33,6 +33,7 @@
 //!   - CR 122.1: a counter is a marker placed on an object.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityDefinition, AbilityKind, ControllerRef, Effect, QuantityExpr, TargetFilter,
@@ -54,7 +55,7 @@ const MILLENNIUM_CALENDAR: &str = "Whenever you untap one or more permanents dur
 
 fn time_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Time)
         .copied()
         .unwrap_or(0)

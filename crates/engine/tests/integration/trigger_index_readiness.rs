@@ -2,6 +2,7 @@
 //! `TriggerIndex::readiness`, not on bucket emptiness.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::perf_counters;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::trigger_index;
@@ -19,6 +20,7 @@ const LAUNCH_THE_FLEET: &str = "Strive \u{2014} This spell costs {1} more to cas
 
 fn token_batch_effect(name: &str, types: &[&str], keywords: Vec<Keyword>, count: i32) -> Effect {
     Effect::Token {
+        attack_requirement: None,
         enters_blocking: None,
         name: name.to_string(),
         power: PtValue::Fixed(1),
@@ -146,7 +148,7 @@ fn token_trigger_fires_after_index_built_empty() {
     let bird = birds[0];
     assert!(outcome.state().objects[&bird].is_token);
     assert_eq!(
-        outcome.state().objects[&bird].power,
+        outcome.state().objects[&bird].power(Reader::Outside),
         Some(2),
         "the Bird is a 2/2 before any land enters"
     );
@@ -161,7 +163,7 @@ fn token_trigger_fires_after_index_built_empty() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&bird].power,
+        runner.state().objects[&bird].power(Reader::Outside),
         Some(3),
         "the Bird's landfall trigger must fire for the Forest"
     );

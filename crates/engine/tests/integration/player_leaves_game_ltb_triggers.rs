@@ -565,6 +565,7 @@ fn concession_journal_records_and_replays_the_departure() {
         .resolved_rules_journal
         .entries_since(journal_start)
         .into_iter()
+        .map(std::sync::Arc::unwrap_or_clone)
         .filter_map(|entry| match entry.command {
             Some(ResolvedRulesCommand::ZoneChange(command)) => Some(*command),
             _ => None,
@@ -680,7 +681,7 @@ fn concession_after_stealing_an_observer_retires_the_stolen_observers_trigger() 
 
 const BECOME_MONARCH_ORACLE: &str = "Whenever you become the monarch, you gain 1 life.";
 
-/// CR 603.10 + CR 725.4: only the departure is looked back on. When the monarch
+/// CR 603.10 + CR 726.4: only the departure is looked back on. When the monarch
 /// concedes, the active player becomes the monarch as the conceding player
 /// leaves, and a "whenever you become the monarch" ability is checked against
 /// the game immediately after: a creature P2 owned already left with P2, so it
@@ -718,7 +719,7 @@ fn concession_monarch_observer_that_left_with_its_owner_does_not_trigger() {
     assert_eq!(triggers_from(&runner, watcher), 0);
 }
 
-/// CR 603.10 + CR 725.4 + CR 800.4a: P2 steals P0's "whenever you become the
+/// CR 603.10 + CR 726.4 + CR 800.4a: P2 steals P0's "whenever you become the
 /// monarch" creature with a real control-changing spell, is the monarch, and
 /// concedes. Immediately after, P0 controls the creature again and is the
 /// monarch, so its ability triggers under P0.
@@ -756,7 +757,7 @@ fn concession_monarch_observer_that_reverted_to_the_new_monarch_triggers() {
     assert_eq!(
         triggers_from(&runner, watcher),
         1,
-        "CR 725.4: P0 controls the watcher and became the monarch"
+        "CR 726.4: P0 controls the watcher and became the monarch"
     );
 }
 
@@ -811,6 +812,20 @@ fn concession_with_a_paused_spell_does_not_exile_it() {
     assert_eq!(zone(&runner, mercy), Zone::Exile);
     assert_eq!(zone(&runner, borrowed), Zone::Exile);
 
+    // CR 608.2m + CR 800.4g + CR 800.4h: the started resolution finishes. The
+    // next player in turn order elects a substitute for P0's creature-type
+    // choice, and the remaining seats answer before triggers are put on the
+    // stack.
+    let mut answered = 0;
+    while let WaitingFor::NamedChoice { options, .. } = &runner.state().waiting_for {
+        let choice = options[0].clone();
+        runner
+            .act(GameAction::ChooseOption { choice })
+            .expect("answer the owed table choice");
+        answered += 1;
+        assert!(answered <= 8, "the table choices did not finish");
+    }
+    assert!(answered > 0, "the owed table choices are answered");
     drive_trigger_prompts(&mut runner);
     assert_eq!(
         triggers_from(&runner, watcher),
@@ -1167,17 +1182,15 @@ fn combat_damage_loss_after_stealing_an_observer_retires_the_stolen_observers_tr
     );
 }
 
-/// CR 603.3 + CR 117.5: a loss applied at a prompt that leaves no resolution to
-/// resume. The engine's #962 safety net applies P1's CR 704.5a loss at the prompt
-/// rather than at the next priority check (CR 704.3), a deliberate divergence.
-/// P1 is at 1 life, owns a Grizzly Bears, and casts Ad
-/// Nauseam; the revealed card costs P1 2 life and Ad Nauseam asks whether to
-/// repeat. P1 has lost, so the loss is applied at that prompt, and the spell
-/// leaves with its controller. The ability the departure triggered, P0's Super
-/// Shredder seeing the Bears leave the game, is on the stack before any player
-/// has priority, and nothing is left waiting.
+/// CR 704.3 + CR 704.4 + CR 603.3: a caster below 1 life finishes their own spell.
+/// P1 is at 1 life, owns a Grizzly Bears, and casts Ad Nauseam; the revealed
+/// card costs P1 2 life and Ad Nauseam asks whether to repeat. No player would
+/// receive priority during the resolution, so P1 is still in the game and answers.
+/// The spell then finishes and P1 loses (CR 704.5a). The ability the departure
+/// triggered, P0's Super Shredder seeing the Bears leave the game, is on the
+/// stack before any player has priority, and nothing is left waiting.
 #[test]
-fn losing_at_a_prompt_with_nothing_to_resume_puts_the_departure_triggers_on_the_stack() {
+fn a_caster_below_one_life_finishes_the_spell_before_the_departure_triggers_go_on_the_stack() {
     let db = shared_card_db().expect("integration card fixture must load");
     let mut scenario = GameScenario::new_n_player(3, 42);
     scenario.at_phase(Phase::PreCombatMain);
@@ -1198,7 +1211,7 @@ fn losing_at_a_prompt_with_nothing_to_resume_puts_the_departure_triggers_on_the_
         .expect("priority passes to P1");
     runner.cast(nauseam).commit();
     for _ in 0..3 {
-        if runner.state().players[1].is_eliminated {
+        if !matches!(runner.state().waiting_for, WaitingFor::Priority { .. }) {
             break;
         }
         runner
@@ -1206,8 +1219,24 @@ fn losing_at_a_prompt_with_nothing_to_resume_puts_the_departure_triggers_on_the_
             .expect("priority passes while Ad Nauseam resolves");
     }
     assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::RepeatDecision { player: P1, .. }
+        ),
+        "P1 decides whether to repeat: {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(runner.state().players[1].life, -1);
+    assert!(
+        !runner.state().players[1].is_eliminated,
+        "CR 104.3b: no player would receive priority yet"
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .expect("P1 stops repeating");
+    assert!(
         runner.state().players[1].is_eliminated,
-        "#962 safety net: P1's CR 704.5a loss applied at Ad Nauseam's repeat prompt: {:?}",
+        "CR 704.5a: P1 loses once Ad Nauseam has resolved: {:?}",
         runner.state().waiting_for
     );
     assert_eq!(zone(&runner, bears), Zone::Exile);

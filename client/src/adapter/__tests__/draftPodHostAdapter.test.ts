@@ -64,3 +64,54 @@ it("sends ordered slots and owner art through the WASM operation lease", () => {
     2, JSON.stringify(deck), "[]", undefined, JSON.stringify(copies), JSON.stringify(printings),
   );
 });
+
+function adapterOverRealHost() {
+  const host = new P2PDraftHost(
+    { id: "local-draft-host", destroy: vi.fn() } as never, () => () => {},
+    { type: "Set", data: { set_pool_json: "{}" } },
+    "Premier", 4, "Host", "Swiss", "Casual",
+  );
+  const adapter = new DraftPodHostAdapter();
+  const internals = adapter as unknown as { host: P2PDraftHost | null; hostResult: { destroy: () => void } | null };
+  const destroy = vi.fn();
+  internals.host = host;
+  internals.hostResult = { destroy } as never;
+  const send = vi.fn(async () => {});
+  const close = vi.fn();
+  (host as unknown as { guestSessions: Map<number, unknown> }).guestSessions.set(1, { send, close });
+  const terminate = vi.spyOn(host, "terminateDraft");
+  const cleanup = vi.spyOn(host as unknown as { cleanupServerBackup: () => Promise<void> }, "cleanupServerBackup");
+  return { host, adapter, destroy, send, close, terminate, cleanup };
+}
+
+const lostAuthority: ReadonlyArray<readonly [string, (host: P2PDraftHost) => void]> = [
+  ["its installation blocked", (host) => host.blockInstallation()],
+  ["its installation retired", (host) => host.retireInstallation()],
+  ["a write that found its storage authority lost", (host) => {
+    const found = Object.assign(new Error("record lost"), { name: "DraftHostRecordConflictError" });
+    (host as unknown as { blockOnOwnerWriteFailure: (error: unknown) => boolean }).blockOnOwnerWriteFailure(found);
+  }],
+];
+
+it.each(lostAuthority)("disposes a host with %s without ending its draft, and disposes again", async (_state, lose) => {
+  const { host, adapter, destroy, send, close, terminate, cleanup } = adapterOverRealHost();
+  lose(host);
+  await expect(adapter.dispose()).resolves.toBeUndefined();
+  expect(terminate).not.toHaveBeenCalled();
+  expect(cleanup).not.toHaveBeenCalled();
+  expect(send).not.toHaveBeenCalled();
+  expect(close).toHaveBeenCalledTimes(1);
+  expect(destroy).toHaveBeenCalledTimes(1);
+  await expect(adapter.dispose()).resolves.toBeUndefined();
+  expect(terminate).not.toHaveBeenCalled();
+  expect(adapter.isInstallationBlocked).toBe(true);
+});
+
+it("still ends the draft when a host that is not blocked is disposed without preserving its session", async () => {
+  const { adapter, send, terminate } = adapterOverRealHost();
+  expect(adapter.isInstallationBlocked).toBeFalsy();
+  await adapter.dispose();
+  expect(terminate).toHaveBeenCalledTimes(1);
+  expect(send.mock.calls.map((call) => (call as unknown as [{ type: string }])[0].type)).toContain("draft_host_left");
+  expect(adapter.isInstallationBlocked).toBeFalsy();
+});

@@ -3,13 +3,15 @@
 
 use engine::game::ability_utils::{declared_targets_in_chain, flatten_targets_in_chain};
 use engine::game::combat::AttackTarget;
-use engine::game::derived_views::derive_views;
+use engine::game::derived_views::{derive_views, ClientGameStateRef};
 use engine::game::effects::attach::attach_to;
 use engine::game::game_object::{AttachTarget, PhaseOutCause};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
-    AbilityCondition, ChosenTargetSlots, ControllerRef, CountBinding, Effect, ManaProduction,
-    ManaTargetRole, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter, TargetRef, ZoneRef,
+    AbilityCondition, ChosenTargetSlots, ControllerRef, CountBinding, Effect, EffectKind,
+    ManaProduction, ManaTargetRole, QuantityExpr, QuantityRef, ResolvedAbility, TargetFilter,
+    TargetRef, ZoneRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::events::GameEvent;
@@ -125,7 +127,7 @@ fn a_batched_attack_trigger_targets_none_of_the_attackers_it_holds() {
     give_keyword(&mut runner, attacker, Keyword::Shroud);
     runner.advance_until_stack_empty();
     assert_eq!(
-        runner.state().objects[&attacker].power,
+        runner.state().objects[&attacker].power(Reader::Outside),
         Some(1),
         "CR 115.10a + CR 702.18a: shroud does not stop an ability that does not target"
     );
@@ -320,7 +322,7 @@ fn opponent_attack_destination_resolves_each_firing_against_its_own_creatures() 
                 let object = &runner.state().objects[&id];
                 if name == "Gahiji, Honored One" {
                     assert_eq!(
-                        object.power,
+                        object.power(Reader::Outside),
                         Some(if granted.contains(&id) { 4 } else { 2 })
                     );
                 } else {
@@ -384,6 +386,47 @@ fn warmonger_grants_menace_only_to_surviving_incarnations_from_its_firing() {
                 "CR 400.7: the returned creature is a new object"
             );
         }
+
+        let views = derive_views(runner.state(), Some(P0));
+        let slots = &views.stack_entry_details[&trigger].targets;
+        let wire = serde_json::to_value(ClientGameStateRef::wrap(runner.state(), Some(P0)))
+            .expect("client snapshot serializes");
+        let derived = &wire["derived"];
+        let wire_slots = derived["stack_entry_details"][trigger.0.to_string()]["targets"]
+            .as_array()
+            .expect("Warmonger has displayed referents");
+        assert_eq!(slots.len(), held.len());
+        assert_eq!(wire_slots.len(), held.len());
+        for ((target, slot), wire_slot) in held.iter().zip(slots).zip(wire_slots) {
+            let TargetRef::Object(id) = target else {
+                panic!("expected an attacker, got {target:?}");
+            };
+            assert_eq!(&slot.target, target);
+            assert_eq!(wire_slot["target"], serde_json::json!(target));
+            let current = !blinked.contains(id);
+            let wire_current = (!current).then_some(serde_json::Value::Bool(false));
+            // Reverting to the all-current fallback makes the wire omit `current`
+            // for the blinked attackers, where this assertion requires false.
+            assert_eq!(
+                wire_slot.get("current"),
+                wire_current.as_ref(),
+                "wire currency for attacker {id:?} (blink_both={blink_both})"
+            );
+            assert_eq!(
+                slot.current, current,
+                "derived currency for attacker {id:?} (blink_both={blink_both})"
+            );
+        }
+        let [group] = views.stack_display_groups.as_slice() else {
+            panic!("expected one stack display group");
+        };
+        assert_eq!(group.representative, trigger);
+        assert_eq!(group.member_ids, [trigger]);
+        assert_eq!(group.count, 1);
+        assert_eq!(
+            derived["stack_display_groups"],
+            serde_json::json!([{ "representative": trigger, "count": 1, "member_ids": [trigger] }])
+        );
 
         // Seed an unrelated population independently of Flicker's result.
         let state = runner.state_mut();
@@ -1286,7 +1329,7 @@ fn assert_earthbend_finished(runner: &GameRunner, land: ObjectId) {
         .contains(&engine::types::card_type::CoreType::Creature));
     assert_eq!(
         object
-            .counters
+            .counters(Reader::Outside)
             .get(&engine::types::counter::CounterType::Plus1Plus1),
         Some(&4)
     );
@@ -1299,7 +1342,7 @@ fn fissure_retarget_prompt(scope: RetargetScope) -> (FissureTrigger, ObjectId) {
     let (name, text) = match scope {
         RetargetScope::Single => ("Bolt Bend", BOLT_BEND),
         RetargetScope::All => ("Deflecting Swat", DEFLECTING_SWAT),
-        RetargetScope::ForcedTo(_) => panic!("interactive fixture"),
+        RetargetScope::OneOf | RetargetScope::ForcedTo(_) => panic!("interactive fixture"),
     };
     let (mut fissure, spell) = fissure_trigger_with(2, |scenario| {
         scenario
@@ -2144,7 +2187,10 @@ fn a_copy_cast_from_isochron_scepter_targets_what_it_is_cast_at() {
             _ => break,
         }
     }
-    let copy = copy_being_cast(&runner);
+    let copy = match &runner.state().waiting_for {
+        WaitingFor::TargetSelection { pending_cast, .. } => pending_cast.object_id,
+        other => panic!("expected the copy's target prompt, got {other:?}"),
+    };
     runner
         .act(GameAction::ChooseTarget {
             target: Some(TargetRef::Object(bear)),
@@ -2228,14 +2274,17 @@ fn a_cast_copy_of_a_per_opponent_spell_targets_only_the_creatures_it_is_aimed_at
             _ => break,
         }
     }
-    let copy = copy_being_cast(&runner);
-    while let WaitingFor::CopyRetarget {
+    let copy = match &runner.state().waiting_for {
+        WaitingFor::TargetSelection { pending_cast, .. } => pending_cast.object_id,
+        other => panic!("expected TargetSelection for Mass Mutiny copy, got {other:?}"),
+    };
+    while let WaitingFor::TargetSelection {
         target_slots,
-        current_slot,
+        selection,
         ..
     } = runner.state().waiting_for.clone()
     {
-        let target = target_slots[current_slot].legal_alternatives[0].clone();
+        let target = target_slots[selection.current_slot].legal_targets[0].clone();
         runner
             .act(GameAction::ChooseTarget {
                 target: Some(target),
@@ -2873,7 +2922,10 @@ fn a_landfall_trigger_whose_only_legal_target_is_its_source_targets_its_source()
     runner.advance_until_stack_empty();
     let imago = &runner.state().objects[&imago];
     assert_eq!(
-        (imago.power, imago.toughness),
+        (
+            imago.power(Reader::Outside),
+            imago.toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "CR 115.1"
     );
@@ -3193,7 +3245,7 @@ fn hindering_light_counters_a_spell_restored_from_a_save_without_target_records(
     pass_until(&mut runner, |state| state.stack.is_empty());
     assert_eq!(runner.state().objects[&shock].zone, Zone::Graveyard);
     assert_eq!(
-        runner.state().objects[&bear].damage_marked,
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
         0,
         "CR 701.6a: the Shock was countered"
     );
@@ -4040,8 +4092,8 @@ fn bolt_bend_moves_the_target_of_a_spell_whose_target_sits_below_its_gift() {
     pass_until(&mut runner, |state| state.stack.is_empty());
     assert_eq!(
         (
-            runner.state().objects[&first].damage_marked,
-            runner.state().objects[&second].damage_marked
+            runner.state().objects[&first].damage_marked(Reader::Outside),
+            runner.state().objects[&second].damage_marked(Reader::Outside)
         ),
         (0, 2),
         "CR 115.9a + CR 115.7"
@@ -4161,6 +4213,119 @@ fn muck_drubbs_trigger_can_target_a_spell_that_targets_one_creature_three_times(
         trigger.map(|trigger| declared_of(runner.state(), trigger)),
         Some(vec![TargetRef::Object(seeds)])
     );
+}
+
+/// CR 115.7a: "change the target of target spell" changes every target of that
+/// spell. Muck Drubb's trigger finds Seeds of Strength because its three targets
+/// are one creature (CR 115.9c), and all three become Muck Drubb with nothing to
+/// choose.
+#[test]
+fn muck_drubbs_trigger_changes_all_three_targets_of_one_spell() {
+    let mut scenario = GameScenario::new();
+    let drubb = scenario
+        .add_creature_to_hand(P0, "Muck Drubb", 3, 3)
+        .from_oracle_text_with_keywords(&["Flash", "Madness"], MUCK_DRUBB)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let (mut runner, seeds) = seeds_on_the_stack(scenario, [0, 0, 0]);
+    let bear = match declared_of(runner.state(), seeds)[0] {
+        TargetRef::Object(id) => id,
+        TargetRef::Player(_) => unreachable!("Seeds of Strength targets creatures"),
+    };
+    runner.cast(drubb).commit();
+    pass_until(&mut runner, |state| {
+        pending_trigger_of(state, drubb).is_some()
+    });
+    pass_until(&mut runner, |state| {
+        pending_trigger_of(state, drubb).is_none()
+    });
+    assert_eq!(
+        declared_of(runner.state(), seeds),
+        vec![TargetRef::Object(drubb); 3]
+    );
+    pass_until(&mut runner, |state| state.stack.is_empty());
+    let power = |id: ObjectId| runner.state().objects[&id].power(Reader::Outside);
+    assert_eq!((power(drubb), power(bear)), (Some(6), Some(2)));
+}
+
+/// How many of a spell's targets change is read from the wording, whatever the instruction says
+/// about the spell it finds. Seeds of Strength targets one creature three times, which Muck Drubb's
+/// "that targets only a single creature" finds (CR 115.9c). "Change the target of" (Muck Drubb)
+/// changes all three with nothing to choose (CR 115.7a). "Change a target of" (Mizzium Meddler)
+/// changes the one its controller chooses (CR 115.7b). Either way the finished instruction names the
+/// creature whose trigger it is. No card prints the last three texts: they are Muck Drubb's with its
+/// restriction left out, with Mizzium Meddler's wording, and with both.
+#[test]
+fn the_wording_says_how_many_targets_of_one_spell_change() {
+    let any_spell = MUCK_DRUBB.replace(" that targets only a single creature", "");
+    for (oracle, all) in [
+        (MUCK_DRUBB.to_string(), true),
+        (any_spell.clone(), true),
+        (MUCK_DRUBB.replace("the target of", "a target of"), false),
+        (any_spell.replace("the target of", "a target of"), false),
+    ] {
+        let mut scenario = GameScenario::new();
+        let drubb = scenario
+            .add_creature_to_hand(P0, "Muck Drubb", 3, 3)
+            .from_oracle_text_with_keywords(&["Flash", "Madness"], &oracle)
+            .with_mana_cost(ManaCost::generic(0))
+            .id();
+        let (mut runner, seeds) = seeds_on_the_stack(scenario, [0, 0, 0]);
+        let bear = match declared_of(runner.state(), seeds)[0] {
+            TargetRef::Object(id) => id,
+            TargetRef::Player(_) => unreachable!("Seeds of Strength targets creatures"),
+        };
+        runner.cast(drubb).commit();
+        pass_until(&mut runner, |state| {
+            pending_trigger_of(state, drubb).is_some()
+        });
+        let mut events = pass_until(&mut runner, |state| {
+            pending_trigger_of(state, drubb).is_none()
+        });
+        let [drubb_target, bear_target] = [drubb, bear].map(TargetRef::Object);
+        let expected = if all {
+            vec![drubb_target; 3]
+        } else {
+            assert!(
+                matches!(
+                    &runner.state().waiting_for,
+                    WaitingFor::RetargetChoice { current_targets, .. }
+                        if *current_targets == vec![bear_target.clone(); 3]
+                ),
+                "{oracle}: {:?}",
+                runner.state().waiting_for
+            );
+            let answered = runner
+                .act(GameAction::RetargetSpell {
+                    new_targets: vec![None, Some(drubb_target.clone()), None],
+                })
+                .expect("one of the three targets");
+            events.extend(answered.events);
+            vec![bear_target.clone(), drubb_target, bear_target]
+        };
+        assert_eq!(declared_of(runner.state(), seeds), expected, "{oracle}");
+        let sources: Vec<ObjectId> = events
+            .iter()
+            .filter_map(|event| match event {
+                GameEvent::EffectResolved {
+                    kind: EffectKind::ChangeTargets,
+                    source_id,
+                    ..
+                } => Some(*source_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(sources, [drubb], "{oracle}");
+
+        pass_until(&mut runner, |state| state.stack.is_empty());
+        let power = |id: ObjectId| runner.state().objects[&id].power(Reader::Outside);
+        let powers = if all { (6, 2) } else { (4, 4) };
+        assert_eq!(
+            (power(drubb), power(bear)),
+            (Some(powers.0), Some(powers.1)),
+            "{oracle}"
+        );
+    }
 }
 
 const LOKI: &str = "Whenever you cast a spell that targets only a single creature, gain control of that creature until end of turn. If it's your turn, untap that creature and it gains haste until end of turn.";

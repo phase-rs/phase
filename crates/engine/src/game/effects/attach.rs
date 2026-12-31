@@ -526,7 +526,7 @@ fn resolve_attachment_members(
                             inline_completion.as_deref(),
                         );
                     }
-                    state.waiting_for = waiting_for;
+                    state.set_waiting_for(waiting_for);
                     return Ok(AttachResolutionOutcome::Paused);
                 }
             }
@@ -874,10 +874,7 @@ pub fn resolve_unattach_all(
                 continue;
             }
             if let Some(old_target) = unattach(state, attachment_id) {
-                events.push(GameEvent::Unattached {
-                    attachment_id,
-                    old_target,
-                });
+                events.push(GameEvent::unattached(state, attachment_id, old_target));
             }
         }
     }
@@ -1415,6 +1412,7 @@ fn park_resolution_attachment_choice(
     let mut operation = ability.clone();
     let tail = operation.sub_ability.take();
     let waiting_for = WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         player: ability.controller,
         cards,
@@ -1444,6 +1442,7 @@ fn park_resolution_attachment_choice(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
+        entry_withheld: None,
     };
 
     if let Some(active) = state.active_ability_continuation_frame() {
@@ -1467,7 +1466,7 @@ fn park_resolution_attachment_choice(
                     },
                 )
                 .expect("attachment choice child frame must re-park atomically");
-            state.waiting_for = waiting_for;
+            state.set_waiting_for(waiting_for);
             return;
         }
     }
@@ -1503,7 +1502,7 @@ fn park_resolution_attachment_choice(
             },
         )
         .expect("attachment choice child frame must push atomically");
-    state.waiting_for = waiting_for;
+    state.set_waiting_for(waiting_for);
 }
 
 fn attachment_choice_bounds(
@@ -2501,10 +2500,7 @@ pub(crate) fn attach_to_with_authority_and_events(
     }
     let old_target = attach_to_with_authority(state, attachment_id, target_id, authority);
     if let Some(old_target) = old_target {
-        events.push(GameEvent::Unattached {
-            attachment_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, attachment_id, old_target));
     }
     events.push(GameEvent::Attached {
         attachment_id,
@@ -2537,10 +2533,7 @@ pub(crate) fn attach_to_player_with_authority_and_events(
     let old_target =
         attach_to_player_with_authority(state, attachment_id, target_player, authority);
     if let Some(old_target) = old_target {
-        events.push(GameEvent::Unattached {
-            attachment_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, attachment_id, old_target));
     }
     events.push(GameEvent::Attached {
         attachment_id,
@@ -2612,10 +2605,7 @@ pub(crate) fn attach_entering_aura_judged_on(
         }
     };
     if let Some(old_target) = old_target {
-        events.push(GameEvent::Unattached {
-            attachment_id: aura_id,
-            old_target,
-        });
+        events.push(GameEvent::unattached(state, aura_id, old_target));
     }
     events.push(GameEvent::Attached {
         attachment_id: aura_id,
@@ -2691,7 +2681,7 @@ fn apply_object_attachment(
     // CR 613.7e + CR 701.3b/c: read the UNFILTERED prior host once. The timestamp
     // bump (below) must distinguish first-attach (None) from a same-host re-attach
     // (Some(host)); `old_target` collapses both to `None` and cannot. `old_target`
-    // and the CR 733 command's `expected_old_host` are both views of this one read
+    // and the CR 734 command's `expected_old_host` are both views of this one read
     // rather than repeat queries of the attachment's host.
     let attachment_object = state.objects.get(&attachment_id);
     let reference = attachment_object.map(ObjectIncarnationRef::from_object);
@@ -2749,7 +2739,7 @@ fn apply_object_attachment(
         crate::game::layers::flush_layers(state);
     }
 
-    // CR 733: journal the settled edit through its owning family. A same-host
+    // CR 734: journal the settled edit through its owning family. A same-host
     // re-attach (CR 701.3b) leaves every field above unchanged, so only a real
     // host transition is recorded.
     if let Some(reference) = recorded_reference {
@@ -2764,7 +2754,7 @@ fn apply_object_attachment(
     old_target
 }
 
-/// Stamps one settled attachment-graph edit into the CR 733 resolved-command
+/// Stamps one settled attachment-graph edit into the CR 734 resolved-command
 /// journal on behalf of the three attachment authorities.
 fn record_attachment_edit(
     state: &mut GameState,
@@ -3376,7 +3366,7 @@ fn apply_player_attachment(
 ) -> Option<TargetRef> {
     // CR 613.7e + CR 701.3b/c: read the UNFILTERED prior host once so a first-attach
     // (None) and a same-player re-attach (Some(player)) are distinguishable —
-    // `old_target` collapses both to `None`. The filtered view and the CR 733
+    // `old_target` collapses both to `None`. The filtered view and the CR 734
     // command's `expected_old_host` both derive from this single read rather than
     // querying the attachment's host again.
     let attachment_object = state.objects.get(&attachment_id);
@@ -3424,7 +3414,7 @@ fn apply_player_attachment(
         crate::game::layers::flush_layers(state);
     }
 
-    // CR 733: journal the settled edit through its owning family, on the same
+    // CR 734: journal the settled edit through its owning family, on the same
     // terms as the object-host authority — a same-player re-attach (CR 701.3b)
     // changed nothing and is not recorded.
     if let Some(reference) = recorded_reference {
@@ -3444,7 +3434,7 @@ fn apply_player_attachment(
 /// primitive for explicit unattach costs and effects.
 pub(crate) fn unattach(state: &mut GameState, attachment_id: ObjectId) -> Option<TargetRef> {
     // One read serves the returned host, the old host's list cleanup, and the
-    // CR 733 command's `expected_old_host`. The `?` means an already-unattached
+    // CR 734 command's `expected_old_host`. The `?` means an already-unattached
     // attachment returns before any mutation, so every reachable path below is a
     // real host transition.
     let attachment_object = state.objects.get(&attachment_id)?;
@@ -3463,7 +3453,7 @@ pub(crate) fn unattach(state: &mut GameState, attachment_id: ObjectId) -> Option
     crate::game::layers::mark_layers_full(state);
     crate::game::layers::flush_layers_for_attachment_command(state);
 
-    // CR 733 + CR 701.3d: an unattach installs no host and, unlike an attach,
+    // CR 734 + CR 701.3d: an unattach installs no host and, unlike an attach,
     // draws no new timestamp (CR 613.7e applies to attaching to a new host).
     record_attachment_edit(state, reference, Some(expected_old_host), None, None);
     Some(old_target)
@@ -3767,6 +3757,7 @@ mod tests {
         };
         let ability = ResolvedAbility::new(
             Effect::Token {
+                attack_requirement: None,
                 enters_blocking: None,
                 name: name.to_string(),
                 power: crate::types::ability::PtValue::Fixed(0),
@@ -5788,8 +5779,8 @@ mod tests {
     fn spawn_creature_with_power(state: &mut GameState, name: &str, power: i32) -> ObjectId {
         let id = spawn_creature(state, name);
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(power);
-        obj.toughness = Some(power.max(1));
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(power.max(1)));
         crate::game::layers::mark_layers_full(state);
         id
     }
@@ -6008,6 +5999,7 @@ mod tests {
         let new_equipment = spawn_with_subtype(&mut state, "New Sword", "Equipment");
 
         state.zone_changes_this_turn.push_back(ZoneChangeRecord {
+            departed_face_down: None,
             attachments: vec![AttachmentSnapshot {
                 object_id: old_equipment,
                 identity: None,
@@ -6017,6 +6009,7 @@ mod tests {
             ..ZoneChangeRecord::test_minimal(zack, Some(Zone::Battlefield), Zone::Graveyard)
         });
         state.zone_changes_this_turn.push_back(ZoneChangeRecord {
+            departed_face_down: None,
             attachments: vec![AttachmentSnapshot {
                 object_id: new_equipment,
                 identity: None,
@@ -6652,6 +6645,7 @@ mod tests {
 #[cfg(test)]
 mod retirement_ownership_tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::types::ability::{ContinuousModification, Duration, ObjectScope, StaticCondition};
     use crate::types::game_state::{LayersDirty, TransientContinuousEffectBindings};
@@ -6709,7 +6703,7 @@ mod retirement_ownership_tests {
                     )
                     .expect("the fixture's duration begins");
                 crate::game::layers::flush_layers(state);
-                assert_eq!(state.objects[&subject].power, Some(3));
+                assert_eq!(state.objects[&subject].power(Reader::Outside), Some(3));
                 let installed = state
                     .transient_continuous_effects
                     .iter()
@@ -6724,7 +6718,7 @@ mod retirement_ownership_tests {
                 } else {
                     attach_to(state, aura, if real_transition { second } else { first });
                 }
-                assert_eq!(state.objects[&subject].power, Some(2));
+                assert_eq!(state.objects[&subject].power(Reader::Outside), Some(2));
                 assert_eq!(state.layers_dirty, LayersDirty::Clean);
                 assert!(!state
                     .transient_continuous_effects
@@ -6824,7 +6818,7 @@ mod retirement_ownership_tests {
             )
             .expect("the fixture's duration begins");
         crate::game::layers::flush_layers(state);
-        assert_eq!(state.objects[&subject].power, Some(3));
+        assert_eq!(state.objects[&subject].power(Reader::Outside), Some(3));
         state.objects.get_mut(&subject).unwrap().tapped = false;
         let before = state.clone();
         assert_eq!(attach_to_player(state, equipment, P0), None);

@@ -464,7 +464,7 @@ fn pass_turn_cancel_during_a_pending_resolve_all_consent_stays_cancelled() {
 /// activated on P1 and the turns played through to the controlled team's main
 /// phase: P2 answers for both members of the team (P0, P1). `customize` adds the
 /// cards of the row; libraries are filled so that turns can be played through.
-fn controlled_team_run(
+pub(super) fn controlled_team_run(
     db: &CardDatabase,
     customize: impl FnOnce(&mut GameScenario, &CardDatabase),
 ) -> GameRunner {
@@ -766,7 +766,7 @@ fn pass_turn_controller_targets_the_holders_slot_not_the_first() {
         "the capability binds the reducer's seat, not the first authorized slot"
     );
 
-    let applied = submit_interaction_with_rejection(runner.state_mut(), P2, submission)
+    let applied = submit_interaction_with_rejection(runner.state_mut(), P2, submission, 0)
         .expect("the controller's captured capability admits");
     assert!(
         matches!(

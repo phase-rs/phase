@@ -1,5 +1,6 @@
 //! Tests relocated from `src/parser/oracle_static/tests.rs`.
 
+use engine::game::object_reads::Reader;
 use engine::types::keywords::Keyword;
 use engine::types::phase::Phase;
 
@@ -55,7 +56,7 @@ fn rayami_flying_grant_is_conditional_on_matching_exiled_card() {
         obj.card_types.core_types.push(CoreType::Creature);
         obj.base_card_types = obj.card_types.clone();
         obj.keywords.push(Keyword::Flying);
-        *obj.counters
+        *obj.counters_mut(Reader::Outside)
             .entry(CounterType::Generic("blood".to_string()))
             .or_insert(0) += 1;
     }

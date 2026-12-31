@@ -13,6 +13,7 @@
 //!
 //! Oracle text below is from Scryfall.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{
@@ -1163,8 +1164,14 @@ fn escaped_divided_spell_keeps_its_division() {
     assert_eq!(pool(&runner), 0, "X=3 plus {{R}}{{R}}");
     runner.act(GameAction::PassPriority).expect("P0 passes");
     runner.act(GameAction::PassPriority).expect("P1 passes");
-    assert_eq!(runner.state().objects[&ogre].damage_marked, 2);
-    assert_eq!(runner.state().objects[&bear].damage_marked, 1);
+    assert_eq!(
+        runner.state().objects[&ogre].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(
+        runner.state().objects[&bear].damage_marked(Reader::Outside),
+        1
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -2917,7 +2924,6 @@ const EVERFLOWING_CHALICE: &str = "Multikicker {2} (You may pay an additional {2
 const FIST_OF_SUNS: &str =
     "You may pay {W}{U}{B}{R}{G} rather than pay the mana cost for spells you cast.";
 const KRRIK_GRANT: &str = "For each {B} in a cost, you may pay 2 life rather than pay that mana.";
-const ENSLAVE: &str = "Enchant creature\nYou control enchanted creature.\nAt the beginning of your upkeep, enchanted creature deals 1 damage to its owner.";
 
 fn board() -> GameScenario {
     let mut scenario = GameScenario::new();
@@ -3315,10 +3321,16 @@ fn altar_without_spare_fuel_cant_pay_the_floor() {
 
 /// CR 118.3 + CR 601.2h: Blood Pets ("Sacrifice this creature: Add {B}.") the
 /// alternative sacrifices can't also make its floored {3}: with exactly three
-/// it isn't offered; with six, three pay the leg and three the mana.
+/// it isn't offered; with six, three pay the leg and three the mana. Manually,
+/// the player activates the three spare Pets; under automatic payment
+/// (CR 118.10) the planner skips the three held Pets and spends the spares.
 #[test]
 fn self_sacrificing_fuel_held_for_the_leg_cant_pay_the_floor() {
-    for (pets, offered_now) in [(3, false), (6, true)] {
+    for (pets, offered_now, payment_mode) in [
+        (3, false, CastPaymentMode::Auto),
+        (6, true, CastPaymentMode::Manual),
+        (6, true, CastPaymentMode::Auto),
+    ] {
         let mut scenario = board();
         add_trinisphere(&mut scenario);
         let pets = creatures(
@@ -3332,16 +3344,27 @@ fn self_sacrificing_fuel_held_for_the_leg_cant_pay_the_floor() {
         let mut runner = scenario.build();
         assert_eq!(offered(&runner, demon), offered_now, "{} Pets", pets.len());
 
-        let trail = cast(
-            &mut runner,
-            demon,
-            &Answers {
-                picks: pets[..3].to_vec(),
-                ..ACCEPT_BOTH
-            },
-        );
+        let answers = Answers {
+            picks: pets[..3].to_vec(),
+            ..ACCEPT_BOTH
+        };
+        let trail = if payment_mode == CastPaymentMode::Manual {
+            manual_cast(&mut runner, demon, &answers)
+        } else {
+            cast(&mut runner, demon, &answers)
+        };
 
-        if offered_now {
+        if offered_now && payment_mode == CastPaymentMode::Auto {
+            assert!(
+                trail.events.iter().any(
+                    |e| matches!(e, GameEvent::SpellCast { object_id, .. } if *object_id == demon)
+                ),
+                "automatic payment commits with the spare Pets: {:?}",
+                trail.prompts
+            );
+            assert_eq!(life(&runner), 14);
+            assert!(pets.iter().all(|&p| zone(&runner, p) == Zone::Graveyard));
+        } else if offered_now {
             // CR 605.3a: sacrificial mana is the player's to activate.
             for &pet in &pets[3..] {
                 runner
@@ -3683,7 +3706,7 @@ fn chalices_then_zahid(kicks: [u32; 2]) -> (GameRunner, ObjectId, Vec<ObjectId>)
         runner.pass_both_players();
         assert_eq!(
             runner.state().objects[&chalice]
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Generic(
                     "charge".into()
                 ))
@@ -3918,23 +3941,23 @@ fn declining_every_alternative_reaches_the_printed_cost_once_each() {
 /// it is, for exactly 7.
 #[test]
 fn imposed_life_and_defiler_life_are_held_from_life_for_mana() {
-    for (start, cast_now) in [(5, false), (8, true)] {
+    for (start, defiler, cast_now) in [(5, false, false), (5, true, false), (8, true, true)] {
         let mut scenario = board();
         scenario.with_life(P0, start);
-        add_defiler_of_flesh(&mut scenario);
-        add_krrik_grant(&mut scenario);
-        let terror = scenario
-            .add_creature(P1, "Terror of the Peaks", 5, 4)
-            .from_oracle_text_with_keywords(&["Flying"], TERROR_OF_THE_PEAKS)
-            .id();
-        let enslave = scenario
-            .add_spell_to_hand(P0, "Enslave", false)
-            .as_enchantment()
-            .with_subtypes(vec!["Aura"])
-            .with_mana_cost(cost(4, &[ManaCostShard::Black, ManaCostShard::Black]))
-            .with_color(vec![ManaColor::Black])
-            .from_oracle_text_with_keywords(&["Enchant"], ENSLAVE)
-            .id();
+        use engine::game::scenario_db::GameScenarioDbExt;
+        let db = crate::support::shared_card_db().unwrap();
+        // Include the two cost modifiers without their unrelated cast triggers.
+        for (name, power, toughness) in [
+            ("Defiler of Flesh", 4, 4),
+            ("K'rrik, Son of Yawgmoth", 2, 2),
+        ] {
+            let mut source = scenario.add_creature(P0, name, power, toughness);
+            for ability in &db.get_face_by_name(name).unwrap().static_abilities {
+                source.with_static_definition(ability.clone());
+            }
+        }
+        let terror = scenario.add_real_card(P1, "Terror of the Peaks", Zone::Battlefield, db);
+        let enslave = scenario.add_real_card(P0, "Enslave", Zone::Hand, db);
         scenario.with_mana_pool(P0, mana(&[(ManaType::Colorless, 4)]));
         let mut runner = scenario.build();
 
@@ -3942,6 +3965,7 @@ fn imposed_life_and_defiler_life_are_held_from_life_for_mana() {
             &mut runner,
             enslave,
             &Answers {
+                defiler,
                 targets: vec![terror],
                 ..ACCEPT_BOTH
             },
@@ -3951,13 +3975,38 @@ fn imposed_life_and_defiler_life_are_held_from_life_for_mana() {
             assert_cast_completes(&runner, enslave, &trail);
             assert_eq!((life(&runner), pool(&runner)), (1, 0));
         } else {
-            // Both Defiler answers are refused as unpayable; nothing is paid.
-            assert!(trail.refused, "{:?}", trail.prompts);
-            assert_eq!(trail.prompts, ["TargetSelection", "DefilerPayment"]);
-            assert!(runner
-                .act(GameAction::DecideOptionalCost { index: 1 })
-                .is_err());
-            assert_eq!((zone(&runner, enslave), life(&runner)), (Zone::Hand, 5));
+            // CR 601.2h + CR 734.1: choosing life for the black shards
+            // leaves too little for the imposed cost. Reverse the entire cast.
+            assert_eq!(
+                trail.prompts,
+                ["TargetSelection", "DefilerPayment", "PhyrexianPayment"]
+            );
+            // The automatic attempt leaves its sources untouched. Confirm
+            // the same election manually to exercise the reversal.
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::ManaPayment { player: P0, .. }
+            ));
+            assert_eq!(
+                runner.state().pending_cast.as_ref().unwrap().payment_mode,
+                CastPaymentMode::Manual
+            );
+            assert_eq!(
+                (life(&runner), pool(&runner)),
+                (if defiler { 3 } else { 5 }, 4)
+            );
+            let retry = drive(&mut runner, GameAction::PassPriority, &ACCEPT_BOTH);
+            assert_eq!(retry.prompts, ["PhyrexianPayment"]);
+            assert!(!retry.refused);
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::Priority { player: P0 }
+            ));
+            assert!(runner.state().pending_cast.is_none());
+            assert_eq!(
+                (zone(&runner, enslave), life(&runner), pool(&runner)),
+                (Zone::Hand, 5, 4)
+            );
         }
     }
 }

@@ -1,6 +1,7 @@
 use crate::types::game_state::RandomDraw;
 use rand::Rng;
 
+use crate::game::game_object::LinkedColor;
 use crate::game::players;
 use crate::types::ability::{
     ChoiceType, ChoiceValue, ChosenAttribute, ChosenSubtypeKind, Effect, EffectError, EffectKind,
@@ -10,6 +11,7 @@ use crate::types::events::GameEvent;
 use crate::types::game_state::{
     GameState, NamedChoiceSource, NamedChoiceSourceBinding, TriggerSourceContext, WaitingFor,
 };
+use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaColor;
 use crate::types::player::PlayerId;
 
@@ -172,7 +174,32 @@ pub fn resolve(
     let (source, persist_player) = named_choice_authority(state, ability, persist, &choice_type);
     register_exact_named_choice_source(state, source.as_ref());
 
-    state.waiting_for = WaitingFor::NamedChoice {
+    let prior_quality_choices = if ability.context.table_quality_choice_seat.is_some() {
+        state
+            .players
+            .iter()
+            .filter_map(|player| {
+                let answer = player.chosen_attributes.iter().find_map(|attribute| {
+                    match (&choice_type, attribute) {
+                        (ChoiceType::Color { .. }, ChosenAttribute::Color(color)) => {
+                            Some(color_name(*color).to_string())
+                        }
+                        (ChoiceType::CreatureType { .. }, ChosenAttribute::CreatureType(name)) => {
+                            Some(name.clone())
+                        }
+                        _ => None,
+                    }
+                })?;
+                Some((player.id, answer))
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    state.set_waiting_for(WaitingFor::NamedChoice {
+        purpose: None,
+        prior_quality_choices,
+        substituted_quality: None,
         decision_subject_id: None,
         player: choosing_player,
         // CR 107.1a/b: publish the free-entry contract alongside the choice it
@@ -189,7 +216,11 @@ pub fn resolve(
         // fan-out (Khans Siege), `scoped_player` is `None`, so this stays `None`
         // and the exact-object source binding is preserved unchanged.
         persist_player,
-    };
+    });
+    // CR 800.4g: a queued seat can leave before its choice comes due.
+    if ability.context.table_quality_choice_seat.is_some() {
+        crate::game::elimination::reconcile_table_quality_choice(state);
+    }
 
     events.push(GameEvent::EffectResolved {
         kind: EffectKind::from(&ability.effect),
@@ -290,6 +321,9 @@ pub(crate) fn resolve_random_in_chain(
     // game-selected number is readable per-player too (CR 608.2d override — the
     // game makes the choice, but it is still THIS player's chosen number).
     record_player_chosen_number(state, ability.controller, &choice_type, &chosen);
+    if let Some(seat) = persist_player {
+        record_player_quality_choice(state, seat, &choice_type, &chosen);
+    }
 
     // CR 608.2c + CR 109.4: A `Choose(Player)`/`Choose(Opponent)` answer binds a
     // resolution-scoped chosen player. Append it to the resolving ability's
@@ -316,6 +350,31 @@ pub(crate) fn resolve_random_in_chain(
         subject: None,
     });
     true
+}
+
+/// CR 607.2d + CR 707.6: record the color answered for an object that is still
+/// entering, with the ability set that asked. A permanent that has entered keeps
+/// its record: a later choice answers another ability.
+fn record_linked_entry_color(state: &mut GameState, id: ObjectId, color: ManaColor) {
+    // A token entering as a copy (an embalmed Vizier of Many Faces) is asked
+    // while its entry is held only by `pending_token_battlefield_entry`.
+    let entering = crate::game::engine_replacement::entrant_has_not_entered(state, id)
+        || state
+            .pending_token_battlefield_entry
+            .as_ref()
+            .is_some_and(|pending| pending.object_id == id);
+    if !entering {
+        return;
+    }
+    let Some(set) = state
+        .entering_or_live_object(id)
+        .map(|object| object.characteristic_set())
+    else {
+        return;
+    };
+    if let Some(record) = state.linked_color_mut(id) {
+        *record = LinkedColor::Chosen { color, set };
+    }
 }
 
 /// CR 607.2d + CR 613.1 + CR 109.4: Bind a resolved named choice into game
@@ -401,7 +460,7 @@ pub(crate) fn bind_named_choice(
         state.named_card_name_this_resolution = Some(choice.to_string());
     }
     let updated_context = source.as_deref_mut().and_then(|source| {
-        let context = source.context.as_mut()?;
+        let context = source.context.as_deref_mut()?;
         if !choice_type.is_resolution_scoped_card_predicate_choice() {
             // CR 608.2d + CR 201.2a: the resolution context answers "the name
             // announced while applying THIS effect", so a fresh naming replaces
@@ -421,9 +480,8 @@ pub(crate) fn bind_named_choice(
         .as_deref()
         .filter(|source| source.is_exact_object_and_resolution())
         .cloned();
-    let persisting_color_answer =
-        exact_object_source.is_some() && matches!(choice_type, ChoiceType::Color { .. });
-    if let Some(pid) = persist_player {
+    if let Some(pid) = persist_player.filter(|_| matches!(choice_type, ChoiceType::Labeled { .. }))
+    {
         // CR 607.2d / CR 607.2m (by analogy): per-player anchor. Unlike an
         // object's `chosen_attributes` (which accumulates a history — The
         // Toymaker's Trap reads every number it has committed), a PLAYER anchor
@@ -476,6 +534,13 @@ pub(crate) fn bind_named_choice(
                 // and the anchor-word/Morophon cards keep accumulating per their
                 // own rules.
                 apply_choice_attributes(chosen_attributes, choice_type, choice);
+                if let Some(ChoiceValue::Color(color)) = &answer {
+                    record_linked_entry_color(
+                        state,
+                        source.prompt.identity.reference.object_id,
+                        *color,
+                    );
+                }
                 // CR 607.2d + CR 613.1: Persisted ETB/modal choices (card name,
                 // creature type, card type, color, etc.) can gate
                 // source-dependent continuous or rule effects. Layer evaluation
@@ -507,42 +572,26 @@ pub(crate) fn bind_named_choice(
         }
     }
 
-    // CR 608.2d then CR 607.2d: record the colour THIS
-    // resolution announced, for `resolution_chosen_color`'s primary read.
-    // Gated on the exact-object binding captured above, so a `persist: false`
-    // printed `Choose a color.` (the F1 class) still writes nothing here and
-    // still falls through to `resolution_chosen_color`'s fallback.
-    if persisting_color_answer {
-        state.chosen_color_this_resolution = ChoiceValue::from_choice(choice_type, choice)
-            .and_then(|value| match value {
-                ChoiceValue::Color(color) => Some(color),
-                _ => None,
-            });
-    }
-
     state.last_named_choice = answer;
     updated_context
 }
 
-/// CR 608.2d then CR 607.2d, in that order: the colour a grant
-/// created by THIS resolution must use.
+/// CR 608.2d then CR 607.2d, in that order: the colour an effect created by
+/// THIS resolution must use.
 ///
-/// The resolution slot answers "what did the effect being applied announce"; the
-/// fallback answers "what did this object's linked supplier choose". A grant
-/// whose own chain announced no colour — a CR 607.2d anaphoric reader whose
-/// chooser was suppressed by `LinkedColorChoice` — falls through to the linked
-/// answer and is therefore immune to any later independent choice on the same
-/// object.
+/// `named_color_this_resolution` answers "what did the effect being applied
+/// announce", whether or not the chooser persists it (Brave the Elements,
+/// Mother of Runes). The fallback answers "what did this object's linked
+/// supplier choose": a grant whose own resolution announced no colour (Floating
+/// Shield's sacrifice ability) reads the linked answer and is therefore immune
+/// to any later independent choice on the same object.
 pub(crate) fn resolution_chosen_color(
     state: &GameState,
     source_id: crate::types::identifiers::ObjectId,
 ) -> Option<ManaColor> {
-    state.chosen_color_this_resolution.or_else(|| {
-        state
-            .objects
-            .get(&source_id)
-            .and_then(|src| src.chosen_color())
-    })
+    state
+        .named_color_this_resolution
+        .or_else(|| state.objects.get(&source_id)?.chosen_color())
 }
 
 /// CR 608.2d then CR 607.2d, in that order: the subtype (creature type or basic
@@ -587,6 +636,16 @@ pub(crate) fn resolution_chosen_basic_land_type(
         Some(ChoiceValue::BasicLandType(land_type)) => Some(*land_type),
         _ => state.objects.get(&source_id)?.chosen_basic_land_type(),
     }
+}
+
+/// CR 608.2h: the seating direction an effect created by THIS resolution must
+/// use. It is this resolution's labeled answer, which is recorded whether or not
+/// the source is still there to persist it.
+pub(crate) fn resolution_chosen_direction(state: &GameState) -> Option<SeatDirection> {
+    state
+        .named_label_this_resolution
+        .as_deref()
+        .and_then(SeatDirection::from_choice_label)
 }
 
 /// CR 608.2d + CR 614.12a + CR 607.2d: whether an answered player choice is
@@ -674,6 +733,7 @@ pub(crate) fn named_choice_authority(
         .flatten();
     let needs_context =
         choice_type.needs_choice_source_context() || (persist && persist_player.is_none());
+    let persist_player = persist_player.or(ability.context.table_quality_choice_seat);
     if !needs_context {
         return (None, persist_player);
     }
@@ -748,11 +808,145 @@ pub(crate) fn record_player_chosen_number(
     }
 }
 
+/// CR 805.6: order the outstanding quality decisions within one APNAP team.
+pub(crate) fn table_quality_team_order_prompt(
+    state: &GameState,
+    team: &[PlayerId],
+) -> Option<WaitingFor> {
+    let &first = team.first().filter(|_| team.len() > 1)?;
+    let mut prompt = crate::game::turns::team_order_prompt(state, first, team.iter().copied());
+    if let WaitingFor::NamedChoice {
+        player, purpose, ..
+    } = &mut prompt
+    {
+        *purpose = Some(crate::types::game_state::NamedChoicePurpose::PerPlayerChoiceOrder);
+        if !crate::game::players::is_alive(state, *player) {
+            // CR 800.4g + CR 800.4h: the team's obligations survive departure.
+            let entry = state.resolving_stack_entry.as_ref()?;
+            *player = crate::game::players::substitute_chooser_election(state, entry).elector;
+        }
+    }
+    Some(prompt)
+}
+
+pub(crate) fn awaits_table_quality_team_order(state: &GameState) -> bool {
+    state
+        .active_ability_continuation()
+        .is_some_and(|pending| pending.chain.context.table_quality_choice_team.len() > 1)
+}
+
+/// CR 805.6: move the elected teammate's leg to the front, keeping the
+/// remaining quality decisions and the following instruction in the queue.
+pub(crate) fn choose_table_quality_team_order(state: &mut GameState, seat: PlayerId) -> Option<()> {
+    let head = &mut state.active_ability_continuation_frame_mut()?.pending.chain;
+    let team = &head.context.table_quality_choice_team;
+    let index = team.iter().position(|&member| member == seat)?;
+    if index == 0 {
+        let next = head.sub_ability.as_mut()?;
+        let mut remaining = std::mem::take(&mut head.context.table_quality_choice_team);
+        remaining.remove(0);
+        next.context.table_quality_choice_team = remaining;
+    } else {
+        let mut link = &mut head.sub_ability;
+        for _ in 1..index {
+            link = &mut link.as_mut()?.sub_ability;
+        }
+        let mut selected = link.take()?;
+        *link = selected.sub_ability.take();
+        head.context.table_quality_choice_team.remove(index);
+        std::mem::swap(&mut selected.sub_link, &mut head.sub_link);
+        std::mem::swap(head, &mut selected);
+        head.sub_ability = Some(selected);
+    }
+    Some(())
+}
+
+pub(crate) fn per_player_quality_choice(ability: &ResolvedAbility) -> Option<&ChoiceType> {
+    use crate::types::ability::{ChosenColorBy, ChosenCreatureTypeBy, FilterProp};
+
+    let Effect::Choose { choice_type, .. } = &ability.effect else {
+        return None;
+    };
+    let consumer = ability.sub_ability.as_deref()?;
+    let target = crate::types::ability::mass_all_target_filter(&consumer.effect)?;
+    crate::types::ability::filter_contains_filter_prop(target, &|property| {
+        matches!(
+            (choice_type, property),
+            (
+                ChoiceType::Color { .. },
+                FilterProp::IsChosenColor {
+                    chosen_by: ChosenColorBy::ObjectController
+                }
+            ) | (
+                ChoiceType::CreatureType { .. },
+                FilterProp::IsChosenCreatureType {
+                    chosen_by: ChosenCreatureTypeBy::AnyPlayer
+                }
+            )
+        )
+    })
+    .then_some(choice_type)
+}
+
+pub(crate) fn clear_player_quality_choices(state: &mut GameState, choice: Option<&ChoiceType>) {
+    for player in &mut state.players {
+        player
+            .chosen_attributes
+            .retain(|attribute| match attribute {
+                ChosenAttribute::Color(_) => {
+                    choice.is_some_and(|kind| !matches!(kind, ChoiceType::Color { .. }))
+                }
+                ChosenAttribute::CreatureType(_) => {
+                    choice.is_some_and(|kind| !matches!(kind, ChoiceType::CreatureType { .. }))
+                }
+                ChosenAttribute::BasicLandType(_)
+                | ChosenAttribute::CardType(_)
+                | ChosenAttribute::OddOrEven(_)
+                | ChosenAttribute::CardName(_)
+                | ChosenAttribute::Number(_)
+                | ChosenAttribute::RevealedNumber(_)
+                | ChosenAttribute::Player(_)
+                | ChosenAttribute::TwoColors(_)
+                | ChosenAttribute::TributeOutcome(_)
+                | ChosenAttribute::Keyword(_)
+                | ChosenAttribute::Label(_)
+                | ChosenAttribute::Card(_)
+                | ChosenAttribute::Counter(_)
+                | ChosenAttribute::Direction(_)
+                | ChosenAttribute::CopiableSnapshot(_)
+                | ChosenAttribute::NotedManaSpent(_) => true,
+            });
+    }
+}
+
+/// CR 101.4b: Publish the validated answer on the seat's public projection.
+pub(crate) fn record_player_quality_choice(
+    state: &mut GameState,
+    seat: PlayerId,
+    choice_type: &ChoiceType,
+    answer: &str,
+) {
+    if !matches!(
+        choice_type,
+        ChoiceType::Color { .. } | ChoiceType::CreatureType { .. }
+    ) {
+        return;
+    }
+    if let Some(attribute) = ChosenAttribute::from_choice(choice_type.clone(), answer) {
+        if let Some(player) = state.players.iter_mut().find(|p| p.id == seat) {
+            player
+                .chosen_attributes
+                .retain(|old| std::mem::discriminant(old) != std::mem::discriminant(&attribute));
+            player.chosen_attributes.push(attribute);
+        }
+    }
+}
+
 fn register_exact_named_choice_source(state: &mut GameState, source: Option<&NamedChoiceSource>) {
     let Some(source) = source.filter(|source| source.is_exact_object_and_resolution()) else {
         return;
     };
-    let Some(context) = source.context.clone() else {
+    let Some(context) = source.context.as_deref().cloned() else {
         return;
     };
     let Some(ability) = state
@@ -829,14 +1023,16 @@ fn apply_choice_attributes(
     //   - `GameObject::chosen_color()` — CR 607.2d, the LINKED read: "what did
     //     this object's supplier choose". Oldest-since-entry (first match).
     //   - `choose::resolution_chosen_color()` — CR 608.2d, "what did THIS
-    //     resolution announce". Reads `state.chosen_color_this_resolution`
-    //     (written below by the exact-object binding path), falling back to
-    //     `chosen_color()` for a linked anaphoric reader whose own chooser was
-    //     suppressed.
+    //     resolution announce". Reads `state.named_color_this_resolution`,
+    //     falling back to `chosen_color()` for a linked anaphoric reader whose
+    //     own chooser was suppressed.
     //   - `GameObject::current_chosen_color()` — "the current answer". Newest
-    //     (last match): `game/filter.rs`'s two `IsChosenColor` arms and
+    //     (last match): `game/filter.rs`'s two `ChosenColorBy::Source` arms and
     //     `game/effects/prevent_damage.rs`'s prevention-shield read all want the
     //     most recent choice, not the historical one.
+    //   - `GameObject::linked_color` — CR 607.2d, the answer given as the
+    //     permanent entered. Not in this list: `ChosenColorBy::SourceLinked`
+    //     reads it.
     //
     // CR 400.7 covers why the list can hold more than one entry at all: a spell
     // recast after returning from the graveyard (Wash Out via Regrowth,
@@ -1326,6 +1522,42 @@ mod tests {
         )
     }
 
+    /// CR 608.2d then CR 607.2d: an answer given in this resolution wins, whether or
+    /// not its chooser had a source to persist it on; otherwise the source's oldest
+    /// (linked) answer is read.
+    #[test]
+    fn resolution_chosen_color_prefers_this_resolution_then_the_linked_answer() {
+        let mut state = GameState::new_two_player(42);
+        let mut source = |name: &str, colors: &[ManaColor]| {
+            let id = crate::game::zones::create_object(
+                &mut state,
+                crate::types::identifiers::CardId(1),
+                PlayerId(0),
+                name.to_string(),
+                crate::types::zones::Zone::Battlefield,
+            );
+            state.objects.get_mut(&id).unwrap().chosen_attributes =
+                colors.iter().map(|c| ChosenAttribute::Color(*c)).collect();
+            id
+        };
+        let linked = source("Linked", &[ManaColor::Blue, ManaColor::Green]);
+        let bare = source("Bare", &[]);
+
+        assert_eq!(
+            resolution_chosen_color(&state, linked),
+            Some(ManaColor::Blue)
+        );
+        assert_eq!(resolution_chosen_color(&state, bare), None);
+
+        bind_named_choice(&mut state, &ChoiceType::color(), "Red", None, None, None);
+        assert_eq!(
+            resolution_chosen_color(&state, linked),
+            Some(ManaColor::Red)
+        );
+        assert_eq!(resolution_chosen_color(&state, bare), Some(ManaColor::Red));
+        assert!(state.objects[&bare].chosen_attributes.is_empty());
+    }
+
     /// T9a (BUILDING BLOCK) — CR 607.2d + CR 400.7 + CR 608.2d. `Color`
     /// ACCUMULATES on re-choose, like the kinds whose readers depend on
     /// history; the `Keyword` arm above (current-only) is the one that still
@@ -1641,6 +1873,9 @@ mod tests {
 
         match &state.waiting_for {
             WaitingFor::NamedChoice {
+                substituted_quality: _,
+                purpose: _,
+                prior_quality_choices: _,
                 decision_subject_id: _,
                 free_entry: _,
                 player,
@@ -1993,6 +2228,9 @@ mod tests {
 
         match &state.waiting_for {
             WaitingFor::NamedChoice {
+                substituted_quality: _,
+                purpose: _,
+                prior_quality_choices: _,
                 decision_subject_id: _,
                 free_entry: _,
                 player,

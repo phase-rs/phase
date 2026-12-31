@@ -1,5 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
-import { dirname, posix, resolve } from "node:path";
+import { dirname, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import ts from "typescript";
@@ -159,9 +159,11 @@ describe("adapter boundary guardrails", () => {
     ]);
 
     const srcDir = resolve(repoRoot(), "client/src");
-    const sources = readdirSync(srcDir, { recursive: true, encoding: "utf8" }).filter(
-      (file) => /\.tsx?$/.test(file) && !/(^|\/)__tests__\//.test(file) && !file.startsWith("wasm/"),
-    );
+    // `readdirSync` yields the platform separator (`\` on Windows); every
+    // comparison below uses `/`.
+    const sources = readdirSync(srcDir, { recursive: true, encoding: "utf8" })
+      .map((file) => file.split(sep).join("/"))
+      .filter((file) => /\.tsx?$/.test(file) && !/(^|\/)__tests__\//.test(file) && !file.startsWith("wasm/"));
     expect(sources.length).toBeGreaterThan(100);
 
     const importers = new Map([...allowedImporters.keys()].map((target) => [target, [] as string[]]));
@@ -227,6 +229,15 @@ describe("adapter boundary guardrails", () => {
     const waitingFor: WaitingFor = {
       type: "PopulateChoice",
       data: { player: 0, source_id: 1, valid_tokens: [10, 11] },
+    };
+
+    expect(isWaitingForHandled(waitingFor)).toBe(true);
+  });
+
+  it("handles the entry blocking attacker choice waiting payload", () => {
+    const waitingFor: WaitingFor = {
+      type: "EntryBlockingAttackerChoice",
+      data: { player: 0, object_id: 42, valid_attackers: [10, 11] },
     };
 
     expect(isWaitingForHandled(waitingFor)).toBe(true);

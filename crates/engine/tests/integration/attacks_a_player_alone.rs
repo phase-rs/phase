@@ -13,6 +13,7 @@
 use engine::game::combat::AttackTarget;
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ChosenAttribute, CoAttackerScope, TriggerCondition};
 use engine::types::actions::GameAction;
@@ -71,7 +72,11 @@ fn p1p1_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -268,13 +273,14 @@ fn make_into_siege(
     obj.card_types.core_types.push(CoreType::Battle);
     obj.card_types.subtypes = vec!["Siege".to_string()];
     obj.base_card_types = obj.card_types.clone();
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
-    obj.defense = Some(printed_defense);
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
+    obj.set_defense(Some(printed_defense));
     obj.base_defense = Some(printed_defense);
-    obj.counters.insert(CounterType::Defense, printed_defense);
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Defense, printed_defense);
     obj.chosen_attributes
         .push(ChosenAttribute::Player(protector));
 }
@@ -679,6 +685,12 @@ fn yuriko_two_headed_giant_teammate_co_attacker_cr_805_10b() {
             (p1_bear_1, AttackTarget::Player(P2)),
         ])
         .expect("CR 805.10b: combined 2HG team attack on P2 should be legal");
+    // CR 805.10b: P0 staged a partial share (Yuriko herself is still
+    // undeclared), so P1 is prompted next and stages empty; the merged
+    // declaration then commits.
+    runner_1
+        .declare_attackers(&[])
+        .expect("teammate stages an empty share");
     assert!(
         runner_1.state().stack.is_empty(),
         "CR 506.6 + CR 805.10b: teammate co-attacker on P2 disqualifies 'attacks a player alone'"
@@ -709,6 +721,12 @@ fn yuriko_two_headed_giant_teammate_co_attacker_cr_805_10b() {
             (p1_bear_2, AttackTarget::Player(P3)),
         ])
         .expect("CR 805.10b: split 2HG team attack across P2 and P3 should be legal");
+    // CR 805.10b: P0 staged a partial share (Yuriko herself is still
+    // undeclared), so P1 is prompted next and stages empty; the merged
+    // declaration then commits.
+    runner_2
+        .declare_attackers(&[])
+        .expect("teammate stages an empty share");
     order_triggers_if_needed(&mut runner_2);
     assert_yuriko_stack_triggers_stripped(&runner_2, yuriko_2, 1);
 

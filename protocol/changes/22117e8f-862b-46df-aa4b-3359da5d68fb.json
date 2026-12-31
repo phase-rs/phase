@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "The resolved rules journal's continuous-effect command gains in-place effect rewrites, restriction and prevention-shield registry edits, and single-use play consume/release edits, and a retirement may now name an effect of any duration."
+}

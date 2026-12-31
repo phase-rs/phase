@@ -6,6 +6,7 @@
 //! players and objects still in the game.
 
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -464,7 +465,7 @@ fn assert_arrangement_finished(runner: &GameRunner) {
     assert!(runner.state().resolution_stack.is_empty());
 }
 
-/// CR 401.4 + CR 730.3 + CR 730.3a: for merged A+B and ordinary C,
+/// CR 401.4 + CR 731.3 + CR 731.3a: for merged A+B and ordinary C,
 /// the owner can privately choose A, C, B. A+B still departs as one permanent.
 #[test]
 fn hallowed_burial_interleaves_components_with_an_ordinary_creature() {
@@ -524,12 +525,18 @@ fn hallowed_burial_interleaves_components_with_an_ordinary_creature() {
         false,
     );
     let mut events = cast.events().to_vec();
-    // CR 702.140c + CR 730.2a: choosing ranks is not a battlefield exit.
+    // CR 702.140c + CR 731.2a: choosing ranks is not a battlefield exit.
     let assert_merged = |runner: &GameRunner| {
         let permanent = &runner.state().objects[&host];
         assert_eq!(permanent.merged_components, [rider, host]);
         assert_eq!(permanent.name, "Sea-Dasher Octopus");
-        assert_eq!((permanent.power, permanent.toughness), (Some(2), Some(2)));
+        assert_eq!(
+            (
+                permanent.power(Reader::Outside),
+                permanent.toughness(Reader::Outside)
+            ),
+            (Some(2), Some(2))
+        );
         assert!(runner.state().battlefield.contains(&host));
         assert!(!runner.state().battlefield.contains(&rider));
     };
@@ -649,13 +656,19 @@ fn hallowed_burial_interleaves_components_with_an_ordinary_creature() {
         })
         .expect("the merged permanent departs");
     assert_eq!(departed.name, "Sea-Dasher Octopus");
-    assert_eq!((departed.power, departed.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            departed.power.read(Reader::Outside),
+            departed.toughness.read(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     assert_eq!(runner.state().objects[&host].name, "Nyxborn Courser");
     assert_arrangement_finished(&runner);
     assert_arrangement_finished(&alternate);
 }
 
-/// CR 401.4 + CR 730.3a: Top placement also allows an ordinary card to
+/// CR 401.4 + CR 731.3a: Top placement also allows an ordinary card to
 /// interleave with the components of one merged permanent.
 #[test]
 fn harmonic_convergence_interleaves_components_at_the_top() {
@@ -689,7 +702,7 @@ fn harmonic_convergence_interleaves_components_at_the_top() {
     assert_arrangement_finished(&runner);
 }
 
-/// CR 903.9b + CR 730.3a: the absorbed commander is offered its redirect
+/// CR 903.9b + CR 731.3a: the absorbed commander is offered its redirect
 /// before the interleaved physical arrangement, including after save/reopen.
 #[test]
 fn hallowed_burial_absorbed_commander_choice_and_arrangement_round_trip() {
@@ -907,7 +920,7 @@ fn hallowed_burial_lone_commander_host_accepts_command_after_round_trip() {
     check_hallowed_burial_commander_host_round_trip(false, true);
 }
 
-/// CR 903.9b + CR 730.3a: Arcades represents the permanent and Gemrazer is
+/// CR 903.9b + CR 731.3a: Arcades represents the permanent and Gemrazer is
 /// underneath; declining the replacement preserves the component order choice.
 #[test]
 fn hallowed_burial_lone_commander_host_declines_command_after_round_trip() {
@@ -922,7 +935,7 @@ fn hallowed_burial_interleaved_commander_host_accepts_command_after_round_trip()
     check_hallowed_burial_commander_host_round_trip(true, true);
 }
 
-/// CR 903.9b + CR 730.3a + CR 401.4: Arcades represents the permanent and
+/// CR 903.9b + CR 731.3a + CR 401.4: Arcades represents the permanent and
 /// Gemrazer is underneath; declining retains the full interleaved physical order.
 #[test]
 fn hallowed_burial_interleaved_commander_host_declines_command_after_round_trip() {
@@ -1049,7 +1062,7 @@ fn saved_change_zone_tail(saved: &serde_json::Value) -> &serde_json::Value {
         .expect("saved ChangeZone completion tail")
 }
 
-/// CR 903.9b + CR 730.3a + CR 401.4: declining the command-zone replacement
+/// CR 903.9b + CR 731.3a + CR 401.4: declining the command-zone replacement
 /// leaves the merged permanent's component order pending, and that pending
 /// choice survives a save/reopen before the resumed admission delivers.
 #[test]
@@ -1122,7 +1135,7 @@ fn hallowed_burial_declined_component_order_survives_round_trip_and_continues() 
     assert_arrangement_finished(&runner);
 }
 
-/// CR 730.3c + CR 401.4 + CR 401.7: a merged permanent put "just beneath the
+/// CR 731.3c + CR 401.4 + CR 401.7: a merged permanent put "just beneath the
 /// top X cards" makes its components one owner arrangement at a fixed slot, and
 /// that pending fixed-depth arrangement is a savable state: capture, reopen and
 /// finish it.
@@ -1317,7 +1330,7 @@ fn hallowed_burial_ordinary_commander_choice_round_trips_before_component_order(
     assert_arrangement_finished(&runner);
 }
 
-/// CR 730.3 + CR 730.3a: a lone merged permanent supplies two library cards
+/// CR 731.3 + CR 731.3a: a lone merged permanent supplies two library cards
 /// but only one departure. Its owner still arranges those cards privately.
 #[test]
 fn hallowed_burial_lone_merged_permanent_keeps_component_order_prompt() {
@@ -1518,7 +1531,7 @@ fn base_writer_submitted_order_survives_checked_restore_through_the_decline() {
     assert_arrangement_finished(&runner);
 }
 
-/// CR 616.1 + CR 730.3d + CR 903.9b: the predecessor save of the same pause
+/// CR 616.1 + CR 731.3d + CR 903.9b: the predecessor save of the same pause
 /// with Otrimi merged over Gemrazer holds the commander's choice in two batch
 /// deliveries that the payload does not relate. The predecessor engine panicked
 /// on the decline, live and after restore (see the fixture's `.provenance`).
@@ -1548,7 +1561,7 @@ fn base_writer_merged_commander_pause_is_rejected_at_checked_restore() {
 
 const EVACUATION_ORACLE: &str = "Return all creatures to their owners' hands.";
 
-/// CR 903.9b + CR 730.3d: Evacuation returns a merged commander (Otrimi over
+/// CR 903.9b + CR 731.3d: Evacuation returns a merged commander (Otrimi over
 /// Gemrazer) to its owner's hand. Its owner may put the commander into the
 /// command zone instead, and that choice parks the original batch and its
 /// linked component child on the same incarnation. The linked pair is a valid
@@ -1618,7 +1631,7 @@ fn evacuation_merged_commander_choice_reopens_before_the_answer() {
     }
 }
 
-/// CR 730.3c: Evacuation's serial component choice must use the split card's
+/// CR 731.3c: Evacuation's serial component choice must use the split card's
 /// actual survivor, not a departure authority supplied by the saved proposal.
 #[test]
 fn evacuation_rejects_unowned_merge_authority_on_an_absorbed_commander() {

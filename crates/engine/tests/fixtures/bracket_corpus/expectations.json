@@ -1,15 +1,17 @@
 {
   "rows": {
     "designed-001-winter-orb-prison": {
-      "tier": "optimized",
+      "tier": "cedh",
       "observed": {
         "game_changers": 0,
+        "permanent_fast_mana": 0,
         "mass_land_denial": 2,
         "extra_turns": 0,
         "efficient_tutors": 0
       },
       "evidence": {
         "game_changers": [],
+        "permanent_fast_mana": [],
         "mass_land_denial": [
           "blood moon",
           "winter orb"
@@ -29,13 +31,28 @@
           "state": "not_fired"
         },
         {
+          "axis": "game_changers",
+          "threshold": 7,
+          "state": "not_fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 1,
+          "state": "not_fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 4,
+          "state": "not_fired"
+        },
+        {
           "axis": "mass_land_denial",
           "threshold": 1,
           "state": "fired"
         },
         {
           "axis": "extra_turns",
-          "threshold": 1,
+          "threshold": 2,
           "state": "not_fired"
         }
       ]
@@ -44,12 +61,14 @@
       "tier": "core",
       "observed": {
         "game_changers": 0,
+        "permanent_fast_mana": 0,
         "mass_land_denial": 0,
         "extra_turns": 0,
         "efficient_tutors": 0
       },
       "evidence": {
         "game_changers": [],
+        "permanent_fast_mana": [],
         "mass_land_denial": [],
         "extra_turns": [],
         "efficient_tutors": []
@@ -66,27 +85,44 @@
           "state": "not_fired"
         },
         {
+          "axis": "game_changers",
+          "threshold": 7,
+          "state": "not_fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 1,
+          "state": "not_fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 4,
+          "state": "not_fired"
+        },
+        {
           "axis": "mass_land_denial",
           "threshold": 1,
           "state": "not_fired"
         },
         {
           "axis": "extra_turns",
-          "threshold": 1,
+          "threshold": 2,
           "state": "not_fired"
         }
       ]
     },
     "designed-003-chained-extra-turns": {
-      "tier": "core",
+      "tier": "optimized",
       "observed": {
         "game_changers": 0,
+        "permanent_fast_mana": 0,
         "mass_land_denial": 0,
         "extra_turns": 3,
         "efficient_tutors": 0
       },
       "evidence": {
         "game_changers": [],
+        "permanent_fast_mana": [],
         "mass_land_denial": [],
         "extra_turns": [
           "capture of jingzhou",
@@ -107,13 +143,28 @@
           "state": "not_fired"
         },
         {
+          "axis": "game_changers",
+          "threshold": 7,
+          "state": "not_fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 1,
+          "state": "not_fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 4,
+          "state": "not_fired"
+        },
+        {
           "axis": "mass_land_denial",
           "threshold": 1,
           "state": "not_fired"
         },
         {
           "axis": "extra_turns",
-          "threshold": 1,
+          "threshold": 2,
           "state": "fired"
         }
       ]
@@ -122,12 +173,14 @@
       "tier": "core",
       "observed": {
         "game_changers": 0,
+        "permanent_fast_mana": 0,
         "mass_land_denial": 0,
         "extra_turns": 0,
         "efficient_tutors": 0
       },
       "evidence": {
         "game_changers": [],
+        "permanent_fast_mana": [],
         "mass_land_denial": [],
         "extra_turns": [],
         "efficient_tutors": []
@@ -144,13 +197,28 @@
           "state": "not_fired"
         },
         {
+          "axis": "game_changers",
+          "threshold": 7,
+          "state": "not_fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 1,
+          "state": "not_fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 4,
+          "state": "not_fired"
+        },
+        {
           "axis": "mass_land_denial",
           "threshold": 1,
           "state": "not_fired"
         },
         {
           "axis": "extra_turns",
-          "threshold": 1,
+          "threshold": 2,
           "state": "not_fired"
         }
       ]
@@ -159,6 +227,7 @@
       "tier": "optimized",
       "observed": {
         "game_changers": 4,
+        "permanent_fast_mana": 0,
         "mass_land_denial": 0,
         "extra_turns": 0,
         "efficient_tutors": 0
@@ -170,6 +239,7 @@
           "cyclonic rift",
           "drannith magistrate"
         ],
+        "permanent_fast_mana": [],
         "mass_land_denial": [],
         "extra_turns": [],
         "efficient_tutors": []
@@ -186,21 +256,37 @@
           "state": "fired"
         },
         {
+          "axis": "game_changers",
+          "threshold": 7,
+          "state": "not_fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 1,
+          "state": "not_fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 4,
+          "state": "not_fired"
+        },
+        {
           "axis": "mass_land_denial",
           "threshold": 1,
           "state": "not_fired"
         },
         {
           "axis": "extra_turns",
-          "threshold": 1,
+          "threshold": 2,
           "state": "not_fired"
         }
       ]
     },
     "population-001-bundled-heliod": {
-      "tier": "upgraded",
+      "tier": "optimized",
       "observed": {
         "game_changers": 2,
+        "permanent_fast_mana": 1,
         "mass_land_denial": 0,
         "extra_turns": 0,
         "efficient_tutors": 1
@@ -208,6 +294,9 @@
       "evidence": {
         "game_changers": [
           "enlightened tutor",
+          "mox diamond"
+        ],
+        "permanent_fast_mana": [
           "mox diamond"
         ],
         "mass_land_denial": [],
@@ -228,21 +317,37 @@
           "state": "not_fired"
         },
         {
+          "axis": "game_changers",
+          "threshold": 7,
+          "state": "not_fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 1,
+          "state": "fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 4,
+          "state": "not_fired"
+        },
+        {
           "axis": "mass_land_denial",
           "threshold": 1,
           "state": "not_fired"
         },
         {
           "axis": "extra_turns",
-          "threshold": 1,
+          "threshold": 2,
           "state": "not_fired"
         }
       ]
     },
     "population-002-bundled-inalla": {
-      "tier": "optimized",
+      "tier": "cedh",
       "observed": {
-        "game_changers": 9,
+        "game_changers": 11,
+        "permanent_fast_mana": 3,
         "mass_land_denial": 0,
         "extra_turns": 0,
         "efficient_tutors": 6
@@ -250,14 +355,21 @@
       "evidence": {
         "game_changers": [
           "chrome mox",
+          "demonic consultation",
           "demonic tutor",
           "force of will",
           "imperial seal",
+          "mana drain",
           "mana vault",
           "mox diamond",
           "mystical tutor",
           "thassa's oracle",
           "vampiric tutor"
+        ],
+        "permanent_fast_mana": [
+          "chrome mox",
+          "mana vault",
+          "mox diamond"
         ],
         "mass_land_denial": [],
         "extra_turns": [],
@@ -282,13 +394,28 @@
           "state": "fired"
         },
         {
+          "axis": "game_changers",
+          "threshold": 7,
+          "state": "fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 1,
+          "state": "fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 4,
+          "state": "not_fired"
+        },
+        {
           "axis": "mass_land_denial",
           "threshold": 1,
           "state": "not_fired"
         },
         {
           "axis": "extra_turns",
-          "threshold": 1,
+          "threshold": 2,
           "state": "not_fired"
         }
       ]
@@ -297,6 +424,7 @@
       "tier": "optimized",
       "observed": {
         "game_changers": 4,
+        "permanent_fast_mana": 3,
         "mass_land_denial": 0,
         "extra_turns": 0,
         "efficient_tutors": 1
@@ -305,6 +433,11 @@
         "game_changers": [
           "chrome mox",
           "enlightened tutor",
+          "mana vault",
+          "mox diamond"
+        ],
+        "permanent_fast_mana": [
+          "chrome mox",
           "mana vault",
           "mox diamond"
         ],
@@ -326,13 +459,28 @@
           "state": "fired"
         },
         {
+          "axis": "game_changers",
+          "threshold": 7,
+          "state": "not_fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 1,
+          "state": "fired"
+        },
+        {
+          "axis": "permanent_fast_mana",
+          "threshold": 4,
+          "state": "not_fired"
+        },
+        {
           "axis": "mass_land_denial",
           "threshold": 1,
           "state": "not_fired"
         },
         {
           "axis": "extra_turns",
-          "threshold": 1,
+          "threshold": 2,
           "state": "not_fired"
         }
       ]
@@ -344,6 +492,12 @@
       "recorded_on": "2026-09-26",
       "rows_digest": "sha256:0bf4cae2aebffa810c404fc6ed2ff4325fb121800517c2b9bc036a5cf3719178",
       "changelog_note": "Initial corpus recording. Of plan 61-06's four predicted designed misses, only designed-003 remains: its three chained extra turns are labelled Optimized but read Core. designed-001 was cleared by the landed 2026-02-09 split mass_land_sweepers + mass_mana_denial lists, which now classify Winter Orb and Blood Moon; designed-002 was cleared when Aggravated Assault moved from extra_turns to the evidence-only extra_combats list; designed-004 was cleared when the estimator base floor moved to Core. P0's frozen baseline predates the FloorRule table, so no rows were imported from it."
+    },
+    {
+      "engine_version": "0.146.1",
+      "recorded_on": "2026-12-18",
+      "rows_digest": "sha256:ceb4f03bf75f47383d868983b4d1a45098e25d7bb01c78ff7dc9605887a3bb59",
+      "changelog_note": "Commander Brackets Beta Update of 2026-12-14. Floor rules now read Game Changers >=1 -> Upgraded, >=4 -> Optimized, >=7 -> cEDH; Permanent Fast Mana >=1 -> Optimized, >=4 -> cEDH; any mass land denial -> cEDH; two or more extra-turn cards -> Optimized. Permanent Fast Mana is a new observed axis and is armed alongside Game Changers. The integration fixture was regenerated from MTGJSON AtomicCards 5.3.0+20261217, so population rows now carry the dated-list stamps. Row changes: designed-001 Optimized -> cEDH (two mass-land-denial cards; band miss against its Optimized label); designed-003 Core -> Optimized (three extra turns now agree with the label); heliod and winota read Optimized (one and three Permanent Fast Mana cards; band misses against their historically dated cEDH labels); inalla reads cEDH on 11 Game Changers and agrees."
     }
   ],
   "band_agreement_floor": null

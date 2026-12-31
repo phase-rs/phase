@@ -14,6 +14,7 @@
 //! functioning `CantAttackOrBlock` static (the same static the parser lowers
 //! "can't attack or block" to) and resolved through `evaluate_layers`.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::combat::{
@@ -139,10 +140,10 @@ fn goaded_creature_under_pacifism_is_visible_as_cant_attack_not_must_attack() {
         let obj = runner.state_mut().objects.get_mut(&unencumbered).unwrap();
         obj.card_types.core_types = vec![engine::types::card_type::CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         // CR 302.6: not summoning sick, so it is a valid attacker (must-attack
         // only surfaces for eligible attackers).
         obj.summoning_sick = false;
@@ -329,7 +330,13 @@ fn psychic_impetus_keeps_power_toughness_bonus_with_goad_designation() {
     assert!(runner.state().objects[&host].attachments.contains(&aura));
     refresh(&mut runner);
     let creature = &runner.state().objects[&host];
-    assert_eq!((creature.power, creature.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            creature.power(Reader::Outside),
+            creature.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     let goaded = TargetFilter::Typed(TypedFilter::creature().properties(vec![FilterProp::Goaded]));
     assert!(matches_target_filter(
         runner.state(),
@@ -650,11 +657,14 @@ fn registered_warrior_direct_regoad_uses_each_goader_original_lifetime() {
         &FilterContext::neutral(),
     ));
 
-    runner.state_mut().priority_player = P0;
-    runner.state_mut().waiting_for = WaitingFor::Priority { player: P0 };
+    {
+        let state = runner.state_mut();
+        state.phase = Phase::Cleanup;
+        state.priority_player = P0;
+        state.waiting_for = WaitingFor::Priority { player: P0 };
+    }
     // CR 701.15a: P1's direct designation ends at the start of P1's next turn.
-    engine::game::turns::start_next_turn(runner.state_mut(), &mut Vec::new());
-    engine::game::turns::execute_untap(runner.state_mut(), &mut Vec::new());
+    engine::game::turns::advance_phase(runner.state_mut(), &mut Vec::new());
     assert_eq!(runner.state().active_player, P1);
     assert!(runner.state().objects[&recipient].goaded_by.is_empty());
     assert!(!matches_target_filter(

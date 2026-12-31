@@ -8,6 +8,7 @@
 //!   source from the graveyard to the battlefield, so the ability functions while
 //!   the card is in its owner's graveyard.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -134,13 +135,13 @@ fn mightform_harmonizer_landfall_doubles_power() {
     // Harmonizer should now have 8 power (doubled from 4)
     let harmonizer = &runner.state().objects[&harmonizer_id];
     assert_eq!(
-        harmonizer.power,
+        harmonizer.power(Reader::Outside),
         Some(8),
         "Harmonizer power should be doubled from 4 to 8"
     );
     // Toughness should be unchanged
     assert_eq!(
-        harmonizer.toughness,
+        harmonizer.toughness(Reader::Outside),
         Some(4),
         "Harmonizer toughness should be unchanged"
     );
@@ -178,7 +179,7 @@ fn earthbender_ascension_grants_trample_at_four_quest_counters() {
     // Verify starting state: 3 quest counters
     assert_eq!(
         runner.state().objects[&ascension_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("quest".to_string()))
             .copied()
             .unwrap_or(0),
@@ -205,7 +206,7 @@ fn earthbender_ascension_grants_trample_at_four_quest_counters() {
     let ascension = &runner.state().objects[&ascension_id];
     assert_eq!(
         ascension
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("quest".to_string()))
             .copied()
             .unwrap_or(0),
@@ -217,7 +218,7 @@ fn earthbender_ascension_grants_trample_at_four_quest_counters() {
     let creature = &runner.state().objects[&creature_id];
     assert_eq!(
         creature
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -233,12 +234,12 @@ fn earthbender_ascension_grants_trample_at_four_quest_counters() {
 
     // Creature should be 4/4 (3/3 base + 1/1 counter)
     assert_eq!(
-        creature.power,
+        creature.power(Reader::Outside),
         Some(4),
         "Creature should be 4/4 with the +1/+1 counter"
     );
     assert_eq!(
-        creature.toughness,
+        creature.toughness(Reader::Outside),
         Some(4),
         "Creature should be 4/4 with the +1/+1 counter"
     );
@@ -300,7 +301,7 @@ fn harmonizer_and_ascension_combined_landfall() {
     let ascension = &runner.state().objects[&ascension_id];
     assert_eq!(
         ascension
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("quest".to_string()))
             .copied()
             .unwrap_or(0),
@@ -314,14 +315,14 @@ fn harmonizer_and_ascension_combined_landfall() {
     // depending on trigger resolution order)
     // Either way, power should be > 4
     assert!(
-        harmonizer.power.unwrap_or(0) > 4,
+        harmonizer.power(Reader::Outside).unwrap_or(0) > 4,
         "Harmonizer power should be greater than base 4 after doubling + counter, got {:?}",
-        harmonizer.power
+        harmonizer.power(Reader::Outside)
     );
 
     assert!(
         harmonizer
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0)
@@ -377,7 +378,7 @@ fn earthbender_ascension_no_bonus_below_threshold() {
     let ascension = &runner.state().objects[&ascension_id];
     assert_eq!(
         ascension
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("quest".to_string()))
             .copied()
             .unwrap_or(0),
@@ -388,7 +389,7 @@ fn earthbender_ascension_no_bonus_below_threshold() {
     let creature = &runner.state().objects[&creature_id];
     assert_eq!(
         creature
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -711,7 +712,7 @@ fn run_optional_landfall_scenario(ob_nixilis_first: bool, accept: bool) {
     );
 
     let counters = runner.state().objects[&ob_nixilis_id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -792,7 +793,7 @@ fn run_doubled_optional_landfall_scenario(accept: bool) {
     );
 
     let counters = runner.state().objects[&ob_nixilis_id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);
@@ -824,5 +825,7 @@ fn doubled_optional_targeted_landfall_resolves_to_clean_priority() {
 fn add_quest_counters(runner: &mut engine::game::scenario::GameRunner, id: ObjectId, count: u32) {
     let counter = CounterType::Generic("quest".to_string());
     let obj = runner.state_mut().objects.get_mut(&id).unwrap();
-    *obj.counters.entry(counter).or_insert(0) += count;
+    *obj.counters_mut(Reader::Outside)
+        .entry(counter)
+        .or_insert(0) += count;
 }

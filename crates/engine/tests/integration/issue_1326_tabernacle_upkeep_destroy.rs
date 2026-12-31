@@ -23,10 +23,10 @@ fn patch_tabernacle_as_land(
     let tab = state.objects.get_mut(&tabernacle).unwrap();
     tab.card_types.core_types = vec![CoreType::Land];
     tab.base_card_types.core_types = vec![CoreType::Land];
-    tab.power = None;
-    tab.toughness = None;
-    tab.base_power = None;
-    tab.base_toughness = None;
+    tab.set_power(None);
+    tab.set_toughness(None);
+    tab.set_copiable_base_power(None);
+    tab.set_copiable_base_toughness(None);
 }
 
 fn decline_bear_upkeep_and_assert_destroyed(
@@ -415,6 +415,18 @@ fn authentic_v18_tabernacle_offer_does_not_report_again_on_either_answer() {
         .into_game_state();
     assert!(matches!(&saved.waiting_for,
         WaitingFor::UnlessPayment { player: P0, pending_effect, .. } if pending_effect.source_id == entry.source_id));
+    // CR 400.7: the v18 tap tally's bare-id key cannot prove an incarnation, so
+    // it loads under `LEGACY_INCARNATION`.
+    assert_eq!(
+        saved.object_tap_count_this_turn,
+        std::collections::HashMap::from([(
+            engine::types::identifiers::ObjectIncarnationRef::of(
+                engine::types::identifiers::ObjectId(3),
+                engine::types::identifiers::LEGACY_INCARNATION,
+            ),
+            1,
+        )])
+    );
     for pay in [false, true] {
         let mut runner = GameRunner::from_state(saved.clone());
         let result = runner.act(GameAction::PayUnlessCost { pay }).unwrap();

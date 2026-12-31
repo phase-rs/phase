@@ -4,6 +4,7 @@
 //! "Whenever you expend 4, this creature gets +1/+1 until end of turn."
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::mana::{ManaColor, ManaCost};
 use engine::types::phase::Phase;
@@ -41,8 +42,8 @@ fn auto_tapped_lands_count_toward_expend() {
     evaluate_layers(runner.state_mut());
     assert_eq!(
         (
-            runner.state().objects[&duo].power,
-            runner.state().objects[&duo].toughness,
+            runner.state().objects[&duo].power(Reader::Outside),
+            runner.state().objects[&duo].toughness(Reader::Outside),
         ),
         (Some(3), Some(3)),
         "crossing Expend 4 must resolve Bakersbane Duo's +1/+1 trigger"

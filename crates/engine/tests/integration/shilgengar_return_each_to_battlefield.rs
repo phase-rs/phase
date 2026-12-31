@@ -30,6 +30,7 @@
 
 use engine::game::ability_utils::build_resolved_from_def;
 use engine::game::effects::resolve_ability_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::parser::oracle_effect::parse_effect_chain;
 use engine::types::ability::{AbilityKind, Effect};
@@ -98,7 +99,7 @@ fn shilgengar_returns_each_creature_card_with_finality_counter() {
     // creature carries exactly one finality counter (CR 122.1h).
     for obj in &returned {
         let finality = obj
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Finality)
             .copied()
             .unwrap_or(0);

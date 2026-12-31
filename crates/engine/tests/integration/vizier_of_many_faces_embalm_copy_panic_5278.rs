@@ -29,6 +29,7 @@
 //! `RemoveManaCost`. On revert (re-applying the exceptions as a separate
 //! `Duration::Permanent` transient), the accept case panics again.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{
     ContinuousModification, Effect, FilterProp, StaticDefinition, TargetFilter, TargetRef,
@@ -343,7 +344,7 @@ fn embalm_copy_of_bear_survives_and_carries_stamped_exceptions() {
         "the token must be a copy of the chosen creature"
     );
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(3), Some(3)),
         "the copy must carry the Bear's 3/3 (a 0/0 would die to SBA)"
     );
@@ -513,16 +514,16 @@ fn a_copy_granted_static_ability_applies_in_the_pass_that_applied_the_copy() {
     // token's copied one. Before the fix only the original was gathered.
     assert_eq!(
         (
-            runner.state().objects[&vanilla].power,
-            runner.state().objects[&vanilla].toughness
+            runner.state().objects[&vanilla].power(Reader::Outside),
+            runner.state().objects[&vanilla].toughness(Reader::Outside)
         ),
         (Some(4), Some(4)),
         "the vanilla 2/2 must get +1/+1 from BOTH the original lord and its copy"
     );
     assert_eq!(
         (
-            runner.state().objects[&lord].power,
-            runner.state().objects[&lord].toughness
+            runner.state().objects[&lord].power(Reader::Outside),
+            runner.state().objects[&lord].toughness(Reader::Outside)
         ),
         (Some(2), Some(2)),
         "the original 1/1 lord must get +1/+1 from the token's copied anthem \
@@ -535,8 +536,8 @@ fn a_copy_granted_static_ability_applies_in_the_pass_that_applied_the_copy() {
     // total while leaving the two above plausible.
     assert_eq!(
         (
-            runner.state().objects[&token].power,
-            runner.state().objects[&token].toughness
+            runner.state().objects[&token].power(Reader::Outside),
+            runner.state().objects[&token].toughness(Reader::Outside)
         ),
         (Some(2), Some(2)),
         "the 1/1 token must get +1/+1 from the ORIGINAL lord's anthem only — its \

@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -66,7 +67,7 @@ fn noble_heritage_skips_creatureless_opponent_and_records_acceptance() {
     assert!(chose && runner.state().stack.is_empty());
     assert_eq!(
         runner.state().objects[&chosen]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&2)
     );

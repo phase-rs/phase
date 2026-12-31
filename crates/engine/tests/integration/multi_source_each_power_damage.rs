@@ -24,6 +24,7 @@
 //! source resolves, 3 damage) leaves the recipient alive and fails the test.
 
 use engine::game::effects::deal_damage;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::zones::create_object;
 use engine::types::ability::{
@@ -158,7 +159,8 @@ fn coordinated_clobbering_single_source_deals_only_its_own_power() {
         "single source deals only its own power (3 < 5); recipient must survive"
     );
     assert_eq!(
-        state.objects[&recipient].damage_marked, 3,
+        state.objects[&recipient].damage_marked(Reader::Outside),
+        3,
         "recipient must be marked exactly 3 (source_a's power), not more"
     );
     assert!(state.objects[&source_a].tapped, "source_a must be tapped");
@@ -361,7 +363,7 @@ fn each_target_per_source_lifelink_gains_life_for_lifelink_source_only() {
          6 would mean lifelink wrongly applied to BOTH sources from a flattened context"
     );
     assert_eq!(
-        runner.state().objects[&recipient].damage_marked,
+        runner.state().objects[&recipient].damage_marked(Reader::Outside),
         6,
         "both sources still deal their 3 (combined 6 marked); lifelink does not change damage"
     );
@@ -501,7 +503,8 @@ fn graceful_takedown_group_b_source_adds_its_own_power() {
     let state = outcome.state();
     // CR 120.1 + CR 208.1 + CR 608.2: 3 + 2 (group A) + 4 (group B) = 9.
     assert_eq!(
-        state.objects[&recipient].damage_marked, 9,
+        state.objects[&recipient].damage_marked(Reader::Outside),
+        9,
         "recipient must take Σ of all three sources' own powers (3+2+4=9); dropping the \
          group-B slot would leave 5, reverting the parser would leave 0"
     );
@@ -532,7 +535,7 @@ fn graceful_takedown_group_b_only_when_no_enchanted_sources() {
         .resolve();
 
     assert_eq!(
-        outcome.state().objects[&recipient].damage_marked,
+        outcome.state().objects[&recipient].damage_marked(Reader::Outside),
         5,
         "with no enchanted sources the group-B source alone deals its power (5)"
     );
@@ -673,7 +676,7 @@ fn friendly_rivalry_singular_group_a_plus_legendary_group_b() {
         .resolve();
 
     assert_eq!(
-        outcome.state().objects[&recipient].damage_marked,
+        outcome.state().objects[&recipient].damage_marked(Reader::Outside),
         5,
         "singular group A (3) + legendary group B (2) = 5; dropping group B (or reverting the \
          count-1 arm) would leave 3"
@@ -719,7 +722,7 @@ fn friendly_rivalry_group_b_requires_legendary() {
         .resolve();
 
     assert_eq!(
-        outcome.state().objects[&recipient].damage_marked,
+        outcome.state().objects[&recipient].damage_marked(Reader::Outside),
         3,
         "group B rejects the non-legendary power-4 creature and takes the legendary power-2 one: \
          Σ = 1 + 2 = 3. A dropped HasSupertype{{Legendary}} filter would take the power-4 → 5"

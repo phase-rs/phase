@@ -1,5 +1,6 @@
 import type { DeckListData } from "../multiplayer/seatTypes";
 import { PROTOCOL_VERSION, LOBBY_PROTOCOL_VERSION, MIN_SUPPORTED_LOBBY_PROTOCOL as MIN_SUPPORTED_SERVER_LOBBY_PROTOCOL } from "../generated/protocol-versions";
+import { SPECTATOR_PLAYER_ID } from "../constants/game";
 import { initializeLanCapabilities, isLanEndpoint } from "../services/lan";
 import { observeSocketDiagnostics, type SocketDiagnosticObserver } from "../services/socketDiagnostics";
 import { completeSocketDiagnostics, DIAGNOSTIC_HISTORY_LIMIT, type SocketReconnectOutcome } from "../services/troubleshooting";
@@ -27,12 +28,14 @@ import type {
   TakebackEvent,
   TakebackResolution,
   WithheldFrame,
+  SayPhraseExpiryTarget,
 } from "./types";
 import type {
   InteractionPreview,
   InteractionPreviewRequest,
   InteractionSubmission,
 } from "./generated/interaction";
+import { noteAdapterEvent } from "../animation/announcedEvents";
 import { SubmissionSlot } from "./submissionSlot";
 import { AdapterError, AdapterErrorCode, EMPTY_LEGAL_ACTIONS, actionRejectionError, isActionRejection, isCustomGameFormat, nextSnapshotSeq } from "./types";
 import {
@@ -61,6 +64,7 @@ import {
   commitFullTerminalDelivery,
   isValidFullTerminalDelivery,
   type FullTerminalDelivery,
+  type FullTerminalRecipient,
 } from "../services/fullTerminalResult";
 import {
   STATE_CODEC_PREPARATION_TIMEOUT_MS,
@@ -137,6 +141,29 @@ function terminalReplyDelivery(data: unknown): FullTerminalDelivery | null {
     throw new Error("Malformed terminal delivery");
   }
   return delivery;
+}
+
+/**
+ * The awaited-seat list a follow-up frame carries, total over JSON input:
+ * `null` when any entry is malformed, so a bad list never replaces the last one.
+ */
+function awaitedSeats(value: unknown): { playerId: PlayerId; graceSeconds: number }[] | null {
+  if (!Array.isArray(value)) return null;
+  const seats: { playerId: PlayerId; graceSeconds: number }[] = [];
+  for (const entry of value) {
+    if (typeof entry !== "object" || entry === null) return null;
+    const player = "player" in entry ? entry.player : undefined;
+    const grace = "grace_seconds" in entry ? entry.grace_seconds : undefined;
+    if (
+      typeof player !== "number" || !Number.isInteger(player)
+      || player < 0 || player >= SPECTATOR_PLAYER_ID
+    ) return null;
+    // The server sends a u32, and one deadline per seat.
+    if (typeof grace !== "number" || !Number.isInteger(grace) || grace < 0 || grace > 0xffff_ffff) return null;
+    if (seats.some((seat) => seat.playerId === player)) return null;
+    seats.push({ playerId: player, graceSeconds: grace });
+  }
+  return seats;
 }
 
 export async function bootstrapFullTerminalDelivery(
@@ -363,7 +390,7 @@ export class NativeEngineVersionMismatchError extends Error {
  *      ServerMessage::ContestProgress — see PROTOCOL_VERSION's own `/// 147` entry
  *      in crates/lobby-broker/src/protocol.rs. A v146 peer cannot parse them.
  *      Wire 129 moves with it.
- * 146 — ConfirmedPeriod gains counted_by (CR 732.2a: a loop offer counted by
+ * 146 — ConfirmedPeriod gains counted_by (CR 733.2a: a loop offer counted by
  *      replaying its period, with the seats that left in each repetition, a
  *      per_cycle scope stating one repetition, and an optional win_kind with
  *      the count it is decided at) and performance, carried in
@@ -483,11 +510,11 @@ export class NativeEngineVersionMismatchError extends Error {
  *      GameState.resolved_rules_journal; a v123 peer rejects the state. Wire
  *      106 moves with it; no lobby frame names it.
  * 123 — FilterProp PrepareSpell ("a prepared spell" cast-trigger qualifier,
- *      CR 722.3d), scope on Effect BecomePrepared / BecomeUnprepared (mass
- *      "each creature you control becomes prepared", CR 722.3a + CR 115.10a),
+ *      CR 723.3d), scope on Effect BecomePrepared / BecomeUnprepared (mass
+ *      "each creature you control becomes prepared", CR 723.3a + CR 115.10a),
  *      prepared_copy_source on SpellCastRecord, and prepare_face on
  *      CopiableValues and GameObject.copied_prepare_face (a copy of a
- *      preparation creature keeps its prepare spell, CR 722.2b). A v122 peer
+ *      preparation creature keeps its prepare spell, CR 723.2b). A v122 peer
  *      cannot parse the new FilterProp tag and would read a mass scope as a
  *      single-target prepare; the exact-match handshake refuses the pairing.
  *      P2P moves in lockstep (wire 105); lobby messages are unchanged.
@@ -656,9 +683,11 @@ export class NativeEngineVersionMismatchError extends Error {
  * 88 — WaitingFor.DeclareBlockers gains block_capacities (CR 509.1a +
  *      CR 101.1): each able blocker's block limit, null for any number — see
  *      PROTOCOL_VERSION's own `/// 88` entry in
- *      crates/lobby-broker/src/protocol.rs. This client renders the map
- *      directly as the pile stepper's ceiling; the exact-match version check
- *      at connect refuses a mismatched pairing.
+ *      crates/lobby-broker/src/protocol.rs. The prompt later also carries the
+ *      rooms built from it (`block_draft_rooms`, a later protocol record), which
+ *      size the pile stepper and the click draft (a missing row grants no
+ *      additions); the exact-match version check at connect refuses a
+ *      mismatched pairing.
  * 87 — WaitingFor.DigRestSplitChoice and Effect.Dig.rest_split_top_count
  *      extend serialized game state for Telling Time-class rest piles. The
  *      exact handshake refuses v86 peers; P2P moves in lockstep (wire 69).
@@ -806,7 +835,7 @@ export class NativeEngineVersionMismatchError extends Error {
  *      messages are unchanged.
  * 60 — DerivedViews.back_face_spell_costs publishes, for each card the viewer
  *      may cast whose player chooses a spell face at cast time (a split card
- *      such as a Room, a spell//spell MDFC — CR 709.3 + CR 712.11b), the live
+ *      such as a Room, a spell//spell MDFC — CR 709.3 + CR 712.8b), the live
  *      cost of the OTHER face; spell_costs reports the live face only. The
  *      cost badge renders both faces from this map. Serde-additive, but the
  *      client renders the map directly, so an older server would silently
@@ -1496,6 +1525,16 @@ export function lobbyProtocolRequiredForFormat(format: GameFormat): number | nul
 export const MIN_LOBBY_PROTOCOL_FOR_COMMANDER_CONFIG_RULES = 23;
 
 /**
+ * Lowest broker `LOBBY_PROTOCOL_VERSION` whose `LoopDetectionMode` deserializer knows
+ * `Tournament`; below it a lobby frame naming it is rejected as malformed.
+ *
+ * Frozen at 30 and written as a bare literal, never derived from
+ * LOBBY_PROTOCOL_VERSION. `scripts/check-protocol-version.mjs` refuses a derived
+ * right-hand side for it.
+ */
+export const MIN_LOBBY_PROTOCOL_FOR_TOURNAMENT_LOOP_DETECTION = 30;
+
+/**
  * The lowest broker `LOBBY_PROTOCOL_VERSION` that accepts `config` in a lobby
  * frame, or `null` when every broker this client connects to accepts it.
  * Custom is gated as a whole: which Custom configs an older broker rejects is
@@ -1613,8 +1652,9 @@ export type WsAdapterEvent =
   | { type: "passwordRequired"; gameCode: string }
   | { type: "waitingForOpponent" }
   | { type: "opponentJoined"; opponentName?: string }
-  | { type: "opponentDisconnected"; graceSeconds: number }
+  | { type: "opponentDisconnected" }
   | { type: "opponentReconnected" }
+  | { type: "awaitedSeats"; seats: { playerId: PlayerId; graceSeconds: number }[] }
   | { type: "playerDisconnected"; playerId: PlayerId; graceSeconds: number }
   | { type: "playerReconnected"; playerId: PlayerId }
   | { type: "gamePaused"; disconnectedPlayer: PlayerId; timeoutSeconds: number }
@@ -1640,9 +1680,12 @@ export type WsAdapterEvent =
   | { type: "stateChanged"; snapshot: EngineSnapshot; events: GameEvent[]; logEntries?: GameLogEntry[]; serverRevision?: number;
       /** Server-published turn boundaries. Always an array on this transport —
        *  `[]` means "the server published none", never "unknown". */
-      rewindTargets?: RewindOption[] }
-  /** The server applied a state it could not send; `null` once a state arrives again. */
-  | { type: "stateDelivery"; withheld: StateWithheldNotice | null }
+      rewindTargets?: RewindOption[];
+      saying?: boolean }
+  /** The server applied a state it could not send; `null` once a state arrives again.
+   *  `saying` marks a notice that answered this client's own spoken observation,
+   *  so a relaying host can keep it off an unrelated submission's reply. */
+  | { type: "stateDelivery"; withheld: StateWithheldNotice | null; saying?: boolean }
   | { type: "sessionAttached"; attachment: NativeSessionAttachment }
   | { type: "emoteReceived"; fromPlayer: PlayerId; emote: string }
   | { type: "contestProgress"; contest: number; clicks: [PlayerId, number][] }
@@ -1722,7 +1765,8 @@ type InitialFallbackSource = "salvaged" | "held";
  *  - `awaitingGameStarted`: a held source's pregame return completed. Not an
  *    active episode: no deadline, no event suppression, and it cannot admit
  *    another fallback. Waiting for the game to start is base behavior; the
- *    eventual GameStarted is preflighted against `credentials`.
+ *    eventual GameStarted is preflighted against `credentials`, whose seat
+ *    follows the host's seat removals.
  *  - `finished`: the episode was consumed (success or failure) and never
  *    re-admits.
  */
@@ -1956,6 +2000,8 @@ function sameJoinCredentials(a: StateCodecJoinCredentials, b: StateCodecJoinCred
 const FALLBACK_GAME_STARTED_RULES: SessionIdentityRules = { label: "Reconnect", seat: "required", token: "optional" };
 const FALLBACK_SESSION_ATTACHED_RULES: SessionIdentityRules = { label: "Reconnect", seat: "required", token: "required" };
 const FALLBACK_GAME_CREATED_RULES: SessionIdentityRules = { label: "Reconnect", seat: "absent", token: "required" };
+/** A waiting guest told their new seat: the seat is the news, everything else must still match. */
+const FALLBACK_SEAT_MOVED_RULES: SessionIdentityRules = { label: "Reconnect", seat: "absent", token: "required" };
 
 /**
  * The rules a native reconnect's frames are held to. Each frame type carries a
@@ -1996,13 +2042,28 @@ export class WebSocketAdapter implements EngineAdapter {
   private _gameCode: string | null = null;
   private fullSessionKey: FullSessionKey | null = null;
   private readonly submission = new SubmissionSlot();
+  private readonly pendingSayingCommands = new Map<
+    number,
+    { resolve: (result: SubmitResult) => void; reject: (error: Error) => void }
+  >();
+  /** The server revision that settled a direct saying's SubmitResult, when one
+   *  came from a revision-bearing frame (`StateUpdate` or `StateWithheld`). */
+  private readonly sayingResultRevisions = new WeakMap<SubmitResult, number>();
   /** The answering frame's revision, not the latest ambient publication.
    * Read synchronously by the native P2P bridge before revision fan-out. */
   private settledCommandRevision: number | null = null;
+  /** The answering frame's revision for a direct saying command, read
+   *  synchronously by the native P2P bridge before revision fan-out. */
+  private settledSayingRevisionValue: number | null = null;
   private nextManaPaymentPreviewRequestId = 1;
   private pendingManaPaymentPreviews = new Map<
     number,
     { resolve: (sourceIds: ObjectId[]) => void; reject: (error: Error) => void }
+  >();
+  private nextSayPhraseExpiryRequestId = 1;
+  private readonly pendingSayPhraseExpiries = new Map<
+    number,
+    { resolve: (target: SayPhraseExpiryTarget | null) => void; reject: (error: Error) => void }
   >();
   private pendingAuthoritativeStateExport: {
     resolve: (state: string) => void;
@@ -2174,6 +2235,15 @@ export class WebSocketAdapter implements EngineAdapter {
     return this.settledCommandRevision;
   }
 
+  get lastSettledSayingRevision(): number | null {
+    return this.settledSayingRevisionValue;
+  }
+
+  /** The server revision that answered a direct saying's result, if any. */
+  settledSayingRevision(result: SubmitResult): number | undefined {
+    return this.sayingResultRevisions.get(result);
+  }
+
   /** Reconnect credentials for this session, or null until the server has
    *  assigned them (i.e. game creation has completed). Solo-AI native games
    *  persist this so a suspended game can be resumed by constructing a
@@ -2199,6 +2269,7 @@ export class WebSocketAdapter implements EngineAdapter {
   }
 
   private emit(event: WsAdapterEvent): void {
+    noteAdapterEvent(event);
     if (event.type === "sessionChanged") {
       this.setSessionLifecycleListeners(event.session !== null && !this.disposed);
     }
@@ -3107,9 +3178,28 @@ export class WebSocketAdapter implements EngineAdapter {
     // from the join-token-authenticated session, never from the payload.
     // A client-supplied actor here would provide zero additional safety and
     // only creates a spoofing surface if it were ever put on the wire.
-    this.assertNoPendingSubmission();
+    if (action.type !== "SayPhrase") {
+      this.assertNoPendingSubmission();
+    }
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
       throw new AdapterError(AdapterErrorCode.ACTION_NOT_SENT, "WebSocket not connected", false);
+    }
+
+    if (action.type === "SayPhrase") {
+      if (!this.commandCorrelationNegotiated()) {
+        if (!this.send({ type: "Action", data: { action } })) {
+          throw new AdapterError(AdapterErrorCode.ACTION_NOT_SENT, "Failed to send action", true);
+        }
+        return { events: [], log_entries: [] };
+      }
+      const commandId = this.submission.claimCommandId();
+      return new Promise<SubmitResult>((resolve, reject) => {
+        this.pendingSayingCommands.set(commandId, { resolve, reject });
+        if (!this.send({ type: "Action", data: { action }, command_id: commandId })) {
+          this.pendingSayingCommands.delete(commandId);
+          reject(new AdapterError(AdapterErrorCode.ACTION_NOT_SENT, "Failed to send action", true));
+        }
+      });
     }
 
     return this.submitGameFrame(
@@ -3121,6 +3211,7 @@ export class WebSocketAdapter implements EngineAdapter {
   async submitInteraction(
     submission: InteractionSubmission,
     _actor: PlayerId,
+    atMs?: number,
   ): Promise<SubmitResult> {
     this.assertNoPendingSubmission();
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
@@ -3128,7 +3219,13 @@ export class WebSocketAdapter implements EngineAdapter {
     }
 
     return this.submitGameFrame(
-      { type: "Interaction", data: { submission } },
+      {
+        type: "Interaction",
+        data: {
+          submission,
+          ...(atMs !== undefined ? { at_ms: atMs } : {}),
+        },
+      },
       new AdapterError("WS_CLOSED", "Failed to send interaction", true),
     );
   }
@@ -3167,11 +3264,18 @@ export class WebSocketAdapter implements EngineAdapter {
     }
   }
 
-  private submitGameFrame(frame: Record<string, unknown>, sendFailure: AdapterError): Promise<SubmitResult> {
+  private submitGameFrame(
+    frame: Record<string, unknown>,
+    sendFailure: AdapterError,
+    onCommandId?: (commandId: number) => void,
+  ): Promise<SubmitResult> {
     return new Promise<SubmitResult>((resolve, reject) => {
       // Claim before emitting: event listeners run synchronously and may submit
       // again while handling actionPendingChanged.
       const submission = this.submission.claim(resolve, reject, this.commandCorrelationNegotiated());
+      if (onCommandId && submission.commandId !== null) {
+        onCommandId(submission.commandId);
+      }
       this.settledCommandRevision = null;
       try {
         this.emit({ type: "actionPendingChanged", pending: true });
@@ -3206,6 +3310,54 @@ export class WebSocketAdapter implements EngineAdapter {
       if (!this.send({ type: "PreviewManaPayment", data: { request_id: requestId, action } })) {
         this.pendingManaPaymentPreviews.delete(requestId);
         reject(new AdapterError("WS_CLOSED", "Failed to send mana-payment preview", true));
+      }
+    });
+  }
+
+  /**
+   * Un-card (no CR entry): the native P2P host's bounded expiry authority for a
+   * live timed spoken payment. Reads the payment the engine holds right now —
+   * independent of this seat's (possibly withheld) state delivery — after
+   * asking the server to lapse `lapse` first when it is past its deadline on
+   * the server's clock. The lapse is applied under the payer's own authority,
+   * so no seat is attached or detached by it. Requests are correlated, so
+   * overlapping reads each settle with the state their own request saw.
+   */
+  async sayPhraseExpiry(lapse?: number): Promise<SayPhraseExpiryTarget | null> {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new AdapterError("WS_ERROR", "WebSocket not connected", false);
+    }
+    const requestId = this.nextSayPhraseExpiryRequestId++;
+    return new Promise<SayPhraseExpiryTarget | null>((resolve, reject) => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      const onTimeout = () => {
+        this.pendingSayPhraseExpiries.delete(requestId);
+        reject(
+          new AdapterError(
+            AdapterErrorCode.REQUEST_FAILED,
+            "Spoken-payment expiry request timed out",
+            true,
+          ),
+        );
+      };
+      timer = setTimeout(onTimeout, 5000);
+      const wrappedResolve = (target: SayPhraseExpiryTarget | null) => {
+        if (timer !== null) clearTimeout(timer);
+        resolve(target);
+      };
+      const wrappedReject = (error: Error) => {
+        if (timer !== null) clearTimeout(timer);
+        reject(error);
+      };
+      this.pendingSayPhraseExpiries.set(requestId, {
+        resolve: wrappedResolve,
+        reject: wrappedReject,
+      });
+      const data = lapse === undefined ? { request_id: requestId } : { request_id: requestId, lapse };
+      if (!this.send({ type: "SayPhraseExpiry", data })) {
+        if (timer !== null) clearTimeout(timer);
+        this.pendingSayPhraseExpiries.delete(requestId);
+        reject(new AdapterError("WS_CLOSED", "Failed to request spoken-payment expiry", true));
       }
     });
   }
@@ -3409,6 +3561,12 @@ export class WebSocketAdapter implements EngineAdapter {
     );
     this.rejectPendingManaPaymentPreviews(
       new AdapterError("WS_CLOSED", "Adapter disposed during mana-payment preview", true),
+    );
+    this.rejectPendingSayingCommands(
+      new AdapterError("WS_CLOSED", "Adapter disposed during saying submission", true),
+    );
+    this.rejectPendingSayPhraseExpiries(
+      new AdapterError("WS_CLOSED", "Adapter disposed during spoken-payment expiry", true),
     );
     this.rejectAuthoritativeStateExport(
       new AdapterError("WS_CLOSED", "Adapter disposed during authoritative-state export", true),
@@ -3806,6 +3964,28 @@ export class WebSocketAdapter implements EngineAdapter {
   }
 
   /**
+   * A SessionAttached while the recovered join waits for the game to start: the
+   * host removed a seat before this guest's, and the server names the new one.
+   * The eventual GameStarted is then checked against that seat.
+   */
+  private acceptMovedFallbackSeat(
+    expected: StateCodecJoinCredentials,
+    frame: { game_code: string; player_id: PlayerId; player_token: string; full_key?: FullSessionKey },
+  ): boolean {
+    const message = sessionIdentityMismatch(identityOfCredentials(expected), {
+      gameCode: frame.game_code,
+      playerToken: frame.player_token,
+      fullKey: frame.full_key,
+    }, FALLBACK_SEAT_MOVED_RULES);
+    if (message !== null) return this.rejectSessionIdentity(new AdapterError("WS_ERROR", message, false));
+    this.initialFallback = {
+      kind: "awaitingGameStarted",
+      credentials: { ...expected, yourPlayer: frame.player_id },
+    };
+    return true;
+  }
+
+  /**
    * Records the credentials this join's own SessionAttached delivered, against
    * the socket that received them. Only a complete tuple counts (nonempty
    * token, nonnegative safe-integer seat, and the Full key the identity guard
@@ -4105,6 +4285,11 @@ export class WebSocketAdapter implements EngineAdapter {
     this.pendingManaPaymentPreviews.clear();
   }
 
+  private rejectPendingSayPhraseExpiries(error: Error): void {
+    for (const { reject } of this.pendingSayPhraseExpiries.values()) reject(error);
+    this.pendingSayPhraseExpiries.clear();
+  }
+
   private rejectAuthoritativeStateExport(error: Error): void {
     this.pendingAuthoritativeStateExport?.reject(error);
     this.pendingAuthoritativeStateExport = null;
@@ -4115,6 +4300,13 @@ export class WebSocketAdapter implements EngineAdapter {
       reject(error);
     }
     this.pendingInteractionPreviews.clear();
+  }
+
+  private rejectPendingSayingCommands(error: Error): void {
+    for (const { reject } of this.pendingSayingCommands.values()) {
+      reject(error);
+    }
+    this.pendingSayingCommands.clear();
   }
 
   /** Snapshot of the server's advertised identity, or null before ServerHello. */
@@ -4191,6 +4383,8 @@ export class WebSocketAdapter implements EngineAdapter {
           this.answerFallbackWithPregameFrame(fallback, { type: "SessionAttached", ...data });
           break;
         }
+        if (fallback.kind === "awaitingGameStarted"
+          && !this.acceptMovedFallbackSeat(fallback.credentials, data)) break;
         if (!this.acceptNativeReconnectIdentity({
           gameCode: data.game_code,
           playerId: data.player_id,
@@ -4469,12 +4663,39 @@ export class WebSocketAdapter implements EngineAdapter {
           // own correlated completion it still answers the pending command;
           // dropping it would leave the submission slot occupied. Legacy
           // (uncorrelated) frames keep the old drop-only behaviour.
+          if (typeof msg.command_id === "number") {
+            const sayingPending = this.pendingSayingCommands.get(msg.command_id);
+            if (sayingPending) {
+              this.pendingSayingCommands.delete(msg.command_id);
+              // The same stale-frame disposition as an ordinary command: the
+              // cached board is newer than this frame's.
+              const result: SubmitResult = {
+                events: data.events,
+                log_entries: data.log_entries,
+                delivery: "advanced",
+                stale: true,
+                is_saying: true,
+              };
+              this.sayingResultRevisions.set(result, data.state_revision);
+              sayingPending.resolve(result);
+            }
+          }
           if (msg.command_id !== undefined) {
             const stalePending = this.submission.take(msg.command_id);
             if (stalePending) {
               this.settledCommandRevision = data.state_revision;
-              // The cached board is newer than this frame's: not this command's pair.
-              stalePending.resolve({ events: data.events, log_entries: data.log_entries, delivery: "advanced", stale: true });
+              // The server marks its reply when the settled command was a
+              // spoken payment (the game's own prompt can submit one as an
+              // interaction). An unmarked stale reply stays an ordinary
+              // settlement. The cached board is newer than this frame's: not
+              // this command's pair.
+              stalePending.resolve({
+                events: data.events,
+                log_entries: data.log_entries,
+                delivery: "advanced",
+                stale: true,
+                ...((data as { saying?: boolean }).saying ? { is_saying: true } : {}),
+              });
               this.emit({ type: "actionPendingChanged", pending: false });
             }
           }
@@ -4499,22 +4720,57 @@ export class WebSocketAdapter implements EngineAdapter {
         );
         this.cachedStateRevision = data.state_revision ?? this.cachedStateRevision;
         this.settleWithheld();
-        const pending = this.submission.take(msg.command_id);
-        const resolvedAction = pending !== null;
+        let isSaying = Boolean((data as { saying?: boolean }).saying);
+        let sayingPendingResolved = false;
+        if (typeof msg.command_id === "number") {
+          const sayingPending = this.pendingSayingCommands.get(msg.command_id);
+          if (sayingPending) {
+            this.pendingSayingCommands.delete(msg.command_id);
+            const result: SubmitResult = {
+              events: data.events,
+              log_entries: data.log_entries,
+              is_saying: true,
+            };
+            this.sayingResultRevisions.set(result, data.state_revision);
+            sayingPending.resolve(result);
+            isSaying = true;
+            sayingPendingResolved = true;
+          }
+        }
+        const pending = isSaying && msg.command_id === undefined ? null : this.submission.take(msg.command_id);
+        // A correlated saying's promise already carries these events to its
+        // caller, which commits them; emitting them again would present the
+        // saying twice. A native bridge still needs the view to fan it out.
+        const resolvedAction = pending !== null || sayingPendingResolved;
         if (pending) {
           this.settledCommandRevision = data.state_revision;
-          pending.resolve({ events: data.events, log_entries: data.log_entries });
+          // An interaction-submitted spoken payment is marked by the server on
+          // the frame itself (`saying`), not by this command's registration:
+          // the ordinary slot never enters pendingSayingCommands.
+          pending.resolve({
+            events: data.events,
+            log_entries: data.log_entries,
+            ...(isSaying ? { is_saying: true } : {}),
+          });
           this.emit({ type: "actionPendingChanged", pending: false });
         }
         if (!resolvedAction || this.options.nativePregame) {
-          this.emit({
-            type: "stateChanged",
-            snapshot: updateSnapshot,
-            events: data.events,
-            logEntries: data.log_entries,
-            serverRevision: data.state_revision,
-            rewindTargets: data.rewind_targets ?? [],
-          });
+          if (sayingPendingResolved) {
+            this.settledSayingRevisionValue = data.state_revision;
+          }
+          try {
+            this.emit({
+              type: "stateChanged",
+              snapshot: updateSnapshot,
+              events: data.events,
+              logEntries: data.log_entries,
+              serverRevision: data.state_revision,
+              rewindTargets: data.rewind_targets ?? [],
+              ...(isSaying ? { saying: true } : {}),
+            });
+          } finally {
+            this.settledSayingRevisionValue = null;
+          }
         }
         return true;
       }
@@ -4524,6 +4780,13 @@ export class WebSocketAdapter implements EngineAdapter {
         const error = isActionRejection(data.rejection)
           ? actionRejectionError(data.rejection)
           : new AdapterError(AdapterErrorCode.WASM_ERROR, "Server sent an invalid action rejection.", false);
+        if (typeof msg.command_id === "number") {
+          const sayingPending = this.pendingSayingCommands.get(msg.command_id);
+          if (sayingPending) {
+            this.pendingSayingCommands.delete(msg.command_id);
+            sayingPending.reject(error);
+          }
+        }
         const pending = this.submission.take(msg.command_id);
         if (pending) {
           pending.reject(error);
@@ -4545,9 +4808,17 @@ export class WebSocketAdapter implements EngineAdapter {
 
       case "ActionFailed": {
         const data = msg.data as { message: string };
+        const error = new AdapterError(AdapterErrorCode.REQUEST_FAILED, data.message, true);
+        if (typeof msg.command_id === "number") {
+          const sayingPending = this.pendingSayingCommands.get(msg.command_id);
+          if (sayingPending) {
+            this.pendingSayingCommands.delete(msg.command_id);
+            sayingPending.reject(error);
+          }
+        }
         const pending = this.submission.take(msg.command_id);
         if (pending) {
-          pending.reject(new AdapterError(AdapterErrorCode.REQUEST_FAILED, data.message, true));
+          pending.reject(error);
           this.emit({ type: "actionPendingChanged", pending: false });
         } else if (this.submission.unmatched(msg.command_id).surfaces) {
           this.emit({ type: "operationFailed", message: data.message });
@@ -4589,6 +4860,8 @@ export class WebSocketAdapter implements EngineAdapter {
           break;
         }
         if (!this.acceptFollowUpFullSessionKey(data.full_key)) break;
+        let withheldSaying = Boolean((data as { saying?: boolean }).saying);
+        let sayingPendingResolved = false;
         if (data.withheld.type === "GameStarted") {
           try {
             this.emit({ type: "bootstrapDelivered" });
@@ -4596,29 +4869,83 @@ export class WebSocketAdapter implements EngineAdapter {
             if (this.reconnectInFlight && this.frameDecidesEpisode()) this.completeReconnect(true);
           }
         } else {
-          const pending = this.submission.take(msg.command_id);
+          if (typeof msg.command_id === "number") {
+            const sayingPending = this.pendingSayingCommands.get(msg.command_id);
+            if (sayingPending) {
+              this.pendingSayingCommands.delete(msg.command_id);
+              // The same withheld disposition as an ordinary command: only a
+              // notice newer than the board already held withholds it.
+              const staleNotice = this.cachedStateRevision !== null && data.state_revision <= this.cachedStateRevision;
+              const result: SubmitResult = {
+                events: [],
+                log_entries: [],
+                ...(staleNotice ? {} : { delivery: "withheld" as const }),
+                is_saying: true,
+              };
+              this.sayingResultRevisions.set(result, data.state_revision);
+              sayingPending.resolve(result);
+              withheldSaying = true;
+              sayingPendingResolved = true;
+            }
+          }
+          const pending = withheldSaying && msg.command_id === undefined ? null : this.submission.take(msg.command_id);
           if (pending) {
             this.settledCommandRevision = data.state_revision;
             // A notice older than the board already held answers its command, and
             // that board shows the command: only a newer revision is withheld.
+            // Same marker rule as the delivered update: the server marks the
+            // frame when the settled command was a spoken payment.
             const staleNotice = this.cachedStateRevision !== null && data.state_revision <= this.cachedStateRevision;
-            pending.resolve(staleNotice
-              ? { events: [], log_entries: [] }
-              : { events: [], log_entries: [], delivery: "withheld" });
+            pending.resolve({
+              events: [],
+              log_entries: [],
+              ...(staleNotice ? {} : { delivery: "withheld" as const }),
+              ...(withheldSaying ? { is_saying: true } : {}),
+            });
             this.emit({ type: "actionPendingChanged", pending: false });
           }
         }
         // A stale notice still answers its command but must not report a newer board as withheld.
         if (this.cachedStateRevision !== null && data.state_revision < this.cachedStateRevision) break;
         this.withheldState = { revision: data.state_revision, reason: data.reason };
-        this.emit({ type: "stateDelivery", withheld: this.withheldState });
+        if (sayingPendingResolved) {
+          this.settledSayingRevisionValue = data.state_revision;
+        }
+        try {
+          this.emit({
+            type: "stateDelivery",
+            withheld: this.withheldState,
+            ...(withheldSaying ? { saying: true } : {}),
+          });
+        } finally {
+          this.settledSayingRevisionValue = null;
+        }
         break;
       }
 
       case "ActionNoOp": {
+        if (typeof msg.command_id === "number") {
+          const sayingPending = this.pendingSayingCommands.get(msg.command_id);
+          if (sayingPending) {
+            this.pendingSayingCommands.delete(msg.command_id);
+            sayingPending.resolve({
+              events: [],
+              log_entries: [],
+              delivery: "no-op",
+              is_saying: true,
+            });
+            break;
+          }
+        }
         const pending = this.submission.take(msg.command_id);
         if (pending) {
-          pending.resolve({ events: [], log_entries: [], delivery: "no-op" });
+          // A generic no-op stays neutral: an ordinary command is never
+          // misread as a spoken payment.
+          pending.resolve({
+            events: [],
+            log_entries: [],
+            delivery: "no-op",
+          });
           this.emit({ type: "actionPendingChanged", pending: false });
         } else if (this.submission.unmatched(msg.command_id).releasesIndicator) {
           // Legacy servers always released the pending indicator here.
@@ -4696,6 +5023,26 @@ export class WebSocketAdapter implements EngineAdapter {
         break;
       }
 
+      case "SayPhraseExpiry": {
+        const data = msg.data as { request_id: number; target?: SayPhraseExpiryTarget | null };
+        const pending = this.pendingSayPhraseExpiries.get(data.request_id);
+        if (pending) {
+          this.pendingSayPhraseExpiries.delete(data.request_id);
+          pending.resolve(data.target ?? null);
+        }
+        break;
+      }
+
+      case "SayPhraseExpiryFailed": {
+        const data = msg.data as { request_id: number; message: string };
+        const pending = this.pendingSayPhraseExpiries.get(data.request_id);
+        if (pending) {
+          this.pendingSayPhraseExpiries.delete(data.request_id);
+          pending.reject(new AdapterError(AdapterErrorCode.REQUEST_FAILED, data.message, true));
+        }
+        break;
+      }
+
       case "AuthoritativeStateExportFailed": {
         const data = msg.data;
         const pending = this.pendingAuthoritativeStateExport;
@@ -4738,13 +5085,19 @@ export class WebSocketAdapter implements EngineAdapter {
         break;
       }
 
-      case "OpponentDisconnected": {
-        const data = msg.data as { grace_seconds: number; full_key?: FullSessionKey };
+      case "AwaitedSeats": {
+        const data = (msg.data ?? {}) as { full_key?: FullSessionKey; seats?: unknown };
         if (!this.acceptFollowUpFullSessionKey(data.full_key)) break;
-        this.emit({
-          type: "opponentDisconnected",
-          graceSeconds: data.grace_seconds,
-        });
+        const seats = awaitedSeats(data.seats);
+        if (seats === null) break;
+        this.emit({ type: "awaitedSeats", seats });
+        break;
+      }
+
+      case "OpponentDisconnected": {
+        const data = (msg.data ?? {}) as { full_key?: FullSessionKey };
+        if (!this.acceptFollowUpFullSessionKey(data.full_key)) break;
+        this.emit({ type: "opponentDisconnected" });
         break;
       }
 
@@ -4782,8 +5135,10 @@ export class WebSocketAdapter implements EngineAdapter {
         // surfaced as `terminalUnavailable`.
         this.terminalCleanupPending = true;
         const terminalSession = this.currentSession();
+        // The delivery is retained for this seat's player token, read at admission.
+        const recipient: FullTerminalRecipient = { endpoint: this.serverUrl, playerToken: this.playerToken ?? "" };
         void (async () => {
-          if (!(await commitFullTerminalDelivery(delivery))) {
+          if (!(await commitFullTerminalDelivery(recipient, delivery))) {
             this.emit({
               type: "terminalUnavailable",
               message: "Failed to retain terminal delivery",

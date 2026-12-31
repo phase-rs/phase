@@ -3,15 +3,9 @@ import type { ReactNode } from "react";
 import userEvent from "@testing-library/user-event";
 import "fake-indexeddb/auto";
 import { Outlet } from "react-router";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { disposeConnectivity, initializeConnectivity, useConnectivityStore } from "../stores/connectivityStore";
-import { useCardImage } from "../hooks/useCardImage";
-import { useCloudSyncStore } from "../stores/cloudSyncStore";
-import { clearActiveGame, loadActiveGame, useGameStore } from "../stores/gameStore";
-import { buildGameState } from "../test/factories/gameStateFactory";
 import type * as Scryfall from "../services/scryfall";
-import { audioManager } from "../audio/AudioManager";
 import type * as AudioManagerModule from "../audio/AudioManager";
 
 /*
@@ -418,7 +412,17 @@ vi.mock("../services/nativeEngine", () => ({
 }));
 vi.mock("../services/nativeEngineSocket", () => ({ NativeEngineSocket: class NativeEngineSocket { constructor() { test.ledger.nativeConstructor += 1; throw new Error("native socket must stay unreachable"); } } }));
 
-import { App } from "../App";
+let App: typeof import("../App").App;
+let audioManager: typeof AudioManagerModule.audioManager;
+let buildGameState: typeof import("../test/factories/gameStateFactory").buildGameState;
+let clearActiveGame: typeof import("../stores/gameStore").clearActiveGame;
+let disposeConnectivity: typeof import("../stores/connectivityStore").disposeConnectivity;
+let initializeConnectivity: typeof import("../stores/connectivityStore").initializeConnectivity;
+let loadActiveGame: typeof import("../stores/gameStore").loadActiveGame;
+let useCardImage: typeof import("../hooks/useCardImage").useCardImage;
+let useCloudSyncStore: typeof import("../stores/cloudSyncStore").useCloudSyncStore;
+let useConnectivityStore: typeof import("../stores/connectivityStore").useConnectivityStore;
+let useGameStore: typeof import("../stores/gameStore").useGameStore;
 
 function setOffline(value: boolean): void {
   act(() => useConnectivityStore.getState().setForcedOffline(value));
@@ -467,6 +471,59 @@ function ledgerSnapshot() {
 
 let originalServiceWorkerDescriptor: PropertyDescriptor | undefined;
 let pwaServiceWorkerProfileActive = false;
+
+// The app loads its pages lazily. The first load is slow (several seconds for
+// the three together, more on a busy machine: more than the 1 s a findByRole
+// waits or a test's own limit allows for), so pay it here, outside any test.
+// Loading them must not reach for anything remote either: the tests reset the
+// ledger before they read it, so that is checked here.
+beforeAll(async () => {
+  const before = ledgerSnapshot();
+  const originalDev = import.meta.env.DEV;
+  const originalProd = import.meta.env.PROD;
+  vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+    test.ledger.unexpectedFetches.push(String(input));
+    return Promise.reject(new Error(`unexpected remote fetch: ${String(input)}`));
+  }));
+  try {
+    vi.stubEnv("DEV", false);
+    // Vite sets the two apart: a fetch behind either one has to be met here.
+    vi.stubEnv("PROD", true);
+    // The fixture also uses modules shared with the lazy pages. Import those
+    // here so their first evaluation runs under the same environment and fetch guards.
+    ({ disposeConnectivity, initializeConnectivity, useConnectivityStore } = await import("../stores/connectivityStore"));
+    const { forcedOffline, browserOnline } = useConnectivityStore.getState();
+    const storageKey = useConnectivityStore.persist.getOptions().name;
+    const savedPreference = storageKey ? localStorage.getItem(storageKey) : null;
+    try {
+      useConnectivityStore.setState({ forcedOffline: true, browserOnline: true });
+      ({ useCardImage } = await import("../hooks/useCardImage"));
+      ({ useCloudSyncStore } = await import("../stores/cloudSyncStore"));
+      ({ clearActiveGame, loadActiveGame, useGameStore } = await import("../stores/gameStore"));
+      ({ buildGameState } = await import("../test/factories/gameStateFactory"));
+      ({ audioManager } = await import("../audio/AudioManager"));
+      ({ App } = await import("../App"));
+      await import("../pages/GameSetupPage");
+      await import("../pages/DeckBuilderPage");
+      await import("../pages/GamePage");
+      await import("../components/menu/PreconDeckModal");
+      // Include fire-and-forget imports and their next task before restoring fetch or clearing the ledger.
+      await vi.dynamicImportSettled();
+      expect(ledgerSnapshot(), "production offline import warmup must leave the ledger unchanged").toEqual(before);
+    } finally {
+      useConnectivityStore.setState({ forcedOffline, browserOnline });
+      if (storageKey) {
+        if (savedPreference === null) localStorage.removeItem(storageKey);
+        else localStorage.setItem(storageKey, savedPreference);
+      }
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    expect(import.meta.env.DEV, "warmup restores DEV").toBe(originalDev);
+    expect(import.meta.env.PROD, "warmup restores PROD").toBe(originalProd);
+  }
+}, 120_000);
 
 beforeEach(async () => {
   vi.useFakeTimers();
@@ -672,10 +729,6 @@ describe("offline local play integration", () => {
     const { ACTIVE_DECK_KEY } = await import("../constants/storage");
     const { buildDeckCatalog } = await import("../services/deckCatalog");
     const { PreconDeckModal } = await import("../components/menu/PreconDeckModal");
-    await import("../pages/GameSetupPage");
-    await import("../pages/DeckBuilderPage");
-    await import("../pages/GamePage");
-
     localStorage.setItem(`${STORAGE_KEY_PREFIX}Offline Saved`, JSON.stringify({
       main: [{ name: "Lightning Bolt", count: 60, sourcePrinting: { setCode: "LEA", collectorNumber: "161" } }],
       sideboard: [],

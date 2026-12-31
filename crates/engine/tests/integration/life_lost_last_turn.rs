@@ -2,6 +2,7 @@
 //! casts, turn boundaries, targeting, state-based actions, and resolution.
 
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AggregateFunction, Comparator, PlayerScope, QuantityExpr, QuantityRef, TargetRef,
@@ -86,7 +87,10 @@ fn assert_card<'a>(
 
 fn assert_noncreature(card: &GameObject) {
     assert!(card.card_types.subtypes.is_empty());
-    assert_eq!((card.power, card.toughness), (None, None));
+    assert_eq!(
+        (card.power(Reader::Outside), card.toughness(Reader::Outside)),
+        (None, None)
+    );
 }
 
 // SHAPE (CR 603.4): assert the fully parsed, printed upkeep trigger, not
@@ -125,7 +129,10 @@ fn assert_bear(runner: &GameRunner, id: ObjectId, controller: PlayerId) {
         cost(1, ManaCostShard::Green),
     );
     assert_eq!(card.card_types.subtypes, ["Bear"]);
-    assert_eq!((card.power, card.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (card.power(Reader::Outside), card.toughness(Reader::Outside)),
+        (Some(2), Some(2))
+    );
     assert_eq!(card.controller, controller);
     assert_eq!(card.zone, Zone::Battlefield);
 }
@@ -202,7 +209,7 @@ fn next_upkeep(runner: &mut GameRunner, active: PlayerId) {
 
 fn plus_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -222,7 +229,13 @@ fn assert_soldiers(runner: &GameRunner, expected: usize) {
         assert_eq!(token.card_types.core_types, [CoreType::Creature]);
         assert_eq!(token.card_types.subtypes, ["Soldier"]);
         assert_eq!(token.color, [ManaColor::White]);
-        assert_eq!((token.power, token.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
     }
     assert_eq!(count, expected);
 }
@@ -292,7 +305,10 @@ fn first_response_and_paladin_use_the_controllers_gross_loss_last_turn() {
     );
     assert_eq!(paladin_card.card_types.subtypes, ["Vampire", "Knight"]);
     assert_eq!(
-        (paladin_card.power, paladin_card.toughness),
+        (
+            paladin_card.power(Reader::Outside),
+            paladin_card.toughness(Reader::Outside)
+        ),
         (Some(1), Some(1))
     );
     assert_eq!(paladin_card.zone, Zone::Hand);
@@ -345,7 +361,13 @@ fn first_response_and_paladin_use_the_controllers_gross_loss_last_turn() {
     outcome.assert_hand_drawn(P1, 1);
     assert_idle(&runner);
     let creature = &runner.state().objects[&paladin];
-    assert_eq!((creature.power, creature.toughness), (Some(3), Some(2)));
+    assert_eq!(
+        (
+            creature.power(Reader::Outside),
+            creature.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(2))
+    );
 
     // CR 704.5g and CR 700.4: Bolt kills Paladin as a state-based action.
     // CR 608.2h: the untargeted dies trigger needs its last battlefield toughness.

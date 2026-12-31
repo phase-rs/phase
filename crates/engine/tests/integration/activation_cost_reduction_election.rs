@@ -16,6 +16,7 @@
 //! order — the one every preview uses — is the cheapest one.
 
 use engine::game::casting::can_activate_ability_now;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AbilityCost, AbilityDefinition, AbilityKind, ControllerRef, CostReduction, Effect,
@@ -527,7 +528,10 @@ fn a_bare_loyalty_cost_is_untouched_by_reductions() {
         5,
         "no mana paid"
     );
-    assert_eq!(runner.state().objects[&walker].loyalty, Some(4));
+    assert_eq!(
+        runner.state().objects[&walker].loyalty(Reader::Outside),
+        Some(4)
+    );
     assert_eq!(runner.state().stack.len(), 1);
 }
 
@@ -853,7 +857,7 @@ fn a_non_mana_x_activation_still_elects_at_announcement() {
         .objects
         .get_mut(&source)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(engine::types::counter::CounterType::Plus1Plus1, 3);
     board.activate().expect("legal");
     assert_eq!(board.outcome_totals(), vec![0, 1]);
@@ -946,7 +950,7 @@ fn an_unpayable_election_at_the_x_lock_reverses_with_nothing_paid() {
     );
 }
 
-/// CR 602.2a + CR 732.2a: an activation is accepted where its cost locks, so a
+/// CR 602.2a + CR 733.2a: an activation is accepted where its cost locks, so a
 /// deferred X lock records its loop step at the lock — once — not at
 /// `ActivateAbility`.
 #[test]
@@ -981,7 +985,7 @@ fn an_x_lock_election_records_its_loop_step_exactly_once() {
     assert_eq!(activation_plays(board.state(), board.source), 1);
 }
 
-/// CR 601.2h + CR 733.1 + CR 733.2: the X-lock reversal reverses the ENTIRE
+/// CR 601.2h + CR 734.1 + CR 734.2: the X-lock reversal reverses the ENTIRE
 /// activation — including the bookkeeping of a real manual mana-ability
 /// activation made before it and an accumulating loop period. The land's mana
 /// stays undoable afterwards, the loop period is exactly as it was, and the
@@ -1011,13 +1015,16 @@ fn an_x_lock_reversal_restores_the_mana_undo_window_and_the_loop_period() {
             .into_iter()
             .flatten()
             .find_map(|action| match action {
-                GameAction::TapLandForMana { selection } => Some(selection.clone()),
+                GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
                 _ => None,
             })
             .expect("the engine authors the land's mana selection");
         board
             .runner
-            .act(GameAction::TapLandForMana { selection })
+            .act(GameAction::TapLandForMana {
+                selection,
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+            })
             .expect("tap the land");
         assert_eq!(
             board.state().lands_tapped_for_mana.get(&P0),
@@ -1417,7 +1424,7 @@ fn loop_board(modifiers: &[Modifier], text: &'static str, pool: usize) -> Board 
     board
 }
 
-/// CR 602.2a + CR 732.2a: loop accounting records an ACCEPTED activation. The
+/// CR 602.2a + CR 733.2a: loop accounting records an ACCEPTED activation. The
 /// election prompt accepts nothing, so it records nothing; the resumed
 /// activation records exactly once.
 #[test]

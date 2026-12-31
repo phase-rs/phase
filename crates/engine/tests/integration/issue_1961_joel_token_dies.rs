@@ -1,6 +1,7 @@
 //! Issue #1961 — Joel, Resolute Survivor must trigger when a creature token dies,
 //! putting a +1/+1 counter on Joel and drawing a card (once per turn).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::triggers::process_triggers;
 use engine::types::actions::GameAction;
@@ -42,7 +43,7 @@ fn destroy_with_lethal_damage(
         .objects
         .get_mut(&object_id)
         .unwrap()
-        .damage_marked = 99;
+        .set_damage_marked(99);
 
     let mut events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);
@@ -110,7 +111,7 @@ fn joel_triggers_on_creature_token_death() {
         .get(&joel_id)
         .expect("Joel still on battlefield");
     assert_eq!(
-        joel.counters
+        joel.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -147,7 +148,7 @@ fn joel_ignores_nontoken_creature_death() {
 
     let joel = runner.state().objects.get(&joel_id).unwrap();
     assert_eq!(
-        joel.counters
+        joel.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -199,7 +200,7 @@ fn joel_triggers_when_spell_created_token_dies() {
 
     let joel = runner.state().objects.get(&joel_id).unwrap();
     assert_eq!(
-        joel.counters
+        joel.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -236,7 +237,7 @@ fn joel_triggers_only_once_per_turn() {
 
     let joel = runner.state().objects.get(&joel_id).unwrap();
     assert_eq!(
-        joel.counters
+        joel.counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

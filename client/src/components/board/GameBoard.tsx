@@ -3,10 +3,17 @@ import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 
 import type { PlayerId } from "../../adapter/types.ts";
+import type { MeasuredBox } from "../../hooks/useMeasuredChild.ts";
 import { type MultiplayerBoardLayout, usePreferencesStore } from "../../stores/preferencesStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useUiStore } from "../../stores/uiStore.ts";
-import { useCanActForWaitingState, usePerspectivePlayerId } from "../../hooks/usePlayerId.ts";
+import {
+  resolveDeclareAttackersOwner,
+  usePerspectivePlayerId,
+  usePlayerId,
+} from "../../hooks/usePlayerId.ts";
+import { blockingCreatures } from "../../viewmodel/combatView.ts";
+import { blockEditTargets, useBlockDraft } from "../../game/choiceDraft.ts";
 import { sortCreaturesForBlockers } from "../../viewmodel/blockerSorting.ts";
 import { deriveActivationAffordances } from "../../viewmodel/cardActionChoice.ts";
 import {
@@ -30,10 +37,18 @@ import { PlayerArea } from "./PlayerArea.tsx";
 import { PlanechasePanel } from "./PlanechasePanel.tsx";
 import { DraggableWidget } from "../flexlayout/DraggableWidget.tsx";
 
+const NO_RESERVE: MeasuredBox = { w: 0, h: 0 };
+
 interface GameBoardProps {
   effectiveMultiplayerBoardLayout: MultiplayerBoardLayout;
   oppHud?: React.ReactNode;
   playerHud?: React.ReactNode;
+  /** The seat whose command dock the page draws under that opponent's piles. */
+  commandUnderPilesFor?: PlayerId | null;
+  /** That dock's measured size: what the seat strip and the seat's own area keep clear for it. */
+  commandReserve?: MeasuredBox & { reachesCreatures?: boolean };
+  /** The page draws this viewer's command dock in the action rail: the own command cell stays empty. */
+  commandInRail?: boolean;
   onKickPlayer?: (playerId: PlayerId) => void;
   onViewZone?: (
     zone: "graveyard" | "exile" | "library",
@@ -51,6 +66,9 @@ export const GameBoard = memo(function GameBoard({
   effectiveMultiplayerBoardLayout,
   oppHud,
   playerHud,
+  commandUnderPilesFor = null,
+  commandReserve = NO_RESERVE,
+  commandInRail = false,
   onKickPlayer,
   onViewZone = () => {},
   tableWashHost = null,
@@ -62,8 +80,10 @@ export const GameBoard = memo(function GameBoard({
   const legalActionsByObject = useGameStore((s) => s.legalActionsByObject);
   const showOwnerPrintings = usePreferencesStore((s) => s.showOwnerPrintings);
   const blockerAssignments = useUiStore((s) => s.blockerAssignments);
+  const localPlayerId = usePlayerId();
   const myId = usePerspectivePlayerId();
-  const canActForWaitingState = useCanActForWaitingState();
+  const { offer: blockOffer, assignments: draftAssignments, canAct: canActForWaitingState } = useBlockDraft();
+  const pendingBlocker = useUiStore((s) => (blockOffer ? s.pendingBlocker : null));
 
   // Track which opponent is focused (expanded) in multiplayer
   const focusedOpponent = useUiStore((s) => s.focusedOpponent) as PlayerId | null;
@@ -119,6 +139,7 @@ export const GameBoard = memo(function GameBoard({
     const selectableManaCostCreatureIds = new Set<number>();
     const undoableTapObjectIds = new Set<number>();
     const committedAttackerIds = new Set<number>();
+    const committedBlockerIds = blockingCreatures(gameState?.combat);
     const incomingAttackerCounts = new Map<number, number>();
 
     if (gameState?.combat?.attackers) {
@@ -142,25 +163,45 @@ export const GameBoard = memo(function GameBoard({
     }
 
     if (waitingFor?.type === "DeclareAttackers") {
-      for (const objectId of waitingFor.data.valid_attacker_ids ?? []) {
+      // Same owner-scoped list as Attack with All (see ActionButton):
+      // the engine publishes one list per living team member, and this
+      // viewer clicks the list for the decision owner they answer for.
+      // Lookup is keyed by the authenticated local seat (`localPlayerId`),
+      // not the perspective seat (`myId`), because Mindslaver switches
+      // perspective to the controlled seat while bindings name the actor.
+      const declaringOwnerId = resolveDeclareAttackersOwner(gameState, localPlayerId);
+      const byOwner = waitingFor.data.valid_attacker_ids_by_owner;
+      const scoped =
+        declaringOwnerId != null && byOwner != null
+          ? byOwner[String(declaringOwnerId)]
+          : undefined;
+      for (const objectId of scoped ??
+        waitingFor.data.declarer_valid_attacker_ids ??
+        waitingFor.data.valid_attacker_ids ??
+        []) {
         validAttackerIds.add(objectId);
       }
     }
 
     // CR 509.1a: combat.rs::get_valid_block_targets_for_player keeps only
-    // attackers this defender's blockers may legally block, so the union of
-    // every value here is already seat-scoped — an attacker aimed at another
-    // opponent never appears in this player's own DeclareBlockers prompt.
-    if (waitingFor?.type === "DeclareBlockers") {
-      for (const attackerIds of Object.values(waitingFor.data.valid_block_targets)) {
-        for (const objectId of attackerIds) {
+    // attackers this defender's blockers may legally block, so the offered
+    // targets are already seat-scoped — an attacker aimed at another opponent
+    // never appears in this player's own DeclareBlockers prompt. Only the edits
+    // the engine's block-draft rooms still allow (or a held edge's removal)
+    // are highlighted, for the pending blocker or for every offered blocker.
+    if (blockOffer) {
+      const sources = pendingBlocker === null ? blockOffer.prompt.data.valid_blocker_ids : [pendingBlocker];
+      for (const blocker of sources) {
+        for (const objectId of blockEditTargets(blockOffer, draftAssignments, blocker)) {
           blockableAttackerIds.add(objectId);
         }
       }
     }
 
-    for (const objectId of getWaitingForObjectChoiceIds(waitingFor)) {
-      validTargetObjectIds.add(objectId);
+    if (canActForWaitingState) {
+      for (const objectId of getWaitingForObjectChoiceIds(waitingFor)) {
+        validTargetObjectIds.add(objectId);
+      }
     }
 
     const sacrificeChoice = getBattlefieldSacrificeChoice(waitingFor);
@@ -177,13 +218,13 @@ export const GameBoard = memo(function GameBoard({
       }
     }
 
-    if (waitingFor?.type === "EquipTarget") {
+    if (canActForWaitingState && waitingFor?.type === "EquipTarget") {
       for (const objectId of waitingFor.data.valid_targets) {
         validTargetObjectIds.add(objectId);
       }
     }
 
-    if (waitingFor?.type === "PayCost" && waitingFor.data.kind.type === "TapCreatures") {
+    if (canActForWaitingState && waitingFor?.type === "PayCost" && waitingFor.data.kind.type === "TapCreatures") {
       for (const objectId of waitingFor.data.choices) {
         selectableManaCostCreatureIds.add(objectId);
       }
@@ -195,6 +236,7 @@ export const GameBoard = memo(function GameBoard({
         blockableAttackerIds,
         boardChoiceObjectIds,
         committedAttackerIds,
+        committedBlockerIds,
         incomingAttackerCounts,
         selectableSacrificeObjectIds,
         selectableManaCostCreatureIds,
@@ -210,6 +252,7 @@ export const GameBoard = memo(function GameBoard({
       blockableAttackerIds,
       boardChoiceObjectIds,
       committedAttackerIds,
+      committedBlockerIds,
       incomingAttackerCounts,
       selectableSacrificeObjectIds,
       selectableManaCostCreatureIds,
@@ -218,7 +261,17 @@ export const GameBoard = memo(function GameBoard({
       validAttackerIds,
       validTargetObjectIds,
     };
-  }, [canActForWaitingState, gameState, legalActionsByObject, stateDisplay.priorityPauseLit, waitingFor]);
+  }, [
+    blockOffer,
+    canActForWaitingState,
+    draftAssignments,
+    gameState,
+    legalActionsByObject,
+    localPlayerId,
+    pendingBlocker,
+    stateDisplay.priorityPauseLit,
+    waitingFor,
+  ]);
 
   if (!gameState) {
     return (
@@ -264,6 +317,7 @@ export const GameBoard = memo(function GameBoard({
               playerId={opponents[0]}
               mode="focused"
               hud={oppHud}
+              commandReserve={commandUnderPilesFor === opponents[0] ? commandReserve : null}
             />
           ) : (
             // 1v1 game where the sole opponent has been eliminated. The
@@ -317,8 +371,9 @@ export const GameBoard = memo(function GameBoard({
             data-focused-opponent=""
             className="relative flex min-h-0 flex-1 flex-col"
             // A basis of twice the tabs' extra height buys the opponent exactly the
-            // height after the split that a larger nameplate would have taken.
-            style={{ flexBasis: "calc(2 * var(--opponent-tabs-height, 0px) * (var(--screen-scale) - 1))" }}
+            // height after the split that a larger nameplate would have taken. The same goes for
+            // most of what the resting hand's minimum adds to the bottom band: the viewer's area gives it.
+            style={{ flexBasis: `calc(2 * var(--opponent-tabs-height, 0px) * (var(--screen-scale) - 1) + var(--hand-band-excess, 0px))` }}
           >
             {/* Keep opponent controls above overflowing command-zone cards.
                 The multiplayer opponent HUD is the table-size-keyed widget —
@@ -327,7 +382,10 @@ export const GameBoard = memo(function GameBoard({
             <DraggableWidget
               target={{ kind: "opponentHud", tableSize: "multiplayer" }}
               flexZone="opponentHud"
+              // The command dock under the piles reaches down into this strip's
+              // band at its right end: the tabs yield its width (they share what is left).
               className="relative z-40 shrink-0"
+              style={commandReserve.w > 0 && commandUnderPilesFor != null ? { paddingRight: commandReserve.w + 8 } : undefined}
             >
               {oppHud}
             </DraggableWidget>
@@ -336,6 +394,7 @@ export const GameBoard = memo(function GameBoard({
                 battlefieldView={focusedBattlefieldView ?? undefined}
                 playerId={focusedId}
                 mode="focused"
+                commandReserve={commandUnderPilesFor === focusedId ? commandReserve : null}
               />
             ) : (
               <div className="flex flex-1 items-center justify-center">
@@ -354,6 +413,7 @@ export const GameBoard = memo(function GameBoard({
           fitSeat={splitBoardActive}
           creatureOverride={sortedPlayerCreatures}
           hud={playerHud}
+          commandInRail={commandInRail}
         />
       </div>
     </BoardInteractionContext.Provider>

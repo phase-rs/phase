@@ -11,6 +11,10 @@ documentation = "https://github.com/phase-rs/phase"
 [lib]
 name = "engine"
 
+# Bins and integration tests are not linted; `lib.rs` warns for the non-test library.
+[lints.clippy]
+disallowed_methods = "allow"
+
 [features]
 cli = ["tracing-subscriber", "phase-parser/cli"]
 audit = []
@@ -147,7 +151,7 @@ flate2 = "1"
 # inferring them from a local address. Already in Cargo.lock transitively, so
 # this vendors nothing new.
 libc = "0.2"
-engine = { path = ".", package = "phase-engine", features = ["test-support", "bracket-corpus"] }
+engine = { path = ".", package = "phase-engine", features = ["test-support", "bracket-corpus", "combo-verify"] }
 tempfile = "3"
 insta = { version = "1", features = ["json"] }
 assert_matches = "1.5"

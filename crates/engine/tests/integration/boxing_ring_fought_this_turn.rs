@@ -5,6 +5,7 @@
 use engine::analysis::resource::loop_states_equal_modulo_resources;
 use engine::game::engine::{apply, EngineError};
 use engine::game::game_object::ObjectIncarnationRefExt;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -178,8 +179,14 @@ fn zero_power_fighters_still_fought() {
     let mut b = board((0, 2), (0, 2), &[]);
     prey_upon(&mut b);
 
-    assert_eq!(b.runner.state().objects[&b.mine].damage_marked, 0);
-    assert_eq!(b.runner.state().objects[&b.theirs].damage_marked, 0);
+    assert_eq!(
+        b.runner.state().objects[&b.mine].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        b.runner.state().objects[&b.theirs].damage_marked(Reader::Outside),
+        0
+    );
     assert_allowed(&mut b);
 }
 
@@ -201,7 +208,7 @@ fn a_fight_with_an_illegal_target_records_nothing() {
     assert_eq!(state.objects[&b.prey].zone, Zone::Graveyard);
     assert_eq!(state.objects[&b.theirs].zone, Zone::Graveyard);
     assert_on_battlefield_under_p0(&b.runner, b.mine);
-    assert_eq!(state.objects[&b.mine].damage_marked, 0);
+    assert_eq!(state.objects[&b.mine].damage_marked(Reader::Outside), 0);
     assert!(state.creatures_fought_this_turn.is_empty());
     assert_refused(&mut b);
 }
@@ -298,7 +305,7 @@ fn an_ineligible_fighter_records_nothing() {
     assert_on_battlefield_under_p0(&r, kogla);
     assert!(state.objects[&kogla].is_phased_out());
     assert_eq!(state.objects[&theirs].zone, Zone::Battlefield);
-    assert_eq!(state.objects[&theirs].damage_marked, 0);
+    assert_eq!(state.objects[&theirs].damage_marked(Reader::Outside), 0);
     assert!(state.stack.is_empty());
 }
 

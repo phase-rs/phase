@@ -17,6 +17,7 @@
 //! when the fix is reverted, and pairs it with a reach guard that holds in BOTH
 //! states — so a test can never go green merely because the card failed to parse.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::types::actions::GameAction;
@@ -107,7 +108,7 @@ fn drive_to_empty_stack(runner: &mut GameRunner) {
 /// broken-state expectation, so the instrument's failure mode would be
 /// indistinguishable from the result it is meant to prove.
 fn marked(runner: &GameRunner, obj: ObjectId) -> u32 {
-    runner.state().objects[&obj].damage_marked
+    runner.state().objects[&obj].damage_marked(Reader::Outside)
 }
 
 fn life(runner: &GameRunner, player: engine::types::player::PlayerId) -> i32 {

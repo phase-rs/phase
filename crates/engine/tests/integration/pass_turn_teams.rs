@@ -1,4 +1,4 @@
-//! CR 805.5a + CR 805.5b + CR 723.5: a reaction-aware "Pass turn" request
+//! CR 805.5a + CR 805.5b + CR 724.5: a reaction-aware "Pass turn" request
 //! (an explicit `FirstPass::UnlessResponse`) is judged per seat: on a shared
 //! team turn each member answers on its own request, and a controlled seat
 //! answers on its controller's explicit intent. The standing priority mode is
@@ -148,7 +148,10 @@ fn tap_land_for_mana(runner: &mut GameRunner, actor: PlayerId, seat: PlayerId) {
     apply(
         runner.state_mut(),
         actor,
-        GameAction::TapLandForMana { selection },
+        GameAction::TapLandForMana {
+            selection,
+            payment_mode: engine::types::game_state::CastPaymentMode::Auto,
+        },
     )
     .expect("the land is tapped for mana");
 }
@@ -413,7 +416,7 @@ fn start_controlled_turn(runner: &mut GameRunner, mindslaver: ObjectId) {
     assert_eq!(
         runner.state().turn_decision_controller,
         Some(P0),
-        "reach guard: P0 controls P1's turn (CR 723.1)"
+        "reach guard: P0 controls P1's turn (CR 724.1)"
     );
 }
 
@@ -453,7 +456,7 @@ pub(super) fn mindslaver_run(
     (runner, bolt)
 }
 
-/// CR 723.5: the controller installs the explicit request for the controlled
+/// CR 724.5: the controller installs the explicit request for the controlled
 /// seat, whose owner is on Standard: the controlled seat passes a Bolt it
 /// cannot answer. The controlled seat's own mode is never read.
 #[test]
@@ -496,7 +499,7 @@ fn pass_turn_mindslaver_explicit_request_decides_under_a_standard_controller() {
     assert_eq!(runner.life(P1), 17);
 }
 
-/// CR 723.5: the controlled seat HOLDS a castable Lightning Bolt and the
+/// CR 724.5: the controlled seat HOLDS a castable Lightning Bolt and the
 /// controller is on "Fewer stops": the run stops at the controlled seat's
 /// window for the response, the controller's request and record survive, and
 /// the held Bolt is published to the controller (who submits for the seat),
@@ -588,7 +591,7 @@ fn controller_switches_after_arming(
     (runner, bolt)
 }
 
-/// CR 723.5 + CR 117.3d: the controller's Standard write after arming keeps the
+/// CR 724.5 + CR 117.3d: the controller's Standard write after arming keeps the
 /// controlled seat's request reaction-aware, so the Bolt the seat can answer is
 /// still held and published to the controller.
 #[test]
@@ -615,7 +618,7 @@ fn pass_turn_controller_standard_write_keeps_the_controlled_request_reaction_awa
     assert_eq!(published_response(&mut runner, P0), Some(bolt.0));
 }
 
-/// CR 723.5 + CR 117.3d: the controller's standing Auto-pass, selected after
+/// CR 724.5 + CR 117.3d: the controller's standing Auto-pass, selected after
 /// arming, is the controlled seat's standing pass: it outranks the response
 /// hold, so the Bolt resolves although P1 could answer it. The owner's own
 /// Auto-pass is never read: with the controller still on "Fewer stops" (an
@@ -656,7 +659,7 @@ fn pass_turn_controller_auto_pass_write_overrides_the_controlled_hold() {
     assert_eq!(published_response(&mut owner_auto, P0), Some(bolt.0));
 }
 
-/// CR 723.5 + CR 117.1: the controller's Full Control, selected after arming,
+/// CR 724.5 + CR 117.1: the controller's Full Control, selected after arming,
 /// takes the controlled seat's next window; that drive finishes and scrubs the
 /// request, and selecting "Fewer stops" again does not resurrect it.
 #[test]
@@ -704,7 +707,7 @@ fn pass_turn_controller_full_control_write_scrubs_the_controlled_request() {
     );
 }
 
-/// CR 723.5: under real control the controlled seat's own cancel leaves the
+/// CR 724.5: under real control the controlled seat's own cancel leaves the
 /// controller's request, and the controller's cancel withdraws it.
 #[test]
 fn pass_turn_mindslaver_cancel_follows_the_installer() {
@@ -736,7 +739,7 @@ fn pass_turn_mindslaver_cancel_follows_the_installer() {
     assert_eq!(published_response(&mut runner, P0), None);
 
     // With nothing left to respond with, only the kept window holds the pass:
-    // the controller answers for the controlled seat (CR 723.5).
+    // the controller answers for the controlled seat (CR 724.5).
     runner.state_mut().players[1].hand.clear();
     assert!(
         recommended_without_records(&runner, P0),
@@ -810,7 +813,7 @@ fn pass_turn_mindslaver_mana_ability_keeps_the_delegated_request() {
 
 /// CR 104.3a + CR 800.4a: control ends mid-turn because the controller concedes
 /// and leaves the game, ending its effects that give it control of players
-/// (CR 723.5 governs the authority it exercised while control lasted)
+/// (CR 724.5 governs the authority it exercised while control lasted)
 /// (a real route: `do_eliminate` releases control). The REACTION-AWARE request
 /// the controller installed for P1 is not inherited by P1, even though P1 is
 /// itself on "Fewer stops": it ends at P1's next window instead of passing the
@@ -897,7 +900,7 @@ fn conceded_controller_run(
     (runner, bolt)
 }
 
-/// CR 723.1 + CR 723.5: the departed controller's REACTION-AWARE request is not
+/// CR 724.1 + CR 724.5: the departed controller's REACTION-AWARE request is not
 /// inherited by an owner who is NOT on "Fewer stops" either: the end of control
 /// ends it whatever the owner's mode, at the owner's next window. (Scope: a
 /// request that carries a reaction-aware record; a plain request is the known
@@ -918,7 +921,7 @@ fn pass_turn_reaction_aware_request_of_a_conceding_controller_is_not_inherited_b
     );
 }
 
-/// CR 723.5: until that window, the owner is the only one who can cancel the
+/// CR 724.5: until that window, the owner is the only one who can cancel the
 /// reaction-aware request it carries (the published list says so, and the
 /// cancel works), whatever its own mode: "installed by someone else" stops being
 /// a reason to ignore its cancel the moment the installer's control is gone.
@@ -1063,7 +1066,7 @@ fn decline_consent(runner: &mut GameRunner, waiting: &WaitingFor) {
         .expect("the consent is declined");
 }
 
-/// CR 723.5: during a pending Resolve All consent the controlled seat's own
+/// CR 724.5: during a pending Resolve All consent the controlled seat's own
 /// cancel leaves the controller's request, in the live map AND in the rollback
 /// baseline, so declining the consent restores it.
 #[test]
@@ -1092,7 +1095,7 @@ fn pass_turn_controlled_seat_cancel_during_consent_leaves_the_controllers_reques
     );
 }
 
-/// CR 723.5: the controller's cancel during a pending consent withdraws the
+/// CR 724.5: the controller's cancel during a pending consent withdraws the
 /// request it installed, from the live map and the baseline: the decline does
 /// not bring it back.
 #[test]
@@ -1499,7 +1502,7 @@ fn pass_turn_cancel_seats_are_published_to_the_installer_through_its_filtered_vi
     assert_eq!(published_cancel_seats(&mut runner, P0), Vec::<u8>::new());
 }
 
-/// CR 723.5: delegated cancellation follows the installer whatever the
+/// CR 724.5: delegated cancellation follows the installer whatever the
 /// installer's mode now is. P0 armed P1 explicitly; P0 switches to Standard
 /// (the record and its authoritative meaning are kept; a preference write
 /// cannot downgrade them), P1's own cancel still leaves it and P0's cancel

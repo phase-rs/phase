@@ -17,6 +17,7 @@
 //! `Elves you control` filter sees a base characteristic that survives layer
 //! evaluation.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::Effect;
 use engine::types::actions::GameAction;
@@ -35,7 +36,7 @@ const CHAMBER_ORACLE: &str =
 
 fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -455,4 +456,61 @@ fn dionus_grant_fires_for_a_direct_mana_ability_activation() {
         1,
         "Dionus must have put exactly one +1/+1 counter on the Elves\n{diag}"
     );
+}
+
+/// CR 603.2e: the granted trigger checks the Elf's controller's turn at each tap.
+#[test]
+fn printed_window_dionus_grant_checks_the_elves_turn() {
+    use engine::game::scenario::P1;
+
+    let mut scenario = GameScenario::new();
+    scenario
+        .at_phase(Phase::End)
+        .with_library_top(P1, &["Forest"]);
+    scenario
+        .add_creature(P1, "Dionus, Elvish Archdruid", 3, 3)
+        .as_legendary()
+        .with_subtypes(vec!["Elf", "Druid"])
+        .from_oracle_text(DIONUS_ORACLE);
+    let elves = scenario
+        .add_creature(P1, "Llanowar Elves", 1, 1)
+        .with_subtypes(vec!["Elf", "Druid"])
+        .from_oracle_text(LLANOWAR_ELVES_ORACLE)
+        .id();
+    let mut runner = scenario.build();
+    runner.act(GameAction::PassPriority).unwrap();
+    for (active, untaps, counters) in [(P0, false, 0), (P1, true, 1), (P1, false, 1)] {
+        if runner.state().active_player != active {
+            runner.advance_to_phase(Phase::PreCombatMain);
+            assert_eq!(runner.state().phase, Phase::PreCombatMain);
+        }
+        assert_eq!(runner.state().active_player, active);
+        assert!(!runner.state().objects[&elves].tapped);
+        let before = runner.state().players[1]
+            .mana_pool
+            .count_color(ManaType::Green);
+        runner
+            .act(GameAction::ActivateAbility {
+                source_id: elves,
+                ability_index: mana_ability_index(&runner, elves),
+                payment_mode: CastPaymentMode::Auto,
+            })
+            .expect("tap Llanowar Elves for green");
+        assert!(runner.state().objects[&elves].tapped);
+        assert_eq!(
+            runner.state().players[1]
+                .mana_pool
+                .count_color(ManaType::Green),
+            before + 1
+        );
+        runner.advance_until_stack_empty();
+        assert!(runner.state().stack.is_empty());
+        assert_eq!(runner.waiting_for_kind(), "Priority");
+        assert_eq!(
+            !runner.state().objects[&elves].tapped,
+            untaps,
+            "active {active:?}"
+        );
+        assert_eq!(plus_one_counters(&runner, elves), counters);
+    }
 }

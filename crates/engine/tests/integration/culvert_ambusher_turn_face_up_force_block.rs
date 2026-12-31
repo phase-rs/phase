@@ -114,7 +114,7 @@ fn disguise_flip_fires_force_block_trigger() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: ambusher,
-            x: 0,
+            x: Some(0),
         })
         .expect("turn face up for its disguise cost");
     assert!(
@@ -203,7 +203,7 @@ fn turn_face_up_fires_exactly_one_force_block() {
     runner
         .act(GameAction::TurnFaceUp {
             object_id: ambusher,
-            x: 0,
+            x: Some(0),
         })
         .expect("flip");
     assert!(drain_choosing(&mut runner, bear));

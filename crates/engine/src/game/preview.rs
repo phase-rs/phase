@@ -293,6 +293,7 @@ mod tests {
     use super::*;
     use crate::game::combat::AttackTarget;
     use crate::game::game_object::GameObject;
+    use crate::game::object_reads::Reader;
     use crate::game::scenario::{GameScenario, P0, P1};
     use crate::types::counter::CounterType;
     use crate::types::identifiers::CardId;
@@ -390,7 +391,7 @@ mod tests {
         crate::game::layers::evaluate_layers(runner.state_mut());
         for bears in [first, second] {
             assert_eq!(
-                runner.state().objects[&bears].power,
+                runner.state().objects[&bears].power(Reader::Outside),
                 Some(i32::MAX),
                 "reach guard: Grizzly Bears' power with u32::MAX counters"
             );

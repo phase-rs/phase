@@ -7,12 +7,14 @@
 //! Runtime rows drive the real cast pipeline with verbatim Oracle text.
 
 use engine::game::filter_state_for_viewer;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     ControllerRef, CopyTargetPurpose, StaticDefinition, TargetFilter, TargetRef, TypedFilter,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{
     GameState, PendingTokenSubstitute, ReplacementChoiceKind, TokenSubstituteChoice, WaitingFor,
 };
@@ -73,7 +75,13 @@ fn assert_dragon(state: &GameState, id: ObjectId, controller: PlayerId) {
     let token = &state.objects[&id];
     assert_eq!(token.controller, controller);
     assert_eq!(token.name, "Dragon");
-    assert_eq!((token.power, token.toughness), (Some(5), Some(5)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(5), Some(5))
+    );
     assert_eq!(token.color, vec![ManaColor::Red]);
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(
@@ -167,7 +175,10 @@ fn death_by_dragons_mystic_reflection_converts_every_seat() {
             "{player:?}'s token must enter as a copy of Grizzly Bears"
         );
         assert_eq!(
-            (token.power, token.toughness),
+            (
+                token.power(Reader::Outside),
+                token.toughness(Reader::Outside)
+            ),
             (Some(2), Some(2)),
             "{player:?}'s token must be 2/2"
         );
@@ -488,7 +499,13 @@ fn assert_bears(state: &GameState, id: ObjectId, controller: PlayerId) {
         token.name, "Grizzly Bears",
         "{controller:?}'s token must be a Bear"
     );
-    assert_eq!((token.power, token.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
 }
 
 /// Jinnie Fay's Cat branch: a 2/2 green Cat creature token with haste. The
@@ -498,7 +515,13 @@ fn assert_cat(state: &GameState, id: ObjectId, controller: PlayerId) {
     let token = &state.objects[&id];
     assert_eq!(token.controller, controller);
     assert_eq!(token.name, "Cat", "{controller:?}'s token must be a Cat");
-    assert_eq!((token.power, token.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     assert_eq!(token.color, vec![ManaColor::Green]);
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(
@@ -517,7 +540,13 @@ fn assert_angel(state: &GameState, id: ObjectId, controller: PlayerId) {
     let token = &state.objects[&id];
     assert_eq!(token.controller, controller);
     assert_eq!(token.name, "Angel");
-    assert_eq!((token.power, token.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     assert_eq!(token.color, vec![ManaColor::White]);
     assert!(token.card_types.core_types.contains(&CoreType::Creature));
     assert!(
@@ -662,8 +691,8 @@ fn death_by_dragons_reflection_into_automaton_asks_each_seat_independently() {
     assert_automaton_copy(state, p0_tokens[0], P0, "Elf");
     assert_eq!(
         (
-            state.objects[&p0_tokens[0]].power,
-            state.objects[&p0_tokens[0]].toughness
+            state.objects[&p0_tokens[0]].power(Reader::Outside),
+            state.objects[&p0_tokens[0]].toughness(Reader::Outside)
         ),
         (Some(2), Some(2))
     );
@@ -676,8 +705,8 @@ fn death_by_dragons_reflection_into_automaton_asks_each_seat_independently() {
     assert_automaton_copy(state, p1_tokens[0], P1, "Wizard");
     assert_eq!(
         (
-            state.objects[&p1_tokens[0]].power,
-            state.objects[&p1_tokens[0]].toughness
+            state.objects[&p1_tokens[0]].power(Reader::Outside),
+            state.objects[&p1_tokens[0]].toughness(Reader::Outside)
         ),
         (Some(2), Some(2))
     );
@@ -687,14 +716,17 @@ fn death_by_dragons_reflection_into_automaton_asks_each_seat_independently() {
     );
     assert_no_dragons(state);
     assert_eq!(
-        (state.objects[&elf].power, state.objects[&elf].toughness),
+        (
+            state.objects[&elf].power(Reader::Outside),
+            state.objects[&elf].toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "P0's Elf sibling proves the copy's anthem is live"
     );
     assert_eq!(
         (
-            state.objects[&wizard].power,
-            state.objects[&wizard].toughness
+            state.objects[&wizard].power(Reader::Outside),
+            state.objects[&wizard].toughness(Reader::Outside)
         ),
         (Some(3), Some(3)),
         "P1's Wizard sibling proves the copy's anthem is live"
@@ -832,14 +864,17 @@ fn death_by_dragons_reflection_clause_excludes_first_seat_when_targeted() {
     assert_automaton_copy(state, p2_tokens[0], P2, "Wizard");
     assert_no_dragons(state);
     assert_eq!(
-        (state.objects[&elf].power, state.objects[&elf].toughness),
+        (
+            state.objects[&elf].power(Reader::Outside),
+            state.objects[&elf].toughness(Reader::Outside)
+        ),
         (Some(3), Some(3)),
         "P1's Elf sibling proves the copy's anthem is live"
     );
     assert_eq!(
         (
-            state.objects[&wizard].power,
-            state.objects[&wizard].toughness
+            state.objects[&wizard].power(Reader::Outside),
+            state.objects[&wizard].toughness(Reader::Outside)
         ),
         (Some(3), Some(3)),
         "P2's Wizard sibling proves the copy's anthem is live"
@@ -1392,7 +1427,13 @@ fn death_by_dragons_esix_empty_pool_drops_only_the_deciders_batch() {
         p1_copy.name, "Esix, Fractal Bloom",
         "P1's token must enter as a copy of the Reflection-chosen Esix"
     );
-    assert_eq!((p1_copy.power, p1_copy.toughness), (Some(6), Some(6)));
+    assert_eq!(
+        (
+            p1_copy.power(Reader::Outside),
+            p1_copy.toughness(Reader::Outside)
+        ),
+        (Some(6), Some(6))
+    );
     assert!(
         controlled_tokens(state, P2).is_empty(),
         "the targeted player creates no tokens"
@@ -1882,7 +1923,13 @@ fn assert_hill_giant(state: &GameState, id: ObjectId, controller: PlayerId) {
         token.name, "Hill Giant",
         "{controller:?}'s token must be a Hill Giant"
     );
-    assert_eq!((token.power, token.toughness), (Some(3), Some(3)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(3), Some(3))
+    );
 }
 
 /// CR 616.1 + CR 614.5 + CR 101.4: P0's Halving Season and Primal Vigor both
@@ -2324,7 +2371,10 @@ fn death_by_dragons_season_and_reflection_into_automaton_asks_three_choices() {
     );
     for id in &p0_tokens {
         assert_eq!(
-            (state.objects[id].power, state.objects[id].toughness),
+            (
+                state.objects[id].power(Reader::Outside),
+                state.objects[id].toughness(Reader::Outside)
+            ),
             (Some(2), Some(2))
         );
     }
@@ -2333,8 +2383,8 @@ fn death_by_dragons_season_and_reflection_into_automaton_asks_three_choices() {
     assert_automaton_copy(state, p1_tokens[0], P1, "Beast");
     assert_eq!(
         (
-            state.objects[&p1_tokens[0]].power,
-            state.objects[&p1_tokens[0]].toughness
+            state.objects[&p1_tokens[0]].power(Reader::Outside),
+            state.objects[&p1_tokens[0]].toughness(Reader::Outside)
         ),
         (Some(2), Some(2))
     );
@@ -3090,14 +3140,14 @@ fn death_by_dragons_candidate_source_leaves_with_non_chooser_doubling_first() {
     candidate_source_leaves_with_non_chooser_prompt_stands(false);
 }
 
-/// CR 800.4b + CR 608.2f + CR 616.1 + CR 704.5a (P1-SBA): the chooser leaves
-/// via SBA while a token park exists — P0 casts Dragons targeting P2, P1
-/// controls Jinnie Fay. Documented sim: P1 is SBA-dead-but-undiscovered at 0
-/// life (state edit before the accept); P1 accepts while still in the game;
-/// the #962 net discovers the loss at the accept boundary with the substitute
-/// park live. The survivors continue: P0's Dragon, no P1 token, completion.
+/// CR 704.3 + CR 704.4 + CR 608.2f + CR 616.1: the chooser's loss is due while a
+/// token park exists — P0 casts Dragons targeting P2, P1 controls Jinnie Fay.
+/// P1's life total is made up, not from a printed play: the test writes it
+/// before the accept. P1 is still in the game until a player would receive priority,
+/// so P1 accepts, chooses the Cat and creates it in the one shared event with
+/// P0's Dragon. The spell then finishes and P1 loses (CR 704.5a), taking the Cat.
 #[test]
-fn death_by_dragons_chooser_leaves_via_sba_survivor_keeps_dragon() {
+fn death_by_dragons_chooser_at_zero_life_answers_before_the_loss() {
     let mut scenario = game();
     let jinnie = scenario
         .add_creature_from_oracle(P1, "Jinnie Fay, Jetmir's Second", 3, 4, JINNIE_FAY)
@@ -3109,7 +3159,7 @@ fn death_by_dragons_chooser_leaves_via_sba_survivor_keeps_dragon() {
 
     let _ = runner.cast(dragons).target_player(P2).resolve();
     assert_jinnie_optional_parked(&runner, jinnie);
-    // Documented sim: P1 is SBA-dead-but-undiscovered at 0 life.
+    // Made up, not from a printed play: P1 fell to 0 life earlier in this resolution.
     runner
         .state_mut()
         .players
@@ -3118,13 +3168,41 @@ fn death_by_dragons_chooser_leaves_via_sba_survivor_keeps_dragon() {
         .expect("P1")
         .life = 0;
     answer_optional(&mut runner, P1, jinnie, ACCEPT);
-    // P1 accepted while still in the game; the accept boundary discovered the
-    // loss through the SBA net — P1 never conceded.
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::ChooseOneOfBranch { player: P1, .. }
+        ),
+        "P1 at 0 life still chooses Cat or Dog, got {:?}",
+        runner.state().waiting_for
+    );
+    assert!(
+        !runner.state().players[1].is_eliminated,
+        "CR 104.3b: no player would receive priority yet"
+    );
+    let events = runner
+        .act(GameAction::ChooseBranch { index: 0 })
+        .expect("P1 chooses the Cat branch")
+        .events;
+    let (created, mut names): (Vec<ObjectId>, Vec<&str>) = events
+        .iter()
+        .filter_map(|event| match event {
+            GameEvent::TokenCreated {
+                object_id, name, ..
+            } => Some((*object_id, name.as_str())),
+            _ => None,
+        })
+        .unzip();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        ["Cat", "Dragon"],
+        "P1's chosen Cat is created with P0's Dragon"
+    );
     assert!(
         runner.state().players[1].is_eliminated,
-        "reach guard: P1 left the game via the SBA net"
+        "CR 704.5a: P1 loses once the spell has resolved"
     );
-    // No branch answer was ever submitted; the survivors continue.
     assert_clause_completed(&runner, dragons);
 
     let state = runner.state();
@@ -3133,7 +3211,7 @@ fn death_by_dragons_chooser_leaves_via_sba_survivor_keeps_dragon() {
     assert_dragon(state, p0_tokens[0], P0);
     assert!(
         controlled_tokens(state, P1).is_empty(),
-        "the departed chooser creates no tokens"
+        "CR 800.4a: P1's token left the game with P1"
     );
     assert!(
         controlled_tokens(state, P2).is_empty(),
@@ -3141,8 +3219,8 @@ fn death_by_dragons_chooser_leaves_via_sba_survivor_keeps_dragon() {
     );
     assert_eq!(
         last_created_sorted(state),
-        sorted(vec![p0_tokens[0]]),
-        "the created referent must be P0's Dragon"
+        sorted(created),
+        "the created referent is both tokens of the one event"
     );
 }
 

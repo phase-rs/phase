@@ -25,6 +25,7 @@ import init, {
   get_ai_action_proposal,
   get_ai_action_proposal_with_diagnostics,
   get_ai_tactical_action_proposal,
+  get_ai_loop_key_proposal,
   get_ai_tactical_action_proposal_with_diagnostics,
   get_ai_action_proposal_from_scores,
   get_ai_action_proposal_from_scores_with_diagnostics,
@@ -84,6 +85,7 @@ import * as engineWasm from "@wasm/engine";
 import {
   appliedSubmitResult,
   clearLocalInstallationInline,
+  decodeTrustedCheckpoint,
   isActionOutcome,
   type ActionRejection,
   type AiActionProposal,
@@ -109,6 +111,7 @@ import type {
 } from "./generated/interaction";
 import type { BracketDeckRequest, BracketEstimateRequest } from "../types/bracketEstimate";
 import { classifyInitFailure, type InitFailure } from "./init-envelope";
+import { isIncompatibleSaveRefusal } from "./restore-refusal";
 import { ENGINE_QUERIES, runEngineQuery, type EngineQueryName } from "./engine-queries";
 import { StateCodecRuntime } from "./state-codec-runtime";
 
@@ -166,7 +169,7 @@ type EngineRequest =
   | { type: "respondTakeback"; id: number; actor: number; approve: boolean; aiPlayers: number[] }
   | { type: "cancelTakeback"; id: number; actor: number }
   | { type: "pendingTakeback"; id: number }
-  | { type: "submitInteraction"; id: number; actor: number; submission: InteractionSubmission }
+  | { type: "submitInteraction"; id: number; actor: number; submission: InteractionSubmission; atMs?: number }
   | { type: "previewManaPayment"; id: number; actor: number; action: GameAction }
   | { type: "previewInteraction"; id: number; actor: number; request: InteractionPreviewRequest }
   | { type: "getState"; id: number }
@@ -180,6 +183,7 @@ type EngineRequest =
   | { type: "getAiActionProposal"; id: number; difficulty: string; playerId: number }
   | { type: "getAiActionProposalWithDiagnostics"; id: number; difficulty: string; playerId: number }
   | { type: "getAiTacticalActionProposal"; id: number; difficulty: string; playerId: number }
+  | { type: "getAiLoopKeyProposal"; id: number; seats: number[] }
   | { type: "getAiTacticalActionProposalWithDiagnostics"; id: number; difficulty: string; playerId: number }
   | { type: "getAiScoredCandidates"; id: number; difficulty: string; playerId: number; seed: number }
   | { type: "getAiActionProposalFromScores"; id: number; scoresJson: string; difficulty: string; playerId: number; seed: number }
@@ -257,6 +261,7 @@ type EngineResponse =
       message: string;
       bracketViolation?: true;
       engineOccupied?: true;
+      restoreIncompatible?: true;
       actionRejection?: ActionRejection;
     };
 
@@ -644,7 +649,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "submitInteraction": {
-        const outcome = submit_interaction_js(msg.actor, msg.submission);
+        const outcome = submit_interaction_js(msg.actor, msg.submission, msg.atMs);
         if (typeof outcome === "string") {
           error(msg.id, outcome);
           break;
@@ -657,11 +662,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
           rejectionError(msg.id, outcome.rejection);
           break;
         }
-        const actionResult = outcome.result as { events?: unknown[]; log_entries?: unknown[] };
-        result(msg.id, {
-          events: actionResult.events ?? [],
-          log_entries: actionResult.log_entries ?? [],
-        });
+        // The same unwrap the main-thread fallback uses, so both browser routes
+        // publish one contract: the choice's events and the engine's saying
+        // classification.
+        result(msg.id, appliedSubmitResult(outcome));
         break;
       }
 
@@ -805,6 +809,11 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
         break;
       }
 
+      case "getAiLoopKeyProposal": {
+        result(msg.id, get_ai_loop_key_proposal(Uint8Array.from(msg.seats)) ?? null);
+        break;
+      }
+
       case "getAiTacticalActionProposalWithDiagnostics": {
         result(msg.id, get_ai_tactical_action_proposal_with_diagnostics(msg.difficulty, msg.playerId) ?? null);
         break;
@@ -889,7 +898,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
 
       case "captureLocalCheckpoint": {
-        result(msg.id, capture_local_checkpoint(msg.expectedPosition));
+        const capture = capture_local_checkpoint(msg.expectedPosition) as LocalCaptureWire;
+        // Recovery can use the capture before (or without) an authorized write.
+        if (capture.kind === "captured") decodeTrustedCheckpoint(capture.json);
+        result(msg.id, capture);
         break;
       }
 
@@ -1102,6 +1114,10 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
       }
     }
   } catch (err) {
+    if (isIncompatibleSaveRefusal(err)) {
+      respond({ type: "error", id: msg.id, message: err.message, restoreIncompatible: true });
+      return;
+    }
     error(msg.id, err instanceof Error ? err.message : String(err));
   }
 };

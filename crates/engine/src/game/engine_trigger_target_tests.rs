@@ -463,6 +463,7 @@ fn vindictive_lich_discard_mode() -> AbilityDefinition {
             selection: CardSelectionMode::Chosen,
             unless_filter: None,
             filter: None,
+            min_count: 0,
         },
     )
 }
@@ -1000,6 +1001,7 @@ fn choose_target_action_advances_trigger_selection_from_engine_state() {
     ];
     let target_constraints = vec![TargetSelectionConstraint::DifferentTargetPlayers];
     let trigger_event = GameEvent::DamageDealt {
+        damage_batch_id: Default::default(),
         source_id: ObjectId(31),
         target: TargetRef::Object(ObjectId(99)),
         amount: 3,

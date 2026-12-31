@@ -2,6 +2,7 @@
 //! among opponents, not the caster's artifact count or the total artifact count.
 
 use engine::game::casting::display_spell_cost;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::counter::CounterType;
 use engine::types::identifiers::ObjectId;
@@ -131,7 +132,7 @@ fn investigators_journal_enters_with_greatest_per_player_creature_count() {
     assert_eq!(outcome.zone_of(journal), Zone::Battlefield);
     assert_eq!(
         outcome.state().objects[&journal]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("suspect".to_string()))
             .copied(),
         Some(3),

@@ -30,6 +30,8 @@ export interface LlmProviderCatalogEntry {
   displayName: string;
   defaultBaseUrl: string | null;
   defaultModel: string;
+  /** Absent when the protocol does not accept an output token limit. */
+  defaultMaxOutputTokens?: number;
   requiresApiKey: boolean;
   apiKeyUrl: string;
   models: LlmModelOption[];

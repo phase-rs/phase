@@ -66,7 +66,7 @@ fn checked_name_counts<'a>(
 /// immutable: legal post-board swaps are kept in `current_main`/`current_sideboard`.
 ///
 /// The commander family is untouched: its dedicated companion is an external
-/// slot that never joins a sideboard (CR 903.5e).
+/// slot that never joins a sideboard (CR 903.5f).
 fn restore_revealed_sideboard_companions(state: &mut GameState) {
     match state.format_config.companion_slot() {
         CompanionSlot::CommanderFamily => return,
@@ -288,7 +288,7 @@ pub fn handle_game_over_transition(state: &mut GameState) {
                 .or(Some(state.current_starting_player)),
         }
     };
-    state.waiting_for = between_games_sideboard_prompt(state, PlayerId(0));
+    state.set_waiting_for(between_games_sideboard_prompt(state, PlayerId(0)));
 }
 
 /// The game of the match whose position `state` holds: the game in progress,
@@ -350,26 +350,99 @@ pub fn apply_trusted_match_forfeit(
     });
     state.sideboard_submitted.clear();
     state.next_game_chooser = None;
-    state.waiting_for = WaitingFor::GameOver {
+    state.set_waiting_for(WaitingFor::GameOver {
         winner: Some(winner),
-    };
+    });
 
     // The admitted, recorded match forfeit is a terminal authority of its own.
     // Retire the abandoned resolution here, outside any active resolver, without
     // manufacturing a game result or running the spell's remaining instructions.
     super::elimination::retire_finished_game_resolution(state);
 
-    // CR 104.1 + CR 723.1: a match forfeit does not go through
+    // CR 104.1 + CR 724.1: a match forfeit does not go through
     // `elimination::end_game`, so it ends player control itself.
     crate::game::turn_control::end_all_player_control(state);
     // A trusted match forfeit changes the delivered rules state outside the action boundary
     // (no `apply` wraps it), and the revision is the clients' staleness key, so the forfeit
     // advances it itself.
     crate::game::public_state::bump_state_revision(state);
+    // For the same reason it reconciles the prompts itself: a finished match
+    // asks nobody for a decision, so the interrupted prompt's slot must go.
+    crate::game::interaction::ensure_interaction_authority(state);
 
     Ok(vec![GameEvent::GameOver {
         winner: Some(winner),
     }])
+}
+
+/// Games a seat must win to take a two-seat match of `match_type`.
+fn wins_to_take_match(match_type: MatchType) -> u8 {
+    match match_type {
+        MatchType::Bo1 => 1,
+        MatchType::Bo3 => 2,
+    }
+}
+
+/// Ends a two-seat match with an outcome the organized event decided outside
+/// the game, such as a drop that settled the pairing before the match's own
+/// result was recorded. The event's outcome supersedes the games', so unlike
+/// [`apply_trusted_match_forfeit`] it also applies to a match the games already
+/// completed, and it may name no winner (an event that ended with the match
+/// unresolved). Games already won stay in the score as the match's history; a
+/// named winner is credited with the games needed to take the match.
+///
+/// Like a forfeit this is not a `GameAction`: only a transport that holds the
+/// event's settlement may apply it. Returns no events when the state already
+/// shows this outcome.
+pub fn apply_trusted_match_settlement(
+    state: &mut GameState,
+    winner: Option<PlayerId>,
+) -> Result<Vec<GameEvent>, String> {
+    if state.players.len() != 2 {
+        return Err("Match settlements require exactly two players".to_string());
+    }
+    let forfeiting_player = match winner {
+        Some(PlayerId(0)) => Some(PlayerId(1)),
+        Some(PlayerId(1)) => Some(PlayerId(0)),
+        Some(_) => return Err("Settled winner is not a match seat".to_string()),
+        None => None,
+    };
+    if state.match_phase == MatchPhase::Completed
+        && state.waiting_for == (WaitingFor::GameOver { winner })
+    {
+        return Ok(Vec::new());
+    }
+
+    let needed = wins_to_take_match(state.match_config.match_type);
+    match winner {
+        Some(PlayerId(0)) => state.match_score.p0_wins = state.match_score.p0_wins.max(needed),
+        Some(_) => state.match_score.p1_wins = state.match_score.p1_wins.max(needed),
+        None => {}
+    }
+    state.match_phase = MatchPhase::Completed;
+    state.match_forfeit_result =
+        winner
+            .zip(forfeiting_player)
+            .map(|(winner, forfeiting_player)| MatchForfeitResult {
+                winner,
+                forfeiting_player,
+                cause: MatchForfeitCause::EventSettlement,
+            });
+    state.sideboard_submitted.clear();
+    state.next_game_chooser = None;
+    state.set_waiting_for(WaitingFor::GameOver { winner });
+
+    // The settlement is a terminal authority of its own, entered outside any
+    // active resolver, as `apply_trusted_match_forfeit` is.
+    super::elimination::retire_game_resolution(state);
+    // CR 104.1 + CR 724.1: the match is over, so player control ends with it.
+    crate::game::turn_control::end_all_player_control(state);
+    // Outside the action boundary: advance the clients' staleness key and
+    // reconcile the prompts here, as the forfeit does.
+    crate::game::public_state::bump_state_revision(state);
+    crate::game::interaction::ensure_interaction_authority(state);
+
+    Ok(vec![GameEvent::GameOver { winner }])
 }
 
 /// CR 100.2a / CR 100.4a / CR 100.5: the size bounds a between-games
@@ -517,7 +590,7 @@ pub fn handle_submit_sideboard(
             next_unsubmitted_sideboard_player(state).unwrap_or_else(|| opponent(player)),
         )
     };
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     Ok(waiting_for)
 }
 
@@ -544,7 +617,7 @@ fn restart_between_games_with_starting_player(
     // Same reason for the Undo window: no later state may share a window with this game's
     // checkpoints.
     next_state.undo_window = state.undo_window;
-    // CR 732.2a: the between-games rebuild is a fresh `GameState::new` (loop_detection
+    // CR 733.2a: the between-games rebuild is a fresh `GameState::new` (loop_detection
     // defaults Off), so adopt the match config through the single authority — a raw
     // `next_state.match_config = …` would copy the struct but leave the runtime
     // `loop_detection` flag at the default, silently dropping the opt-in for game 2/3 of
@@ -553,6 +626,7 @@ fn restart_between_games_with_starting_player(
     next_state.set_match_config(state.match_config);
     next_state.match_phase = MatchPhase::InGame;
     next_state.match_score = state.match_score;
+    next_state.game_record = super::game_record::carried_to_next_game(state);
     next_state.game_number = state.game_number;
     next_state.current_starting_player = starting_player;
     // If the game is drawn, this chooser gets to choose again. Archenemy fixes
@@ -574,7 +648,7 @@ fn restart_between_games_with_starting_player(
     //
     // No CR annotation: debug capability implements no game rule (see
     // `visibility.rs` — "CR is silent; this is an out-of-game capability").
-    // In particular this is NOT covered by the CR 732.2a note above.
+    // In particular this is NOT covered by the CR 733.2a note above.
     next_state.debug_mode = state.debug_mode;
     next_state.debug_permitted = state.debug_permitted.clone();
 
@@ -596,6 +670,10 @@ fn restart_between_games_with_starting_player(
     // resolves to no token — and the database-derived registries below are
     // never rebuilt.
     next_state.card_db = state.card_db.clone();
+    next_state.card_identity_rules = state.card_identity_rules;
+    next_state.copied_card_data = state.copied_card_data;
+    next_state.stored_face_cleanup_rules = state.stored_face_cleanup_rules;
+    next_state.solved_trigger_rules = state.solved_trigger_rules;
 
     load_next_game_decks(&mut next_state, &payload, &state.deck_pools);
     for (next, current) in next_state.players.iter_mut().zip(&state.players) {
@@ -649,7 +727,7 @@ fn restart_between_games_with_starting_player(
 
     let waiting_for = start.waiting_for.clone();
     *state = next_state;
-    state.waiting_for = waiting_for.clone();
+    state.set_waiting_for(waiting_for.clone());
     if let Some(session) = interaction_session {
         // Same `debug_assert` discipline as `ensure_interaction_authority`: the only
         // failure is decimal-serial exhaustion, which must not fail a live match.
@@ -783,6 +861,39 @@ mod tests {
         DeckEntry { card, count }
     }
 
+    /// A forfeit interrupts whoever was being asked for a decision. No prompt
+    /// may outlive the match: deriving a viewer's interaction from the finished
+    /// state checks that the bound slots match it.
+    #[test]
+    fn a_trusted_match_forfeit_retires_the_interrupted_prompt() {
+        for cause in [
+            MatchForfeitCause::MatchConcede,
+            MatchForfeitCause::HostKick,
+            MatchForfeitCause::DisconnectedForfeit,
+        ] {
+            let mut state = GameState::new_two_player(7);
+            state.match_config.match_type = MatchType::Bo3;
+            state.waiting_for = WaitingFor::Priority {
+                player: PlayerId(0),
+            };
+            crate::game::interaction::bind_interaction_authority(
+                &mut state,
+                crate::types::interaction::InteractionSessionId("forfeit-test".to_string()),
+            )
+            .expect("bind");
+            assert_eq!(
+                state.active_interaction_slots.len(),
+                1,
+                "reach guard: a player is being asked for a decision"
+            );
+
+            apply_trusted_match_forfeit(&mut state, PlayerId(1), cause).expect("forfeit");
+
+            assert!(state.active_interaction_slots.is_empty(), "{cause:?}");
+            crate::game::interaction::derive_viewer_interaction(&state, &state, PlayerId(0));
+        }
+    }
+
     #[test]
     fn bo3_progression_reaches_match_completion() {
         let mut state = GameState::new_two_player(7);
@@ -859,7 +970,7 @@ mod tests {
         );
     }
 
-    /// CR 723.1: a two-seat game in a live match with one player-control effect
+    /// CR 724.1: a two-seat game in a live match with one player-control effect
     /// over the active seat. The controller is deliberately *not* the active
     /// player: a latch whose controller is the active seat routes every seat to
     /// itself and reads identically to no latch at all.
@@ -895,12 +1006,12 @@ mod tests {
         assert_eq!(
             state.turn_decision_controller,
             Some(controller),
-            "reach guard: CR 723.1 control is live before the game ends"
+            "reach guard: CR 724.1 control is live before the game ends"
         );
         state
     }
 
-    /// CR 104.1 + CR 723.1: no player-control effect survives the game, in any of
+    /// CR 104.1 + CR 724.1: no player-control effect survives the game, in any of
     /// the places one is recorded. `clause` names what the calling row discriminates.
     fn assert_no_control_survives(state: &GameState, clause: &str) {
         assert_eq!(
@@ -925,7 +1036,7 @@ mod tests {
         );
     }
 
-    /// CR 104.1 + CR 723.1: a match forfeit does not go through
+    /// CR 104.1 + CR 724.1: a match forfeit does not go through
     /// `elimination::end_game`, so it ends player control itself.
     #[test]
     fn a_trusted_match_forfeit_ends_player_control() {
@@ -982,6 +1093,103 @@ mod tests {
             MatchForfeitCause::MatchConcede,
         )
         .is_err());
+        assert_eq!(state, before);
+    }
+
+    /// A completed Bo3 the games gave seat 0, as the engine leaves it.
+    fn bo3_won_by_seat_zero() -> GameState {
+        let mut state = GameState::new_two_player(7);
+        state.match_config.match_type = MatchType::Bo3;
+        state.match_phase = MatchPhase::Completed;
+        state.match_score.p0_wins = 2;
+        state.match_score.p1_wins = 1;
+        state.waiting_for = WaitingFor::GameOver {
+            winner: Some(PlayerId(0)),
+        };
+        state
+    }
+
+    #[test]
+    fn a_settlement_replaces_the_outcome_of_a_completed_match() {
+        let mut state = bo3_won_by_seat_zero();
+        let before = state.state_revision;
+
+        let events = apply_trusted_match_settlement(&mut state, Some(PlayerId(1)))
+            .expect("a two-seat match can be settled");
+
+        assert_eq!(
+            events,
+            vec![GameEvent::GameOver {
+                winner: Some(PlayerId(1))
+            }]
+        );
+        assert_eq!(
+            state.waiting_for,
+            WaitingFor::GameOver {
+                winner: Some(PlayerId(1))
+            }
+        );
+        assert_eq!(state.match_phase, MatchPhase::Completed);
+        // The games won stay as history; the settled winner takes the match.
+        assert_eq!(state.match_score.p0_wins, 2);
+        assert_eq!(state.match_score.p1_wins, 2);
+        assert_eq!(
+            state.match_forfeit_result,
+            Some(MatchForfeitResult {
+                winner: PlayerId(1),
+                forfeiting_player: PlayerId(0),
+                cause: MatchForfeitCause::EventSettlement,
+            })
+        );
+        assert!(state.state_revision > before);
+    }
+
+    #[test]
+    fn a_settlement_credits_the_games_a_bo1_needs() {
+        let mut state = GameState::new_two_player(7);
+        state.match_config.match_type = MatchType::Bo1;
+
+        apply_trusted_match_settlement(&mut state, Some(PlayerId(0))).expect("settled");
+
+        assert_eq!(state.match_score.p0_wins, 1);
+        assert_eq!(state.match_score.p1_wins, 0);
+        assert_eq!(state.match_phase, MatchPhase::Completed);
+    }
+
+    #[test]
+    fn a_settlement_without_a_winner_ends_a_game_in_progress() {
+        let mut state = GameState::new_two_player(7);
+        state.match_config.match_type = MatchType::Bo3;
+        state.match_score.p0_wins = 1;
+        let score = state.match_score;
+
+        let events = apply_trusted_match_settlement(&mut state, None).expect("settled");
+
+        assert_eq!(events, vec![GameEvent::GameOver { winner: None }]);
+        assert_eq!(state.waiting_for, WaitingFor::GameOver { winner: None });
+        assert_eq!(state.match_phase, MatchPhase::Completed);
+        assert_eq!(state.match_score, score);
+        assert_eq!(state.match_forfeit_result, None);
+    }
+
+    #[test]
+    fn a_settlement_matching_the_outcome_changes_nothing() {
+        let mut state = bo3_won_by_seat_zero();
+        let before = state.clone();
+
+        let events =
+            apply_trusted_match_settlement(&mut state, Some(PlayerId(0))).expect("settled");
+
+        assert!(events.is_empty());
+        assert_eq!(state, before);
+    }
+
+    #[test]
+    fn a_settlement_rejects_a_winner_outside_the_match_without_mutation() {
+        let mut state = bo3_won_by_seat_zero();
+        let before = state.clone();
+
+        assert!(apply_trusted_match_settlement(&mut state, Some(PlayerId(2))).is_err());
         assert_eq!(state, before);
     }
 
@@ -1316,7 +1524,7 @@ mod tests {
         assert!(!matches!(choose.waiting_for, WaitingFor::GameOver { .. }));
     }
 
-    /// CR 732.2a opt-in persistence across the ENGINE between-games rebuild. A Bo3 match
+    /// CR 733.2a opt-in persistence across the ENGINE between-games rebuild. A Bo3 match
     /// created with the detector Interactive (projected onto `loop_detection` by
     /// `set_match_config`) must KEEP it Interactive after `restart_between_games_with_starting_player` builds a fresh
     /// `GameState::new` for game 2. This guards the engine `match_flow` rebuild — distinct
@@ -1368,6 +1576,12 @@ mod tests {
         state.game_number = 2;
         state.next_game_chooser = Some(PlayerId(1));
         state.sideboard_submitted.clear();
+        // A replayed older match keeps its clean-up rule in the rebuilt game (CR 400.7).
+        state.stored_face_cleanup_rules =
+            crate::types::game_state::StoredFaceCleanupRules::StaysInStoredFace;
+        // CR 702.169c: and its reading of a Case's "Solved" triggered ability.
+        state.solved_trigger_rules =
+            crate::types::game_state::SolvedTriggerRules::AlsoWhileUnsolved;
         state.waiting_for = WaitingFor::BetweenGamesSideboard {
             player: PlayerId(0),
             game_number: 2,
@@ -1418,6 +1632,14 @@ mod tests {
         assert_eq!(
             state.match_config.loop_detection,
             LoopDetectionMode::Interactive
+        );
+        assert_eq!(
+            state.stored_face_cleanup_rules,
+            crate::types::game_state::StoredFaceCleanupRules::StaysInStoredFace
+        );
+        assert_eq!(
+            state.solved_trigger_rules,
+            crate::types::game_state::SolvedTriggerRules::AlsoWhileUnsolved
         );
     }
 

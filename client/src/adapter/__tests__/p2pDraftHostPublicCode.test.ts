@@ -2,7 +2,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { P2PDraftHost } from "../p2p-draft-host";
 import type { DraftProcedure } from "../draft-adapter";
-import { draftProcedureFixture } from "./draftProcedureFixture";
+import { draftLobbyMetadataFixture, draftProcedureFixture } from "./draftProcedureFixture";
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 /**
  * THE PUBLIC DRAFT CODE MUST NOT ENCODE THE PRIVATE SEED.
@@ -74,6 +80,7 @@ describe("P2PDraftHost public draft code", () => {
     );
     (host as unknown as { adapter: unknown }).adapter = {
       draftProcedure: vi.fn(async () => procedure),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
       createMultiplayerDraft,
       getViewForSeat: vi.fn(async () => ({ status: "Lobby" })),
       loadCardDatabase: vi.fn(async () => 0),

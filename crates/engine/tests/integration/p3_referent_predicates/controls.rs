@@ -5,6 +5,7 @@
 
 use super::fixture::*;
 use super::oracle::*;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::events::{GameEvent, PlayerActionKind};
@@ -271,7 +272,11 @@ fn p3s2a_ctl_burning_hands_six_damage_iff_target_is_green() {
             }]);
             b.id()
         });
-        assert_eq!(r.state().objects[&v].damage_marked, dmg, "green {green}");
+        assert_eq!(
+            r.state().objects[&v].damage_marked(Reader::Outside),
+            dmg,
+            "green {green}"
+        );
     }
 }
 

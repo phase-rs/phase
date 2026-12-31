@@ -37,6 +37,21 @@ afterEach(() => {
 });
 
 describe("OptionalCostModalContent (issue #454)", () => {
+  it("keeps only the decline for a restored replicate offer without a mana cost", () => {
+    const wait = kickerWaitingFor(0);
+    wait.data.origin = "Replicate";
+    wait.data.cost = {
+      type: "Optional",
+      data: { cost: { type: "Mana", cost: { type: "NoCost" } }, repeatable: true },
+    };
+    const dispatch = renderModal(wait);
+    expect(screen.queryByRole("button", { name: /^Pay/ })).toBeNull();
+    expect(screen.queryByText(/\{0\}/)).toBeNull();
+    expect(screen.queryByRole("img", { name: "0" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    expect(dispatch.mock.calls).toEqual([[{ type: "DecideOptionalCost", data: { index: 1 } }]]);
+  });
+
   it.each([
     {
       times: 0,

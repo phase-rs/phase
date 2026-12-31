@@ -73,10 +73,10 @@ fn make_enchantment(runner: &mut GameRunner, id: ObjectId) {
         .core_types
         .retain(|t| *t != CoreType::Creature);
     obj.card_types.core_types.push(CoreType::Enchantment);
-    obj.power = None;
-    obj.toughness = None;
-    obj.base_power = None;
-    obj.base_toughness = None;
+    obj.set_power(None);
+    obj.set_toughness(None);
+    obj.set_copiable_base_power(None);
+    obj.set_copiable_base_toughness(None);
     obj.base_card_types = obj.card_types.clone();
 }
 
@@ -101,10 +101,10 @@ fn add_board_filler(
     let obj = runner.state_mut().objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(core_type);
     if core_type == CoreType::Creature {
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
     obj.base_card_types = obj.card_types.clone();
     id

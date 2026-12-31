@@ -24,7 +24,17 @@ function setViewport(width: number, height: number) {
   Object.defineProperty(window, "innerHeight", { configurable: true, value: height });
 }
 
+const realMatchMedia = window.matchMedia.bind(window);
+
+/** happy-dom has no touch screen: says whether the pointer is a finger. */
+function setPointer(coarse: boolean) {
+  vi.spyOn(window, "matchMedia").mockImplementation((query) => query === "(pointer: coarse)"
+    ? { matches: coarse, media: query, addEventListener: () => {}, removeEventListener: () => {} } as unknown as MediaQueryList
+    : realMatchMedia(query));
+}
+
 beforeEach(() => {
+  setPointer(true);
   useGameStore.setState({ waitingFor: null });
   // No WebGL in happy-dom: static faces, which land at once.
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
@@ -164,7 +174,7 @@ describe("DiceRollOverlay fits a wide roll inside the board", () => {
     rowWidth(() => 200);
     render(<DiceRollOverlay />);
     await act(async () => { useUiStore.setState({ diceRoll: CONTEST }); });
-    // Two dice and one 32 px gap in 200 px.
-    expect(dieSizes()).toEqual([84, 84]);
+    // The 320 px screen is short, so the roll packs tighter: two dice, one 22 px gap and a 24 px margin in 200 px.
+    expect(dieSizes()).toEqual([77, 77]);
   });
 });

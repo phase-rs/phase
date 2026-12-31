@@ -6,6 +6,7 @@
 //! after nonlethal damage.
 
 use crate::support::shared_card_db;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -59,8 +60,13 @@ fn hercules_gets_counters_only_for_the_first_damage_this_turn() {
     runner.act(GameAction::PassPriority).unwrap();
     let creature = &runner.state().objects[&hercules];
     assert_eq!(creature.zone, Zone::Battlefield);
-    assert_eq!(creature.damage_marked, 4);
-    assert_eq!(creature.counters.get(&CounterType::Plus1Plus1), Some(&2));
+    assert_eq!(creature.damage_marked(Reader::Outside), 4);
+    assert_eq!(
+        creature
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&2)
+    );
     assert!(runner.state().stack.is_empty());
     assert!(matches!(
         runner.state().waiting_for,

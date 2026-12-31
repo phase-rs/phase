@@ -2,6 +2,7 @@
 //! library and shuffle their hand into that library. Battlefield permanents must
 //! stay in play.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::card_type::CoreType;
 use engine::types::counter::CounterType;
@@ -36,8 +37,9 @@ fn jace_minus_twelve_exiles_library_and_shuffles_hand_without_touching_permanent
         let obj = state.objects.get_mut(&jace).expect("jace");
         obj.card_types.core_types = vec![CoreType::Planeswalker];
         obj.base_card_types = obj.card_types.clone();
-        obj.loyalty = Some(20);
-        obj.counters.insert(CounterType::Loyalty, 20);
+        obj.set_loyalty(Some(20));
+        obj.counters_mut(Reader::Outside)
+            .insert(CounterType::Loyalty, 20);
     }
 
     let outcome = runner.activate(jace, 3).target_player(P1).resolve();

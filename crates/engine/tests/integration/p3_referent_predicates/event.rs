@@ -4,6 +4,7 @@
 
 use super::fixture::*;
 use super::oracle::*;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
@@ -233,7 +234,7 @@ fn p3s2a_prismari_mv4_cast_is_unblockable_with_no_counter() {
     assert_eq!(plus_counters(r.state(), p), 0, "MV 4 < 5: no counter");
 }
 
-/// CR 715.3b + CR 608.2h: both readers see Fertile Footsteps (MV 3) after
+/// CR 716.3b + CR 608.2h: both readers see Fertile Footsteps (MV 3) after
 /// Reject Imperfection counters it, not the Beanstalk Giant (MV 7) in the graveyard.
 #[test]
 fn countered_adventure_keeps_its_spell_face_for_both_mana_value_gates() {
@@ -493,7 +494,7 @@ fn p3s2a_deekah_tokens_carry_the_triggering_spells_mana_value() {
         .values()
         .filter(|o| o.zone == Zone::Battlefield && o.is_token && o.controller == P0)
         .map(|o| {
-            o.counters
+            o.counters(Reader::Outside)
                 .get(&engine::types::counter::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)

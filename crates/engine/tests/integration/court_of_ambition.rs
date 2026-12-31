@@ -15,7 +15,7 @@
 //!      the controller (or to only the first opponent) would let one decision
 //!      speak for the table.
 //!
-//!   2. **The monarch "instead" swap** (CR 614.15 + CR 608.2c + CR 725.1). The
+//!   2. **The monarch "instead" swap** (CR 614.15 + CR 608.2c + CR 726.1). The
 //!      rider replaces BOTH halves of the printed instruction — the life total
 //!      AND the unless-cost. An additive rider would drain 3 *and* 6, and a
 //!      rider that swapped only the life amount would still ask for one card.
@@ -37,6 +37,7 @@ use engine::types::ability::{AbilityCost, QuantityExpr};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
+use engine::types::log::{LogCategory, LogImportance, LogSegment, LogVisibility};
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
@@ -211,7 +212,7 @@ fn court_of_ambition_non_monarch_opponent_paying_discards_one_and_keeps_life() {
     assert_eq!(hand_size(&runner, P1), 2, "exactly one card was discarded");
 }
 
-/// CR 614.15 + CR 725.1: while the controller is the monarch, the rider
+/// CR 614.15 + CR 726.1: while the controller is the monarch, the rider
 /// REPLACES the printed instruction — the demand becomes two cards, and
 /// declining costs 6 life, not 3 and not 9 (which is what an additive rider
 /// would produce).
@@ -238,7 +239,7 @@ fn court_of_ambition_monarch_branch_demands_two_cards_and_drains_six() {
     );
 }
 
-/// CR 109.5 + CR 725.1: "you're the monarch" on this ability means its
+/// CR 109.5 + CR 726.1: "you're the monarch" on this ability means its
 /// controller, not merely that any player is monarch.
 #[test]
 fn court_of_ambition_opponent_monarch_uses_non_monarch_branch() {
@@ -348,7 +349,7 @@ fn court_of_ambition_polls_each_opponent_independently() {
     assert_eq!(life(&runner, P0), 20, "the controller is never the subject");
 }
 
-/// CR 725.1: the ETB half. Cast from hand so the enters trigger actually fires
+/// CR 726.1: the ETB half. Cast from hand so the enters trigger actually fires
 /// (a scenario-seeded permanent does not), and confirm the controller takes the
 /// monarch designation.
 #[test]
@@ -379,8 +380,19 @@ fn court_of_ambition_etb_makes_its_controller_the_monarch() {
         "fixture reach-guard: nobody is the monarch before the cast"
     );
 
-    runner.cast(court).resolve();
-    runner.advance_until_stack_empty();
+    runner.cast(court).commit();
+    let mut special_rows = Vec::new();
+    for _ in 0..4 {
+        let resolved = runner
+            .act(GameAction::PassPriority)
+            .expect("resolve Court of Ambition and its enters trigger");
+        special_rows.extend(
+            resolved
+                .log_entries
+                .into_iter()
+                .filter(|row| row.category == LogCategory::Special),
+        );
+    }
 
     assert_eq!(
         runner.state().objects[&court].zone,
@@ -392,4 +404,24 @@ fn court_of_ambition_etb_makes_its_controller_the_monarch() {
         Some(P0),
         "the enters trigger makes its controller the monarch"
     );
+    assert!(runner.state().stack.is_empty());
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::Priority { .. }
+    ));
+    let [row] = special_rows.as_slice() else {
+        panic!("expected one monarch row, got {special_rows:?}");
+    };
+    assert_eq!(
+        row.segments,
+        [
+            LogSegment::PlayerName {
+                player_id: P0,
+                name: "Player 1".into()
+            },
+            LogSegment::Text(" is the monarch".into()),
+        ]
+    );
+    assert_eq!(row.presentation.importance, LogImportance::Context);
+    assert_eq!(row.presentation.visibility, LogVisibility::Public);
 }

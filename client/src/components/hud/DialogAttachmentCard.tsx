@@ -17,6 +17,7 @@ import {
 } from "../../viewmodel/cardActionChoice.ts";
 import { COUNTER_COLORS, formatCounterType } from "../../viewmodel/cardProps.ts";
 import { getWaitingForObjectChoiceIds } from "../../viewmodel/gameStateView.ts";
+import { TARGET_MARK } from "../../viewmodel/boardAffordance.ts";
 import { CardImage } from "../card/CardImage.tsx";
 import { CounterTooltip } from "../ui/CounterTooltip.tsx";
 
@@ -179,7 +180,7 @@ export function DialogAttachmentCard({ objectId, widthPx, readOnly = false, onDi
   const glowClass = choosing
     ? ""
     : isValidTarget
-      ? "outline outline-2 outline-black/80 ring-4 ring-lime-300 shadow-[0_0_18px_6px_rgba(190,242,100,0.72),inset_0_0_18px_4px_rgba(190,242,100,0.22)]"
+      ? TARGET_MARK
       : isActivatable
         ? "ring-2 ring-cyan-400 shadow-[0_0_14px_4px_rgba(34,211,238,0.55)]"
         : "";
@@ -232,7 +233,7 @@ export function DialogAttachmentCard({ objectId, widthPx, readOnly = false, onDi
         <div className="absolute right-1 top-1 z-[60] flex flex-col gap-0.5">
           {counters.map((row) => {
             const type = row.counter;
-            // CR 732.2a / CR 701.34a: an accepted counter-growth loop pumps this counter
+            // CR 733.2a / CR 701.34a: an accepted counter-growth loop pumps this counter
             // unboundedly — render ∞ instead of the (still-finite) real count.
             const unbounded = isUnbounded(row);
             return (

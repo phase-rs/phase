@@ -34,6 +34,7 @@
 //!     about the triggering object, it uses last-known information.
 
 use super::rules::{GameScenario, Phase, WaitingFor, Zone, P0};
+use engine::game::object_reads::Reader;
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -56,7 +57,7 @@ fn counters(runner: &super::rules::GameRunner, id: ObjectId, ct: &CounterType) -
         .state()
         .objects
         .get(&id)
-        .and_then(|o| o.counters.get(ct).copied())
+        .and_then(|o| o.counters(Reader::Outside).get(ct).copied())
         .unwrap_or(0)
 }
 

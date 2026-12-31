@@ -1,5 +1,6 @@
 //! Real Oracle activation timing and actor permissions for `any upkeep step`.
 
+use engine::game::object_reads::Reader;
 use engine::game::restrictions::check_activation_restrictions;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityKind, ActivationRestriction};
@@ -124,7 +125,9 @@ fn opponent_can_activate_any_player_abilities_only_during_either_upkeep() {
                 if phase == Phase::Upkeep {
                     runner.activate(source, index).resolve();
                     assert_eq!(
-                        runner.state().objects[&source].counters.get(&counter),
+                        runner.state().objects[&source]
+                            .counters(Reader::Outside)
+                            .get(&counter),
                         Some(&1),
                         "P1 must remove a counter from {name} during {active_player:?}'s upkeep"
                     );

@@ -16,6 +16,7 @@
 //! that prevented ALL damage from any source to any target in the entire game.
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{FilterProp, PreventionAmount, ShieldKind, TargetFilter, TypedFilter};
 use engine::types::actions::GameAction;
@@ -210,7 +211,7 @@ fn goblin_furrier_damage_to_snow_creature_is_prevented_while_snow_creature_damag
 
     // Yeti takes 0 damage because Furrier's damage to snow creatures is prevented
     assert_eq!(
-        runner.state().objects[&yeti].damage_marked,
+        runner.state().objects[&yeti].damage_marked(Reader::Outside),
         0,
         "Ohran Yeti must have taken 0 marked damage from Goblin Furrier"
     );
@@ -322,7 +323,7 @@ fn goblin_furrier_blocking_snow_creature_prevents_furrier_damage_only() {
     runner.advance_until_stack_empty();
 
     assert_eq!(
-        runner.state().objects[&yeti].damage_marked,
+        runner.state().objects[&yeti].damage_marked(Reader::Outside),
         0,
         "Ohran Yeti must have taken 0 marked damage from blocking Goblin Furrier"
     );
@@ -405,7 +406,7 @@ fn indentured_oaf_damage_to_red_creature_is_prevented_while_red_creature_damages
 
     // Raider takes 0 damage because Oaf's damage to red creatures is prevented
     assert_eq!(
-        runner.state().objects[&raider].damage_marked,
+        runner.state().objects[&raider].damage_marked(Reader::Outside),
         0,
         "Goblin Raider must have taken 0 marked damage from Indentured Oaf"
     );
@@ -417,7 +418,7 @@ fn indentured_oaf_damage_to_red_creature_is_prevented_while_red_creature_damages
 
     // Indentured Oaf takes 2 damage from Raider (not prevented)
     assert_eq!(
-        runner.state().objects[&oaf].damage_marked,
+        runner.state().objects[&oaf].damage_marked(Reader::Outside),
         2,
         "Indentured Oaf must have taken 2 marked damage from Goblin Raider"
     );
@@ -463,7 +464,7 @@ fn indentured_oaf_deals_combat_damage_normally_to_nonred_creature() {
 
     // Bears deals 2 damage to Indentured Oaf -> Oaf survives with 2 damage marked
     assert_eq!(
-        runner.state().objects[&oaf].damage_marked,
+        runner.state().objects[&oaf].damage_marked(Reader::Outside),
         2,
         "Indentured Oaf must take 2 damage from Grizzly Bears"
     );

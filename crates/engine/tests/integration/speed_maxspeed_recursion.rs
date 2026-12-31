@@ -60,6 +60,7 @@ use engine::game::casting::spell_objects_available_to_cast;
 use engine::game::combat::{can_block_pair, creature_cant_attack};
 use engine::game::keywords::object_has_effective_keyword_kind;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::speed::{has_max_speed, increase_speed};
 use engine::types::ability::{
@@ -148,7 +149,7 @@ fn derived_power(runner: &mut engine::game::scenario::GameRunner, beater: Object
         .objects
         .get(&beater)
         .expect("beater exists")
-        .power
+        .power(Reader::Outside)
         .expect("creature has power")
 }
 
@@ -299,9 +300,13 @@ fn gastal_raider_continuous_pt_and_menace_track_controller_speed() {
     evaluate_layers(runner.state_mut());
     {
         let obj = runner.state().objects.get(&gastal).expect("gastal exists");
-        assert_eq!(obj.power, Some(2), "controller below max speed: base power");
         assert_eq!(
-            obj.toughness,
+            obj.power(Reader::Outside),
+            Some(2),
+            "controller below max speed: base power"
+        );
+        assert_eq!(
+            obj.toughness(Reader::Outside),
             Some(1),
             "controller below max speed: base toughness"
         );
@@ -320,12 +325,12 @@ fn gastal_raider_continuous_pt_and_menace_track_controller_speed() {
     {
         let obj = runner.state().objects.get(&gastal).expect("gastal exists");
         assert_eq!(
-            obj.power,
+            obj.power(Reader::Outside),
             Some(3),
             "controller at max speed: +1/+1 must apply"
         );
         assert_eq!(
-            obj.toughness,
+            obj.toughness(Reader::Outside),
             Some(2),
             "controller at max speed: +1/+1 must apply"
         );

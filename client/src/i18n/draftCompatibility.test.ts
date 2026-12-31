@@ -21,6 +21,11 @@ const REQUIRED_LEAF_PATHS = [
   "podError.incompatible",
   "podError.retry",
   "podError.unreadable",
+  "podError.selectSetFirst",
+  "podError.displayNameRequired",
+  "podError.roomCodeRequired",
+  "landing.serverPodInProgress",
+  "landing.serverPodLabel",
   "hostControls.pauseDraft",
   "hostControls.resumeDraft",
 ] as const;

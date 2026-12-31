@@ -127,6 +127,8 @@ vi.mock("../../services/nativeEngineSocket", () => ({ NativeEngineSocket: class 
 // jsdom has no IndexedDB, so these launches start with none pending.
 vi.mock("../../services/gamePersistence", async (importOriginal) => ({
   ...await importOriginal<typeof import("../../services/gamePersistence")>(),
+  loadGameStrict: vi.fn(async () => null),
+  loadP2PHostSessionStrict: vi.fn(async () => null),
   loadFullTerminalCleanupStrict: vi.fn(async () => null),
 }));
 

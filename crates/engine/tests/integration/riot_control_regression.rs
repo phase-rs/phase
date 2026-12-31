@@ -70,6 +70,7 @@ fn riot_control_chain_gains_life_and_prevents_damage() {
             scope: PreventionScope::AllDamage,
             damage_source_filter: None,
             prevention_duration: None,
+            lifetime: engine::types::ability::RedirectionLifetime::Continuous,
         },
         vec![],
         riot_control,

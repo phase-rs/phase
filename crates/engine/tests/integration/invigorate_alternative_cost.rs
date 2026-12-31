@@ -15,6 +15,7 @@ use engine::ai_support::{
     PaymentContinuationBatchStatus, PaymentContinuationRoot, PaymentContinuationState,
 };
 use engine::game::casting::can_cast_object_now;
+use engine::game::object_reads::Reader;
 use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::turn_control::authorized_submitter;
@@ -239,7 +240,7 @@ fn cast_loop(
 }
 
 fn power(runner: &GameRunner, id: ObjectId) -> Option<i32> {
-    runner.state().objects[&id].power
+    runner.state().objects[&id].power(Reader::Outside)
 }
 
 fn tapped(runner: &GameRunner, id: ObjectId) -> bool {
@@ -1607,12 +1608,15 @@ fn v20_alternative_cast_owes_spheres_tax() {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("the engine authors the Forest's mana selection");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap the Forest for mana");
     assert_eq!(runner.state().players[0].mana_pool.total(), 1);
     assert_eq!(runner.life(P1), p1_before, "not paid before the commit");

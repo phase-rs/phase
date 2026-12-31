@@ -160,7 +160,7 @@ pub(crate) fn resolve(
     copy_obj.clear_cast_payment_stamps();
     copy_obj.keywords.retain(|k| !matches!(k, Keyword::Epic));
     let card_id = copy_obj.card_id;
-    state.objects.insert(copy_id, copy_obj);
+    crate::game::zones::resolve_and_apply_copy_creation(state, copy_obj);
 
     // CR 707.10: the copy resolves the snapshotted ability, re-sourced to the
     // copy so every SelfRef resolves to the copy rather than the original.

@@ -2,7 +2,8 @@ use crate::support::shared_card_db;
 use engine::game::casting::activated_ability_definitions;
 use engine::game::combat::AttackTarget;
 use engine::game::effects::resolve_effect;
-use engine::game::game_object::AttachTarget;
+use engine::game::game_object::{AttachTarget, ObjectIncarnationRefExt};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::oracle::parse_oracle_text;
@@ -14,7 +15,7 @@ use engine::types::ability_visit::{visit_ability_def, visit_trigger};
 use engine::types::actions::GameAction;
 use engine::types::game_state::CounterRemovalResponse;
 use engine::types::game_state::WaitingFor;
-use engine::types::identifiers::ObjectId;
+use engine::types::identifiers::{ObjectId, ObjectIncarnationRef};
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard};
 use engine::types::phase::{Phase, PhaseStop, PhaseStopScope};
 use engine::types::player::PlayerId;
@@ -546,7 +547,7 @@ fn prison_barricade_attacks_only_after_paid_kicker() {
         );
         assert_eq!(
             object
-                .counters
+                .counters(Reader::Outside)
                 .get(&engine::types::CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0),
@@ -1061,7 +1062,12 @@ Saddle 3 (Tap any number of other creatures you control with total power 3 or mo
                 .core_types
                 .contains(&CoreType::Creature));
         } else {
-            assert_eq!(branch.state().objects[&mount].saddled_by, [pilot]);
+            assert_eq!(
+                branch.state().objects[&mount].saddled_by,
+                [ObjectIncarnationRef::from_object(
+                    &branch.state().objects[&pilot]
+                )]
+            );
         }
     }
 }
@@ -1152,7 +1158,7 @@ fn tetravite_refuses_aura_movement() {
     assert_eq!(runner.state().phase, Phase::PreCombatMain);
     assert_priority(&runner, P0);
     assert_eq!(
-        runner.state().objects[&source].counters[&CounterType::Plus1Plus1],
+        runner.state().objects[&source].counters(Reader::Outside)[&CounterType::Plus1Plus1],
         2
     );
     let token = token_named(&runner, "Tetravite");
@@ -1461,7 +1467,7 @@ fn stilt_man_prohibits_the_public_sacrifice_payment_for_both_controllers() {
 #[test]
 fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     use engine::game::combat::validate_blockers_for_player;
-    use engine::game::derived_views::derive_views;
+    use engine::game::derived_views::{derive_views, PermanentStatusView};
 
     let db = shared_card_db().expect("fixture database");
     let mut scenario = GameScenario::new();
@@ -1498,7 +1504,7 @@ fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     assert_priority(&paid, P0);
     assert_eq!(paid.state().objects[&payment].zone, Zone::Graveyard);
     assert!(!derive_views(paid.state(), None)
-        .temporary_cant_be_blocked
+        .battlefield_statuses
         .contains_key(&source));
     assert!(validate_blockers_for_player(paid.state(), P1, &[(blocker, source)]).is_ok());
 
@@ -1509,10 +1515,9 @@ fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     assert_priority(&runner, P0);
     assert_eq!(runner.state().objects[&payment].zone, Zone::Battlefield);
     assert_eq!(
-        derive_views(runner.state(), None)
-            .temporary_cant_be_blocked
-            .get(&source),
-        Some(&Some(source))
+        derive_views(runner.state(), None).battlefield_statuses[&source],
+        [PermanentStatusView::CantBeBlocked { source_name: None }],
+        "the declined payment grants unblockability without a self-source label"
     );
     assert!(validate_blockers_for_player(runner.state(), P1, &[(blocker, source)]).is_err());
     reach_blocks(&mut runner, P1);
@@ -1521,7 +1526,7 @@ fn ogre_marauder_attributes_unblockability_only_when_payment_is_declined() {
     runner.advance_to_phase(Phase::PreCombatMain);
     assert_priority(&runner, P1);
     assert!(!derive_views(runner.state(), None)
-        .temporary_cant_be_blocked
+        .battlefield_statuses
         .contains_key(&source));
 }
 
@@ -1690,7 +1695,13 @@ fn vronos_keeps_the_animation_and_evasion_on_the_chosen_artifact() {
         Some(Duration::Permanent),
     );
     let recipient = &runner.state().objects[&chosen];
-    assert_eq!((recipient.power, recipient.toughness), (Some(9), Some(9)));
+    assert_eq!(
+        (
+            recipient.power(Reader::Outside),
+            recipient.toughness(Reader::Outside)
+        ),
+        (Some(9), Some(9))
+    );
     assert!(recipient
         .card_types
         .core_types
@@ -1829,9 +1840,14 @@ Whenever this creature attacks, defending player reveals the top card of their l
     assert_eq!(runner.state().objects[&carnage].zone, Zone::Battlefield);
     assert_eq!(runner.state().objects[&returned].zone, Zone::Battlefield);
     assert_priority(&runner, P0);
-    // CR 611.2a gives unstated durations until the end of the game. Lifetime support is
-    // deferred. See the KNOWN DEVIATION in crates/engine/src/game/effects/effect.rs.
-    assert_resolved_quote(&runner, returned, returned, StaticMode::MustAttack, None);
+    // CR 611.2a: the grant states no duration, so it lasts until the game ends.
+    assert_resolved_quote(
+        &runner,
+        returned,
+        returned,
+        StaticMode::MustAttack,
+        Some(Duration::Permanent),
+    );
     assert!(runner
         .state()
         .transient_continuous_effects
@@ -2009,7 +2025,7 @@ fn venser_still_prevents_blocks_on_both_attackers_after_dress_down() {
     runner.activate(venser, 1).resolve();
     assert_priority(&runner, P0);
     assert_eq!(
-        runner.state().objects[&venser].counters[&CounterType::Loyalty],
+        runner.state().objects[&venser].counters(Reader::Outside)[&CounterType::Loyalty],
         2
     );
     resolve_dress_down(&mut runner, dress);
@@ -2074,7 +2090,13 @@ fn artful_dodge_still_prevents_blocks_after_turn_to_frog() {
     assert_priority(&runner, P0);
     let creature = &runner.state().objects[&attacker];
     // CR 613.4b: Turn to Frog sets the creature's base P/T to 1/1.
-    assert_eq!((creature.power, creature.toughness), (Some(1), Some(1)));
+    assert_eq!(
+        (
+            creature.power(Reader::Outside),
+            creature.toughness(Reader::Outside)
+        ),
+        (Some(1), Some(1))
+    );
     assert_eq!(creature.color, [Blue]);
     assert_eq!(creature.card_types.subtypes, ["Frog"]);
     // CR 613.1f + CR 611.2c: The creature loses its abilities and keeps the rule effect.
@@ -2266,7 +2288,10 @@ fn petroglyphs_counts_panic_target_but_excludes_a_quoted_ability() {
     evaluate_layers(runner.state_mut());
     let size = |runner: &GameRunner, id: ObjectId| {
         let creature = &runner.state().objects[&id];
-        (creature.power, creature.toughness)
+        (
+            creature.power(Reader::Outside),
+            creature.toughness(Reader::Outside),
+        )
     };
     assert_eq!(size(&runner, control), (Some(4), Some(4)));
     assert_eq!(size(&runner, bears), (Some(4), Some(4)));
@@ -2433,7 +2458,13 @@ fn wind_drake_gains_petroglyphs_pump_and_keeps_panic_restriction_after_dress_dow
     evaluate_layers(runner.state_mut());
     let creature = &runner.state().objects[&drake];
     assert!(creature.keywords.contains(&Keyword::Flying));
-    assert_eq!((creature.power, creature.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (
+            creature.power(Reader::Outside),
+            creature.toughness(Reader::Outside)
+        ),
+        (Some(2), Some(2))
+    );
     runner.advance_to_combat();
     runner
         .declare_attackers(&[(attacker, AttackTarget::Player(P1))])
@@ -2455,7 +2486,13 @@ fn wind_drake_gains_petroglyphs_pump_and_keeps_panic_restriction_after_dress_dow
     let creature = &runner.state().objects[&drake];
     // CR 109.3 + CR 611.2c + CR 613.1f: With flying removed, the Drake has no abilities.
     assert!(!creature.keywords.contains(&Keyword::Flying));
-    assert_eq!((creature.power, creature.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            creature.power(Reader::Outside),
+            creature.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     reach_blocks(&mut runner, P1);
     assert!(runner.declare_blockers(&[(drake, attacker)]).is_err());
     runner.declare_blockers(&[(other, attacker)]).unwrap();
@@ -2899,7 +2936,10 @@ fn forbidding_spirit_attack_tax_survives_humility() {
         .resolve()
         .assert_zone(&[humility], Zone::Battlefield);
     assert_priority(&runner, P0);
-    assert_eq!(runner.state().objects[&spirit].power, Some(1));
+    assert_eq!(
+        runner.state().objects[&spirit].power(Reader::Outside),
+        Some(1)
+    );
 
     advance_to_player_main(&mut runner, P1);
     runner.advance_to_combat();
@@ -3174,7 +3214,7 @@ fn will_cost_reduction_survives_humility() {
     assert_priority(&nonmatching, P0);
 }
 
-fn war_cadence_under_humility() -> (GameRunner, ObjectId) {
+fn war_cadence_under_humility() -> (GameRunner, ObjectId, ObjectId) {
     use engine::types::card_type::CoreType;
     use engine::types::mana::{parse_mtgjson_mana_cost, ManaType};
 
@@ -3188,6 +3228,8 @@ fn war_cadence_under_humility() -> (GameRunner, ObjectId) {
         .id();
     let opalescence = scenario.add_real_card(P1, "Opalescence", Zone::Hand, db);
     let humility = scenario.add_real_card(P1, "Humility", Zone::Hand, db);
+    let attacker = scenario.add_vanilla(P1, 2, 2);
+    let blocker = scenario.add_vanilla(P0, 2, 2);
     let mut runner = scenario.build();
     advance_to_player_main(&mut runner, P1);
     float_mana(
@@ -3199,14 +3241,6 @@ fn war_cadence_under_humility() -> (GameRunner, ObjectId) {
     runner.activate(cadence, ability).x(2).resolve();
     assert_priority(&runner, P1);
     assert_eq!(runner.state().players[1].mana_pool.total(), 0);
-    assert!(
-        live_statics(&runner, cadence, StaticMode::CantBlock).any(|definition| {
-            matches!(
-                definition.condition,
-                Some(engine::types::ability::StaticCondition::UnlessPay { .. })
-            )
-        })
-    );
     float_mana(&mut runner, P1, &[ManaType::White; 8]);
     runner
         .cast(opalescence)
@@ -3226,26 +3260,22 @@ fn war_cadence_under_humility() -> (GameRunner, ObjectId) {
     // CR 613.1f: The animated source lost the ability that created this tax.
     assert!(activated_ability_definitions(runner.state(), cadence).is_empty());
 
-    (runner, cadence)
+    (runner, attacker, blocker)
 }
 
-/// The block-tax payment itself never prompts at base (a pre-existing gap tracked
-/// separately), so this row checks the retained grant at layer level only.
 #[test]
-fn war_cadence_block_tax_grant_survives_humility() {
-    use engine::types::ability::{DefinitionOrigin, StaticCondition};
+fn war_cadence_block_tax_survives_humility() {
+    use engine::types::game_state::CombatTaxContext;
 
-    let (runner, cadence) = war_cadence_under_humility();
+    let (mut runner, attacker, blocker) = war_cadence_under_humility();
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(attacker, AttackTarget::Player(P0))])
+        .unwrap();
+    runner.pass_both_players();
     // CR 611.2 + CR 613.1f: Humility leaves the resolution-created block tax.
-    assert!(
-        live_statics(&runner, cadence, StaticMode::CantBlock).any(|definition| {
-            definition.origin == DefinitionOrigin::Resolution
-                && matches!(
-                    definition.condition,
-                    Some(StaticCondition::UnlessPay { .. })
-                )
-        })
-    );
+    runner.declare_blockers(&[(blocker, attacker)]).unwrap();
+    assert_tax(&runner, P0, CombatTaxContext::Blocking, &[blocker]);
 }
 
 #[test]
@@ -3277,7 +3307,7 @@ fn legend_of_arena_wizard_keeps_cost_reduction_under_humility_until_cleanup() {
         .resolve()
         .assert_zone(&[saga], Zone::Battlefield);
     assert_priority(&runner, P0);
-    // CR 714.3a: The first lore counter triggered chapter I and created its Wizard.
+    // CR 715.3a: The first lore counter triggered chapter I and created its Wizard.
     let wizard = runner
         .state()
         .battlefield
@@ -3291,7 +3321,10 @@ fn legend_of_arena_wizard_keeps_cost_reduction_under_humility_until_cleanup() {
                 .any(|subtype| subtype == "Wizard")
         })
         .expect("chapter I creates a Wizard");
-    assert_eq!(runner.state().objects[&wizard].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&wizard].power(Reader::Outside),
+        Some(2)
+    );
 
     float_mana(&mut runner, P0, &[White; 4]);
     runner
@@ -3299,7 +3332,10 @@ fn legend_of_arena_wizard_keeps_cost_reduction_under_humility_until_cleanup() {
         .resolve()
         .assert_zone(&[humility], Zone::Battlefield);
     assert_priority(&runner, P0);
-    assert_eq!(runner.state().objects[&wizard].power, Some(1));
+    assert_eq!(
+        runner.state().objects[&wizard].power(Reader::Outside),
+        Some(1)
+    );
     assert!(runner.state().objects[&wizard]
         .card_types
         .subtypes
@@ -3308,7 +3344,7 @@ fn legend_of_arena_wizard_keeps_cost_reduction_under_humility_until_cleanup() {
     runner.state_mut().players[0].mana_pool.clear();
     let mut expired = GameRunner::from_state(runner.state().clone());
     float_mana(&mut runner, P0, &[Blue, Blue]);
-    // CR 601.2f: The Wizard still reduces Think Twice from {1}{U} to {U}.
+    // CR 611.2c + CR 601.2f: the reduction is P0's, not the Wizard's; Think Twice costs {U}.
     let outcome = runner.cast(probe).resolve();
     outcome.assert_zone(&[probe], Zone::Graveyard);
     outcome.assert_hand_drawn(P0, 1);
@@ -3390,7 +3426,10 @@ fn teyo_attack_direction_survives_imprisoned_in_the_moon() {
         .unwrap();
     runner.advance_until_stack_empty();
     assert_priority(&runner, P0);
-    assert_eq!(runner.state().objects[&teyo].loyalty, Some(1));
+    assert_eq!(
+        runner.state().objects[&teyo].loyalty(Reader::Outside),
+        Some(1)
+    );
     assert_eq!(
         runner.state().objects[&teyo].chosen_direction(),
         Some(SeatDirection::Left)

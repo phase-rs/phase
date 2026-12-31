@@ -6,7 +6,7 @@ import {
   resumeWithGameplayPreferences, retainsRecoveryBinding, useGameStore, wakeLocalRecoveryPublication,
   type LocalGameBinding, type LocalGameRecovery,
 } from "../stores/gameStore";
-import { loadCheckpoints, loadGame } from "../services/gamePersistence";
+import { loadCheckpoints, loadGameForRecovery } from "../services/gamePersistence";
 import { trackEvent } from "../services/telemetry";
 import { AdapterError, AdapterErrorCode, type EngineAdapter } from "../adapter/types";
 
@@ -204,7 +204,7 @@ export async function handleOwnedLocalEngineFailure(
 async function restoreSavedGame(
   adapter: EngineAdapter, gameId: string, admit: () => boolean, beforeCommit: () => void,
 ): Promise<FlightResult> {
-  const saved = await loadGame(gameId) ?? (await loadCheckpoints(gameId).catch((error: unknown) => {
+  const saved = await loadGameForRecovery(gameId) ?? (await loadCheckpoints(gameId).catch((error: unknown) => {
     debugLog(`engine-recovery: IDB checkpoint load failed: ${error}`, "warn");
     return [];
   })).at(-1);

@@ -14,6 +14,7 @@ use engine::game::mana_sources::{
     activatable_land_mana_options, activatable_mana_actions_for_player,
     activatable_mana_source_selections,
 };
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -55,7 +56,10 @@ fn adapt(runner: &mut GameRunner, druid: ObjectId, lands: [ObjectId; 5]) {
             .and_then(|option| option.semantic_selection(runner.state()))
             .expect("each basic land offers its mana ability");
         runner
-            .act(GameAction::TapLandForMana { selection })
+            .act(GameAction::TapLandForMana {
+                selection,
+                payment_mode: CastPaymentMode::Auto,
+            })
             .unwrap();
     }
     runner.activate(druid, 1).resolve();
@@ -63,7 +67,7 @@ fn adapt(runner: &mut GameRunner, druid: ObjectId, lands: [ObjectId; 5]) {
     // CR 701.46a: Adapt 3 puts three +1/+1 counters on a creature with none.
     assert_eq!(
         runner.state().objects[&druid]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&3)
     );
@@ -154,7 +158,7 @@ fn activate_ability_with_one_counter_adds_three() {
     let mut runner = scenario.build();
     assert_eq!(
         runner.state().objects[&druid]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );

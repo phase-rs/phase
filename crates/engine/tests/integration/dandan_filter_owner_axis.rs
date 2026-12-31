@@ -3,6 +3,7 @@
 //! name it keeps its single player-axis comparison.
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -363,7 +364,7 @@ fn sacrifice_run(
 
 fn counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -836,14 +837,35 @@ fn in_graveyard(runner: &GameRunner, name: &str) -> usize {
 }
 
 fn grave_reaver_bears(format: FormatConfig, pile_owner: PlayerId, target: PlayerId) -> usize {
-    let runner = mill_run(
+    let mut runner = mill_run(
         format,
         "Colossal Grave-Reaver",
         "Grizzly Bears",
         pile_owner,
         target,
     );
+    // CR 608.2d: when the ability triggers, "put one of them onto the battlefield"
+    // has its controller pick one of the two milled cards.
+    let asked = matches!(
+        runner.state().waiting_for,
+        WaitingFor::ChooseFromZoneChoice { .. }
+    );
+    if let WaitingFor::ChooseFromZoneChoice { player, cards, .. } =
+        runner.state().waiting_for.clone()
+    {
+        assert_eq!((player, cards.len()), (P0, 2));
+        runner
+            .act(GameAction::SelectCards {
+                cards: vec![cards[0]],
+            })
+            .expect("pick a milled card");
+    }
     let on_battlefield = battlefield_named(&runner, "Grizzly Bears");
+    assert_eq!(
+        asked,
+        on_battlefield == 1,
+        "a card enters only through P0's pick"
+    );
     assert_eq!(
         in_graveyard(&runner, "Grizzly Bears") + on_battlefield,
         2,

@@ -37,7 +37,7 @@ test("every sleeve pattern renders as an image on black and white fields", async
   expect(sleeveSvg("Panel", "invalid")).toBeUndefined();
 });
 
-test("a pattern and custom color selected in Settings appear on the AI match library", async ({ page }) => {
+test("a pattern and custom color selected in Settings appear on the AI match library", { tag: "@smoke" }, async ({ page }) => {
   // Momir supplies both decks, so the match only needs the five snow basics.
   const snowBasics = Object.fromEntries(["Plains", "Island", "Swamp", "Mountain", "Forest"].map((subtype) => {
     const name = `Snow-Covered ${subtype}`;

@@ -1,8 +1,8 @@
-//! CR 732.2a: a shortcut is "a sequence of game choices, for all players, that may
+//! CR 733.2a: a shortcut is "a sequence of game choices, for all players, that may
 //! be legally taken based on the current game state and the predictable results."
 //! A [`DecisionTemplate`] captures that sequence so it can be replayed verbatim when a
 //! simultaneous-trigger group recurs (CR 603.3b ordering) or driven across loop
-//! iterations as a predictable shortcut (CR 732.2a).
+//! iterations as a predictable shortcut (CR 733.2a).
 
 use crate::types::game_state::{GameState, WaitingFor, YieldTarget};
 use crate::types::identifiers::ObjectId;
@@ -26,11 +26,11 @@ use std::collections::BTreeSet;
 /// `AllCopies` arm — ObjectId+incarnation churn every iteration, card identity does not.
 pub type DecisionSource = YieldTarget;
 
-/// 0-based iteration index within a `Scheduled` replay. CR 732.2a: the schedule is a
+/// 0-based iteration index within a `Scheduled` replay. CR 733.2a: the schedule is a
 /// pure function of THIS value (never of a prior iteration's outcome).
 pub type IterationIndex = u32;
 
-/// CR 603.3b (TriggerOrdering) / CR 732.2a (LoopChoice): which decision family a
+/// CR 603.3b (TriggerOrdering) / CR 733.2a (LoopChoice): which decision family a
 /// template captures. The `key` discriminant that lets one `decision_templates` Vec
 /// hold both the trigger-order templates B2 consults and the loop-choice templates
 /// B3/B5 will add, so the gate can filter to `TriggerOrdering` only. The FILTER it
@@ -119,7 +119,7 @@ fn coalesce_sources(sources: &[DecisionSource]) -> Vec<(DecisionSource, usize)> 
     out
 }
 
-/// CR 732.2a: the captured player decisions for one recurring decision group.
+/// CR 733.2a: the captured player decisions for one recurring decision group.
 /// `key` is the order-insensitive identity B2 looks the template up by (its
 /// `kind` selects trigger-ordering vs loop-choice; its `sources` multiset is the
 /// coverage marker the gate matches a recurring group against).
@@ -133,7 +133,7 @@ pub struct DecisionTemplate {
 }
 
 impl DecisionTemplate {
-    /// CR 732.2a: this template as a declaration of `count` states it — a `Piecewise` segment
+    /// CR 733.2a: this template as a declaration of `count` states it — a `Piecewise` segment
     /// starting at or past `count` names no repetition the count reaches, so it is dropped.
     pub(crate) fn cut_schedules_at(&mut self, count: &IterationCount) {
         let IterationCount::Fixed(count) = *count else {
@@ -150,7 +150,7 @@ impl DecisionTemplate {
         }
     }
 
-    /// CR 732.2a: the iteration indices at which [`resolve`] may answer differently than at the
+    /// CR 733.2a: the iteration indices at which [`resolve`] may answer differently than at the
     /// index before, on one unchanged board, or `None` where no finite list holds them. A pin
     /// reads the index only through a [`TargetSchedule`]: a constant never changes, a piecewise
     /// schedule changes at its declared starts (before its first start it has no entry, which is
@@ -186,15 +186,16 @@ impl DecisionTemplate {
                 | PinnedDecision::MayChoice { .. }
                 | PinnedDecision::UnlessBreak { .. }
                 | PinnedDecision::ManaColor { .. }
-                | PinnedDecision::ConvokeTaps { .. } => {}
+                | PinnedDecision::ConvokeTaps { .. }
+                | PinnedDecision::CleanupDiscard { .. } => {}
             }
         }
         Some(points)
     }
 }
 
-/// CR 732.2a: WHICH CHOICE a [`DecisionSlot`] names, typed rather than numbered. One
-/// variant per choice point a CR 732.2a proposal can name; `ReplacementOrder` is minted only for
+/// CR 733.2a: WHICH CHOICE a [`DecisionSlot`] names, typed rather than numbered. One
+/// variant per choice point a CR 733.2a proposal can name; `ReplacementOrder` is minted only for
 /// a replacement order the record never made. The set is closed by the
 /// exhaustive, wildcard-free matches in `GameState::record_point_answer` and
 /// `period_confirm::decision_prompt`, so a new variant build-breaks there, where the
@@ -230,8 +231,8 @@ pub enum ChoicePoint {
     /// CR 701.34a: the permanents and/or players a proliferate chooses — a merely CHOSEN
     /// set, not a targeted one.
     ProliferateSet,
-    /// CR 608.2d: a set of objects an effect instructs a player to choose as the spell or
-    /// ability RESOLVES — a choice other than one already made as part of casting.
+    /// CR 608.2d: the objects or the option an effect instructs a player to choose as the spell
+    /// or ability resolves — a choice other than one already made as part of casting.
     ResolutionSet,
     /// CR 608.2d + CR 605.3b: the color an "add one mana of any color" mana ability
     /// produces. CR 605.3b is why that choice never reaches the stack.
@@ -240,10 +241,14 @@ pub enum ChoicePoint {
     ConvokeTaps,
     /// CR 700.2: which modes of a modal spell or ability were chosen.
     Mode,
-    /// CR 732.6: the pay-or-decline choice an "[A] unless [B]" effect offers inside a loop.
+    /// CR 733.6: the pay-or-decline choice an "[A] unless [B]" effect offers inside a loop.
     UnlessBreak,
     /// CR 616.1: which applicable replacement or prevention effect the affected player applies next.
     ReplacementOrder,
+    /// CR 508.1b: which player, planeswalker or battle an attacking creature attacks.
+    AttackTarget,
+    /// CR 514.1: which cards the active player discards to their maximum hand size.
+    CleanupDiscard,
 }
 
 /// Identifies one free choice within a group, on three axes answering three different
@@ -286,7 +291,7 @@ pub enum MayChoiceOption {
     Decline,
 }
 
-/// CR 732.6: whether an "[A] unless [B]" pin pays [B] to break the loop, or declines and takes [A].
+/// CR 733.6: whether an "[A] unless [B]" pin pays [B] to break the loop, or declines and takes [A].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum UnlessPaymentOption {
     Pay,
@@ -318,7 +323,7 @@ pub enum PinnedDecision {
         slot: DecisionSlot,
         take: MayChoiceOption,
     },
-    /// CR 732.6: pay or decline an "[A] unless [B]" break.
+    /// CR 733.6: pay or decline an "[A] unless [B]" break.
     UnlessBreak {
         slot: DecisionSlot,
         pay: UnlessPaymentOption,
@@ -326,16 +331,16 @@ pub enum PinnedDecision {
     /// CR 601.2h + CR 702.51a/b: pay a convoke `ManaPayment` by tapping the minimal
     /// deterministic set of untapped creatures matching the live post-affinity color
     /// requirement. State-independent: the concrete creatures are re-bound LIVE each
-    /// iteration (fodder-first order — reproduced tokens preferred, then lowest ObjectId
-    /// within each class) via `select_convoke_taps`, a pure function of (live legal untapped
-    /// set, locked cost) per CR 732.2a — so no per-iteration creature is latched here.
+    /// iteration (fodder-first order — reproduced tokens preferred, newest first; lowest
+    /// ObjectId among nontokens) via `select_convoke_taps`, a pure function of (live legal untapped
+    /// set, locked cost) per CR 733.2a — so no per-iteration creature is latched here.
     ConvokeTaps { slot: DecisionSlot },
     /// CR 608.2d + CR 605.3b: a fixed mana-color choice for an "add one mana of any color"
     /// mana ability whose product pays a colored downstream cost (the loop's mana-neutrality
     /// authority — e.g. Relic of Legends' Blue feeding Freed from the Real's `{U}` untap).
     /// LATCHED to the color the player produced in the demonstrated iteration and copied
     /// through unchanged every replay (the color is a constant, not a per-iteration re-binding —
-    /// CR 732.2a "predictable results"). Distinct CR choice KIND (color selection, CR 608.2d),
+    /// CR 733.2a "predictable results"). Distinct CR choice KIND (color selection, CR 608.2d),
     /// not a parameterization of the target/modal/may axes. `slot.point` disambiguates it from a
     /// tap-cost `Targets` pin on the SAME mana-ability source —
     /// [`ChoicePoint::ManaColor`] against [`ChoicePoint::TapCost`], a type fact rather than a
@@ -344,9 +349,12 @@ pub enum PinnedDecision {
         slot: DecisionSlot,
         color: ManaColor,
     },
+    /// CR 514.1 + CR 401.2: discard to maximum hand size with the cards one selection authority
+    /// chooses live each repetition, so the pin names no card, which may be face down at the offer.
+    CleanupDiscard { slot: DecisionSlot },
 }
 
-/// CR 732.2a: whether an offer's producer measured a repetition threshold.
+/// CR 733.2a: whether an offer's producer measured a repetition threshold.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RepetitionBound {
     Measured,
@@ -354,7 +362,7 @@ pub enum RepetitionBound {
     Unmeasured,
 }
 
-/// CR 732.2a: the READ-side decision schema an interactive loop-shortcut OFFER exposes so the
+/// CR 733.2a: the READ-side decision schema an interactive loop-shortcut OFFER exposes so the
 /// frontend can render the open choices + collect pins. 1:1 read-side dual of the write-side
 /// `Vec<PinnedDecision>` (the FE picks from each point's legal set → a pin). Every field is
 /// derived from board state the offer recipient may legally see; hidden-info legal targets are
@@ -362,11 +370,11 @@ pub enum RepetitionBound {
 /// offer construction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ShortcutDecisionSchema {
-    /// CR 732.1b: the proposed repeat mode. `Fixed(n)` seeds the frontend count picker for an
+    /// CR 733.1b: the proposed repeat mode. `Fixed(n)` seeds the frontend count picker for an
     /// optional loop, and is the count [`ShortcutDecisionSchema::suggestion`] drives — the count roles are stated on
     /// [`ShortcutDecisionSchema::suggested_declaration`].
     pub iteration_count: IterationCount,
-    /// CR 732.2a: whether this offer's producer MEASURED a repetition threshold — the CR 704
+    /// CR 733.2a: whether this offer's producer MEASURED a repetition threshold — the CR 704
     /// threshold crossing, for a turn-cycle period the cleanup hand bound (CR 514.1), or the
     /// repetitions the counting replay performed (CR 118.3). `Unmeasured` means no axis of the
     /// period consumes any living seat, so the board licenses no threshold rather than one that
@@ -386,7 +394,7 @@ pub struct ShortcutDecisionSchema {
     /// (`game::engine::shortcut_consumption_bound`) and may stop the drive short of this.
     /// Derived once, in
     /// `game::engine::build_shortcut_schema`. Deliberately CARRIES NO CR NUMBER: the rules
-    /// place no ceiling on how many times a shortcut may be repeated (CR 732.2a's own example
+    /// place no ceiling on how many times a shortcut may be repeated (CR 733.2a's own example
     /// runs to a million), so this budget is ours, not the game's — the same labelling ground
     /// the declare handler's budget arm states.
     ///
@@ -412,7 +420,7 @@ pub struct ShortcutDecisionSchema {
     /// re-deriving it (display-layer purity). Sum of each `ConvokeTaps.tappable.len()`.
     #[serde(default)]
     pub convoke_tappable_count: usize,
-    /// CR 732.2a: the declaration this offer SUGGESTS, where it drives further than the
+    /// CR 733.2a: the declaration this offer SUGGESTS, where it drives further than the
     /// published one. The three count roles:
     ///
     /// * the published declaration (`WaitingFor::LoopShortcut.declaration`) is the OBSERVATION
@@ -472,7 +480,7 @@ pub enum RepresentableHeadroom {
     Measured,
 }
 
-// CR 732.2a: `IterationCount` carries no `Default` and its `Fixed(u32)` is a tuple variant
+// CR 733.2a: `IterationCount` carries no `Default` and its `Fixed(u32)` is a tuple variant
 // (so a derived `#[default]` cannot apply) — hand-impl the forward-compat deser default the
 // `#[serde(default)]` on `WaitingFor::LoopShortcut.schema` needs.
 impl Default for ShortcutDecisionSchema {
@@ -491,7 +499,7 @@ impl Default for ShortcutDecisionSchema {
 }
 
 impl ShortcutDecisionSchema {
-    /// CR 732.2a: the declaration a declarer who overrides nothing takes — the suggested
+    /// CR 733.2a: the declaration a declarer who overrides nothing takes — the suggested
     /// declaration, else `published`.
     pub fn suggestion<'a>(
         &'a self,
@@ -500,7 +508,7 @@ impl ShortcutDecisionSchema {
         self.suggested_declaration.as_ref().or(published)
     }
 
-    /// CR 732.2a: `true` iff this offer's producer MEASURED a CR 704.5a / CR 704.5c /
+    /// CR 733.2a: `true` iff this offer's producer MEASURED a CR 704.5a / CR 704.5c /
     /// CR 104.3c repetition threshold inside the loop. A producer that measured none
     /// publishes the absence, so an unnarrowed offer is NOT bounded in this sense.
     ///
@@ -548,7 +556,7 @@ pub enum DecisionPointKind {
     },
     /// CR 603.5: a binary "may" — the slot alone identifies it (FE renders yes/no).
     MayChoice,
-    /// CR 732.6: a binary "[A] unless [B]" break — pay or decline.
+    /// CR 733.6: a binary "[A] unless [B]" break — pay or decline.
     UnlessBreak,
     /// CR 608.2d: a fixed mana-color choice — informational read-side (the color is latched;
     /// the FE renders it read-only, there is no per-iteration re-selection). Externally
@@ -557,6 +565,8 @@ pub enum DecisionPointKind {
     /// CR 616.1: the place `pos` among `positions` replacement effects at which the affected
     /// player applies this slot's effect.
     Order { pos: u8, positions: u8 },
+    /// CR 514.1: the cleanup discard, stated read-only; its cards are chosen live.
+    CleanupDiscard,
 }
 
 /// CR 115.2 + CR 601.2c: WHO one announcement names, stored in re-bindable form. The
@@ -564,12 +574,13 @@ pub enum DecisionPointKind {
 /// the RESOLVED end of the same pipeline — so this adds no categorical boundary, it gives
 /// the existing one a pre-resolution spelling.
 ///
-/// PROVENANCE, and it is the whole point of the type: a `Seat` here is a TARGET
-/// (CR 601.2c), judged by `game::targeting::player_is_legal_target` — existence PLUS
-/// CR 702.11c hexproof / CR 702.18a shroud / CR 702.16b protection. A merely CHOSEN player
-/// (CR 115.10a — e.g. a CR 701.34a proliferate choice) is NOT this type; it stays
-/// [`TargetPin::Player`] and keeps its existence-only authority. Two questions, two
-/// spellings.
+/// PROVENANCE, and it is the whole point of the type: a `Seat` here is judged by the point
+/// its slot answers. At a target point it is a TARGET (CR 601.2c), judged by
+/// `game::targeting::player_is_legal_target` — existence PLUS CR 702.11c hexproof /
+/// CR 702.18a shroud / CR 702.16b protection. At a [`ChoicePoint::AttackTarget`] point it is
+/// a defender the attacking player chose (CR 508.1b), not a target (CR 115.1), judged by
+/// existence alone. Any other merely CHOSEN player (e.g. a CR 701.34a proliferate choice)
+/// is NOT this type; it stays [`TargetPin::Player`] and keeps its existence-only authority.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum AnnouncementSubject {
     Object(DecisionSource),
@@ -600,13 +611,13 @@ impl std::fmt::Display for RankingError {
     }
 }
 
-/// CR 732.1 + CR 732.2a: a DECLARED, ORDERED pre-commitment over announcement subjects for
+/// CR 733.1 + CR 733.2a: a DECLARED, ORDERED pre-commitment over announcement subjects for
 /// ONE slot. A one-element ranking IS the old constant pin; that is the parameterization,
 /// and it is why there is no `Ranked` sibling of [`TargetSchedule`].
 ///
 /// ONLY [`Ranking::head`] IS EVER RESOLVED (see `evaluate_schedule`): advancing to a later
-/// entry because a game event removed the head would be the conditional action CR 732.2a bars.
-/// CR 732.2c therefore makes a longer ranking a proposal certifying a choice nobody takes, and
+/// entry because a game event removed the head would be the conditional action CR 733.2a bars.
+/// CR 733.2c therefore makes a longer ranking a proposal certifying a choice nobody takes, and
 /// `validate_pins` refuses one at DECLARE time. The type still admits one — a save written
 /// before that rule can carry it — so the redaction walk and the wire length bound read the
 /// whole list.
@@ -640,7 +651,7 @@ impl Ranking {
         Self(vec![subject])
     }
 
-    /// The ONLY reader inside `evaluate_schedule` (CR 732.2a: a drive resolves the head and
+    /// The ONLY reader inside `evaluate_schedule` (CR 733.2a: a drive resolves the head and
     /// never advances past it). Infallible by the non-empty invariant `new`/`one` enforce.
     pub fn head(&self) -> &AnnouncementSubject {
         &self.0[0]
@@ -662,14 +673,14 @@ impl TryFrom<Vec<AnnouncementSubject>> for Ranking {
 }
 
 /// A pinned target. `ByIdentity` re-resolves to a live legal ObjectId each iteration
-/// (CR 608.2b); `Scheduled` is an iteration-indexed pure function (CR 732.2a).
+/// (CR 608.2b); `Scheduled` is an iteration-indexed pure function (CR 733.2a).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum TargetPin {
     ByIdentity(DecisionSource),
     /// A CONSTANT **CHOICE-class** seat (CR 115.10a): this pin answers EVERY firing of its
     /// source within the period with the declared player. A seat is state-independent by
     /// construction — it can never denote "the newest copy" — so no iteration can turn the
-    /// pin into the conditional action CR 732.2a forbids.
+    /// pin into the conditional action CR 733.2a forbids.
     ///
     /// # THE TWO CLASSES NOW HAVE TWO SPELLINGS, AND THIS ONE IS THE CHOICE CLASS
     ///
@@ -677,7 +688,7 @@ pub enum TargetPin {
     /// not a target". A seat this pin names was CHOSEN, not targeted, so [`resolve_target`]
     /// judges it by `game::players::player_exists_for_choice` — EXISTENCE ONLY. Applying the
     /// targeting-only exclusions (CR 702.11c hexproof / CR 702.18a shroud / CR 702.16b
-    /// protection) here would refuse legal CR 732.2a proposals; that over-veto is what
+    /// protection) here would refuse legal CR 733.2a proposals; that over-veto is what
     /// `game::engine`'s `a_shrouded_player_pin_is_still_published_by_the_offer_builder` and
     /// `a_shrouded_seat_is_untargetable_yet_still_choosable_at_the_pin_recheck` (this
     /// module) exist to keep out. Its live in-process producer is the CR 701.34a proliferate
@@ -689,14 +700,15 @@ pub enum TargetPin {
     /// TARGET-class producers emit that spelling —
     /// `game::engine::announced_target_pins` (the engine's own CR 601.2c
     /// announcement) and `game::interaction::materialize_loop_shortcut_response`
-    /// (the human ingress of the same point kind). The spelling IS the provenance, so the
-    /// authority is selected by what the answer IS, never by who submitted it.
+    /// (the human ingress of the same point kind). The spelling and the slot's point ARE the
+    /// provenance, so the authority is selected by what the answer IS, never by who submitted
+    /// it.
     Player(PlayerId),
     Scheduled(TargetSchedule),
 }
 
 impl TargetPin {
-    /// CR 400.7 + CR 732.2a: this pin with its object named at whatever incarnation is live, since
+    /// CR 400.7 + CR 733.2a: this pin with its object named at whatever incarnation is live, since
     /// a replayed period meets the successor of every object its recorded plays named.
     pub(crate) fn at_live_incarnation(&self) -> TargetPin {
         let mut pin = self.clone();
@@ -707,7 +719,7 @@ impl TargetPin {
     }
 }
 
-/// CR 732.2a: how the pins are replayed. `Static` (ordering) ignores the iteration
+/// CR 733.2a: how the pins are replayed. `Static` (ordering) ignores the iteration
 /// index; `Scheduled` (loop shortcut) makes every choice a pure function of it.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ReplayMode {
@@ -715,17 +727,17 @@ pub enum ReplayMode {
     Scheduled { count: IterationCount },
 }
 
-/// CR 732.2a "a loop that repeats a specified number of times": the repetitions a shortcut
+/// CR 733.2a "a loop that repeats a specified number of times": the repetitions a shortcut
 /// proposal names — a count, until a player is at 0 or less life, or without end.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum IterationCount {
     Fixed(u32),
-    /// CR 104.4b + CR 732.4: repeat a loop whose in-loop actions are all mandatory with no
+    /// CR 104.4b + CR 733.4: repeat a loop whose in-loop actions are all mandatory with no
     /// ending point; once every player accepts, the game is a draw.
     WithoutEnd,
 }
 
-/// CR 732.2a "predictable results / no conditional actions": deterministic,
+/// CR 733.2a "predictable results / no conditional actions": deterministic,
 /// iteration-indexed target variation. EVERY variant is a pure function of
 /// (iteration index, live legal set) — NEVER of a prior iteration's OUTCOME. That is
 /// enforced BY CONSTRUCTION: no variant carries any prior-outcome/event input, so a
@@ -736,14 +748,14 @@ pub enum IterationCount {
 /// carries a [`Ranking`] rather than a single subject: a variant consults the live legal set
 /// to **re-bind the declared subject** (CR 400.7); it never uses the live set to
 /// **substitute a different subject**. Selecting a different entry because a game event
-/// removed the first is exactly the conditional action CR 732.2a bars — which is why
+/// removed the first is exactly the conditional action CR 733.2a bars — which is why
 /// `evaluate_schedule` reads a step's [`Ranking::head`] and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum TargetSchedule {
     Constant(Ranking),
     RoundRobin(Vec<Ranking>),
     /// Pre-declared switch-over: identity for [start, next-start). The switch point is
-    /// FIXED IN ADVANCE (not triggered by an in-loop event), keeping it 732.2a-predictable.
+    /// FIXED IN ADVANCE (not triggered by an in-loop event), keeping it 733.2a-predictable.
     Piecewise(Vec<(u32, Ranking)>),
     // NOTE (RULED Deferral 2): `IndexedClass { filter: TargetFilter, stride: i32 }` — an
     // iteration-indexed pick from an object class, evaluated via `matches_target_filter`
@@ -752,6 +764,24 @@ pub enum TargetSchedule {
     // filters, so shipping it now is a footgun; its real consumer is B3's "bounce
     // successive cards to hand". Deferring it keeps `evaluate_schedule` free of any
     // `filter.rs` dependency in Phase 1.
+}
+
+impl TargetSchedule {
+    /// CR 733.2a: the ranking this schedule selects at `iter`, a pure function of the index;
+    /// `None` when no step covers it.
+    pub(crate) fn ranking_at(&self, iter: IterationIndex) -> Option<&Ranking> {
+        match self {
+            TargetSchedule::Constant(ranking) => Some(ranking),
+            TargetSchedule::RoundRobin(schedule) => {
+                (!schedule.is_empty()).then(|| &schedule[iter as usize % schedule.len()])
+            }
+            TargetSchedule::Piecewise(schedule) => schedule
+                .iter()
+                .filter(|(start, _)| *start <= iter)
+                .max_by_key(|(start, _)| *start)
+                .map(|(_, ranking)| ranking),
+        }
+    }
 }
 
 /// A pin resolved to concrete live values for one iteration.
@@ -790,6 +820,8 @@ pub enum ConcreteDecision {
         slot: DecisionSlot,
         creatures: Vec<(ObjectId, ManaType)>,
     },
+    /// CR 514.1: the cleanup discard, whose cards the replay chooses at the prompt.
+    CleanupDiscard { slot: DecisionSlot },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -823,7 +855,7 @@ pub enum ReplayFailure {
     UnpayableConvoke { slot: DecisionSlot },
 }
 
-/// CR 732.2a + CR 608.2b: resolve every pin to concrete live values for `iteration`.
+/// CR 733.2a + CR 608.2b: resolve every pin to concrete live values for `iteration`.
 /// PURE — reads `state`, mutates nothing, dispatches nothing. Iterates
 /// `template.decisions` and resolves EACH pin by its OWN kind; **the failure kind is a
 /// function of the pin/target kind, NOT of `template.replay`** (reviewer G2).
@@ -843,8 +875,8 @@ pub fn resolve(
         .collect()
 }
 
-/// CR 732.2a + CR 608.2b: the declared answer THIS prompt occurrence takes, RESOLVED against this
-/// iteration's board. A declaration holds one answer per point and CR 732.2a applies it at every
+/// CR 733.2a + CR 608.2b: the declared answer THIS prompt occurrence takes, RESOLVED against this
+/// iteration's board. A declaration holds one answer per point and CR 733.2a applies it at every
 /// occurrence of the point's prompt. The two refusals are different questions: `None` is "the
 /// template does not answer this prompt", `Err` is "the pin that answers it is illegal this
 /// iteration". Selecting and resolving in ONE call keeps a pin's CR 608.2b re-check on the beat
@@ -904,7 +936,7 @@ fn resolve_pin(
                 targets: concrete,
             })
         }
-        // CR 700.2 / CR 603.5 / CR 732.6: pure recorded choices — no object to resolve,
+        // CR 700.2 / CR 603.5 / CR 733.6: pure recorded choices — no object to resolve,
         // no per-iteration legality re-check, copied straight through.
         PinnedDecision::Mode { slot, indices } => Ok(ConcreteDecision::Mode {
             slot: slot.clone(),
@@ -920,7 +952,7 @@ fn resolve_pin(
         }),
         // CR 608.2d: the mana color is latched at record time and copied through unchanged —
         // no object to resolve, no per-iteration legality re-check (a color cannot become
-        // illegal), CR 732.2a "predictable results".
+        // illegal), CR 733.2a "predictable results".
         PinnedDecision::ManaColor { slot, color } => Ok(ConcreteDecision::ManaColor {
             slot: slot.clone(),
             color: *color,
@@ -931,7 +963,7 @@ fn resolve_pin(
         // `select_convoke_taps` picks the minimal deterministic set. A `ConvokeTaps` pin is a
         // loop-replay artifact, so it uses `DetectionFodderFirst`: CR 702.51a makes convoke optional, so the
         // replay MAY tap the reproduced fodder it recreates each period rather than a
-        // stable-partition engine permanent (which would drift the CR 732.2a object-growth
+        // stable-partition engine permanent (which would drift the CR 733.2a object-growth
         // cover check and suppress a valid loop). No legal set ⇒ `UnpayableConvoke` (CR 702.51b).
         PinnedDecision::ConvokeTaps { slot } => {
             let (player, cost) = match (&state.waiting_for, state.pending_cast.as_ref()) {
@@ -952,6 +984,10 @@ fn resolve_pin(
                 }),
                 None => Err(ReplayFailure::UnpayableConvoke { slot: slot.clone() }),
             }
+        }
+        // CR 514.1: no card is latched; the replay's selection chooses them at the prompt.
+        PinnedDecision::CleanupDiscard { slot } => {
+            Ok(ConcreteDecision::CleanupDiscard { slot: slot.clone() })
         }
     }
 }
@@ -975,7 +1011,7 @@ fn resolve_target(
         // CR 115.10a + CR 701.34a: this seam answers "may this seat be CHOSEN", not "may it
         // be TARGETED". A proliferate choice is not a target, so the targeting-only
         // exclusions (CR 702.11c hexproof / CR 702.18a shroud / CR 702.16b protection) must
-        // NOT be applied here — doing so would refuse a legal CR 732.2a proposal (the
+        // NOT be applied here — doing so would refuse a legal CR 733.2a proposal (the
         // over-veto class). Existence is delegated to
         // `game::players::player_exists_for_choice` (CR 800.4 + CR 102.1, phasing per the
         // CR 702.26b MIRROR).
@@ -988,11 +1024,11 @@ fn resolve_target(
         // does not need to be.
         //
         // THE RESIDUAL'S DEFERRED FIX SHAPE HAS LANDED FOR THE IN-PROCESS SURFACE: the two
-        // classes now have TWO SPELLINGS, so they are distinguishable AT THIS SEAM by the
-        // variant alone. `TargetPin::Player` is the CHOICE class (this arm, existence only);
-        // a CR 601.2c TARGET-class seat is `AnnouncementSubject::Seat` inside a `Ranking`
-        // inside `TargetPin::Scheduled`, resolved by the arm below through
-        // `targeting::player_is_legal_target`. The engine's announcement producer
+        // classes are distinguishable AT THIS SEAM by (spelling, point). `TargetPin::Player`
+        // is the CHOICE class (this arm, existence only); `AnnouncementSubject::Seat` inside a
+        // `Ranking` inside `TargetPin::Scheduled` is resolved by the arm below, through
+        // `targeting::player_is_legal_target` at a CR 601.2c target point and through
+        // existence at a CR 508.1b `ChoicePoint::AttackTarget` point. The engine's announcement producer
         // (`game::engine::announced_target_pins`) and the human ingress of the same point kind
         // (`game::interaction::materialize_loop_shortcut_response`) emit the ranked
         // spelling. So no IN-PROCESS producer can reach this arm with a target any more, and
@@ -1004,7 +1040,7 @@ fn resolve_target(
         // materialization validated only against a legal set derived from the declared pins
         // themselves. `try_offer_object_growth_shortcut` builds its points through
         // `pinned_decisions_to_points`, whose legal sets come FROM the pins, so on that
-        // route the offer would ratify its own pin — and CR 732.2a admits only a sequence
+        // route the offer would ratify its own pin — and CR 733.2a admits only a sequence
         // "that may be legally taken based on the current game state", which a self-derived
         // set cannot establish. That hazard is class-independent: it is about WHERE the
         // legal set came from, not about which spelling the pin uses, so the split narrows
@@ -1133,13 +1169,13 @@ pub(crate) fn resolve_ability_instance(
         .map(|o| o.id)
 }
 
-/// CR 732.2a predictability firewall: EXHAUSTIVE `match` over [`TargetSchedule`] with NO
+/// CR 733.2a predictability firewall: [`TargetSchedule::ranking_at`]'s EXHAUSTIVE `match` with NO
 /// wildcard arm — a future outcome-carrying variant breaks this build (mirrored by the
 /// `target_schedule_predictability_firewall_is_exhaustive` test). Every variant is a
 /// pure fn of (iteration index, live set); each selects a [`Ranking`], whose HEAD is then
 /// re-bound against live state (CR 608.2b).
 ///
-/// HEAD-ONLY, and that is the CR 732.2a clause rather than a simplification: skipping to a
+/// HEAD-ONLY, and that is the CR 733.2a clause rather than a simplification: skipping to a
 /// later entry because the head became illegal is a conditional action ("the outcome of a
 /// game event determines the next action a player takes"). Nothing advances a ranking, so
 /// [`schedule_announces_every_declared_subject`] refuses a longer one at declare time.
@@ -1149,46 +1185,52 @@ fn evaluate_schedule(
     iter: IterationIndex,
     state: &GameState,
 ) -> Result<ConcreteTarget, ReplayFailure> {
-    let ranking: &Ranking = match sched {
-        TargetSchedule::Constant(ranking) => ranking,
-        TargetSchedule::RoundRobin(schedule) => {
-            if schedule.is_empty() {
-                return Err(ReplayFailure::ScheduleExhausted { slot: slot.clone() });
-            }
-            &schedule[iter as usize % schedule.len()]
-        }
-        TargetSchedule::Piecewise(schedule) => schedule
-            .iter()
-            .filter(|(start, _)| *start <= iter)
-            .max_by_key(|(start, _)| *start)
-            .map(|(_, ranking)| ranking)
-            .ok_or_else(|| ReplayFailure::ScheduleExhausted { slot: slot.clone() })?,
-    };
+    let ranking = sched
+        .ranking_at(iter)
+        .ok_or_else(|| ReplayFailure::ScheduleExhausted { slot: slot.clone() })?;
     match ranking.head() {
         // CR 608.2b: a pinned TARGET object must still be a live battlefield object.
         AnnouncementSubject::Object(src) => resolve_source(src, state).map(ConcreteTarget::Object),
-        // CR 601.2c + CR 115.1: a ranked seat is a TARGET, so it is judged by
-        // `targeting::player_is_legal_target` (existence + CR 702.11c hexproof /
-        // CR 702.18a shroud / CR 702.16b protection) rather than by existence alone. Its two
-        // trailing arguments describe THE ABILITY INSTANCE that would name the seat, not a
-        // target object — hence `resolve_ability_instance` (which admits the command zone —
-        // CR 114.4 / CR 113.6p) and NOT `resolve_source` (battlefield-only).
-        //
-        // A `None` ANYWHERE in this chain falls through to the `ok_or_else` below: with no
-        // live ability instance the engine cannot certify that the object it would ask the
-        // CR 702.11c question about still IS that instance (CR 400.7 / CR 608.2b), and
-        // CR 732.1 + CR 732.2a make refusing a shortcut free — "the player with priority MAY
-        // suggest a shortcut" is a permission, not an obligation, so no declaration published
-        // just means the table plays the loop out manually. (CR 732.2b is the RESPONDER rule
-        // — each OTHER player accepting or shortening a proposal that already exists — so it
-        // cannot govern a proposer that publishes nothing.) Announcing a target we cannot
-        // certify is not free.
-        AnnouncementSubject::Seat(p) => resolve_ability_instance(&slot.source, state)
-            .and_then(|src_id| state.objects.get(&src_id).map(|o| (src_id, o.controller)))
-            .filter(|(src_id, ctrl)| {
-                crate::game::targeting::player_is_legal_target(state, *p, *src_id, *ctrl)
-            })
-            .map(|_| ConcreteTarget::Player(*p)),
+        // The point the slot answers selects the seat's authority.
+        AnnouncementSubject::Seat(p) => match slot.point {
+            // CR 508.1b + CR 115.1: a defender the attacking player CHOSE is not a target, so
+            // existence alone judges it.
+            ChoicePoint::AttackTarget => crate::game::players::player_exists_for_choice(state, *p)
+                .then_some(ConcreteTarget::Player(*p)),
+            // CR 601.2c + CR 115.1: at every other point a ranked seat is a TARGET, so it is
+            // judged by `targeting::player_is_legal_target` (existence + CR 702.11c hexproof /
+            // CR 702.18a shroud / CR 702.16b protection) rather than by existence alone. Its two
+            // trailing arguments describe THE ABILITY INSTANCE that would name the seat, not a
+            // target object — hence `resolve_ability_instance` (which admits the command zone —
+            // CR 114.4 / CR 113.6p) and NOT `resolve_source` (battlefield-only).
+            //
+            // A `None` ANYWHERE in this chain falls through to the `ok_or_else` below: with no
+            // live ability instance the engine cannot certify that the object it would ask the
+            // CR 702.11c question about still IS that instance (CR 400.7 / CR 608.2b), and
+            // CR 733.1 + CR 733.2a make refusing a shortcut free — "the player with priority MAY
+            // suggest a shortcut" is a permission, not an obligation, so no declaration published
+            // just means the table plays the loop out manually. (CR 733.2b is the RESPONDER rule
+            // — each OTHER player accepting or shortening a proposal that already exists — so it
+            // cannot govern a proposer that publishes nothing.) Announcing a target we cannot
+            // certify is not free.
+            ChoicePoint::AnnouncedTarget
+            | ChoicePoint::MayGate
+            | ChoicePoint::TriggerOrder
+            | ChoicePoint::TapCost
+            | ChoicePoint::ProliferateSet
+            | ChoicePoint::ResolutionSet
+            | ChoicePoint::ManaColor
+            | ChoicePoint::ConvokeTaps
+            | ChoicePoint::Mode
+            | ChoicePoint::UnlessBreak
+            | ChoicePoint::ReplacementOrder
+            | ChoicePoint::CleanupDiscard => resolve_ability_instance(&slot.source, state)
+                .and_then(|src_id| state.objects.get(&src_id).map(|o| (src_id, o.controller)))
+                .filter(|(src_id, ctrl)| {
+                    crate::game::targeting::player_is_legal_target(state, *p, *src_id, *ctrl)
+                })
+                .map(|_| ConcreteTarget::Player(*p)),
+        },
     }
     .ok_or_else(|| ReplayFailure::IllegalTarget {
         slot: slot.clone(),
@@ -1196,9 +1238,9 @@ fn evaluate_schedule(
     })
 }
 
-/// CR 732.2a + CR 732.2c: whether every announcement subject `schedule` declares is one
+/// CR 733.2a + CR 733.2c: whether every announcement subject `schedule` declares is one
 /// [`evaluate_schedule`] resolves at SOME index. The declare-time dual of that reader, derived
-/// from it arm by arm rather than restated — CR 732.2c makes every choice in an accepted
+/// from it arm by arm rather than restated — CR 733.2c makes every choice in an accepted
 /// proposal a choice that is taken, so a declared subject no index reaches would certify a
 /// choice nobody makes.
 ///
@@ -1230,10 +1272,10 @@ fn schedule_announces_every_declared_subject(schedule: &TargetSchedule) -> bool 
     }
 }
 
-/// CR 732.2a firewall: a `Scheduled` template may auto-drive a shortcut only if every
+/// CR 733.2a firewall: a `Scheduled` template may auto-drive a shortcut only if every
 /// free choice in the cycle is pinned (TOTAL COVERAGE).
 ///
-/// CR 732.2a requires a proposal describe "the predictable results of the sequence of
+/// CR 733.2a requires a proposal describe "the predictable results of the sequence of
 /// choices" and says it "can't include conditional actions, where the outcome of a game event
 /// determines the next action a player takes". Pins fix every free choice BEFORE the offer is made,
 /// so the sequence the table accepts is the sequence that runs. The two companion gates are
@@ -1267,11 +1309,11 @@ pub fn predictability_gate(
 }
 
 impl PinnedDecision {
-    /// CR 732.2a: the slot this pin addresses. TOTAL — every variant carries one, so a new
+    /// CR 733.2a: the slot this pin addresses. TOTAL — every variant carries one, so a new
     /// variant build-breaks here rather than defaulting.
     ///
     /// CR 603.3b: an `Order` pin is a choice about the APNAP order simultaneously-triggered
-    /// abilities are put on the stack in, not one of the per-iteration choices a CR 732.2a
+    /// abilities are put on the stack in, not one of the per-iteration choices a CR 733.2a
     /// shortcut declaration answers. That ground is now carried by the POINT rather than by
     /// the absence of a slot: an `Order` pin's slot is minted at
     /// [`ChoicePoint::TriggerOrder`], and no PUBLISHED point carries `TriggerOrder`
@@ -1288,7 +1330,8 @@ impl PinnedDecision {
             | PinnedDecision::MayChoice { slot, .. }
             | PinnedDecision::UnlessBreak { slot, .. }
             | PinnedDecision::ManaColor { slot, .. }
-            | PinnedDecision::ConvokeTaps { slot } => slot,
+            | PinnedDecision::ConvokeTaps { slot }
+            | PinnedDecision::CleanupDiscard { slot } => slot,
         }
     }
 
@@ -1304,11 +1347,12 @@ impl PinnedDecision {
             | PinnedDecision::MayChoice { .. }
             | PinnedDecision::UnlessBreak { .. }
             | PinnedDecision::ManaColor { .. }
-            | PinnedDecision::ConvokeTaps { .. } => None,
+            | PinnedDecision::ConvokeTaps { .. }
+            | PinnedDecision::CleanupDiscard { .. } => None,
         }
     }
 
-    /// CR 732.2a: this choice named as the next occurrence of its source and point after
+    /// CR 733.2a: this choice named as the next occurrence of its source and point after
     /// `earlier`, so a sequence that asks one source the same choice again names each time it
     /// does; `None` once the occurrences outrun the slot's index.
     pub(crate) fn at_occurrence_among(mut self, earlier: &[PinnedDecision]) -> Option<Self> {
@@ -1319,7 +1363,8 @@ impl PinnedDecision {
             | PinnedDecision::MayChoice { slot, .. }
             | PinnedDecision::UnlessBreak { slot, .. }
             | PinnedDecision::ManaColor { slot, .. }
-            | PinnedDecision::ConvokeTaps { slot } => slot,
+            | PinnedDecision::ConvokeTaps { slot }
+            | PinnedDecision::CleanupDiscard { slot } => slot,
         };
         let occurrence = earlier
             .iter()
@@ -1331,7 +1376,7 @@ impl PinnedDecision {
     }
 }
 
-/// CR 732.2a: whether `pin` answers `point` — same slot AND the 1:1 kind peer
+/// CR 733.2a: whether `pin` answers `point` — same slot AND the 1:1 kind peer
 /// [`DecisionPointKind`]'s own doc asserts. Exhaustive and wildcard-free over the
 /// pin x point-kind product, so a new variant on either enum build-breaks into an explicit
 /// decision instead of silently satisfying coverage.
@@ -1346,6 +1391,7 @@ fn pin_answers_point(pin: &PinnedDecision, point: &DecisionPoint) -> bool {
         | (PinnedDecision::UnlessBreak { .. }, DecisionPointKind::UnlessBreak)
         | (PinnedDecision::ManaColor { .. }, DecisionPointKind::ManaColor { .. })
         | (PinnedDecision::ConvokeTaps { .. }, DecisionPointKind::ConvokeTaps { .. })
+        | (PinnedDecision::CleanupDiscard { .. }, DecisionPointKind::CleanupDiscard)
         | (PinnedDecision::Order { .. }, DecisionPointKind::Order { .. }) => true,
         // A right-slot pin of the wrong kind answers a different question than the point
         // asks. A trigger-order pin is refused by the slot test above, because no published
@@ -1357,13 +1403,15 @@ fn pin_answers_point(pin: &PinnedDecision, point: &DecisionPoint) -> bool {
             | PinnedDecision::MayChoice { .. }
             | PinnedDecision::UnlessBreak { .. }
             | PinnedDecision::ManaColor { .. }
-            | PinnedDecision::ConvokeTaps { .. },
+            | PinnedDecision::ConvokeTaps { .. }
+            | PinnedDecision::CleanupDiscard { .. },
             DecisionPointKind::Targets { .. }
             | DecisionPointKind::Mode { .. }
             | DecisionPointKind::MayChoice
             | DecisionPointKind::UnlessBreak
             | DecisionPointKind::ManaColor { .. }
             | DecisionPointKind::ConvokeTaps { .. }
+            | DecisionPointKind::CleanupDiscard
             | DecisionPointKind::Order { .. },
         ) => false,
     }
@@ -1371,12 +1419,12 @@ fn pin_answers_point(pin: &PinnedDecision, point: &DecisionPoint) -> bool {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PredictabilityViolation {
-    /// CR 732.2a: a cycle choice slot has no matching `PinnedDecision` ⇒ not a
+    /// CR 733.2a: a cycle choice slot has no matching `PinnedDecision` ⇒ not a
     /// describable predictable sequence ⇒ no auto-resolve.
     UnpinnedChoice { slot: DecisionSlot },
 }
 
-/// CR 732.2a + CR 608.2b: why a declared pin is not a LEGAL answer to the offered decision
+/// CR 733.2a + CR 608.2b: why a declared pin is not a LEGAL answer to the offered decision
 /// schema. `validate_pins` is the fail-closed VALUE-legality firewall paired with
 /// [`predictability_gate`]'s COVERAGE check: the gate proves every offered slot is pinned;
 /// this proves every pin's VALUE lies inside the slot's offered legal set at every index the
@@ -1392,16 +1440,16 @@ pub enum PinValidation {
     ///
     /// * CR 608.2b — a `Targets` pin resolves to a value outside the slot's offered
     ///   `legal_targets`, or fails to resolve to a live legal object at all;
-    /// * CR 732.2c — a `Scheduled` pin declares an announcement no index resolves
+    /// * CR 733.2c — a `Scheduled` pin declares an announcement no index resolves
     ///   ([`schedule_announces_every_declared_subject`]).
     IllegalPinValue { slot: DecisionSlot },
     /// CR 700.2: a `Mode` pin names an index outside the slot's `available_modes`.
     IllegalModeIndex { slot: DecisionSlot },
-    /// CR 603.3b + CR 732.2a: the pin is a trigger-ordering choice, which is not one of the
+    /// CR 603.3b + CR 733.2a: the pin is a trigger-ordering choice, which is not one of the
     /// per-iteration choices a loop declaration answers. It addresses no slot, so it carries
     /// the source rather than a [`DecisionSlot`].
     NotALoopDecision { source: DecisionSource },
-    /// CR 732.2a: the pin answers its slot otherwise than the confirmed period did, so it
+    /// CR 733.2a: the pin answers its slot otherwise than the confirmed period did, so it
     /// declares a sequence nobody confirmed.
     DivergesFromRecordedPeriod { slot: DecisionSlot },
 }
@@ -1431,7 +1479,7 @@ pub(crate) fn resolve_target_ref(
         .map(concrete_to_target_ref)
 }
 
-/// CR 732.2a + CR 608.2b: the fail-closed VALUE-legality firewall for a declared shortcut.
+/// CR 733.2a + CR 608.2b: the fail-closed VALUE-legality firewall for a declared shortcut.
 /// Verifies every pin in `template` is a LEGAL answer to `schema` — each pin's slot is one
 /// the offer exposed, and each pin's resolved value lies inside that slot's offered legal
 /// set. `validated_range` bounds the iteration indices a scheduled target pin is re-resolved
@@ -1474,7 +1522,7 @@ pub fn validate_pins(
                 // require the concrete value to be an offered legal target. A scheduled pin
                 // that cannot resolve to a live legal object is itself an illegal value.
                 for t in targets {
-                    // CR 732.2a + CR 732.2c: a proposal states only announcements the drive
+                    // CR 733.2a + CR 733.2c: a proposal states only announcements the drive
                     // makes. The walk is STRUCTURAL over the pin's schedule — every step's
                     // ranking — and never per resolved index: the loop below visits INDICES and
                     // `resolve_target` answers each with a `ConcreteTarget`, never the
@@ -1485,10 +1533,10 @@ pub fn validate_pins(
                             return Err(PinValidation::IllegalPinValue { slot: slot.clone() });
                         }
                     }
-                    // CR 732.2b + CR 732.2c: NO `.max(1)` FLOOR. A shortened proposal whose
-                    // new ending point is the first deviating choice — CR 732.2b's "that
+                    // CR 733.2b + CR 733.2c: NO `.max(1)` FLOOR. A shortened proposal whose
+                    // new ending point is the first deviating choice — CR 733.2b's "that
                     // place becomes the new ending point" — is a ZERO-repetition accepted
-                    // proposal, and CR 732.2c makes taking it mandatory, so count 0 must be
+                    // proposal, and CR 733.2c makes taking it mandatory, so count 0 must be
                     // representable AND validatable. A floor would validate index 0 of a
                     // range nothing drives, refusing conforming declarations. Validation is
                     // NOT disabled at 0: the slot-exposure (`UnexposedSlot`), pin-kind and
@@ -1539,7 +1587,7 @@ pub fn validate_pins(
                     }
                 }
             }
-            // CR 603.5 / CR 732.6 / CR 608.2d: binary/fixed choices — an exposed matching point
+            // CR 603.5 / CR 733.6 / CR 608.2d: binary/fixed choices — an exposed matching point
             // is the only legality requirement (the FE renders the value; no per-iteration value
             // set to bound against — a "may" is yes/no, a `ManaColor` is a latched constant).
             PinnedDecision::MayChoice { slot, .. } => {
@@ -1585,6 +1633,18 @@ pub fn validate_pins(
                     return Err(PinValidation::IllegalPinValue { slot: slot.clone() });
                 }
             }
+            // CR 514.1: the discarded cards are chosen live, but the pin must name the exposed
+            // cleanup point.
+            PinnedDecision::CleanupDiscard { slot } => {
+                let point = schema
+                    .points
+                    .iter()
+                    .find(|point| point.slot == *slot)
+                    .ok_or_else(|| PinValidation::UnexposedSlot { slot: slot.clone() })?;
+                if !matches!(point.kind, DecisionPointKind::CleanupDiscard) {
+                    return Err(PinValidation::IllegalPinValue { slot: slot.clone() });
+                }
+            }
             // CR 616.1: a replacement order addresses its exposed point at that point's place.
             PinnedDecision::Order { slot, pos } if slot.point == ChoicePoint::ReplacementOrder => {
                 let point = schema
@@ -1610,7 +1670,7 @@ pub fn validate_pins(
     Ok(())
 }
 
-/// CR 732.2a: the recorded answer `slot` names; `None` when no answer carries that slot, or more
+/// CR 733.2a: the recorded answer `slot` names; `None` when no answer carries that slot, or more
 /// than one does.
 pub(crate) fn recorded_answer<'a>(
     recorded: &'a [PinnedDecision],
@@ -1620,14 +1680,14 @@ pub(crate) fn recorded_answer<'a>(
     named.next().filter(|_| named.next().is_none())
 }
 
-/// CR 732.2a: a recorded take performs `recorded`, the confirmed period's own answers, so a
+/// CR 733.2a: a recorded take performs `recorded`, the confirmed period's own answers, so a
 /// declaration may pin a slot only the way the period answered it. Targets compare by what they
 /// resolve to at every driven index, since a recorded pin names its object at a past incarnation
 /// (CR 400.7).
 ///
 /// Under an every-repetition signature a `Targets` pin at one of its charged slots is the
 /// declaration's own aim, which CR 601.2c lets it choose each repetition (via CR 603.3d), so it
-/// is not compared.
+/// is not compared; neither is a defender pin.
 pub fn validate_recorded_answers(
     template: &DecisionTemplate,
     recorded: &[PinnedDecision],
@@ -1635,16 +1695,20 @@ pub fn validate_recorded_answers(
     per_cycle: Option<&crate::analysis::resource::PeriodSignature>,
     state: &GameState,
 ) -> Result<(), PinValidation> {
+    use crate::analysis::resource::SignatureScope;
     let charged = match per_cycle {
-        Some(crate::analysis::resource::PeriodSignature::EveryRepetition(periodic)) => {
-            periodic.victim_slot.as_slice()
-        }
-        Some(crate::analysis::resource::PeriodSignature::OneRepetition(_)) | None => &[],
+        Some(signature) => match signature.scope {
+            SignatureScope::EveryRepetition => signature.period.victim_slot.as_slice(),
+            SignatureScope::OneRepetition | SignatureScope::Unbounded => &[],
+        },
+        None => &[],
     };
     for pin in &template.decisions {
         let slot = pin.slot();
-        if matches!(pin, PinnedDecision::Targets { .. })
-            && charged.iter().any(|(aimed, _)| aimed == slot)
+        // CR 508.1b: a defender is the declarer's own choice at each repetition.
+        if slot.point == ChoicePoint::AttackTarget
+            || matches!(pin, PinnedDecision::Targets { .. })
+                && charged.iter().any(|(aimed, _)| aimed == slot)
         {
             continue;
         }
@@ -1674,7 +1738,7 @@ pub fn validate_recorded_answers(
     Ok(())
 }
 
-/// CR 732.2a: the offer-side facts the aim conjunct needs and [`ShortcutDecisionSchema`] cannot
+/// CR 733.2a: the offer-side facts the aim conjunct needs and [`ShortcutDecisionSchema`] cannot
 /// carry — the certified period the crossings are measured from, whose seat the loop belongs to,
 /// and the declaration the offer PUBLISHED.
 ///
@@ -1700,12 +1764,12 @@ pub struct AimContext<'a> {
     pub published: Option<&'a DecisionTemplate>,
 }
 
-/// CR 732.2a + CR 102.1: why a declared aim is not a choice this sequence can contain.
+/// CR 733.2a + CR 102.1: why a declared aim is not a choice this sequence can contain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AimViolation {
     /// At `repetition` the declaration's aim at `seat` resolves, and the cascade taken under that
     /// same declaration removes `seat` at `departure` — strictly earlier, so CR 102.1 leaves
-    /// nobody for the choice to name and CR 732.2a's "may be legally taken" is not met.
+    /// nobody for the choice to name and CR 733.2a's "may be legally taken" is not met.
     AimsAtDepartedSeat {
         repetition: u32,
         seat: PlayerId,
@@ -1713,7 +1777,7 @@ pub enum AimViolation {
     },
 }
 
-/// CR 732.2a + CR 102.1: whether every seat this declaration aims at is still one of the people
+/// CR 733.2a + CR 102.1: whether every seat this declaration aims at is still one of the people
 /// in the game at the repetition it is aimed, under the departure prediction THIS declaration's
 /// own choices produce — [`crate::analysis::resource::ChargeBound::Attributable`].
 ///
@@ -1721,17 +1785,17 @@ pub enum AimViolation {
 /// them answers this question. A ceiling charges a seat for every aim SOME conforming declaration
 /// could make — including the offer's own pre-announced victim at every repetition this
 /// declaration aims elsewhere — so a refusal taken on it refuses a declaration for choices that
-/// are not its own, which is not what CR 732.2a's "predictable results of the sequence of
+/// are not its own, which is not what CR 733.2a's "predictable results of the sequence of
 /// choices" quantifies over. The attributable reading subtracts those aims out and lets an
 /// unresolved term fall to the ADMITTING side. That is sound here and nowhere else in this
 /// chain: a wrongly admitted declaration is caught twice at the drive — CR 704.3's live sweep
-/// and the departure verdict — while nothing at all catches a wrongly refused one, which simply loses CR 732.2a's licence
+/// and the departure verdict — while nothing at all catches a wrongly refused one, which simply loses CR 733.2a's licence
 /// with no instrument that says so.
 ///
 /// A departure ON a repetition is admitted — that repetition's choice is made before CR 704.3's
 /// sweep removes the seat, the same inclusive reading `game::engine::truncate_to_declared_seats`
 /// takes. A departure BEFORE it is not: the choice cannot be made, which is the conditional
-/// action CR 732.2a forbids.
+/// action CR 733.2a forbids.
 ///
 /// Repetitions are counted from 1 and read at iteration index `repetition - 1`, the convention
 /// `truncate_to_declared_seats` shares. The board's own lead
@@ -1742,7 +1806,7 @@ pub enum AimViolation {
 /// the count's last repetition.
 ///
 /// Monotone in `validated_range`: a shorter range walks a prefix of the repetitions and the
-/// cascade does not depend on the range, so a CR 732.2b shortening can never turn a conforming
+/// cascade does not depend on the range, so a CR 733.2b shortening can never turn a conforming
 /// declaration non-conforming.
 pub fn aims_survive_the_crossings(
     points: &[DecisionPoint],
@@ -1754,12 +1818,17 @@ pub fn aims_survive_the_crossings(
     // No certified period, so no crossing to outlive. The same posture
     // `game::engine::ConsumptionDerivation::Unsigned` takes at the drive, stated at its own arm
     // rather than folded into the absence below.
+    use crate::analysis::resource::SignatureScope;
     let per_cycle = match aim.per_cycle {
         None => return Ok(()),
-        Some(crate::analysis::resource::PeriodSignature::EveryRepetition(per_cycle)) => per_cycle,
-        // CR 732.2a: a counted take's replay refuses an aim at a departed seat, whole, so no
-        // crossing is predicted here.
-        Some(crate::analysis::resource::PeriodSignature::OneRepetition(_)) => return Ok(()),
+        Some(signature) => match signature.scope {
+            SignatureScope::EveryRepetition => &signature.period,
+            // CR 733.2a: a counted take's replay refuses an aim at a departed seat, whole, so no
+            // crossing is predicted here.
+            SignatureScope::OneRepetition => return Ok(()),
+            // CR 733.2a: no producer bounded the count, so no crossing is predicted.
+            SignatureScope::Unbounded => return Ok(()),
+        },
     };
     // The reduction consumed no living seat, so it measured no threshold and no aim can outlive
     // one. The two absences answer alike; they are kept apart because their grounds differ.
@@ -1821,7 +1890,7 @@ pub fn aims_survive_the_crossings(
     Ok(())
 }
 
-/// CR 732.2a: THE SINGLE AUTHORITY for *"is this declaration a legal answer to this offer's
+/// CR 733.2a: THE SINGLE AUTHORITY for *"is this declaration a legal answer to this offer's
 /// schema?"* — [`predictability_gate`]'s COVERAGE half, [`validate_pins`]' VALUE half and
 /// [`aims_survive_the_crossings`]' AIM half, run together against `schema.points` itself rather
 /// than against a slot projection each caller derives — and, on an offer a confirmed period
@@ -1889,7 +1958,7 @@ pub fn declaration_conforms(
     ) && aims_survive_the_crossings(&schema.points, template, validated_range, aim, state).is_ok()
 }
 
-/// CR 732.2a: [`declaration_conforms`] less its aim walk — coverage, pin legality and agreement
+/// CR 733.2a: [`declaration_conforms`] less its aim walk — coverage, pin legality and agreement
 /// with the recorded answers. On an offer whose period was performed, what a declaration reaches
 /// is performed rather than modelled, so its callers ask the performance instead of the walk.
 pub fn declaration_pins_conform(
@@ -1985,7 +2054,7 @@ mod tests {
         Ranking::one(AnnouncementSubject::Seat(player))
     }
 
-    /// CR 732.2a: on one board a template's resolution changes with the iteration index only
+    /// CR 733.2a: on one board a template's resolution changes with the iteration index only
     /// where [`DecisionTemplate::resolution_change_points`] says it may. Each row resolves its
     /// template at twelve successive indices through [`resolve`] itself: between two listed
     /// points every index answers as the one before it, a piecewise schedule answers differently
@@ -2379,7 +2448,7 @@ mod tests {
 
     /// FIX-1 (CR 608.2d): a `ManaColor` pin resolves COPY-THROUGH to `ConcreteDecision::ManaColor`
     /// with the SAME latched color and slot, at every iteration — no state lookup, never fails
-    /// (a color cannot become illegal, CR 732.2a "predictable results"). Revert-probe: if
+    /// (a color cannot become illegal, CR 733.2a "predictable results"). Revert-probe: if
     /// `resolve_pin`'s ManaColor arm dropped the pin or mutated the color/slot, this flips.
     #[test]
     fn resolve_mana_color_pin_copies_through() {
@@ -2860,7 +2929,7 @@ mod tests {
         );
     }
 
-    /// T8 (CR 732.2a): the predictability gate rejects a required slot with no matching
+    /// T8 (CR 733.2a): the predictability gate rejects a required slot with no matching
     /// pin (`UnpinnedChoice`); a fully-pinned template over the same required slots
     /// passes. A gate that didn't diff required-vs-pinned would fail the negative half.
     #[test]
@@ -2931,7 +3000,7 @@ mod tests {
         );
     }
 
-    /// T8b (CR 732.2a): COVERAGE is KIND-AWARE. A pin at a published point's slot whose CR
+    /// T8b (CR 733.2a): COVERAGE is KIND-AWARE. A pin at a published point's slot whose CR
     /// choice kind is not that point's answers a different question, and an ordering pin
     /// (CR 603.3b) answers no loop-declaration point at all — both leave the point unpinned.
     ///
@@ -3000,8 +3069,8 @@ mod tests {
     }
 
     /// T9 (G3, compile-enforced): this exhaustive, wildcard-free `match` mirrors
-    /// `evaluate_schedule`'s. Adding an outcome-carrying `TargetSchedule` variant fails
-    /// to compile in BOTH, forcing re-review of the CR 732.2a predictability firewall.
+    /// `TargetSchedule::ranking_at`'s. Adding an outcome-carrying `TargetSchedule` variant fails
+    /// to compile in BOTH, forcing re-review of the CR 733.2a predictability firewall.
     #[test]
     fn target_schedule_predictability_firewall_is_exhaustive() {
         let variants = [
@@ -3238,9 +3307,9 @@ mod tests {
         );
     }
 
-    /// **Row R1-b — the head-only discriminator (CR 732.2a).** An illegal head is
+    /// **Row R1-b — the head-only discriminator (CR 733.2a).** An illegal head is
     /// `IllegalTarget` even when a later entry is perfectly legal. Skipping to that later
-    /// entry would be the conditional action CR 732.2a bars ("the outcome of a game event
+    /// entry would be the conditional action CR 733.2a bars ("the outcome of a game event
     /// determines the next action a player takes"). Nothing advances a ranking, which is why
     /// `schedule_announces_every_declared_subject` refuses a longer one at declare time.
     ///
@@ -3279,7 +3348,7 @@ mod tests {
                 ),
                 Err(ReplayFailure::IllegalTarget { .. })
             ),
-            "CR 732.2a: a dead HEAD refuses — it must NOT skip to the live tail"
+            "CR 733.2a: a dead HEAD refuses — it must NOT skip to the live tail"
         );
         let head_live = Ranking::new(vec![
             AnnouncementSubject::Object(live_src),
@@ -3504,7 +3573,7 @@ mod tests {
     ///   that the object it would ask the CR 702.11c question about still IS that instance
     ///   (CR 400.7 / CR 608.2b). The seat still EXISTS and a graveyard object still carries a
     ///   `controller`, so the question is answerable — what is missing is the certification,
-    ///   and CR 732.1 + CR 732.2a make refusing free — "may suggest" is a permission, not an
+    ///   and CR 733.1 + CR 733.2a make refusing free — "may suggest" is a permission, not an
     ///   obligation (no declaration ⇒ the table plays it out manually).
     ///
     /// # Non-vacuity / discrimination
@@ -3851,9 +3920,74 @@ mod tests {
         assert!(matching.is_ok());
     }
 
+    /// CR 514.1: the cleanup point serializes externally tagged, and a cleanup pin answers only
+    /// an exposed cleanup point.
+    #[test]
+    fn a_cleanup_discard_pin_answers_only_its_exposed_cleanup_point() {
+        assert_eq!(
+            serde_json::to_value(DecisionPointKind::CleanupDiscard).expect("serialize"),
+            serde_json::json!("CleanupDiscard")
+        );
+        let source = all_copies(7);
+        let cleanup = DecisionSlot::first(source.clone(), ChoicePoint::CleanupDiscard);
+        let schema = |kind: DecisionPointKind| ShortcutDecisionSchema {
+            suggested_declaration: None,
+            leading_aims: Vec::new(),
+            iteration_count: IterationCount::Fixed(1),
+            repetition_bound: crate::analysis::decision_template::RepetitionBound::Measured,
+            deliverable_capacity: 1,
+            headroom: crate::analysis::decision_template::RepresentableHeadroom::Measured,
+            convoke_tappable_count: 0,
+            points: vec![DecisionPoint {
+                slot: cleanup.clone(),
+                kind,
+            }],
+        };
+        let declared = |slot: DecisionSlot| DecisionTemplate {
+            owner: PlayerId(0),
+            decisions: vec![PinnedDecision::CleanupDiscard { slot }],
+            replay: ReplayMode::Scheduled {
+                count: IterationCount::Fixed(1),
+            },
+            key: DecisionGroupKey::from_sources(
+                std::slice::from_ref(&source),
+                DecisionKind::LoopChoice,
+            ),
+        };
+        let state = GameState::new_two_player(1);
+        assert!(validate_pins(
+            &schema(DecisionPointKind::CleanupDiscard),
+            &declared(cleanup.clone()),
+            1,
+            &state
+        )
+        .is_ok());
+        assert!(matches!(
+            validate_pins(
+                &schema(DecisionPointKind::MayChoice),
+                &declared(cleanup.clone()),
+                1,
+                &state
+            ),
+            Err(PinValidation::IllegalPinValue { .. })
+        ));
+        assert!(matches!(
+            validate_pins(
+                &schema(DecisionPointKind::CleanupDiscard),
+                &declared(DecisionSlot::first(
+                    all_copies(8),
+                    ChoicePoint::CleanupDiscard
+                )),
+                1,
+                &state
+            ),
+            Err(PinValidation::UnexposedSlot { .. })
+        ));
+    }
+
     /// **R9 leg 5 — repetition is ANSWERED under a declared identity, not refused.**
     ///
-    /// CR 732.2a: `bounded_cycle_pin_slots_for_window` publishes ONE point per slot, so a declaration
+    /// CR 733.2a: `bounded_cycle_pin_slots_for_window` publishes ONE point per slot, so a declaration
     /// holds one answer per point and that answer applies at EVERY occurrence of the point's
     /// prompt.
     #[test]
@@ -3906,7 +4040,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: a declaration agrees with the recorded period only by pinning each slot the way
+    /// CR 733.2a: a declaration agrees with the recorded period only by pinning each slot the way
     /// the period answered it; a target recorded at a past incarnation agrees with its live
     /// successor (CR 400.7), and a different target or "may" answer diverges.
     #[test]
@@ -3977,7 +4111,7 @@ mod tests {
         );
     }
 
-    /// CR 732.2a: a recorded choice is numbered among the earlier choices of its own source and
+    /// CR 733.2a: a recorded choice is numbered among the earlier choices of its own source and
     /// point, and one past the index's range is no choice.
     #[test]
     fn recorded_choices_are_numbered_by_occurrence() {
@@ -4014,7 +4148,7 @@ mod tests {
         assert_eq!(may(20).at_occurrence_among(&asked), None);
     }
 
-    /// CR 732.2a + CR 603.5: a period that asks one source the same "may" twice records two
+    /// CR 733.2a + CR 603.5: a period that asks one source the same "may" twice records two
     /// choices, and a declared pin answers the one occurrence its slot names; a slot two recorded
     /// answers share names neither.
     #[test]

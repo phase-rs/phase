@@ -21,6 +21,7 @@
 
 use engine::game::combat::{declare_attackers, get_valid_attacker_ids, AttackTarget};
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::zones::create_object;
 use engine::parser::oracle_static::parse_static_line_multi;
 use engine::types::ability::ContinuousModification;
@@ -115,10 +116,10 @@ fn vow_of_lightning_scoped_lockout_and_buff_end_to_end() {
         let obj = state.objects.get_mut(&attacker).unwrap();
         obj.card_types.core_types = vec![CoreType::Creature];
         obj.base_card_types = obj.card_types.clone();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
     }
 
     // The Aura — controlled by P0 (the protected player) — carries the parsed
@@ -174,12 +175,12 @@ fn vow_of_lightning_scoped_lockout_and_buff_end_to_end() {
     // CR 613 + CR 702.7.
     evaluate_layers(&mut state);
     assert_eq!(
-        state.objects[&attacker].power,
+        state.objects[&attacker].power(Reader::Outside),
         Some(4),
         "CR 613: Aura's +2/+2 must apply (2 base + 2)"
     );
     assert_eq!(
-        state.objects[&attacker].toughness,
+        state.objects[&attacker].toughness(Reader::Outside),
         Some(4),
         "CR 613: Aura's +2/+2 must apply (2 base + 2)"
     );

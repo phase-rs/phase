@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "A parked mana ability can record that its mana was added and where its later instructions start"
+}

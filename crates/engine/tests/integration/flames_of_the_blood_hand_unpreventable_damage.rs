@@ -6,6 +6,7 @@
 //! different source. Covered for both recipient kinds: a player (Flames of the Blood Hand) and a
 //! creature (Pinpoint Avalanche).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::game_state::WaitingFor;
 use engine::types::identifiers::ObjectId;
@@ -71,16 +72,22 @@ fn pinpoint_avalanche_damages_a_shielded_creature_and_leaves_its_shield() {
 
     let shielded = runner.cast(hands).target_object(wall).resolve();
     assert_at_rest(shielded.final_waiting_for());
-    assert_eq!(runner.state().objects[&wall].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
+        0
+    );
 
     let avalanched = runner.cast(avalanche).target_object(wall).resolve();
     assert_at_rest(avalanched.final_waiting_for());
-    assert_eq!(runner.state().objects[&wall].damage_marked, 4);
+    assert_eq!(
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
+        4
+    );
 
     let bolted = runner.cast(bolt).target_object(wall).resolve();
     assert_at_rest(bolted.final_waiting_for());
     assert_eq!(
-        runner.state().objects[&wall].damage_marked,
+        runner.state().objects[&wall].damage_marked(Reader::Outside),
         4,
         "the retained shield prevents Lightning Bolt's 3 damage"
     );

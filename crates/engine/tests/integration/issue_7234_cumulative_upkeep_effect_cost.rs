@@ -1,6 +1,7 @@
 //! GitHub issue #7234 — Cumulative upkeep must pay typed source-counter
 //! effect costs after card-data/save-state deserialization.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{
     AbilityCost, Effect, EffectKind, PlayerScope, QuantityExpr, QuantityRef, TargetFilter,
@@ -67,7 +68,7 @@ fn aboroth_cumulative_upkeep_scales_and_pays_source_counter_effect_cost() {
         .objects
         .get_mut(&aboroth)
         .expect("Aboroth exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Age, 1);
 
     runner.auto_advance_to_main_phase();
@@ -100,9 +101,16 @@ fn aboroth_cumulative_upkeep_scales_and_pays_source_counter_effect_cost() {
         .get(&aboroth)
         .expect("Aboroth remains");
     assert_eq!(aboroth_object.zone, Zone::Battlefield);
-    assert_eq!(aboroth_object.counters.get(&CounterType::Age), Some(&2));
     assert_eq!(
-        aboroth_object.counters.get(&CounterType::Minus1Minus1),
+        aboroth_object
+            .counters(Reader::Outside)
+            .get(&CounterType::Age),
+        Some(&2)
+    );
+    assert_eq!(
+        aboroth_object
+            .counters(Reader::Outside)
+            .get(&CounterType::Minus1Minus1),
         Some(&2),
         "paying the cumulative cost must place one -1/-1 counter for each age counter"
     );
@@ -263,12 +271,16 @@ fn aboroth_cumulative_upkeep_payment_ordered_by_two_replacements_is_still_paid()
             "CR 118.12: a paid cumulative upkeep must not sacrifice the permanent"
         );
         assert_eq!(
-            aboroth_object.counters.get(&CounterType::Minus1Minus1),
+            aboroth_object
+                .counters(Reader::Outside)
+                .get(&CounterType::Minus1Minus1),
             Some(&expected_minus_counters),
             "ordering index {index} must settle the modified counter total"
         );
         assert_eq!(
-            aboroth_object.counters.get(&CounterType::Age),
+            aboroth_object
+                .counters(Reader::Outside)
+                .get(&CounterType::Age),
             Some(&3),
             "the age placement was modified by both replacements (1 → 2 → 3)"
         );
@@ -348,7 +360,7 @@ fn aboroth_with_an_age_counter_under_solemnity_cannot_choose_to_pay() {
         .objects
         .get_mut(&aboroth)
         .expect("Aboroth exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Age, 1);
 
     // Aboroth's upkeep cost only materialises at >= 1 age counter.
@@ -554,7 +566,9 @@ fn cumulative_upkeep_negative_counter_cost_quantity_places_no_counters() {
         "a paid cumulative upkeep must not sacrifice Aboroth"
     );
     assert_eq!(
-        aboroth_object.counters.get(&CounterType::Age),
+        aboroth_object
+            .counters(Reader::Outside)
+            .get(&CounterType::Age),
         Some(&1),
         "the upkeep tick places exactly one age counter"
     );
@@ -562,7 +576,7 @@ fn cumulative_upkeep_negative_counter_cost_quantity_places_no_counters() {
     // CR 107.1b: the discriminator. `unsigned_abs()` places two counters here.
     assert_eq!(
         aboroth_object
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Minus1Minus1)
             .copied()
             .unwrap_or(0),
@@ -627,7 +641,7 @@ fn cumulative_upkeep_negative_counter_cost_quantity_stays_choosable_under_solemn
         .objects
         .get_mut(&aboroth)
         .expect("Aboroth exists")
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Age, 1);
 
     assert!(
@@ -648,7 +662,7 @@ fn cumulative_upkeep_negative_counter_cost_quantity_stays_choosable_under_solemn
             .state()
             .objects
             .get(&aboroth)
-            .and_then(|object| object.counters.get(&CounterType::Age)),
+            .and_then(|object| object.counters(Reader::Outside).get(&CounterType::Age)),
         Some(&1),
         "Solemnity must prevent the age tick, leaving the pre-installed counter as the whole cost"
     );

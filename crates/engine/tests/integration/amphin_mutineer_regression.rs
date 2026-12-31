@@ -3,6 +3,7 @@
 //! Oracle: "When this creature enters, exile up to one target non-Salamander creature.
 //! That creature's controller creates a 4/3 blue Salamander Warrior creature token."
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::types::ability::{Effect, TargetFilter};
@@ -87,8 +88,8 @@ fn amphin_mutineer_etb_exile_and_token_for_target_controller() {
             o.zone == Zone::Battlefield
                 && o.controller == P1
                 && o.is_token
-                && o.power == Some(4)
-                && o.toughness == Some(3)
+                && o.power(Reader::Outside) == Some(4)
+                && o.toughness(Reader::Outside) == Some(3)
                 && o.card_types.subtypes.iter().any(|s| s == "Salamander")
         })
         .collect();

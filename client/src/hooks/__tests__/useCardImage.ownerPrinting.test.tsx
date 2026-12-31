@@ -391,8 +391,28 @@ describe("owner printing non-gating overlay", () => {
     const warm = mount();
     expect(warm.result.current.src).toBe("/owner-one.jpg");
     warm.rerender({ pair: secondOwner });
-    expect(warm.result.current.src).toBe("/viewer.jpg");
+    // A first sight shows the admitted printing's remote image at once, never the viewer's printing; the installed copy follows.
+    expect(warm.result.current.src).toBe(`https://img.example/${O2}-front.jpg`);
     await waitFor(() => expect(warm.result.current.src).toBe("/owner-two.jpg"));
+  });
+
+  it("moves past a provisional remote image that fails before the repository has answered", async () => {
+    const env = await setup();
+    env.installPrinting(P, "/viewer.jpg");
+    env.installPrinting(O1, "/owner-one.jpg");
+    const remote = `https://img.example/${O2}-front.jpg`;
+    const { result, rerender } = renderHook(({ pair }) => env.useCardImage("Alpha", { oracleId: A, ownerPrinting: pair }), {
+      initialProps: { pair: { ...owner } },
+    });
+    // The catalog is ready: the next printing is a first sight, shown from its remote image at once.
+    await waitFor(() => expect(result.current.src).toBe("/owner-one.jpg"));
+    rerender({ pair: secondOwner });
+    expect(result.current.src).toBe(remote);
+    // The same element keeps the same URL when the remote answer arrives, so the browser reports this failure once: it must not be lost.
+    act(() => result.current.advanceFailedSource?.(remote));
+    await settle();
+    // Exhausted like any other failed owner art: the broken URL is gone.
+    expect(result.current.src).toBeNull();
   });
 
   it("honors explicit toggles over both store values", async () => {

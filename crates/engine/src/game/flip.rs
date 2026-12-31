@@ -53,7 +53,7 @@ use crate::types::identifiers::ObjectId;
 use crate::types::zones::Zone;
 
 use super::engine::EngineError;
-use super::printed_cards::snapshot_object_base_face;
+use super::printed_cards::{exchange_shown_face, snapshot_object_base_face};
 
 /// CR 710.1: True when `obj` is represented by a CR 710 flip card — i.e. its
 /// `back_face` slot holds the *other half* of a flip card rather than the back
@@ -63,7 +63,7 @@ use super::printed_cards::snapshot_object_base_face;
 /// [`stash_flip_face`] re-stamps `LayoutKind::Flip` on **both** halves: whether
 /// the permanent is currently flipped or not, the half sitting in `back_face`
 /// always carries the tag, so no double-faced path (CR 701.27a transform,
-/// CR 712.16 turn-face-down, MDFC/Adventure face choice) can ever mistake a
+/// CR 712.13 turn-face-down, MDFC/Adventure face choice) can ever mistake a
 /// flip card for a DFC — not even after a flip → leave-the-battlefield →
 /// return round trip.
 pub(crate) fn is_flip_permanent(obj: &GameObject) -> bool {
@@ -100,7 +100,7 @@ fn stash_flip_face(obj: &GameObject) -> BackFaceData {
 /// the permanent's alternative characteristics apply (CR 710.1b).
 ///
 /// Silent no-op (returns `Ok(())`) when the instruction cannot apply, mirroring
-/// CR 701.27c's "nothing happens" for the analogous transform instruction:
+/// CR 701.27d's "nothing happens" for the analogous transform instruction:
 /// - the object is not on the battlefield (CR 710.1b + CR 710.2: the
 ///   alternative characteristics exist only for a battlefield permanent),
 /// - the permanent is already flipped (CR 710.4: flipping is one-way, so a
@@ -154,7 +154,7 @@ pub fn flip_permanent(
     // object's timestamp, so the alternative text box's statics simply take the
     // timestamp the permanent already has.)
     let normal_face = stash_flip_face(obj);
-    apply_flipped_face_to_object(obj, alternative_face);
+    exchange_shown_face(obj, alternative_face, apply_flipped_face_to_object);
     obj.back_face = Some(normal_face);
     obj.flipped = true;
 
@@ -189,7 +189,7 @@ pub(crate) fn revert_flip_on_zone_exit(obj: &mut GameObject) {
         return;
     };
     let alternative_face = stash_flip_face(obj);
-    apply_flipped_face_to_object(obj, normal_face);
+    exchange_shown_face(obj, normal_face, apply_flipped_face_to_object);
     obj.back_face = Some(alternative_face);
     obj.flipped = false;
 }
@@ -225,6 +225,7 @@ pub(crate) fn flipped_normal_copiable_values(obj: &GameObject) -> Option<Copiabl
         card_types: normal_face.card_types.clone(),
         power: normal_face.power,
         toughness: normal_face.toughness,
+        perpetual_base_pt: obj.stored_perpetual_base(),
         loyalty: normal_face.loyalty,
         printed_loyalty: normal_face.printed_loyalty,
         keywords: normal_face.keywords.clone(),
@@ -274,6 +275,8 @@ pub(crate) fn flipped_normal_copiable_values(obj: &GameObject) -> Option<Copiabl
         // A flip card is not a preparation card; its `back_face` holds the
         // stashed normal half, not a prepare spell.
         prepare_face: None,
+        // The stored normal face carries no "To solve" condition.
+        solve_condition: None,
         name_origin: Default::default(),
     })
 }
@@ -353,17 +356,17 @@ pub(crate) fn apply_flipped_face_to_object(obj: &mut GameObject, face: BackFaceD
     obj.base_name = face.name;
 
     // CR 710.1b: alternative power and toughness.
-    obj.power = face.power;
-    obj.base_power = face.power;
-    obj.layer_base_power = face.power;
-    obj.toughness = face.toughness;
-    obj.base_toughness = face.toughness;
-    obj.layer_base_toughness = face.toughness;
+    obj.set_power(face.power);
+    obj.set_copiable_base_power(face.power);
+    obj.set_layer_base_power(face.power);
+    obj.set_toughness(face.toughness);
+    obj.set_copiable_base_toughness(face.toughness);
+    obj.set_layer_base_toughness(face.toughness);
 
     // CR 306.5b + CR 310.4b: loyalty/defense track the alternative type line.
-    obj.loyalty = face.loyalty;
+    obj.set_loyalty(face.loyalty);
     obj.base_loyalty = face.loyalty;
-    obj.defense = face.defense;
+    obj.set_defense(face.defense);
     obj.base_defense = face.defense;
 
     // CR 710.1b: alternative type line.
@@ -415,6 +418,7 @@ pub(crate) fn apply_flipped_face_to_object(obj: &mut GameObject, face: BackFaceD
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::{AbilityDefinition, AbilityKind, Effect, TriggerDefinition};
     use crate::types::card::PrintedCardRef;
@@ -445,10 +449,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(1);
-        obj.toughness = Some(1);
-        obj.base_power = Some(1);
-        obj.base_toughness = Some(1);
+        obj.set_power(Some(1));
+        obj.set_toughness(Some(1));
+        obj.set_copiable_base_power(Some(1));
+        obj.set_copiable_base_toughness(Some(1));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -520,8 +524,8 @@ mod tests {
         assert!(obj.flipped);
         assert_eq!(obj.name, "Kenzo the Hardhearted");
         assert_eq!(obj.base_name, "Kenzo the Hardhearted");
-        assert_eq!(obj.power, Some(3));
-        assert_eq!(obj.toughness, Some(4));
+        assert_eq!(obj.power(Reader::Outside), Some(3));
+        assert_eq!(obj.toughness(Reader::Outside), Some(4));
         assert!(obj.card_types.supertypes.contains(&Supertype::Legendary));
         assert!(obj.card_types.subtypes.iter().any(|s| s == "Samurai"));
         assert!(crate::game::keywords::has_keyword(
@@ -609,7 +613,7 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(obj.flipped, "CR 710.4: the permanent stays flipped");
         assert_eq!(obj.name, "Kenzo the Hardhearted");
-        assert_eq!(obj.power, Some(3));
+        assert_eq!(obj.power(Reader::Outside), Some(3));
         assert!(events.is_empty(), "no second Flipped event");
         assert_eq!(
             obj.timestamp, timestamp_after_first,
@@ -651,8 +655,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(!obj.flipped, "CR 110.5: the new object is unflipped");
         assert_eq!(obj.name, "Bushi Tenderfoot");
-        assert_eq!(obj.power, Some(1));
-        assert_eq!(obj.toughness, Some(1));
+        assert_eq!(obj.power(Reader::Outside), Some(1));
+        assert_eq!(obj.toughness(Reader::Outside), Some(1));
         assert!(!obj.card_types.supertypes.contains(&Supertype::Legendary));
         assert_eq!(
             obj.mana_cost,
@@ -683,7 +687,7 @@ mod tests {
         assert_eq!(state.objects[&id].timestamp, timestamp_before);
     }
 
-    /// CR 701.27a + CR 701.27c: a flip card is not represented by a
+    /// CR 701.27a + CR 701.27d: a flip card is not represented by a
     /// double-faced card, so an instruction to TRANSFORM it does nothing —
     /// in particular it must not run the double-faced applicator and blank the
     /// mana cost and color that CR 710.1c preserves.
@@ -800,8 +804,8 @@ mod tests {
             // Stand in for an active continuous effect (an anthem plus a
             // granted keyword): live fields inflated, `base_*` untouched.
             let obj = state.objects.get_mut(&id).unwrap();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
             obj.keywords.push(Keyword::Flying);
         }
         let mut events = Vec::new();
@@ -817,11 +821,17 @@ mod tests {
         let obj = &state.objects[&id];
         assert_eq!(obj.name, "Bushi Tenderfoot");
         assert_eq!(
-            (obj.power, obj.toughness),
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
             (Some(1), Some(1)),
             "CR 613.1: the stash must carry the PRINTED 1/1, not the anthem-inflated 2/2"
         );
-        assert_eq!((obj.base_power, obj.base_toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (
+                obj.copiable_base_power(Reader::Outside),
+                obj.copiable_base_toughness(Reader::Outside)
+            ),
+            (Some(1), Some(1))
+        );
         assert!(
             !crate::game::keywords::has_keyword(obj, &Keyword::Flying),
             "CR 613.1: a granted keyword must not be baked into the normal half"
@@ -837,7 +847,7 @@ mod tests {
     }
 
     /// CR 710.2 + CR 708.9: a flipped permanent turned FACE DOWN (Ixidron,
-    /// Cyber Conversion — CR 712.16 does not cover flip cards) and then killed
+    /// Cyber Conversion — CR 712.13 does not cover flip cards) and then killed
     /// lands in the graveyard as the NORMAL half, not as the nameless
     /// face-down shell and not as the alternative half.
     ///
@@ -869,7 +879,7 @@ mod tests {
         crate::game::effects::turn_face_down::resolve(&mut state, &turn_down, &mut events).unwrap();
         assert!(
             state.objects[&id].face_down,
-            "reach guard: CR 712.16 must NOT block a flip card, so it really is face down"
+            "reach guard: CR 712.13 must NOT block a flip card, so it really is face down"
         );
         assert!(
             state.objects[&id].flipped,
@@ -888,7 +898,10 @@ mod tests {
             obj.name, "Bushi Tenderfoot",
             "CR 710.2: off the battlefield a flip card has only its normal characteristics"
         );
-        assert_eq!((obj.power, obj.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
+            (Some(1), Some(1))
+        );
         assert!(!obj.card_types.supertypes.contains(&Supertype::Legendary));
         assert_eq!(obj.mana_cost, white_mana_cost());
     }
@@ -947,7 +960,10 @@ mod tests {
             copy.name, "Bushi Tenderfoot",
             "CR 707.2 + CR 707.3: the copiable values are the NORMAL half"
         );
-        assert_eq!((copy.power, copy.toughness), (Some(1), Some(1)));
+        assert_eq!(
+            (copy.power(Reader::Outside), copy.toughness(Reader::Outside)),
+            (Some(1), Some(1))
+        );
         assert!(
             !copy.card_types.supertypes.contains(&Supertype::Legendary),
             "CR 710.1b: the Legendary supertype lives only on the alternative half"

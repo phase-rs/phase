@@ -41,7 +41,11 @@ test("44px reach rejects fractional shortfalls, gaps and covered ends, with ance
     <button id="clipped-in-border" style="left: -1px; top: 0; width: 44px; height: 60px"></button>
   </div>`);
   await page.evaluate(installReach);
-  const reachOf = (id: string) => page.locator(`#${id}`).evaluate((button) => (window as unknown as ReachWindow).reachOf(button));
+  // Compare the three measurements; a failing target also returns `why` for diagnosis.
+  const reachOf = async (id: string) => {
+    const { centre, wide, tall } = await page.locator(`#${id}`).evaluate((button) => (window as unknown as ReachWindow).reachOf(button));
+    return { centre, wide, tall };
+  };
   const full = { centre: true, wide: true, tall: true };
   const shortTall = { centre: true, wide: true, tall: false };
   const shortWide = { centre: true, wide: false, tall: true };

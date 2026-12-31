@@ -13,6 +13,7 @@
 //! power must drive the token count.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::triggers::process_triggers;
 use engine::types::card_type::CoreType;
@@ -63,7 +64,7 @@ fn apply_pt_counters(runner: &mut GameRunner, id: ObjectId, n: i32) {
         .objects
         .get_mut(&id)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .entry(counter)
         .or_insert(0) += n.unsigned_abs();
     evaluate_layers(runner.state_mut());
@@ -75,7 +76,7 @@ fn destroy_with_lethal_damage(runner: &mut GameRunner, id: ObjectId) {
         .objects
         .get_mut(&id)
         .unwrap()
-        .damage_marked = 99;
+        .set_damage_marked(99);
 
     let mut events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);
@@ -200,13 +201,13 @@ fn two_buffed_shamblers_dying_together_count_independently() {
         .objects
         .get_mut(&a)
         .unwrap()
-        .damage_marked = 99;
+        .set_damage_marked(99);
     runner
         .state_mut()
         .objects
         .get_mut(&b)
         .unwrap()
-        .damage_marked = 99;
+        .set_damage_marked(99);
     let mut events = Vec::new();
     engine::game::sba::check_state_based_actions(runner.state_mut(), &mut events);
     process_triggers(runner.state_mut(), &events);

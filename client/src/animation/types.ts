@@ -1,5 +1,7 @@
-import type { GameEvent, GameState } from "../adapter/types";
+import type { GameEvent, GameState, Zone } from "../adapter/types";
+import type { CardDrawFlight } from "./cardDrawFlights.ts";
 import type { CombatStrikeBand } from "./combatStrike";
+import type { QuietRemovalTiming } from "./quietRemoval.ts";
 import { damageCauseOf } from "./damageCause";
 
 /** Visual effects tier.
@@ -75,6 +77,23 @@ export interface StepEffect {
   event: AnimationEvent;
   duration: number;
   displayOnly?: true;
+  drawFlight?: CardDrawFlight;
+  /** Batch-classified departure; null means this move has no quiet cue. */
+  quietRemoval?: QuietRemovalTiming | null;
+  /** The paired move's destination, including across step boundaries. */
+  reportedBattlefieldExit?: Zone | null;
+  /** This departure is of a card that had already left and returned in the batch. */
+  repeatDeparture?: true;
+  /** Category pacing for an uncovered departure; zero means commit without motion. */
+  quietRemovalPacing?: number;
+  /** Presentation-only pace of a cast, cancelled return, stack exit or board landing. */
+  boardFlightPacing?: number;
+  /** Presentation-only pace of an all-targets-illegal report; it never changes the step's wait. */
+  targetsIllegalPacing?: number;
+  /** Presentation-only pace of an activated permanent's copy to the stack. */
+  activationCopyPacing?: number;
+  /** Cue a reported draw/deal. */
+  drawSound?: true;
   /** Index of the engine LifeChanged in its batch, retained through regrouping.
    *  Presentation metadata only; never part of the event payload. */
   sourceEventOrder?: number;
@@ -82,6 +101,13 @@ export interface StepEffect {
    *  the pre-event state. Absent for non-combat damage and for calls with no
    *  pre-event state (today's fixed slam). */
   strikeBand?: CombatStrikeBand;
+  /** The amount of each shield this hit shows, in order. The hit's own amount is what was dealt: 0 when
+   *  all of it was prevented, and then it swings but hurts nothing (`withPreventedHits`). */
+  prevented?: readonly number[];
+  /** How long each of its shields has before the next one on the same target, before pace; absent when none follows in its batch (`shareShieldTime`). */
+  shieldMs?: number;
+  /** Shields with the same number land together, so they take turns; a later hit's take the place of an earlier one's once those could be read (`shareShieldTime`). */
+  shieldHit?: number;
 }
 
 export interface AnimationStep {
@@ -127,7 +153,6 @@ export const EVENT_DURATIONS: Record<string, number> = {
   ZoneChanged: 400,
   DamageDealt: COMBAT_ENGAGEMENT_DURATION_MS,
   LifeChanged: 300,
-  SpellCast: 500,
   CreatureDestroyed: 400,
   TokenCreated: 400,
   CounterAdded: 200,
@@ -261,7 +286,7 @@ function latestOf(effects: readonly StepEffect[], ms: (effect: StepEffect) => nu
 
 /** When `effect`'s damage visibly lands, or 0 for an effect that is not damage.
  *  A struck permanent takes as long to reach as a struck player. */
-function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
+export function damageLandingMs(effect: StepEffect, causeState: GameState | null): number {
   const { event, strikeBand } = effect;
   if (event.type === "DamageDealt" && !("Player" in event.data.target)) {
     return damageFlightMs(event, causeState, strikeBand);
@@ -272,6 +297,8 @@ function damageLandingMs(effect: StepEffect, causeState: GameState | null): numb
 /** Base "your turn / opponent's turn" banner display duration, before any
  *  pacing multipliers apply. */
 export const TURN_BANNER_DURATION_MS = 1500;
+/** The normal-motion banner's root fades to transparent in this time. */
+export const TURN_BANNER_FADE_MS = 250;
 
 /** Base time an ability roll's result stays on screen after its dice or coin
  *  land, before the animation speed multiplier. The overlay's close countdown

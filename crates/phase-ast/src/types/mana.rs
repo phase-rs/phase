@@ -204,6 +204,18 @@ impl std::fmt::Display for StepEndManaAction {
     }
 }
 
+/// CR 702.33a + CR 702.33d: whether the spell's controller declared the
+/// intention to pay one or more of its kicker costs, so the spell has been
+/// "kicked".
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum KickerStatus {
+    /// No kicker cost has been declared for the spell.
+    #[default]
+    NotKicked,
+    /// At least one kicker cost has been declared for the spell.
+    Kicked,
+}
+
 /// Lightweight descriptor of the spell being paid for.
 /// Used by `ManaRestriction::allows_spell` to decide whether restricted mana
 /// may be spent on a given spell.
@@ -238,6 +250,11 @@ pub struct SpellMeta {
     /// MV/X spend restrictions (`OnlyForSpellMatchingCostCriteria`). `false` at
     /// payment sites with no associated spell, or when the spell has no `{X}`.
     pub has_x_in_cost: bool,
+    /// CR 601.2f + CR 118.9d: whether the total cost being paid contains an `{X}`: the
+    /// mana cost or the alternative cost chosen instead, plus any additional costs.
+    /// Consulted by [`ManaRestriction::OnlyForXCosts`]. A spell cast for a suspend or
+    /// flashback cost can differ here from `has_x_in_cost`, which stays the printed cost.
+    pub total_cost_x: CostXSymbol,
     /// CR 708.4: Whether the spell is being CAST FACE DOWN (morph/disguise/cloak
     /// cast as a 2/2 face-down creature). Consulted by the "cast face-down
     /// spells" spend restriction ([`ManaRestriction::OnlyForFaceDownSpell`],
@@ -283,6 +300,14 @@ pub struct SpellMeta {
     /// case axis to parameterize, the same shape as `has_x_in_cost`,
     /// `is_face_down`, and `cant_spend_mana`.
     pub has_no_abilities: bool,
+    /// CR 702.33a + CR 702.33d: the spell's controller declared the intention
+    /// to pay one or more of its kicker costs, so the spell has been "kicked".
+    /// Consulted by [`SpellProperty::Kicked`]. Sourced from the in-flight
+    /// `PendingCast` kicker declarations (with the cast object's stamped
+    /// `kickers_paid` as the non-pending fallback);
+    /// [`KickerStatus::NotKicked`] before a kicker is declared or when the spell
+    /// has no kicker.
+    pub was_kicked: KickerStatus,
 }
 
 /// CR 106.6: Context for a mana-payment decision. Distinguishes "paying for a
@@ -326,7 +351,10 @@ pub enum PaymentContext<'a> {
     /// matching action class. Parameterized over [`SpecialAction`] so one
     /// context variant covers every restrictable special-action class rather
     /// than a sibling per action.
-    SpecialAction(SpecialAction),
+    SpecialAction {
+        action: SpecialAction,
+        cost_x: CostXSymbol,
+    },
 }
 
 impl PaymentContext<'_> {
@@ -340,7 +368,28 @@ impl PaymentContext<'_> {
                 mana_color_constraint,
                 ..
             } => mana_color_constraint.permits(mana_type),
-            Self::Spell(_) | Self::Effect | Self::SpecialAction(_) => true,
+            Self::Spell(_) | Self::Effect | Self::SpecialAction { .. } => true,
+        }
+    }
+}
+
+/// CR 106.6 + CR 107.3: whether the cost being paid for a spell or special action
+/// contains {X}, for mana that may be spent "only on costs that contain {X}" (Rosheen
+/// Meanderer). It is read before X is announced, because the cost shows a number after.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CostXSymbol {
+    #[default]
+    Absent,
+    Present,
+}
+
+impl CostXSymbol {
+    /// Whether any of `costs`, the parts of one total cost, contains {X}.
+    pub fn in_any<'a>(costs: impl IntoIterator<Item = &'a ManaCost>) -> Self {
+        if costs.into_iter().any(ManaCost::has_x) {
+            Self::Present
+        } else {
+            Self::Absent
         }
     }
 }
@@ -584,6 +633,12 @@ pub enum SpellProperty {
     NoAbilities,
     /// CR 202.1 + CR 107.3: printed mana cost has no `{X}`.
     WithoutXInManaCost,
+    /// CR 205.2a + CR 106.6: the spell is not a creature spell
+    /// ("noncreature spell(s)").
+    Noncreature,
+    /// CR 702.33a + CR 702.33d + CR 106.6: the spell was kicked
+    /// ("kicked spell(s)").
+    Kicked,
 }
 
 impl SpellProperty {
@@ -596,6 +651,17 @@ impl SpellProperty {
             }
             SpellProperty::NoAbilities => meta.has_no_abilities,
             SpellProperty::WithoutXInManaCost => !meta.has_x_in_cost,
+            // CR 708.4: creature status comes from the spell's current card
+            // types (a spell cast face down has only its face-down
+            // characteristics); a spell without the creature type is noncreature.
+            SpellProperty::Noncreature => !meta
+                .types
+                .iter()
+                .any(|kind| kind.eq_ignore_ascii_case("Creature")),
+            SpellProperty::Kicked => match meta.was_kicked {
+                KickerStatus::NotKicked => false,
+                KickerStatus::Kicked => true,
+            },
         }
     }
 }
@@ -833,8 +899,9 @@ impl ManaRestriction {
             ManaRestriction::OnlyForActivation => false,
             // CR 106.6: Tag-scoped activation mana cannot be used to cast spells.
             ManaRestriction::OnlyForTaggedActivation(_) => false,
-            // CR 106.6: X-cost restriction — spell must have {X} in its mana cost.
-            ManaRestriction::OnlyForXCosts => meta.has_x_in_cost,
+            // CR 106.6 + CR 601.2f: X-cost restriction — the spell's total cost must
+            // contain {X}, whatever its printed mana cost says.
+            ManaRestriction::OnlyForXCosts => meta.total_cost_x == CostXSymbol::Present,
             ManaRestriction::OnlyForSpellWithKeywordKind(required_keyword) => {
                 meta.keyword_kinds.contains(required_keyword)
             }
@@ -1009,7 +1076,9 @@ impl ManaRestriction {
             // exact special-action class (directly or through a disjunction).
             // A negative restriction naming only one spell-cast class does not
             // restrict special-action payments.
-            PaymentContext::SpecialAction(action) => self.allows_special_action(*action),
+            PaymentContext::SpecialAction { action, cost_x } => {
+                self.allows_special_action(*action, *cost_x)
+            }
         }
     }
 
@@ -1018,8 +1087,10 @@ impl ManaRestriction {
     /// [`ManaRestriction::OnlyForSpecialAction`] or a matching disjunction may
     /// authorize one; a restriction that prohibits only a spell-cast class does
     /// not restrict special actions at all.
-    pub fn allows_special_action(&self, action: SpecialAction) -> bool {
+    pub fn allows_special_action(&self, action: SpecialAction, cost_x: CostXSymbol) -> bool {
         match self {
+            // CR 107.3d: a special action's cost, such as a suspend cost, can have an {X}.
+            ManaRestriction::OnlyForXCosts => cost_x == CostXSymbol::Present,
             ManaRestriction::OnlyForSpecialAction(allowed) => *allowed == action,
             ManaRestriction::CannotCastSpellFromZone(_) => true,
             ManaRestriction::OnlyForTypeSpellsOrAbilities { ability, .. } => match ability {
@@ -1027,14 +1098,13 @@ impl ManaRestriction {
                 AbilityActivationScope::OfSpellType | AbilityActivationScope::Any => false,
             },
             ManaRestriction::OnlyForAny(subs) => {
-                subs.iter().any(|r| r.allows_special_action(action))
+                subs.iter().any(|r| r.allows_special_action(action, cost_x))
             }
             ManaRestriction::OnlyForSpell
             | ManaRestriction::OnlyForSpellType(_)
             | ManaRestriction::OnlyForCreatureType(_)
             | ManaRestriction::OnlyForActivation
             | ManaRestriction::OnlyForTaggedActivation(_)
-            | ManaRestriction::OnlyForXCosts
             | ManaRestriction::OnlyForSpellWithKeywordKind(_)
             | ManaRestriction::OnlyForSpellWithKeywordKindFromZone(_, _)
             | ManaRestriction::OnlyForSpellWithManaValue { .. }
@@ -1254,8 +1324,9 @@ pub enum ManaExpiry {
     /// Mana persists through normal step/phase drains until the turn reaches cleanup.
     /// Used by "Until end of turn, you don't lose this mana as steps and phases end."
     EndOfTurn,
-    /// Mana persists through combat steps but drains at EndCombat → PostCombatMain.
-    /// Used by Firebending and similar "mana lasts within combat" mechanics.
+    /// CR 500.5a: Mana persists through the steps of one combat phase. The marker expires when
+    /// that phase ends, including when another combat phase follows it (CR 500.8).
+    /// Used by Firebending and "Until end of combat, you don't lose this mana as steps end."
     EndOfCombat,
     /// Mana persists through the steps of whichever of CR 500.1's five phases is
     /// active, and drains only when the turn crosses into a different one.
@@ -1264,10 +1335,11 @@ pub enum ManaExpiry {
     /// than end of step (see the "Mana Burn (Obsolete)" glossary entry), and is
     /// opted into per format by `LegacyRuleSet.mana_burn`.
     ///
-    /// Generalizes [`ManaExpiry::EndOfCombat`], which is this same "survive my
-    /// phase's internal steps, drain at the real boundary" shape hardcoded to
-    /// one phase. Like its two siblings this variant names no specific phase —
-    /// it resolves against whichever group is active when it is checked.
+    /// Like [`ManaExpiry::EndOfCombat`], it survives its phase's internal steps.
+    /// Unlike it, it compares phase groups, so it does not expire between two
+    /// combat phases with no other phase between them. Like its two
+    /// siblings this variant names no specific phase — it resolves against
+    /// whichever group is active when it is checked.
     EndOfPhaseGroup,
 }
 
@@ -1342,13 +1414,14 @@ pub struct ManaUnit {
 // equality — defeating CR 104.4b mandatory-loop detection (a loop that floats
 // mana each iteration would never compare equal) and AI-search state dedup.
 // `Eq` is derived (it only requires `PartialEq` to exist); ignoring one field
-// keeps the relation reflexive/symmetric/transitive.
+// keeps the relation reflexive/symmetric/transitive. Under [`RenderingStrict`] it also
+// compares `pip_id`, which its `Debug` renders.
 impl PartialEq for ManaUnit {
     fn eq(&self, other: &Self) -> bool {
         let ManaUnit {
             color,
             source_id,
-            pip_id: _,
+            pip_id,
             supertype,
             source_could_produce_two_or_more_colors,
             restrictions,
@@ -1358,7 +1431,7 @@ impl PartialEq for ManaUnit {
         let ManaUnit {
             color: other_color,
             source_id: other_source_id,
-            pip_id: _,
+            pip_id: other_pip_id,
             supertype: other_supertype,
             source_could_produce_two_or_more_colors: other_two_or_more,
             restrictions: other_restrictions,
@@ -1372,6 +1445,32 @@ impl PartialEq for ManaUnit {
             && restrictions == other_restrictions
             && grants == other_grants
             && expiry == other_expiry
+            && (!rendering_strict() || pip_id == other_pip_id)
+    }
+}
+
+thread_local! {
+    static RENDERING_STRICT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a [`RenderingStrict`] guard is held on this thread.
+pub fn rendering_strict() -> bool {
+    RENDERING_STRICT.with(std::cell::Cell::get)
+}
+
+/// While held, each hand-written `PartialEq` whose `Debug` renders more than it compares also
+/// compares what it renders, so a value's equality agrees with its rendering.
+pub struct RenderingStrict(bool);
+
+impl RenderingStrict {
+    pub fn enter() -> Self {
+        Self(RENDERING_STRICT.with(|strict| strict.replace(true)))
+    }
+}
+
+impl Drop for RenderingStrict {
+    fn drop(&mut self) {
+        RENDERING_STRICT.with(|strict| strict.set(self.0));
     }
 }
 
@@ -2263,6 +2362,9 @@ impl ManaCost {
 }
 
 /// Parse an MTGJSON mana cost string (e.g. "{2}{W}{U}") into the engine's ManaCost type.
+///
+/// This reader also serves derived augment activation costs and token preset
+/// mana costs. Keyword costs have a separate reader that rejects unread text.
 pub fn parse_mtgjson_mana_cost(s: &str) -> ManaCost {
     let s = s.trim();
     if s.is_empty() {
@@ -2621,12 +2723,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let instant_spell = SpellMeta {
             types: vec!["Instant".to_string()],
@@ -2637,12 +2741,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let legendary_spell = SpellMeta {
             types: vec!["Legendary".to_string(), "Creature".to_string()],
@@ -2653,12 +2759,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&creature_spell));
         assert!(!restriction.allows_spell(&instant_spell));
@@ -2685,12 +2793,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let omen_spell = SpellMeta {
             types: vec!["Enchantment".to_string(), "Omen".to_string()],
@@ -2701,12 +2811,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let goblin_spell = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -2717,12 +2829,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         // Matches one branch each.
         assert!(restriction.allows_spell(&dragon_spell));
@@ -2771,12 +2885,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let turtle_creature = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -2787,12 +2903,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let goblin_creature = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -2803,12 +2921,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&ninja_creature));
         assert!(!restriction.allows_spell(&turtle_creature));
@@ -2965,12 +3085,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let source_types = vec!["Artifact".to_string()];
         let source_subtypes = Vec::new();
@@ -2998,12 +3120,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let goblin_creature = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3014,12 +3138,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let elf_instant = SpellMeta {
             types: vec!["Instant".to_string()],
@@ -3030,12 +3156,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&elf_creature));
         assert!(!restriction.allows_spell(&goblin_creature));
@@ -3060,12 +3188,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let tribal_elemental_instant = SpellMeta {
             types: vec!["Tribal".to_string(), "Instant".to_string()],
@@ -3076,12 +3206,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let goblin_creature = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3092,12 +3224,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let plain_instant = SpellMeta {
             types: vec!["Instant".to_string()],
@@ -3108,12 +3242,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&elemental_creature));
         assert!(restriction.allows_spell(&tribal_elemental_instant));
@@ -3138,12 +3274,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let colored_eldrazi = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3154,12 +3292,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let colorless_construct = SpellMeta {
             types: vec!["Artifact".to_string(), "Colorless".to_string()],
@@ -3170,12 +3310,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&colorless_eldrazi));
         assert!(!restriction.allows_spell(&colored_eldrazi));
@@ -3230,12 +3372,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let colored_spell = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3246,12 +3390,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         // Spell half: still gated to the named type.
         assert!(restriction.allows_spell(&colorless_spell));
@@ -3291,12 +3437,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let artifact_creature_spell = SpellMeta {
             types: vec!["Artifact".to_string(), "Creature".to_string()],
@@ -3307,12 +3455,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let instant_spell = SpellMeta {
             types: vec!["Instant".to_string()],
@@ -3323,12 +3473,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let creature_spell = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3339,12 +3491,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         // Permitted: any artifact spell (incl. artifact creatures).
         assert!(restriction.allows(&PaymentContext::Spell(&artifact_spell)));
@@ -3385,12 +3539,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let creature_spell = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3401,12 +3557,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let artifact_types = vec!["Artifact".to_string()];
         let creature_types = vec!["Creature".to_string()];
@@ -3484,9 +3642,34 @@ mod tests {
         assert!(without_x_restriction.allows_spell(&SpellMeta::default()));
         assert!(!without_x_restriction.allows_spell(&with_x));
 
+        // CR 205.2a + CR 106.6: "noncreature spell" excludes creature spells.
+        let noncreature_restriction =
+            ManaRestriction::OnlyForSpellProperty(SpellProperty::Noncreature);
+        let creature_spell = SpellMeta {
+            types: vec!["Creature".to_string()],
+            ..SpellMeta::default()
+        };
+        let instant_spell = SpellMeta {
+            types: vec!["Instant".to_string()],
+            ..SpellMeta::default()
+        };
+        assert!(noncreature_restriction.allows_spell(&instant_spell));
+        assert!(!noncreature_restriction.allows_spell(&creature_spell));
+
+        // CR 702.33a + CR 702.33d + CR 106.6: "kicked spell" reads the
+        // declaration snapshot, not the printed kicker keyword.
+        let kicked_restriction = ManaRestriction::OnlyForSpellProperty(SpellProperty::Kicked);
+        let kicked_spell = SpellMeta {
+            was_kicked: KickerStatus::Kicked,
+            ..SpellMeta::default()
+        };
+        assert!(kicked_restriction.allows_spell(&kicked_spell));
+        assert!(!kicked_restriction.allows_spell(&instant_spell));
+
         // CR 106.6: a spell property never authorizes a non-spell payment.
         assert!(!commander_restriction.allows_activation(&[], &[], None));
-        assert!(!commander_restriction.allows_special_action(SpecialAction::UnlockDoor));
+        assert!(!commander_restriction
+            .allows_special_action(SpecialAction::UnlockDoor, CostXSymbol::Absent));
     }
 
     // CR 708.4: "Spend this mana only to cast face-down spells" (Tin Street
@@ -3526,8 +3709,31 @@ mod tests {
             mana_color_constraint: ActivationManaColorConstraint::Unrestricted,
         }));
         assert!(!restriction.allows(&PaymentContext::Effect));
-        assert!(!restriction.allows(&PaymentContext::SpecialAction(SpecialAction::UnlockDoor)));
-        assert!(!restriction.allows(&PaymentContext::SpecialAction(SpecialAction::TurnFaceUp)));
+        assert!(!restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::UnlockDoor,
+            cost_x: CostXSymbol::Absent
+        }));
+        assert!(!restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::TurnFaceUp,
+            cost_x: CostXSymbol::Absent
+        }));
+    }
+
+    // CR 106.6 + CR 107.3d: "Spend this mana only on costs that contain {X}" (Rosheen
+    // Meanderer) covers a special action whose cost has an {X}, and no other.
+    #[test]
+    fn restriction_x_costs_reads_the_special_actions_cost() {
+        for (cost_x, allowed) in [(CostXSymbol::Present, true), (CostXSymbol::Absent, false)] {
+            let suspend = PaymentContext::SpecialAction {
+                action: SpecialAction::Suspend,
+                cost_x,
+            };
+            assert_eq!(ManaRestriction::OnlyForXCosts.allows(&suspend), allowed);
+            assert!(!ManaRestriction::OnlyForSpell.allows(&suspend));
+            assert!(
+                !ManaRestriction::OnlyForSpecialAction(SpecialAction::UnlockDoor).allows(&suspend)
+            );
+        }
     }
 
     // CR 116.2b + CR 702.37e: "turn permanents face up" lowers to a
@@ -3537,9 +3743,15 @@ mod tests {
     fn restriction_turn_face_up_special_action_gate() {
         let restriction = ManaRestriction::OnlyForSpecialAction(SpecialAction::TurnFaceUp);
         // Accepts the matching special action.
-        assert!(restriction.allows(&PaymentContext::SpecialAction(SpecialAction::TurnFaceUp)));
+        assert!(restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::TurnFaceUp,
+            cost_x: CostXSymbol::Absent
+        }));
         // Rejects the unrelated door-unlock special action.
-        assert!(!restriction.allows(&PaymentContext::SpecialAction(SpecialAction::UnlockDoor)));
+        assert!(!restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::UnlockDoor,
+            cost_x: CostXSymbol::Absent
+        }));
         // Rejects spell casts (face-down or not), activations, and effects.
         let spell = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3583,7 +3795,10 @@ mod tests {
         // LEGAL: enchantment cast (first branch).
         assert!(restriction.allows(&PaymentContext::Spell(&enchantment)));
         // LEGAL: door-unlock special action (second branch).
-        assert!(restriction.allows(&PaymentContext::SpecialAction(SpecialAction::UnlockDoor)));
+        assert!(restriction.allows(&PaymentContext::SpecialAction {
+            action: SpecialAction::UnlockDoor,
+            cost_x: CostXSymbol::Absent
+        }));
         // ILLEGAL: a non-enchantment (creature) cast satisfies no branch.
         assert!(!restriction.allows(&PaymentContext::Spell(&creature)));
     }
@@ -3641,12 +3856,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let sorcery = SpellMeta {
             types: vec!["Sorcery".to_string()],
@@ -3657,12 +3874,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let creature = SpellMeta {
             types: vec!["Creature".to_string()],
@@ -3673,12 +3892,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         // Manamorphose is an instant — the {R}{R} restricted mana must pay for it.
         assert!(restriction.allows_spell(&instant));
@@ -3721,12 +3942,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         let normal_spell = SpellMeta {
             types: vec!["Instant".to_string()],
@@ -3737,12 +3960,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&flashback_spell));
         assert!(!restriction.allows_spell(&normal_spell));
@@ -4281,12 +4506,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(restriction.allows_spell(&equipment_spell));
         // Non-Equipment artifact spell: REJECTED.
@@ -4299,12 +4526,14 @@ mod tests {
             color_count: None,
             colors: vec![],
             has_x_in_cost: false,
+            total_cost_x: CostXSymbol::Absent,
             is_face_down: false,
             cant_spend_mana: false,
             spend_only_on_x_colors: None,
             spend_only_on_x_generic_count: 0,
             caster_relation: SpellCasterRelation::default(),
             has_no_abilities: false,
+            was_kicked: KickerStatus::NotKicked,
         };
         assert!(!restriction.allows_spell(&artifact_spell));
     }

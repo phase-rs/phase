@@ -1,4 +1,4 @@
-//! Two real 4-player drain boards at a CR 732.2a loop-shortcut offer, and what each one
+//! Two real 4-player drain boards at a CR 733.2a loop-shortcut offer, and what each one
 //! publishes there.
 //!
 //! `lethal_lifegain_loss_4p.json.gz` is derived from `LethalLifeGainLossLoop.zip` and
@@ -10,6 +10,7 @@
 //! Both boards' RESTORED offers are directly declarable; a live offer is reached by declining
 //! and driving forward.
 
+use engine::game::object_reads::Reader;
 use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -47,7 +48,7 @@ fn restore(gz: &[u8]) -> GameState {
     // Committed pre-onset capture; onset-independent test (see record_captured_onsets).
     engine::types::game_state::record_captured_onsets(&mut envelope);
     // `PersistedGameState`, never a bare `GameState` decode: the persisted path is what
-    // runs the load-seam guards, including the CR 732.2a bound invariant.
+    // runs the load-seam guards, including the CR 733.2a bound invariant.
     let mut state = serde_json::from_value::<PersistedGameState>(envelope["gameState"].clone())
         .expect("the dump deserializes through the production decoder")
         .into_game_state()
@@ -66,7 +67,7 @@ pub(crate) fn weird_drain_board() -> GameState {
     restore(include_bytes!("../fixtures/weird_drain_4p.json.gz"))
 }
 
-/// CR 732.2a: a committed save whose offer carries a numeric `measured_repetition_bound` restores
+/// CR 733.2a: a committed save whose offer carries a numeric `measured_repetition_bound` restores
 /// bounded, and the views publish its capacity.
 #[test]
 fn a_committed_legacy_bound_restores_measured_through_the_production_seam() {
@@ -172,7 +173,7 @@ fn legal_actions_at_offer(state: &GameState, proposer: PlayerId) -> Vec<GameActi
     engine::ai_support::legal_actions_for_viewer(state, proposer).0
 }
 
-/// Decline the restored offer and drive to the next CR 732.2a offer that is actually
+/// Decline the restored offer and drive to the next CR 733.2a offer that is actually
 /// DECLARABLE, returning the proposer and the seat the drive latched.
 ///
 /// The declarability assertion before returning is this helper's liveness control: a caller
@@ -180,7 +181,7 @@ fn legal_actions_at_offer(state: &GameState, proposer: PlayerId) -> Vec<GameActi
 pub(crate) fn drive_to_live_declarable_offer(state: &mut GameState) -> LiveOffer {
     let WaitingFor::LoopShortcut { proposer, .. } = state.waiting_for else {
         panic!(
-            "the board must start at its restored CR 732.2a offer, got {:?}",
+            "the board must start at its restored CR 733.2a offer, got {:?}",
             state.waiting_for
         );
     };
@@ -206,7 +207,7 @@ pub(crate) fn drive_to_live_declarable_offer(state: &mut GameState) -> LiveOffer
         drive_one_beat(state, &mut aimed_at);
     }
     panic!(
-        "the drive did not reach a declarable CR 732.2a offer, stuck at {:?}",
+        "the drive did not reach a declarable CR 733.2a offer, stuck at {:?}",
         state.waiting_for
     );
 }
@@ -223,7 +224,7 @@ pub(crate) fn drive_to_live_declarable_offer(state: &mut GameState) -> LiveOffer
 /// reach whenever exactly one slot is charged. Every precondition that makes that reading true
 /// is asserted loudly rather than assumed, so a board this helper cannot answer for fails as a
 /// FIXTURE GAP and not as a wrong bound.
-/// CR 732.2a + CR 704.5a: the published count, given every living seat's STRICT headroom in
+/// CR 733.2a + CR 704.5a: the published count, given every living seat's STRICT headroom in
 /// whole repetitions. Mirrors `ResourceVector::elimination_bounds`' final reduction so the
 /// three test-side re-derivations of that function share one statement of it instead of three.
 ///
@@ -235,7 +236,7 @@ pub(crate) fn drive_to_live_declarable_offer(state: &mut GameState) -> LiveOffer
 /// `ceiling` answers the arm where no seat is consumed at all, which the reduction reports as an
 /// absence; every board this mirror is used on consumes one, and the parameter is what keeps the
 /// arm total rather than panicking.
-/// CR 732.2a + CR 704.5a: the count the PUBLISHED offer measures, given every living seat's
+/// CR 733.2a + CR 704.5a: the count the PUBLISHED offer measures, given every living seat's
 /// STRICT headroom in whole repetitions — the mirror of `PeriodicDelta::elimination_cascade`'s
 /// reduction, where `relieve_strict_bound` beside it mirrors the divisor's.
 ///
@@ -386,7 +387,7 @@ fn pinned_seats(decisions: &[PinnedDecision]) -> Vec<PlayerId> {
 /// The published `Targets` slots the certificate never charges — empty on a self-consistent
 /// offer, and the containment holds in that direction ONLY.
 ///
-/// CR 732.2a describes "a sequence of game choices", so only a CHOSEN announcement earns a
+/// CR 733.2a describes "a sequence of game choices", so only a CHOSEN announcement earns a
 /// decision point, while the charge model serves CR 704.5a — a player at 0 or less life
 /// loses whether or not anybody chose them. A withheld announcement is therefore charged
 /// and unpublished, and equality would red on that correct behavior. Non-`Targets` points
@@ -495,7 +496,7 @@ fn assert_live_offer_is_self_consistent(state: &GameState, offer: LiveOffer) {
 
     // Row 9 — the three published quantifiers, and the ORDER they stand in. The declaration's own
     // count is the cascade it implies, cut where it stops charging the seat it pinned. The CEILING
-    // is CR 732.2a's existential — the widest count SOME legal declaration may specify. And the
+    // is CR 733.2a's existential — the widest count SOME legal declaration may specify. And the
     // DIVISOR (`rederive_live_offer_bound`) answers a third question, the FIRST crossing under any
     // declaration, which is why it is neither published field.
     let bound = schema.deliverable_capacity;
@@ -535,7 +536,7 @@ fn assert_live_offer_is_self_consistent(state: &GameState, offer: LiveOffer) {
         engine::analysis::decision_template::ReplayMode::Scheduled {
             count: IterationCount::Fixed(own)
         },
-        "CR 732.2a: the published declaration is stamped at the count it drives; cascade \
+        "CR 733.2a: the published declaration is stamped at the count it drives; cascade \
          {entries:?} cut at the seats it pins {pinned:?}"
     );
     assert_eq!(schema.iteration_count, IterationCount::Fixed(winning));
@@ -685,7 +686,7 @@ fn only_a_published_targets_slot_off_the_charged_set_is_unbacked() {
     let uncharged = slot(3);
     let charged: BTreeSet<DecisionSlot> = [published.clone(), withheld.clone()].into();
 
-    // A STRICT superset — a CR 732.2a withhold on a slot CR 704.5a still charges.
+    // A STRICT superset — a CR 733.2a withhold on a slot CR 704.5a still charges.
     assert!(unbacked_published_target_slots(&charged, &[targets(published.clone())]).is_empty());
 
     // The guarded direction: a published `Targets` point nothing charges.
@@ -906,7 +907,7 @@ fn an_accept_suggested_pin_outliving_its_seat_names_no_choice_and_is_accepted() 
         ),
     ] {
         let action = submit_decision(decision, allocation)
-            .unwrap_or_else(|error| panic!("{label}: CR 732.2a: refused with {:?}", error.code));
+            .unwrap_or_else(|error| panic!("{label}: CR 733.2a: refused with {:?}", error.code));
         let GameAction::DeclareShortcut { count, template } = &action else {
             panic!("{label}: the ingress mints a DeclareShortcut, got {action:?}");
         };
@@ -916,6 +917,60 @@ fn an_accept_suggested_pin_outliving_its_seat_names_no_choice_and_is_accepted() 
             "{label}: the client's pins are the declaration"
         );
     }
+}
+
+/// CR 733.2a + CR 704.5a: at the live offer the suggestion is the recorded declaration
+/// (`ShortcutDecisionSchema::suggestion`'s fallback), a one-seat `Constant` on a seat that leaves
+/// before the count ends; a split resolves on this board, so the published element at 33 is one
+/// whose take moves each seat's life by exactly what it states.
+#[test]
+fn the_published_element_at_33_states_what_taking_it_does() {
+    use crate::period_confirm_rows::Draft;
+    use engine::types::interaction::InteractionShortcutPreviewFamily;
+
+    let mut state = weird_drain_board();
+    drive_to_live_declarable_offer(&mut state);
+    let WaitingFor::LoopShortcut {
+        schema,
+        declaration,
+        ..
+    } = &state.waiting_for
+    else {
+        panic!("the helper returns at a declarable offer");
+    };
+    assert!(schema.suggested_declaration.is_none());
+    assert!(
+        declaration.as_ref().is_some_and(|declaration| declaration
+            .decisions
+            .iter()
+            .any(|decision| matches!(
+                decision,
+                PinnedDecision::Targets { targets, .. }
+                    if matches!(targets.as_slice(), [TargetPin::Scheduled(TargetSchedule::Constant(_))])
+            ))),
+        "reach: the recorded declaration is a one-seat Constant"
+    );
+
+    let published = Draft::at(&state, 33, &[]);
+    let element = published.published_at(33);
+    let allocation: Vec<(usize, u32)> = (element.allocation.iter())
+        .map(|assignment| {
+            let at = (published.ids.iter()).position(|id| *id == assignment.choice_id);
+            (at.expect("a published candidate"), assignment.amount)
+        })
+        .collect();
+    let (_, _, taken) = Draft::at(&state, 33, &allocation).take();
+    let moved: Vec<(u8, i32)> = (state.players.iter().zip(&taken.players))
+        .filter(|(before, after)| before.life != after.life)
+        .map(|(before, after)| (before.id.0, after.life - before.life))
+        .collect();
+    let mut stated: Vec<(u8, i32)> = (element.entries.iter())
+        .filter(|entry| entry.family == InteractionShortcutPreviewFamily::Life)
+        .map(|entry| (entry.player.expect("a seat's life"), entry.amount))
+        .collect();
+    stated.sort();
+    assert!(!stated.is_empty(), "reach: the element states magnitudes");
+    assert_eq!(moved, stated);
 }
 
 /// The seats an offer publishes as aimable — the player targets its `Targets` points admit.
@@ -1030,7 +1085,7 @@ pub(crate) fn collect_gz(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-/// Whether a committed dump's own JSON says it restores AT a CR 732.2a offer carrying a certified
+/// Whether a committed dump's own JSON says it restores AT a CR 733.2a offer carrying a certified
 /// period and a published decision point — decided by reading the persisted document, with no
 /// restore and no drive; a choice-free offer has no aimable seat for the row above to read.
 ///
@@ -1053,7 +1108,7 @@ fn restores_at_a_certified_offer(path: &Path) -> bool {
 }
 
 /// **Which committed dumps the row above is the whole population of.** The boards it drives are
-/// exactly the committed dumps whose own persisted JSON restores at a CR 732.2a offer carrying a
+/// exactly the committed dumps whose own persisted JSON restores at a CR 733.2a offer carrying a
 /// certified period and a decision point; a newcomer reds here and prints its own name, so it is added to that row
 /// rather than found in playtesting.
 ///
@@ -1101,7 +1156,7 @@ fn the_committed_dumps_that_restore_at_a_certified_offer_are_the_aim_independent
             "lethal_lifegain_loss_4p.json.gz".to_string(),
             "weird_drain_4p.json.gz".to_string(),
         ]),
-        "a committed dump restoring at a certified CR 732.2a offer is one of the boards \
+        "a committed dump restoring at a certified CR 733.2a offer is one of the boards \
          `every_certified_offer_dump_publishes_no_aim_independent_charge_at_its_live_offer` \
          reads, and the difference above names the newcomer: add it to that row, or move it out \
          of the corpus"
@@ -1131,7 +1186,9 @@ fn a_creature_the_departing_seat_stole_returns_and_the_published_take_still_wins
         );
         let object = state.objects.get_mut(&id).unwrap();
         object.card_types.core_types = vec![CoreType::Creature];
-        object.counters.insert(CounterType::Plus1Plus1, 1);
+        object
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Plus1Plus1, 1);
         if stolen {
             state.add_transient_continuous_effect(
                 id,
@@ -1158,25 +1215,31 @@ fn a_creature_the_departing_seat_stole_returns_and_the_published_take_still_wins
              suggestion is published"
         );
         let count = schema.iteration_count.clone();
-        apply(
-            &mut state,
-            live.proposer,
-            GameAction::DeclareShortcut {
-                count,
-                template: None,
-            },
-        )
-        .expect("the declaration is dispatched");
-        while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
+        let (state, (), records) = crate::loop_shortcut::taken_both_ways(&state, |state| {
             apply(
-                &mut state,
-                player,
-                GameAction::RespondToShortcut {
-                    response: engine::analysis::loop_check::ShortcutResponse::Accept,
+                state,
+                live.proposer,
+                GameAction::DeclareShortcut {
+                    count: count.clone(),
+                    template: None,
                 },
             )
-            .expect("a shortcut response");
-        }
+            .expect("the declaration is dispatched");
+            while let WaitingFor::RespondToShortcut { player, .. } = state.waiting_for.clone() {
+                apply(
+                    state,
+                    player,
+                    GameAction::RespondToShortcut {
+                        response: engine::analysis::loop_check::ShortcutResponse::Accept,
+                    },
+                )
+                .expect("a shortcut response");
+            }
+        });
+        let [take] = &records[..] else {
+            panic!("stolen={stolen}: one take: {records:?}")
+        };
+        assert!(take.applied > 0, "stolen={stolen}: {take:?}");
         let lives: Vec<i32> = state.players.iter().map(|p| p.life).collect();
         assert_eq!(
             state.waiting_for,

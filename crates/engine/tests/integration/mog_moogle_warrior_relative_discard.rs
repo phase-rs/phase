@@ -1,3 +1,4 @@
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -183,7 +184,7 @@ fn relative_discard_this_way_drives_mog_draw_and_both_riders() {
 
         let counter = |card: ObjectId| {
             runner.state().objects[&card]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1)
                 .copied()
                 .unwrap_or(0)
@@ -391,7 +392,9 @@ fn mog_with_library_of_leng(with_courser: bool) {
             .count(),
         usize::from(with_courser),
     );
-    assert!(runner.state().objects[&mog].counters.is_empty());
+    assert!(runner.state().objects[&mog]
+        .counters(Reader::Outside)
+        .is_empty());
     assert!(runner.state().stack.is_empty());
     assert!(matches!(
         runner.state().waiting_for,
@@ -475,7 +478,9 @@ fn relative_discard_this_way_mog_keeps_its_receipt_across_chains_discard_choice(
             .count(),
         1
     );
-    assert!(runner.state().objects[&mog].counters.is_empty());
+    assert!(runner.state().objects[&mog]
+        .counters(Reader::Outside)
+        .is_empty());
     assert!(runner.state().stack.is_empty());
     assert!(matches!(
         runner.state().waiting_for,
@@ -572,7 +577,9 @@ fn relative_discard_this_way_mog_keeps_its_receipt_across_words_of_waste() {
             .count(),
         1
     );
-    assert!(runner.state().objects[&mog].counters.is_empty());
+    assert!(runner.state().objects[&mog]
+        .counters(Reader::Outside)
+        .is_empty());
     assert!(runner.state().stack.is_empty());
     assert!(matches!(
         runner.state().waiting_for,

@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "GameState.loop_decision_tally is omitted when default and stripped from both viewer projections, so StateUpdate and P2P state frames no longer carry it"
+}

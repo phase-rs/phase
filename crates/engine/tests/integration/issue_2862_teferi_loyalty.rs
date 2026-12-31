@@ -5,6 +5,7 @@
 //! https://github.com/phase-rs/phase/issues/2862
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::AbilityCost;
@@ -66,7 +67,7 @@ fn issue_2862_teferi_cast_minus_three_pays_loyalty_cost() {
     assert_eq!(runner.state().objects[&teferi].zone, Zone::Battlefield);
     assert_eq!(
         runner.state().objects[&teferi]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied(),
         Some(4),
@@ -76,7 +77,7 @@ fn issue_2862_teferi_cast_minus_three_pays_loyalty_cost() {
     engine::game::rehydrate_game_from_card_db(runner.state_mut(), db);
     assert_eq!(
         runner.state().objects[&teferi]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied(),
         Some(4),
@@ -96,10 +97,13 @@ fn issue_2862_teferi_cast_minus_three_pays_loyalty_cost() {
     .expect("pay [-3] loyalty cost through activation payment seam");
 
     assert_eq!(runner.state().objects[&teferi].zone, Zone::Battlefield);
-    assert_eq!(runner.state().objects[&teferi].loyalty, Some(1));
+    assert_eq!(
+        runner.state().objects[&teferi].loyalty(Reader::Outside),
+        Some(1)
+    );
     assert_eq!(
         runner.state().objects[&teferi]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied(),
         Some(1)
@@ -122,7 +126,7 @@ fn issue_2862_teferi_combat_damage_removes_loyalty() {
 
     assert_eq!(
         runner.state().objects[&teferi]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied(),
         Some(4),
@@ -136,20 +140,20 @@ fn issue_2862_teferi_combat_damage_removes_loyalty() {
         .expect("declare attacker at Teferi");
 
     for _ in 0..16 {
-        if runner.state().objects[&teferi].loyalty == Some(2) {
+        if runner.state().objects[&teferi].loyalty(Reader::Outside) == Some(2) {
             break;
         }
         runner.pass_both_players();
     }
 
     assert_eq!(
-        runner.state().objects[&teferi].loyalty,
+        runner.state().objects[&teferi].loyalty(Reader::Outside),
         Some(2),
         "2 combat damage must remove 2 loyalty (4 → 2)"
     );
     assert_eq!(
         runner.state().objects[&teferi]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Loyalty)
             .copied(),
         Some(2)

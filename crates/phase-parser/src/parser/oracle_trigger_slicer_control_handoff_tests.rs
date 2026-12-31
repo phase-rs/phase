@@ -68,9 +68,7 @@ fn slicer_attack_trigger_includes_all_three_sub_effects() {
         .expect("control-handoff (GiveControl) sub-effect must not be dropped");
     assert_eq!(
         *give,
-        TargetFilter::Typed(
-            crate::types::ability::TypedFilter::default().controller(ControllerRef::Opponent)
-        ),
+        TargetFilter::Opponent,
         "GiveControl recipient must be an opponent (CR 110.2), got {give:?}",
     );
 }

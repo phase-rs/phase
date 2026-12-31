@@ -35,6 +35,7 @@
 //! and the owner completes in the answer that settles the resolution, with no
 //! priority window and no phase change before it (CR 117.2e).
 
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use crate::support::shared_card_db;
@@ -592,7 +593,7 @@ fn sorted(mut ids: Vec<ObjectId>) -> Vec<ObjectId> {
 
 fn plus_one_counters(driven: &Driven, id: ObjectId) -> u32 {
     driven.runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)
@@ -2465,7 +2466,13 @@ fn r23_esix_gargantuan(carry: PauseCarry) {
     assert_eq!(tokens.len(), 1);
     let token = &driven.runner.state().objects[&tokens[0]];
     assert_eq!(token.name, MEMNITE);
-    assert_eq!((token.power, token.toughness), (Some(7), Some(7)));
+    assert_eq!(
+        (
+            token.power(Reader::Outside),
+            token.toughness(Reader::Outside)
+        ),
+        (Some(7), Some(7))
+    );
     assert_eq!(driven.runner.state().last_created_token_ids, tokens);
     assert_eq!(assert_referent_is_every_token(&driven), tokens);
     driven.sources = driven.pre.iter().copied().collect();
@@ -2794,7 +2801,13 @@ fn r24_doubled_gargantuan(carry: PauseCarry, batch: GargantuanBatch) {
     if batch == GargantuanBatch::DeclineSecond {
         let second = &driven.runner.state().objects[&tokens[1]];
         assert_eq!(second.name, QUICKSILVER_GARGANTUAN);
-        assert_eq!((second.power, second.toughness), (Some(7), Some(7)));
+        assert_eq!(
+            (
+                second.power(Reader::Outside),
+                second.toughness(Reader::Outside)
+            ),
+            (Some(7), Some(7))
+        );
     }
     if observes {
         assert!(

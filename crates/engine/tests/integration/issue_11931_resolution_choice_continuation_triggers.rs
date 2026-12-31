@@ -25,6 +25,7 @@
 //! | T5 | `victimize_devour_answer_collects_entry_counter_observer_once` | an as-enters (Devour) sacrifice answer that finishes a staged co-entry: both entrants' `CounterAdded` (CR 122.6) are collected once (red at BASE: growth 0) | the Devour answer's events show Spike Feeder entering, then its two +1/+1 counters |
 //! | T6 | `abdel_adrian_soldier_from_the_pick_continuation_triggers_altar_once` | EZC `ChangeZone` pick: a token the continuation creates enters, and Altar of the Brood triggers once for it (CR 111.1 + CR 603.6a; red at BASE) | the prompt offers P0's Altar and Grizzly Bears; the Bears are in exile and one Soldier is on the battlefield |
 
+use engine::game::object_reads::Reader;
 use std::collections::HashSet;
 
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -99,7 +100,7 @@ fn life(state: &GameState, player: PlayerId) -> i32 {
 
 fn counters(state: &GameState, id: ObjectId, counter_type: &CounterType) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(counter_type)
         .copied()
         .unwrap_or(0)

@@ -712,8 +712,9 @@ test("Fracture and Etched blooms respect their region while the band passes thro
     [data-card-foil="etched"] > :not(.foil-etched-bloom) { visibility: hidden; }
   ` });
   for (const { recipe, points, limits } of [
-    // At phase .5 the 115deg band crosses the bottom strip left of center.
-    { recipe: "fracture", points: [[.5, .65], [.2, .96]], limits: [[.8, 1.2], [0, .05]] },
+    // At phase .5 the 115deg band crosses the bottom strip left of center. The strip sample stays a few pixels inside the card:
+    // its frame has a fixed width, so on a small card a point at .96 is on the frame, where the bloom is not drawn.
+    { recipe: "fracture", points: [[.5, .65], [.2, .95]], limits: [[.8, 1.2], [0, .05]] },
     // The etched texture allows full light on the frame and attenuates the art
     // and text box to 10% and 30% respectively.
     { recipe: "etched", points: [[.05, .75], [.5, .4], [.5, .75]], limits: [[.8, 1.2], [0, .25], [.12, .5]] },

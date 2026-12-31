@@ -1,10 +1,13 @@
-import { act, cleanup, fireEvent, render } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { BattlefieldRow } from "../BattlefieldRow.tsx";
-import { getStackCardSize } from "../boardSizing.ts";
+import { BattlefieldZoneOverflow } from "../BattlefieldZoneOverflow.tsx";
+import { keepHeldOutsets } from "../heldOutsets.ts";
+import { creatureHeightDemand, fitBattlefieldLines, getStackCardSize } from "../boardSizing.ts";
 import { tapRestOverhangCss } from "../tapGeometry.ts";
 import { useGameStore } from "../../../stores/gameStore.ts";
+import { usePileLossStore } from "../../../stores/pileLossStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
 import { gameStateFactory } from "../../../test/factories/gameStateFactory.ts";
@@ -21,9 +24,9 @@ class MeasuredResizeObserver implements ResizeObserver {
   observe(target: Element) { this.targets.add(target); }
   unobserve(target: Element) { this.targets.delete(target); }
   disconnect() { this.targets.clear(); }
-  deliver(target: Element, width = 1200) {
+  deliver(target: Element, width = 1200, height = 600) {
     this.callback([{
-      target, contentRect: new DOMRect(0, 0, width, 600),
+      target, contentRect: new DOMRect(0, 0, width, height),
       borderBoxSize: [], contentBoxSize: [], devicePixelContentBoxSize: [],
     }], this);
   }
@@ -83,6 +86,29 @@ describe("BattlefieldRow responsive ceiling", () => {
     }
     act(() => { size(844, 390); window.dispatchEvent(new Event("resize")); });
     expect(row!.style.getPropertyValue("--card-h")).toBe("90px");
+  });
+
+  it.each(["paddingTop", "paddingBottom"] as const)("reserves %s attack room without shrinking faces when both fit", (padding) => {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    size(1920, 1080);
+    const bear = gameObjectFactory.creature(2, 2).named("Grizzly Bears").onBattlefield().ownedBy(0).withId(101).build();
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(bear).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    // A quarter turn keeps no room on the line side, so only the attack clearance is under test.
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", tapRotation: "classic" });
+    const groups = buildPlayerBattlefieldView(state, 0, false).creatures;
+    const { container } = render(<div style={{ [padding]: 52 }}>
+      <BattlefieldRow groups={groups} rowType="creatures" />
+    </div>);
+    const row = container.querySelector<HTMLElement>("div > div > div")!;
+    const target = row.parentElement!;
+    const observer = observers.find(candidate => candidate.targets.has(target))!;
+    // Content height excludes the lane's 52px of attack clearance.
+    act(() => observer.deliver(target, 1200, 150));
+    expect(row.style.getPropertyValue("--card-h")).toBe("150px");
+    act(() => observer.deliver(target, 1200, 98));
+    expect(row.style.getPropertyValue("--card-h")).toBe("98px");
+    expect(parseFloat(row.style.getPropertyValue("--card-h")) + 52).toBe(150);
   });
 });
 
@@ -319,5 +345,309 @@ describe("stack reference face", () => {
     expect(getStackCardSize(2)).toMatchObject({ width: 204, height: 285 });
     expect(getStackCardSize(1, 2080 / 1080)).toMatchObject({ width: 462, height: 645 });
     expect(getStackCardSize(1, 2)).toMatchObject({ width: 480, height: 670 });
+  });
+});
+
+describe("measured creature fitting", () => {
+  it("keeps tall groups together instead of averaging their height across lines", () => {
+    const items = [.25, 1, 1].map(heightFactor => ({
+      heightFactor, widthFactor: 1, extraHeight: 0, extraWidth: 0,
+    }));
+    expect(fitBattlefieldLines(items, 168, 112, 80, 80, 8, 12))
+      .toEqual({ height: 80, paintedHeight: 112, ends: [1, 3] });
+  });
+
+  it("counts stagger, decorations and combat clearance against both dimensions", () => {
+    const pile = [{ widthFactor: 1, heightFactor: 1, extraWidth: 20, extraHeight: 30 }];
+    expect(fitBattlefieldLines(pile, 51, 62, 100, 32, 8, 12)).toBeNull();
+    expect(fitBattlefieldLines(pile, 52, 61, 100, 32, 8, 12)).toBeNull();
+    expect(fitBattlefieldLines(pile, 52, 62, 100, 32, 8, 12)?.height).toBe(32);
+  });
+
+  it("keeps an unconstrained face at its requested size", () => {
+    const face = [{ widthFactor: 4 / 3, heightFactor: 1, extraWidth: 0, extraHeight: 30 }];
+    expect(fitBattlefieldLines(face, 1000, 500, 150, 32, 8, 12))
+      .toEqual({ height: 150, paintedHeight: 180, ends: [1] });
+  });
+
+  it.each([false, true])("makes opponent demand monotonic for split=%s", (splitOverview) => {
+    const heights = [.8, 1, 1.25].map(preference =>
+      creatureHeightDemand(150, preference, { opponent: true, splitOverview }));
+    expect(heights).toEqual(splitOverview ? [150, 187.5, 234.375] : [150, 150, 187.5]);
+  });
+
+  it.each([3, 4, 8])("fits %i-seat opponent creatures, then offers one pile when the lane contracts", (seats) => {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    size(2560, 1440);
+    const creatures = Array.from({ length: 8 }, (_, index) =>
+      gameObjectFactory.creature(2, 2).named(`Layout-only non-card ${index}`)
+        .onBattlefield().ownedBy(1).withId(101 + index).build());
+    const state = gameStateFactory.withPlayers(...Array.from({ length: seats }, (_, index) => index))
+      .withObjects(...creatures).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", tapRotation: "mtga", cardSize: "medium" });
+    const groups = buildPlayerBattlefieldView(state, 1, false).creatures;
+    const openPile = vi.fn();
+    const { container } = render(<div data-fit-lane>
+      <BattlefieldRow groups={groups} rowType="creatures" fitted opponentCards splitOverview
+        overflow={<button data-creature-pile-launcher onClick={openPile}>Creatures · 8</button>} />
+    </div>);
+    const lane = container.querySelector<HTMLElement>("[data-fit-lane]")!;
+    let box = new DOMRect(0, 0, 1200, 500);
+    vi.spyOn(lane, "getBoundingClientRect").mockImplementation(() => box);
+    Object.defineProperties(lane, {
+      clientHeight: { configurable: true, get: () => box.height },
+      clientWidth: { configurable: true, get: () => box.width },
+    });
+    const deliver = () => act(() => {
+      for (const observer of observers) if (observer.targets.has(lane)) observer.deliver(lane);
+    });
+    deliver();
+    const row = container.querySelector<HTMLElement>("[data-opponent-cards]")!;
+    expect(parseFloat(row.style.getPropertyValue("--card-h"))).toBeGreaterThan(100);
+    expect(container.querySelectorAll("[data-row-unit]")).toHaveLength(8);
+    expect(container.querySelector("button")).toBeNull();
+    box = new DOMRect(0, 0, 120, 90);
+    deliver();
+    const launcher = container.querySelector<HTMLButtonElement>("[data-creature-pile-launcher]")!;
+    expect(launcher).toHaveTextContent("Creatures · 8");
+    const total = container.querySelector<HTMLButtonElement>("[data-permanent-count]")!;
+    expect(total).toHaveTextContent("×8");
+    expect(total.previousElementSibling).toHaveAttribute("data-permanent-card", "101");
+    fireEvent.click(total);
+    fireEvent.click(launcher);
+    expect(openPile).toHaveBeenCalledTimes(2);
+    // The lane's total goes down with the pile's own count, before the commit.
+    act(() => usePileLossStore.setState({ departedIds: new Set([102, 103]) }));
+    expect(container.querySelector("[data-permanent-count]")).toHaveTextContent("×6");
+    act(() => usePileLossStore.setState({ departedIds: new Set() }));
+    box = new DOMRect(0, 0, 1200, 500);
+    deliver();
+    expect(container.querySelectorAll("[data-row-unit]")).toHaveLength(8);
+    expect(container.querySelector("button")).toBeNull();
+  });
+
+  it.each([
+    { pile: "front", unbounded: [101, 102], count: "∞" },
+    { pile: "behind the front", unbounded: [103, 104], count: "×10" },
+    { pile: "finite", unbounded: [], count: "×10" },
+  ])("opens the folded creature drawer from the front count with $pile pile", ({ unbounded, count }) => {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    size(2560, 1440);
+    const creatures = [
+      creature("Grizzly Bears", 101), creature("Grizzly Bears", 102),
+      creature("Savannah Lions", 103, 2, 1), creature("Savannah Lions", 104, 2, 1),
+      ...Array.from({ length: 6 }, (_, i) => creature(`Layout-only creature ${i}`, 105 + i)),
+    ].map(builder => builder.ownedBy(1).build());
+    const state = {
+      ...gameStateFactory.withPlayers(0, 1).withObjects(...creatures).priority(0).build(),
+      derived: { unbounded_pile: unbounded, battlefield_statuses: { 104: [{ kind: "goaded" as const, players: [0] }] } },
+    };
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", tapRotation: "mtga", cardSize: "medium" });
+    const { container, getByRole } = render(<div data-fit-lane>
+      <BattlefieldZoneOverflow groups={buildPlayerBattlefieldView(state, 1, false).creatures} zone="creatures"
+        side="left" opponentCards multiplayerOpponent />
+    </div>);
+    const lane = container.querySelector<HTMLElement>("[data-fit-lane]")!;
+    Object.defineProperties(lane, { clientWidth: { value: 120 }, clientHeight: { value: 90 } });
+    act(() => {
+      for (const observer of observers) if (observer.targets.has(lane)) observer.deliver(lane, 120, 90);
+    });
+    const badge = container.querySelector("button[data-permanent-count='row-total']");
+    expect(badge?.textContent).toBe(count);
+    expect(badge?.previousElementSibling).toHaveAttribute("data-permanent-card", "101");
+    expect(getByRole("button", { name: "Open creatures drawer (10 creatures)" })).toHaveTextContent(/^Creatures · 10$/);
+    expect(getByRole("button", { name: /^Statuses of Grizzly Bears: Goaded, 1 of 10/ })).toBeVisible();
+    fireEvent.click(badge!);
+    const drawer = getByRole("dialog", { name: "Creatures (10)" });
+    expect(drawer).toBeVisible();
+    expect(within(drawer).getByRole("button", { name: "Expand Grizzly Bears group" }).textContent)
+      .toBe(unbounded.includes(101) ? "∞" : "×2");
+    expect(within(drawer).getByRole("button", { name: "Expand Savannah Lions group" }).textContent)
+      .toBe(unbounded.includes(103) ? "∞" : "×2");
+    expect(within(drawer).queryAllByText("∞", { exact: true })).toHaveLength(unbounded.length ? 1 : 0);
+  });
+
+  it("counts every creature in the folded row and numbers its copies by name", () => {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    size(2560, 1440);
+    const creatures = [
+      creature("Grizzly Bears", 101), creature("Grizzly Bears", 102),
+      creature("Savannah Lions", 103, 2, 1), creature("Savannah Lions", 104, 2, 1),
+      creature("Isamaru, Hound of Konda", 105), creature("Barbarian Class", 106, 1, 1),
+      ...Array.from({ length: 4 }, (_, i) => creature(`Layout-only creature ${i}`, 107 + i)),
+    ].map(builder => builder.ownedBy(1).build());
+    const state = {
+      ...gameStateFactory.withPlayers(0, 1).withObjects(...creatures).priority(0).build(),
+      derived: { battlefield_statuses: {
+        104: [{ kind: "goaded" as const, players: [0] }],
+        105: [{ kind: "ring_bearer" as const }],
+        106: [{ kind: "class_level" as const, level: 2 }],
+      } },
+    };
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "full_card", tapRotation: "mtga", cardSize: "medium" });
+    const { container, getByRole, getByText, queryByText } = render(<div data-fit-lane>
+      <BattlefieldZoneOverflow groups={buildPlayerBattlefieldView(state, 1, false).creatures} zone="creatures"
+        side="left" opponentCards multiplayerOpponent />
+    </div>);
+    const lane = container.querySelector<HTMLElement>("[data-fit-lane]")!;
+    Object.defineProperties(lane, { clientWidth: { value: 120 }, clientHeight: { value: 90 } });
+    act(() => {
+      for (const observer of observers) if (observer.targets.has(lane)) observer.deliver(lane, 120, 90);
+    });
+    const total = container.querySelector("button[data-permanent-count='row-total']");
+    expect(total).toHaveTextContent("×10");
+    const trigger = getByRole("button", { name: /^Statuses of Grizzly Bears: Goaded, 1 of 10/ });
+    expect(trigger).toHaveTextContent(/Ring-bearer ×1/);
+    const levelPill = trigger.querySelector('[data-permanent-status="level"]');
+    expect(levelPill?.querySelector(".permanent-status-label")).toHaveTextContent(/^Class level 2$/);
+    expect(levelPill?.querySelector(".permanent-status-count")).toHaveTextContent(/^×1$/);
+    fireEvent.click(trigger);
+    expect(getByText("Savannah Lions #2 — Goaded by You")).toBeVisible();
+    expect(queryByText(/^Savannah Lions #4/)).not.toBeInTheDocument();
+  });
+
+  it.each(["art_crop", "full_card"] as const)("fits a tapped %s face without falling back to invalid pile dimensions", (display) => {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    size(1920, 1080);
+    const bear = creature("Grizzly Bears", 101).tapped().build();
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(bear).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: display, tapRotation: "mtga", cardSize: "medium" });
+    const { container } = render(<div data-fit-lane>
+      <BattlefieldRow groups={buildPlayerBattlefieldView(state, 0, false).creatures} rowType="creatures" fitted
+        overflow={<button>Creatures · 1</button>} />
+    </div>);
+    const lane = container.querySelector<HTMLElement>("[data-fit-lane]")!;
+    Object.defineProperties(lane, {
+      clientWidth: { configurable: true, value: 500 },
+      clientHeight: { configurable: true, value: 200 },
+    });
+    act(() => {
+      for (const observer of observers) if (observer.targets.has(lane)) observer.deliver(lane, 500, 200);
+    });
+    const row = container.querySelector<HTMLElement>("[data-battlefield-row]")!;
+    expect(parseFloat(row.style.getPropertyValue("--card-h"))).toBe(150);
+    expect(container.querySelector('[data-row-unit="101"] [data-permanent-card]')).not.toBeNull();
+    expect(container.querySelector("button")).toBeNull();
+  });
+});
+
+describe("resting creature decoration measurements", () => {
+  const rest = { left: 0, right: 2, top: 4, bottom: 0 };
+  const lifted = { left: 6, right: 14, top: 22, bottom: 8 };
+
+  it("holds the resting outsets under the pointer without freezing other groups", () => {
+    const settled = keepHeldOutsets(new Map([[1, rest], [2, rest]]), new Map([[1, lifted], [2, lifted]]), new Set([1]));
+    expect(settled.get(1)).toEqual(rest);
+    expect(settled.get(2)).toEqual(lifted);
+  });
+
+  it("keeps a hovered group's badge room when the row changes under it", async () => {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    size(1920, 1080);
+    // A badge hanging 25px under its card: jsdom lays nothing out, so only the two boxes are given.
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-permanent-card")) return new DOMRect(0, 0, 100, 100);
+      return this.hasAttribute("data-badge") ? new DOMRect(0, 0, 10, 125) : new DOMRect();
+    });
+    // Large cards ask for more height than the ordinary row gives, so the faces are sized around what each group paints.
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(...singles().map((object) => object.build())).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop", tapRotation: "mtga", cardSize: "large" });
+    const table = () => <div data-fit-lane>
+      <BattlefieldRow groups={buildPlayerBattlefieldView(state, 0, false).creatures} rowType="creatures" fitted
+        overflow={<button>Creatures · 3</button>} />
+    </div>;
+    const { container, rerender } = render(table());
+    const lane = container.querySelector<HTMLElement>("[data-fit-lane]")!;
+    Object.defineProperties(lane, {
+      clientWidth: { configurable: true, value: 1200 },
+      clientHeight: { configurable: true, value: 190 },
+    });
+    act(() => {
+      for (const observer of observers) if (observer.targets.has(lane)) observer.deliver(lane, 1200, 190);
+    });
+    const measured = () => act(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    const faceHeight = () => parseFloat(container.querySelector<HTMLElement>("[data-battlefield-row]")!.style.getPropertyValue("--card-h"));
+    await measured();
+    const bare = faceHeight();
+    const unit = container.querySelector<HTMLElement>("[data-row-unit]")!;
+    const badge = unit.appendChild(document.createElement("span"));
+    badge.className = "absolute";
+    badge.dataset.badge = "";
+    await measured();
+    const resting = faceHeight();
+    expect(resting).toBeLessThan(bare);
+    // jsdom has no pointer: this group says one is on it, as after a tap that regrouped the row.
+    const matches = vi.spyOn(unit, "matches").mockImplementation((selector: string) =>
+      selector === ":hover, :focus-within" || Element.prototype.matches.call(unit, selector));
+    rerender(table());
+    await measured();
+    expect(matches).toHaveBeenCalledWith(":hover, :focus-within");
+    expect(faceHeight()).toBe(resting);
+  });
+
+  it("does not add hover paint to a previously undecorated group", () => {
+    expect(keepHeldOutsets(new Map(), new Map([[1, lifted]]), new Set([1])).has(1)).toBe(false);
+  });
+
+  it("measures normally after the pointer leaves", () => {
+    expect(keepHeldOutsets(new Map([[1, rest]]), new Map([[1, lifted]]), new Set()).get(1)).toEqual(lifted);
+  });
+});
+
+describe("BattlefieldRow beside the rail", () => {
+  // At this box two lines of 37px cards fit; the one-line small size must still hold the row's gap.
+  it.each([["uniform", false, 126, 86], ["with a melded creature", true, 126, 100]])("sizes a single line of small cards to fit with the gaps it is drawn with: %s", (_, meld, width, height) => {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    size(568, 320);
+    const first = meld ? creature("Brisela, Voice of Nightmares", 101, 9, 10).melded([104, 105]) : creature("Grizzly Bears", 101);
+    const built = [first, creature("Elvish Mystic", 102, 1, 1), creature("Hill Giant", 103, 3, 3)]
+      .map((object) => object.build());
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(...built).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop" });
+    const groups = buildPlayerBattlefieldView(state, 0, false).creatures;
+    const { container } = render(<div data-rail-padded=""><div><BattlefieldRow groups={groups} rowType="creatures" /></div></div>);
+    const row = container.querySelector<HTMLElement>("[data-battlefield-row]")!;
+    const observer = observers.find((candidate) => candidate.targets.has(row.parentElement!))!;
+    act(() => observer.deliver(row.parentElement!, width, height));
+    // With the melded card counted no size between the floor and a target holds one line: the row
+    // keeps the 44px floor and scrolls.
+    if (meld) {
+      expect(row.hasAttribute("data-rail-targets")).toBe(false);
+      expect(parseFloat(row.style.getPropertyValue("--card-h"))).toBeGreaterThanOrEqual(44);
+      // At the floor the faces wrap to more lines than the band holds, so they stay inside it.
+      expect([row.style.overflowY, row.style.maxHeight]).toEqual(["auto", `${height}px`]);
+      return;
+    }
+    expect(row.hasAttribute("data-rail-targets")).toBe(true);
+    expect(row.hasAttribute("data-card-swing-clip")).toBe(false);
+    const face = parseFloat(row.style.getPropertyValue("--art-crop-w"));
+    const gap = parseFloat(row.style.columnGap);
+    expect(3 * face + 2 * gap).toBeLessThanOrEqual(width);
+    // And each card still has a target to itself.
+    expect(face + gap).toBeGreaterThanOrEqual(44);
+  });
+
+  // Two cards that nearly fill a line, then a staggered pair: any count of the lines is a pixel from wrong.
+  it("keeps a row that takes the floor inside its band however its cards wrap", () => {
+    vi.stubGlobal("ResizeObserver", MeasuredResizeObserver);
+    size(568, 320);
+    const built = [creature("Savannah Lions", 101, 2, 1), creature("Grizzly Bears", 102), creature("Soldier", 103, 1, 1), creature("Soldier", 104, 1, 1)]
+      .map((object) => object.build());
+    const state = gameStateFactory.withPlayers(0, 1).withObjects(...built).priority(0).build();
+    useGameStore.setState({ gameState: state, waitingFor: state.waiting_for });
+    usePreferencesStore.setState({ battlefieldCardDisplay: "art_crop" });
+    const groups = buildPlayerBattlefieldView(state, 0, false).creatures;
+    const { container } = render(<div data-rail-padded=""><div><BattlefieldRow groups={groups} rowType="creatures" /></div></div>);
+    const row = container.querySelector<HTMLElement>("[data-battlefield-row]")!;
+    const observer = observers.find((candidate) => candidate.targets.has(row.parentElement!))!;
+    act(() => observer.deliver(row.parentElement!, 125, 110));
+    expect([row.hasAttribute("data-rail-targets"), row.style.overflowY, row.style.maxHeight]).toEqual([false, "auto", "110px"]);
+    expect(row.hasAttribute("data-card-swing-clip")).toBe(true);
   });
 });

@@ -17,6 +17,7 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::zones::move_to_zone;
 use engine::types::ability::{AbilityCost, ContinuousModification};
@@ -63,7 +64,7 @@ fn offered(runner: &GameRunner, id: ObjectId, ability_index: usize) -> bool {
 }
 
 fn loyalty(runner: &GameRunner, id: ObjectId) -> Option<u32> {
-    runner.state().objects[&id].loyalty
+    runner.state().objects[&id].loyalty(Reader::Outside)
 }
 
 fn loyalty_ability_index(runner: &GameRunner, id: ObjectId, amount: i32) -> usize {
@@ -171,8 +172,9 @@ fn add_jace_planeswalker_after_resolution(
     obj.card_types.core_types.push(CoreType::Planeswalker);
     obj.card_types.subtypes.push("Jace".to_string());
     obj.base_card_types = obj.card_types.clone();
-    obj.loyalty = Some(3);
-    obj.counters.insert(CounterType::Loyalty, 3);
+    obj.set_loyalty(Some(3));
+    obj.counters_mut(Reader::Outside)
+        .insert(CounterType::Loyalty, 3);
     obj.abilities = std::sync::Arc::new(parsed.abilities);
     obj.base_abilities = obj.abilities.clone();
     state.layers_dirty.mark_full();

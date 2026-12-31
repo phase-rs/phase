@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next";
 
 import type { ObjectId, PlayerId } from "../../adapter/types.ts";
+import { useOwnSeat } from "../../hooks/useOwnSeat.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { getPlayerDisplayName } from "../../stores/multiplayerStore.ts";
 import { DialogShell } from "../modal/DialogShell.tsx";
@@ -63,7 +64,9 @@ export function AttachmentsDialog({ isOpen, onClose, host, attachmentIds }: Prop
       size="lg"
       onClose={onClose}
     >
-      <div className="flex flex-wrap content-start justify-center gap-3 px-4 py-4 lg:px-6 lg:py-5">
+      {/* A full-width dialog leaves only 8px outside. The tab hangs 4px
+          and reaches 4px inward, so reserve its width on the right. */}
+      <div className="flex flex-wrap content-start justify-center gap-3 px-4 py-4 lg:px-6 lg:py-5 [@media(min-width:640px)]:max-lg:pointer-coarse:pl-3 [@media(min-width:640px)]:pointer-coarse:pr-9">
         {attachmentIds.map((id) => (
           <DialogAttachmentCard
             key={id}
@@ -79,9 +82,10 @@ export function AttachmentsDialog({ isOpen, onClose, host, attachmentIds }: Prop
 
 function useHostName(host: AttachmentHost): string {
   const { t } = useTranslation("game");
+  const ownSeat = useOwnSeat();
   const objectName = useGameStore((s) =>
     host.type === "object" ? s.gameState?.objects[host.objectId]?.name ?? null : null,
   );
   if (host.type === "object") return objectName ?? t("attachments.unknownHost");
-  return getPlayerDisplayName(host.playerId, host.playerId);
+  return getPlayerDisplayName(host.playerId, ownSeat, ownSeat === undefined ? "seat" : "opponent");
 }

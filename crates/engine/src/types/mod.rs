@@ -10,10 +10,12 @@ pub mod custom_format;
 pub mod display_only;
 pub mod events;
 pub mod format;
+pub mod game_record;
 pub mod game_state;
 mod game_state_size;
 pub mod identifiers;
 pub mod interaction;
+pub mod js_safe_json;
 pub mod log;
 pub mod mana;
 pub mod match_config;
@@ -47,10 +49,10 @@ pub use events::GameEvent;
 pub use format::{DeckCopyLimit, FormatConfig, GameFormat};
 pub use game_state::{
     ActionResult, BattlefieldEntryRecord, CommanderDamageEntry, CostResume, GameState, LKISnapshot,
-    LandPlayRecord, LoopDetectSample, PayCostKind, PendingNextSpellModifier, PendingReplacement,
-    PendingSpellCostReduction, PlayerDeckPool, PriorityPassingMode,
+    LandPlayRecord, LoopDetectSample, ModeUnavailableReason, PayCostKind, PendingNextSpellModifier,
+    PendingReplacement, PendingSpellCostReduction, PlayerDeckPool, PriorityPassingMode,
     ResolutionOptionalPaymentOption, ScheduledTurnControl, SpellCastRecord, StackEntry,
-    StackEntryKind, TransientContinuousEffect, WaitingFor, ZoneChangeRecord,
+    StackEntryKind, TransientContinuousEffect, UnavailableMode, WaitingFor, ZoneChangeRecord,
 };
 pub use game_state_kinds::NextSpellModifier;
 pub use identifiers::{
@@ -97,9 +99,9 @@ pub use resolved_commands::{
     ResolvedLibraryShuffleReplayInvariantError, ResolvedManaInsertCommand,
     ResolvedManaReplayInvariantError, ResolvedManaSpendCommand, ResolvedManaSpentUnit,
     ResolvedObjectCounterCommand, ResolvedObjectCounterEdit,
-    ResolvedObjectCounterReplayInvariantError, ResolvedObjectStatus, ResolvedObjectStatusCommand,
-    ResolvedObjectStatusReplayInvariantError, ResolvedOncePerTurnPermission, ResolvedPlayerEdit,
-    ResolvedPlayerEditCommand, ResolvedPlayerEditReplayInvariantError,
+    ResolvedObjectCounterReplayInvariantError, ResolvedObjectEdit, ResolvedObjectEditCommand,
+    ResolvedObjectEditReplayInvariantError, ResolvedObjectStatus, ResolvedOncePerTurnPermission,
+    ResolvedPlayerEdit, ResolvedPlayerEditCommand, ResolvedPlayerEditReplayInvariantError,
     ResolvedRngReplayInvariantError, ResolvedRulesCommand, ResolvedRulesJournal,
     ResolvedRulesJournalError, ResolvedStackEntryFinalizeCommand,
     ResolvedStackEntryFinalizeReplayInvariantError, ResolvedStackPushCommand,

@@ -4,6 +4,7 @@
 //! Every test casts through the production path (`GameScenario` + `cast`) and
 //! carries a positive reach guard so a pass cannot be an empty-set accident.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{ParentTargetMissingReason, TargetRef};
 use engine::types::actions::GameAction;
@@ -131,7 +132,7 @@ fn zone(state: &GameState, id: ObjectId) -> Zone {
 
 fn p1p1(state: &GameState, id: ObjectId) -> u32 {
     state.objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

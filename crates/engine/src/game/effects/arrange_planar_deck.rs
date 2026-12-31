@@ -34,11 +34,11 @@ pub fn resolve(
     // discloses hidden card identities to the controller.
     state.record_private_look(ability.controller, &cards);
 
-    state.waiting_for = WaitingFor::ArrangePlanarDeckTopChoice {
+    state.set_waiting_for(WaitingFor::ArrangePlanarDeckTopChoice {
         player: ability.controller,
         cards,
         keep_on_top,
-    };
+    });
 
     Ok(())
 }

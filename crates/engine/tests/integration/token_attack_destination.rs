@@ -14,6 +14,7 @@
 //! attacking that other player, so "that player" is the player a firing is for.
 
 use engine::game::effects::{token, token_copy};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{
@@ -486,6 +487,7 @@ fn carrier_board_of(
 
 fn goblin_effect(destination: TokenAttackDestination) -> Effect {
     Effect::Token {
+        attack_requirement: None,
         enters_blocking: None,
         name: "Goblin".to_string(),
         power: PtValue::Fixed(1),
@@ -609,7 +611,7 @@ fn copy_token_with_entry_counters_is_seated_at_the_named_player() {
     let token_id = newest_token(&runner);
     assert_eq!(
         runner.state().objects[&token_id]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&3),
         "reach guard: the copy entered with its three counters"
@@ -1602,7 +1604,7 @@ fn per_opponent_tokens_are_seated_after_replacement_pauses() {
     for goblin in &goblins {
         assert_eq!(
             runner.state().objects[goblin]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Plus1Plus1),
             Some(&3),
             "reach guard: the counter replacements applied"

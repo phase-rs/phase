@@ -190,6 +190,7 @@ fn leyline_tyrant_pays_two_red_and_deals_two_damage() {
         PayableResource::Mana {
             base_cost: red_unit(),
             composition: ManaAmountComposition::PerUnit,
+            turn_face_up: None,
         },
         "the prompt pays {{R}} per unit"
     );

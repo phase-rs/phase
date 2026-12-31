@@ -2,9 +2,10 @@
 //! `GameState`-scoped token-art reference resolution. The catalog itself
 //! (schema, embed, by-name lookup) lives in `crate::types::token_presets`.
 
-use crate::types::card::TokenImageRef;
+use crate::types::ability::{ResolvedAbility, TriggerDefinitionOccurrenceRef};
+use crate::types::card::{PrintedCardRef, TokenImageRef};
 use crate::types::card_type::CoreType;
-use crate::types::game_state::GameState;
+use crate::types::game_state::{CopiedCardData, GameState};
 use crate::types::identifiers::ObjectId;
 use crate::types::proposed_event::TokenCharacteristics;
 
@@ -193,12 +194,57 @@ pub fn merge_overlay(
     Ok((presets, reports))
 }
 
+/// CR 113.7a: the card whose tokens `ability` makes, if its source was or is a copy.
+pub(crate) fn token_face<'a>(
+    state: &GameState,
+    ability: &'a ResolvedAbility,
+) -> Option<&'a PrintedCardRef> {
+    // An older recording keeps the older lookup.
+    if state.copied_card_data == CopiedCardData::HeldByPermanent {
+        return None;
+    }
+    if let Some(face) = ability.context.copied_face.as_deref() {
+        return Some(face);
+    }
+    let definition = ability.trigger_definition_ref.as_ref();
+    let copied = match definition.map(|definition| &definition.occurrence) {
+        // CR 702.140e: a pile has the abilities of several cards, so use the ability's own card.
+        Some(TriggerDefinitionOccurrenceRef::CopiedValue {
+            printed_origin: Some(origin),
+            ..
+        }) => return Some(&origin.printed_ref),
+        Some(TriggerDefinitionOccurrenceRef::CopiedValue { .. }) => true,
+        _ => false,
+    };
+    let source = ability.trigger_source.as_ref()?;
+    // A printed card can become a copy while its own ability waits.
+    let copy_now = || {
+        let now = state.objects.get(&ability.source_id);
+        now.is_some_and(|now| now.layer1_copy_effect.is_some())
+    };
+    let was_or_is_copy = copied || source.is_token || copy_now();
+    source.printed_ref.as_ref().filter(|_| was_or_is_copy)
+}
+
+/// The image of a created token. If the source as it is now has none, `copied_face` (see
+/// [`token_face`]) names the card to search instead.
 pub fn find_exact_token_ref(
     state: &GameState,
     source_id: ObjectId,
+    copied_face: Option<&PrintedCardRef>,
     body: &TokenCharacteristics,
 ) -> Option<TokenImageRef> {
-    find_token_ref_with_mode(state, source_id, body, TokenRefMatchMode::Exact)
+    find_token_ref_with_mode(state, source_id, body, TokenRefMatchMode::Exact).or_else(|| {
+        let face = copied_face?;
+        let matches: Vec<_> = known_token_presets()
+            .iter()
+            .filter(|preset| {
+                token_preset_has_source_ref(preset, &face.oracle_id, Some(&face.face_name))
+                    && token_preset_body_matches(preset, body, TokenRefMatchMode::SourceLinkedExact)
+            })
+            .collect();
+        semantically_unique_ref(&matches)
+    })
 }
 
 /// CR 111.10 + CR 702.175a: Resolve a card-linked token preset for a copy
@@ -261,63 +307,74 @@ fn find_token_ref_with_mode(
         return None;
     }
 
+    // The preset also gives a token its mana cost, so an older recording keeps the older lookup.
+    let live_copy = || {
+        state.copied_card_data == CopiedCardData::BroughtByAbility
+            && source.is_some_and(|object| {
+                object.is_phased_in_permanent() && object.layer1_copy_effect.is_some()
+            })
+    };
     if !related_ids.is_empty() {
-        let related_presets: Vec<_> = related_ids
-            .iter()
-            .filter_map(|id| known_token_preset_by_id(id))
-            .collect();
+        let linked = (|| {
+            let related_presets: Vec<_> = related_ids
+                .iter()
+                .filter_map(|id| known_token_preset_by_id(id))
+                .collect();
 
-        if matches!(mode, TokenRefMatchMode::Exact) {
-            if let [preset] = related_presets.as_slice() {
-                let source_matches = source_oracle.is_some_and(|oracle_id| {
-                    token_preset_has_source_ref(preset, oracle_id, source_face)
-                });
-                let match_mode = if source_matches {
+            if matches!(mode, TokenRefMatchMode::Exact) {
+                if let [preset] = related_presets.as_slice() {
+                    let source_matches = source_oracle.is_some_and(|oracle_id| {
+                        token_preset_has_source_ref(preset, oracle_id, source_face)
+                    });
+                    let match_mode = if source_matches {
+                        TokenRefMatchMode::SourceLinkedExact
+                    } else {
+                        TokenRefMatchMode::Exact
+                    };
+                    if (source_matches || source_oracle.is_none())
+                        && token_preset_body_matches(preset, body, match_mode)
+                    {
+                        return preset.token_image_ref.clone();
+                    }
+                    return None;
+                }
+            }
+
+            let matches: Vec<_> = if let Some(oracle_id) = source_oracle {
+                let match_mode = if matches!(mode, TokenRefMatchMode::Exact) {
                     TokenRefMatchMode::SourceLinkedExact
                 } else {
-                    TokenRefMatchMode::Exact
+                    mode
                 };
-                if (source_matches || source_oracle.is_none())
-                    && token_preset_body_matches(preset, body, match_mode)
-                {
-                    return preset.token_image_ref.clone();
-                }
-                return None;
-            }
-        }
-
-        let matches: Vec<_> = if let Some(oracle_id) = source_oracle {
-            let match_mode = if matches!(mode, TokenRefMatchMode::Exact) {
-                TokenRefMatchMode::SourceLinkedExact
+                related_presets
+                    .into_iter()
+                    .filter(|preset| token_preset_has_source_ref(preset, oracle_id, source_face))
+                    .filter(|preset| token_preset_body_matches(preset, body, match_mode))
+                    .collect()
             } else {
-                mode
+                related_presets
+                    .into_iter()
+                    .filter(|preset| token_body_matches(&preset.body, body))
+                    .collect()
             };
-            related_presets
-                .into_iter()
-                .filter(|preset| token_preset_has_source_ref(preset, oracle_id, source_face))
-                .filter(|preset| token_preset_body_matches(preset, body, match_mode))
-                .collect()
-        } else {
-            related_presets
-                .into_iter()
-                .filter(|preset| token_body_matches(&preset.body, body))
-                .collect()
-        };
-        let first = matches.first()?;
-        if !matches
-            .iter()
-            .skip(1)
-            .all(|preset| token_preset_semantics_match(first, preset))
-        {
-            return None;
+            semantically_unique_ref(&matches)
+        })();
+        // Keep any existing linked art, including source-defined token bodies.
+        // A live copy can also make a token linked only to the shown card.
+        if linked.is_some() || !live_copy() {
+            return linked;
         }
-        return first.token_image_ref.clone();
     }
 
+    let shown_face_mode = if matches!(mode, TokenRefMatchMode::Exact) && live_copy() {
+        TokenRefMatchMode::SourceLinkedExact
+    } else {
+        mode
+    };
     let source_gated: Vec<&TokenPreset> = known_token_presets()
         .iter()
         .filter(|preset| {
-            if !token_body_matches(&preset.body, body) {
+            if !token_preset_body_matches(preset, body, shown_face_mode) {
                 return false;
             }
             if let Some(oracle_id) = source_oracle {
@@ -339,6 +396,9 @@ fn find_token_ref_with_mode(
         // silently resolving nothing (a Role exists on two flip sheets, so a
         // source listed on both used to land here).
         return semantically_unique_ref(&source_gated);
+    }
+    if !related_ids.is_empty() {
+        return None;
     }
 
     // No preset lists this source. When EVERY body-matching preset is
@@ -677,8 +737,62 @@ mod tests {
             &[FIXED_OOZE_PRESET_ID],
         );
 
-        assert!(find_exact_token_ref(&state, source, &green_ooze_body(None, None)).is_none());
-        assert!(find_exact_token_ref(&state, source, &green_ooze_body(Some(3), Some(3))).is_none());
+        assert!(find_exact_token_ref(&state, source, None, &green_ooze_body(None, None)).is_none());
+        assert!(
+            find_exact_token_ref(&state, source, None, &green_ooze_body(Some(3), Some(3)))
+                .is_none()
+        );
+    }
+
+    /// Soul of Zendikar copies a pile with Trumpeting Gnarr on top and then is itself again. Both
+    /// cards make a 3/3 green Beast, and the Soul's own link still decides.
+    #[test]
+    fn the_copied_face_is_searched_only_when_the_source_has_no_token() {
+        const SOUL: &str = "87217160-0687-4482-b9a3-91bad8527675";
+        const SOUL_BEASTS: [&str; 3] = [
+            "02777b5f-09fc-5650-a519-5c5a9b1b9ad6",
+            "8bf8cff2-b156-52de-8bad-8b3bf5f70f32",
+            "fab9eee6-9e4f-5d4a-b8ea-1b0cbb9bbee4",
+        ];
+        const GNARR_BEAST: &str = "e532a629-e171-5745-a730-c6e5152d15f0";
+        let gnarr = PrintedCardRef {
+            oracle_id: "734be5ec-6148-48b9-9021-380e9b62ec23".to_string(),
+            face_name: "Trumpeting Gnarr".to_string(),
+        };
+        let beast = TokenCharacteristics {
+            display_name: "Beast".to_string(),
+            subtypes: vec!["Beast".to_string()],
+            ..green_ooze_body(Some(3), Some(3))
+        };
+        let find = |(state, source): &(GameState, ObjectId), face| {
+            find_exact_token_ref(state, *source, face, &beast).map(|image| image.preset_id)
+        };
+        let soul = state_with_source("Soul of Zendikar", Some(SOUL), &SOUL_BEASTS);
+        assert_eq!(find(&soul, Some(&gnarr)).as_deref(), Some(SOUL_BEASTS[0]));
+
+        let bears = "14c8f55d-d177-4c25-a931-ebeb9e6062a0";
+        let other = state_with_source("Grizzly Bears", Some(bears), &[FIXED_OOZE_PRESET_ID]);
+        assert_eq!(find(&other, None), None);
+        assert_eq!(find(&other, Some(&gnarr)).as_deref(), Some(GNARR_BEAST));
+    }
+
+    /// A card that never was a copy keeps the lookup by what it is now.
+    #[test]
+    fn a_source_that_never_was_a_copy_has_no_token_face() {
+        let (mut state, source) =
+            state_with_source("Rot Like the Scum You Are", Some(ROT_LIKE_ORACLE_ID), &[]);
+        let effect = crate::types::ability::Effect::NoOp;
+        let mut ability = ResolvedAbility::new(effect, vec![], source, PlayerId(0));
+        let context = crate::game::triggers::trigger_source_context_for_latch(
+            &state,
+            &state.objects[&source],
+        );
+        assert!(context.printed_ref.is_some());
+        ability.set_trigger_source_recursive(context);
+        let object = state.objects.get_mut(&source).unwrap();
+        object.face_down = true;
+        object.printed_ref = None;
+        assert_eq!(token_face(&state, &ability), None);
     }
 
     #[test]
@@ -689,7 +803,7 @@ mod tests {
             &[FIXED_OOZE_PRESET_ID],
         );
 
-        let image = find_exact_token_ref(&state, source, &green_ooze_body(Some(2), Some(2)))
+        let image = find_exact_token_ref(&state, source, None, &green_ooze_body(Some(2), Some(2)))
             .expect("fixed Ooze body should match linked preset image");
 
         assert_eq!(image.preset_id, FIXED_OOZE_PRESET_ID);
@@ -703,7 +817,7 @@ mod tests {
             &[SOURCE_DEFINED_OOZE_PRESET_ID],
         );
 
-        let image = find_exact_token_ref(&state, source, &green_ooze_body(Some(7), Some(7)))
+        let image = find_exact_token_ref(&state, source, None, &green_ooze_body(Some(7), Some(7)))
             .expect("source-defined Ooze should match after source identity is known");
 
         assert_eq!(image.preset_id, SOURCE_DEFINED_OOZE_PRESET_ID);
@@ -714,11 +828,11 @@ mod tests {
         let body = green_ooze_body(Some(7), Some(7));
         let (global_state, global_source) =
             state_with_source("Slime Molding", Some(SLIME_MOLDING_ORACLE_ID), &[]);
-        assert!(find_exact_token_ref(&global_state, global_source, &body).is_none());
+        assert!(find_exact_token_ref(&global_state, global_source, None, &body).is_none());
 
         let (ambiguous_state, ambiguous_source) =
             state_with_source("Slime Molding", None, &[SOURCE_DEFINED_OOZE_PRESET_ID]);
-        assert!(find_exact_token_ref(&ambiguous_state, ambiguous_source, &body).is_none());
+        assert!(find_exact_token_ref(&ambiguous_state, ambiguous_source, None, &body).is_none());
 
         let (copy_state, copy_source) = state_with_source(
             "Slime Molding",
@@ -770,7 +884,7 @@ mod tests {
         let body = fanatic_of_rhonas_body();
         let (state, source) = state_with_source("Fanatic of Rhonas", None, &[]);
 
-        let image = find_exact_token_ref(&state, source, &body)
+        let image = find_exact_token_ref(&state, source, None, &body)
             .expect("exact create-token lookup may use name-only source context");
 
         assert_eq!(image.preset_id, FANATIC_OF_RHONAS_PRESET_ID);

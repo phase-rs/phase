@@ -4,6 +4,7 @@
 //! window (CR 601.2g), are held for that payment, and are tapped when the total
 //! cost is paid. Oracle text is verbatim from Scryfall.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     AdditionalCost, AdditionalCostOrigin, AdditionalCostRepeatability, TargetRef,
@@ -181,8 +182,6 @@ enum AtTargets {
     Choose,
     /// Save and restore through the production serializer, then choose.
     RestoreThenChoose,
-    /// Restore the old wire form of the Conspire payment.
-    RestoreLegacyConspireThenChoose,
     /// Cancel the cast instead of completing it.
     Cancel,
 }
@@ -279,20 +278,6 @@ fn round_trip(runner: &GameRunner) -> GameRunner {
     GameRunner::from_state(state)
 }
 
-fn round_trip_legacy_conspire(runner: &GameRunner) -> GameRunner {
-    let mut state = runner.state().clone();
-    let pending = state.waiting_for.pending_cast_mut().expect("a paused cast");
-    let payment = pending
-        .ability
-        .context
-        .additional_cost_payments
-        .iter_mut()
-        .find(|payment| payment.origin == AdditionalCostOrigin::Conspire)
-        .expect("Conspire was paid");
-    payment.origin = AdditionalCostOrigin::Other;
-    round_trip(&GameRunner::from_state(state))
-}
-
 fn tapped(runner: &GameRunner, ids: &[ObjectId]) -> Vec<bool> {
     ids.iter()
         .map(|id| runner.state().objects[id].tapped)
@@ -372,9 +357,6 @@ fn cast(runner: &mut GameRunner, spell: ObjectId, script: &Script, watch: &[Obje
                 if !restored {
                     match script.at_targets {
                         AtTargets::RestoreThenChoose => *runner = round_trip(runner),
-                        AtTargets::RestoreLegacyConspireThenChoose => {
-                            *runner = round_trip_legacy_conspire(runner);
-                        }
                         AtTargets::Choose | AtTargets::Cancel => {}
                     }
                     restored = true;
@@ -699,19 +681,14 @@ fn conspire_creatures_stay_untapped_through_the_manual_payment_window() {
 /// The selection survives a save and restore at target selection.
 #[test]
 fn conspire_selection_survives_a_restore_at_target_selection() {
-    for restore in [
-        AtTargets::RestoreThenChoose,
-        AtTargets::RestoreLegacyConspireThenChoose,
-    ] {
-        let mut board = pyromatics_board();
-        let mut script = conspire_script(&board);
-        script.at_targets = restore;
-        let run = cast(&mut board.runner, board.pyromatics, &script, &board.goblins);
+    let mut board = pyromatics_board();
+    let mut script = conspire_script(&board);
+    script.at_targets = AtTargets::RestoreThenChoose;
+    let run = cast(&mut board.runner, board.pyromatics, &script, &board.goblins);
 
-        assert_eq!(run.prompts, conspire_trail());
-        assert_eq!(run.tapped_at_targets, Some(vec![false, false]));
-        assert_conspire_paid(&mut board, &run);
-    }
+    assert_eq!(run.prompts, conspire_trail());
+    assert_eq!(run.tapped_at_targets, Some(vec![false, false]));
+    assert_conspire_paid(&mut board, &run);
 }
 
 /// CR 601.2: cancelling at target selection taps nothing and keeps no stale
@@ -1225,7 +1202,10 @@ fn teamwork_selection_is_revalidated_when_the_cost_is_paid() {
 
         assert_eq!(run.tapped_at_targets, Some(vec![false]));
         assert_eq!(runner.state().objects[&sacrificed].zone, Zone::Graveyard);
-        assert_eq!(runner.state().objects[&gold_myr].power, Some(power));
+        assert_eq!(
+            runner.state().objects[&gold_myr].power(Reader::Outside),
+            Some(power)
+        );
         assert_eq!(taps(&run, gold_myr), usize::from(paid));
         assert_eq!(runner.state().objects[&gold_myr].tapped, paid);
     }

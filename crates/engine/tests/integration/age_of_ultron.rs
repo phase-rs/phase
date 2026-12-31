@@ -16,10 +16,11 @@
 //! +2/+2 until end of turn. Put an indestructible counter on each of them.").
 //! Both chapters' counters read the set the first sentence recorded.
 //!
-//! Every test drives the lore-counter chapter triggers (CR 714.2b,
-//! CR 714.3c) and asserts the completion boundary (`Priority` with an empty
+//! Every test drives the lore-counter chapter triggers (CR 715.2b,
+//! CR 715.3c) and asserts the completion boundary (`Priority` with an empty
 //! stack).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::targeting::player_is_legal_target;
 use engine::game::triggers::drain_order_triggers_with_identity;
@@ -46,7 +47,7 @@ const LEYLINE_OF_SANCTITY: &str = "If this card is in your opening hand, you may
 
 fn lore_count(runner: &GameRunner, saga: ObjectId) -> u32 {
     runner.state().objects[&saga]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0)
@@ -129,7 +130,7 @@ impl ChapterOutcome {
 }
 
 /// Seed `lore_before` lore counters on the saga, park in P0's upkeep, advance
-/// to precombat main (CR 714.3c adds the next counter and fires the chapter),
+/// to precombat main (CR 715.3c adds the next counter and fires the chapter),
 /// and resolve the stack. `pick` decides each target prompt from its legal
 /// set (`None` declines an optional slot). Every prompt is recorded so the
 /// test can prove which objects were offered — and that no player was.
@@ -145,7 +146,7 @@ fn fire_chapter(
             .objects
             .get_mut(&saga)
             .unwrap()
-            .counters
+            .counters_mut(Reader::Outside)
             .insert(CounterType::Lore, lore_before);
     }
     {
@@ -160,7 +161,7 @@ fn fire_chapter(
     assert_eq!(
         lore_count(runner, saga),
         lore_before + 1,
-        "CR 714.3c must add the next lore counter and fire the chapter"
+        "CR 715.3c must add the next lore counter and fire the chapter"
     );
 
     let mut outcome = ChapterOutcome {
@@ -257,7 +258,11 @@ fn plus_one_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -660,7 +665,7 @@ fn indestructible_counters(runner: &GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .and_then(|obj| {
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Keyword(KeywordKind::Indestructible))
                 .copied()
         })
@@ -697,7 +702,7 @@ fn knights_of_round_chapter_five_counters_land_on_other_creatures_you_control() 
     );
     for (label, id) in [("bear A", bear_a), ("bear B", bear_b)] {
         assert_eq!(
-            runner.state().objects[&id].power,
+            runner.state().objects[&id].power(Reader::Outside),
             Some(4),
             "reach: {label} is in the pump set and gets +2/+2"
         );

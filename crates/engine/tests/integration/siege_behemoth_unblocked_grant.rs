@@ -14,6 +14,7 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::{CombatDamageAssignmentMode, WaitingFor};
@@ -221,7 +222,10 @@ fn attacking_behemoth_lets_blocked_creature_hit_the_player() {
     );
     // Unblocked Behemoth (5) + Bear as though unblocked (3).
     assert_eq!(runner.life(P1), life - 8);
-    assert_eq!(runner.state().objects[&blocker].damage_marked, 0);
+    assert_eq!(
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
+        0
+    );
     assert_eq!(runner.state().objects[&blocker].zone, Zone::Battlefield);
 }
 
@@ -262,7 +266,10 @@ fn non_attacking_behemoth_grants_nothing() {
         "single blocker, no grant: auto-assigned, {prompts:?}"
     );
     assert_eq!(runner.life(P1), life, "Bear's damage goes to the blocker");
-    assert_eq!(runner.state().objects[&blocker].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&blocker].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 /// CR 609.4a: a second source of the same permission (a creature with its own
@@ -381,8 +388,14 @@ fn each_blocked_creature_chooses_independently() {
     assert_eq!(prompts.len(), 2, "{prompts:?}");
     // Behemoth 5 unblocked + Bear A 3 as though unblocked.
     assert_eq!(runner.life(P1), life - 8);
-    assert_eq!(runner.state().objects[&wall_a].damage_marked, 0);
-    assert_eq!(runner.state().objects[&wall_b].damage_marked, 3);
+    assert_eq!(
+        runner.state().objects[&wall_a].damage_marked(Reader::Outside),
+        0
+    );
+    assert_eq!(
+        runner.state().objects[&wall_b].damage_marked(Reader::Outside),
+        3
+    );
 }
 
 /// T5: when the Behemoth leaves combat the gate closes at the next layer pass.

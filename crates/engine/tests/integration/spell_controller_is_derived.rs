@@ -104,10 +104,10 @@ fn creature_on_battlefield(
     let obj = state.objects.get_mut(&id).unwrap();
     obj.card_types.core_types.push(CoreType::Creature);
     obj.base_card_types = obj.card_types.clone();
-    obj.power = Some(2);
-    obj.toughness = Some(2);
-    obj.base_power = Some(2);
-    obj.base_toughness = Some(2);
+    obj.set_power(Some(2));
+    obj.set_toughness(Some(2));
+    obj.set_copiable_base_power(Some(2));
+    obj.set_copiable_base_toughness(Some(2));
     obj.base_characteristics_initialized = true;
     id
 }
@@ -1645,7 +1645,7 @@ fn cr800_4a_thief_leaving_reverts_a_stolen_permanent_to_its_by_default_controlle
 
 // ---------------------------------------------------------------------------
 // PR #8332 round 1, U1/U1b — plan-round1 V1/V3/V4: the relocated CR 800.4a
-// stack sweep (past control-effect end) and its CR 733 journal attribution.
+// stack sweep (past control-effect end) and its CR 734 journal attribution.
 // (Distinct from this file's own pre-existing "V8" CR 800.4a section above,
 // which predates this round's plan and its own V-numbering.)
 // ---------------------------------------------------------------------------
@@ -1756,7 +1756,7 @@ fn cr800_4a_a_leavers_spell_on_a_survivors_card_is_exiled() {
     assert!(state.exile.contains(&spell));
 }
 
-/// plan-round1 V4 — the relocated sweep preserves per-player CR 733 journal
+/// plan-round1 V4 — the relocated sweep preserves per-player CR 734 journal
 /// attribution: two players eliminated SIMULTANEOUSLY, each holding a stack
 /// object, must journal their removals under DIFFERENT leave nodes, not one
 /// shared node.
@@ -1807,7 +1807,7 @@ fn cr800_4a_simultaneous_leavers_journal_their_own_stack_removals() {
     );
     assert_ne!(
         removal_causes[0], removal_causes[1],
-        "CR 733: each removal must be journaled under its OWN player's leave node, not a \
+        "CR 734: each removal must be journaled under its OWN player's leave node, not a \
          shared one"
     );
 }
@@ -1909,8 +1909,8 @@ fn cr603_10d_delayed_specific_object_shape_still_attributes_to_its_own_source() 
         obj.card_types = engine::types::card_type::CardType::default();
         obj.card_types.core_types.push(CoreType::Artifact);
         obj.base_card_types = obj.card_types.clone();
-        obj.power = None;
-        obj.toughness = None;
+        obj.set_power(None);
+        obj.set_toughness(None);
     }
     {
         let st = runner.state_mut();
@@ -2607,10 +2607,10 @@ mod paused_permanent_spell_keeps_the_cast_time_controller_for_keep_riders {
             let obj = state.objects.get_mut(&spell).unwrap();
             obj.card_types.core_types.push(CoreType::Creature);
             obj.base_card_types = obj.card_types.clone();
-            obj.power = Some(2);
-            obj.toughness = Some(2);
-            obj.base_power = Some(2);
-            obj.base_toughness = Some(2);
+            obj.set_power(Some(2));
+            obj.set_toughness(Some(2));
+            obj.set_copiable_base_power(Some(2));
+            obj.set_copiable_base_toughness(Some(2));
             obj.keywords.push(Keyword::Warp(ManaCost::Cost {
                 shards: vec![ManaCostShard::Red],
                 generic: 0,

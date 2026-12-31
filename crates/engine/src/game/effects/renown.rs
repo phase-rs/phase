@@ -80,6 +80,7 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones;
     use crate::types::ability::QuantityExpr;
     use crate::types::card_type::CoreType;
@@ -97,10 +98,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
-        obj.power = Some(2);
-        obj.toughness = Some(2);
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
         id
     }
 
@@ -119,7 +120,12 @@ mod tests {
 
         let obj = state.objects.get(&id).unwrap();
         assert!(obj.is_renowned);
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), Some(2));
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            Some(2)
+        );
         assert!(events.iter().any(|event| {
             matches!(
                 event,
@@ -143,7 +149,12 @@ mod tests {
 
         let obj = state.objects.get(&id).unwrap();
         assert!(obj.is_renowned);
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), None);
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            None
+        );
         assert!(!events
             .iter()
             .any(|event| matches!(event, GameEvent::EffectResolved { .. })));
@@ -163,7 +174,12 @@ mod tests {
 
         let obj = state.objects.get(&id).unwrap();
         assert!(!obj.is_renowned);
-        assert_eq!(obj.counters.get(&CounterType::Plus1Plus1).copied(), None);
+        assert_eq!(
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied(),
+            None
+        );
         assert!(events.is_empty());
     }
 

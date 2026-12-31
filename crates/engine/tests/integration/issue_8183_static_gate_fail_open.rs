@@ -177,6 +177,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
 use engine::game::keywords::has_keyword;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{StaticCondition, TargetFilter, TypeFilter};
 use engine::types::card_type::CoreType;
@@ -873,7 +874,7 @@ fn ancestral_katana_granted_first_strike_binds_to_equipped_creature() {
     // not-attacking assertion above is also satisfied by a line that parsed to
     // nothing at all.
     assert_eq!(
-        runner.state().objects[&bearer].power,
+        runner.state().objects[&bearer].power(Reader::Outside),
         Some(4),
         "the +2/+2 grant is ungated and must apply to the equipped creature \
          whether or not it is attacking"

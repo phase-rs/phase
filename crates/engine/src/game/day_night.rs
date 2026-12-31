@@ -22,7 +22,7 @@ pub(crate) fn face_disagrees_with(obj: &GameObject, designation: DayNight) -> bo
 }
 
 /// CR 702.145b + CR 702.145c + CR 702.145e + CR 702.145f: transforms every permanent whose face
-/// disagrees with `designation` (`face_disagrees_with`). CR 701.27c + CR 712.9: a permanent that
+/// disagrees with `designation` (`face_disagrees_with`). CR 701.27d + CR 712.7: a permanent that
 /// isn't a double-faced token or card is left as it is (`transform_permanent` refuses it).
 /// CR 702.26b + CR 702.26d: phased-out permanents neither exist nor are controlled.
 /// CR 702.145b + CR 702.145e: its own designation ability causes the transform.
@@ -76,13 +76,13 @@ pub(crate) fn keep_faces_in_agreement(state: &mut GameState, events: &mut Vec<Ga
     transform_disagreeing_permanents(state, designation, events);
 }
 
-/// CR 502.2 + CR 502.2a + CR 731.2: records, as a turn ends, the most spells any one of its
+/// CR 502.2 + CR 502.2a + CR 732.2: records, as a turn ends, the most spells any one of its
 /// active players cast during it, for the next untap step's day/night check
 /// (`check_day_night_transition`). Outside shared team turns that is the active player alone.
 /// With shared team turns (CR 805.4a) it is every player on the active team: the active
 /// player's whole side (`topology::side_of`), a player who left the game during the turn
 /// included, since leaving does not undo a spell they cast during it (CR 800.4a + CR 800.4i).
-/// CR 731.2a's "no player ... cast a spell" is a maximum of 0 and CR 731.2b's "any player ...
+/// CR 732.2a's "no player ... cast a spell" is a maximum of 0 and CR 732.2b's "any player ...
 /// cast two or more" a maximum of at least 2, so the one number decides both; a sum would not
 /// (one spell from each of two players is not two by one player). CR 502.2 keys on the previous
 /// turn's ACTIVE player or team, not the table-wide `spells_cast_this_turn`: an opponent's
@@ -93,32 +93,30 @@ pub(crate) fn record_previous_turn(state: &mut GameState) {
     let active = state.active_player;
     // CR 502.2a + CR 805.4a: with shared team turns, every player on the active team took this
     // turn. The side's seats include one who has since left (CR 800.4i), unlike the living-only
-    // `players::teammates`. CR 731.2a and CR 731.2b compare each player's own count, so the
+    // `players::teammates`. CR 732.2a and CR 732.2b compare each player's own count, so the
     // record is the largest.
     let team = if super::topology::side_takes_shared_turn(state, active) {
         super::topology::side_of(state, active).map_or_else(|| vec![active], |side| side.seats)
     } else {
         vec![active]
     };
-    let most = team
-        .into_iter()
-        .map(|player| {
-            state
-                .spells_cast_this_turn_by_player
-                .get(&player)
-                .map_or(0, |records| records.len())
-        })
-        .fold(0, usize::max);
+    let most = super::extremum::greatest(team.into_iter().map(|player| {
+        state
+            .spells_cast_this_turn_by_player
+            .get(&player)
+            .map_or(0, |records| records.len())
+    }))
+    .unwrap_or(0);
     state.most_spells_cast_by_one_previous_active_player =
         Some(u32::try_from(most).unwrap_or(u32::MAX));
 }
 
-/// CR 502.2 + CR 502.2a + CR 731.2: the untap step's second turn-based action. If it's day and
+/// CR 502.2 + CR 502.2a + CR 732.2: the untap step's second turn-based action. If it's day and
 /// no active player of the previous turn cast a spell during that turn, it becomes night
-/// (CR 731.2a); if it's night and one of them cast two or more, it becomes day (CR 731.2b).
+/// (CR 732.2a); if it's night and one of them cast two or more, it becomes day (CR 732.2b).
 /// `record_previous_turn` stores the most spells any one of them cast.
 pub fn check_day_night_transition(state: &mut GameState, events: &mut Vec<GameEvent>) {
-    // CR 731.2c: if it's neither day nor night, this check doesn't happen.
+    // CR 732.2c: if it's neither day nor night, this check doesn't happen.
     let Some(current) = state.day_night else {
         return;
     };
@@ -147,10 +145,10 @@ pub fn check_day_night_transition(state: &mut GameState, events: &mut Vec<GameEv
     transform_disagreeing_permanents(state, new_state, events);
 }
 
-/// CR 731.1: Set the game's day/night designation to a specific value.
+/// CR 732.1: Set the game's day/night designation to a specific value.
 /// Triggered by Effect::SetDayNight. Transforms all Daybound/Nightbound permanents
 /// as appropriate for the new designation.
-/// CR 731.1: re-stating the current designation changes nothing and emits no event.
+/// CR 732.1: re-stating the current designation changes nothing and emits no event.
 pub fn resolve_set_day_night(state: &mut GameState, to: DayNight, events: &mut Vec<GameEvent>) {
     if !set_designation(state, to, events) {
         return;
@@ -162,7 +160,7 @@ pub fn resolve_set_day_night(state: &mut GameState, to: DayNight, events: &mut V
 
 /// Initialize day/night to Day when a daybound/nightbound card first enters the game.
 ///
-/// CR 702.145d / CR 731.1: The game starts with no day/night designation. Once a permanent
+/// CR 702.145d / CR 732.1: The game starts with no day/night designation. Once a permanent
 /// with daybound or nightbound enters the battlefield, it becomes day (if not already set).
 pub fn initialize_day_night(state: &mut GameState, events: &mut Vec<GameEvent>) {
     if state.day_night.is_some() {
@@ -172,11 +170,11 @@ pub fn initialize_day_night(state: &mut GameState, events: &mut Vec<GameEvent>) 
     set_designation(state, DayNight::Day, events);
 }
 
-/// CR 731.1 + CR 731.1a: the single authority that writes the game's day/night designation.
+/// CR 732.1 + CR 732.1a: the single authority that writes the game's day/night designation.
 /// "It becomes day" and "it becomes night" refer to the game GAINING that designation
-/// (CR 731.1), so a write that would set the designation the game already has changes
+/// (CR 732.1), so a write that would set the designation the game already has changes
 /// nothing and emits no event. A write that replaces one designation with the other is what
-/// CR 731.1a calls "day becomes night"/"night becomes day", and the lost designation rides
+/// CR 732.1a calls "day becomes night"/"night becomes day", and the lost designation rides
 /// on the event for the trigger matcher.
 /// Returns whether the designation changed; each caller transforms the permanents that now
 /// disagree (CR 702.145b + CR 702.145e) only then.
@@ -200,6 +198,7 @@ fn set_designation(state: &mut GameState, to: DayNight, events: &mut Vec<GameEve
 mod tests {
     use super::*;
     use crate::game::game_object::BackFaceData;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::card_type::{CardType, CoreType};
     use crate::types::identifiers::CardId;
@@ -217,10 +216,10 @@ mod tests {
             Zone::Battlefield,
         );
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.power = Some(2);
-        obj.toughness = Some(2);
-        obj.base_power = Some(2);
-        obj.base_toughness = Some(2);
+        obj.set_power(Some(2));
+        obj.set_toughness(Some(2));
+        obj.set_copiable_base_power(Some(2));
+        obj.set_copiable_base_toughness(Some(2));
         obj.card_types = CardType {
             supertypes: vec![],
             core_types: vec![CoreType::Creature],
@@ -275,7 +274,7 @@ mod tests {
         record_previous_turn(state);
     }
 
-    /// CR 731.1 + CR 731.1a: unchanged designations emit nothing; a first
+    /// CR 732.1 + CR 732.1a: unchanged designations emit nothing; a first
     /// designation loses nothing, and a genuine transition carries its previous one.
     #[test]
     fn designation_authority_emits_only_changes_and_records_the_lost_designation() {
@@ -449,8 +448,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(obj.transformed);
         assert_eq!(obj.name, "Nightbound Werewolf");
-        assert_eq!(obj.power, Some(4));
-        assert_eq!(obj.toughness, Some(4));
+        assert_eq!(obj.power(Reader::Outside), Some(4));
+        assert_eq!(obj.toughness(Reader::Outside), Some(4));
     }
 
     #[test]
@@ -475,8 +474,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(!obj.transformed);
         assert_eq!(obj.name, "Daybound Werewolf");
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
     }
 
     fn transformed_events(events: &[GameEvent], id: crate::types::identifiers::ObjectId) -> usize {
@@ -544,7 +543,7 @@ mod tests {
         assert_eq!(obj.name, "Daybound Werewolf");
     }
 
-    /// CR 701.27c + CR 712.9: a permanent with daybound that isn't double-faced can't transform,
+    /// CR 701.27d + CR 712.7: a permanent with daybound that isn't double-faced can't transform,
     /// so nothing happens. DN3's printed shape is Clone ("You may have this creature enter as a
     /// copy of any creature on the battlefield.") copying Baneblade Scoundrel during the day,
     /// followed by Into the Night: that permanent has daybound and is front face up, but it isn't
@@ -569,7 +568,7 @@ mod tests {
         assert_eq!(obj.name, "Daybound Werewolf");
     }
 
-    /// CR 701.27c: a token copy of a Room keeps the Room's other half in `back_face` as a
+    /// CR 701.27d: a token copy of a Room keeps the Room's other half in `back_face` as a
     /// copiable value with no layout (CR 709.5b). It isn't represented by a double-faced token or
     /// card, so the designation pass leaves it alone even with daybound and front face up at
     /// night. R3's printed shape: Cackling Counterpart's copy of Mirror Room // Fractured Realm,
@@ -622,7 +621,7 @@ mod tests {
         assert_eq!(obj.name, name_before);
     }
 
-    /// CR 731.1: with neither day nor night, no face disagrees, so nothing transforms. The row
+    /// CR 732.1: with neither day nor night, no face disagrees, so nothing transforms. The row
     /// asserts only that: CR 702.145d ("Any time a player controls a permanent with daybound, if
     /// it's neither day nor night, it becomes day.") is not applied by this pass, which is
     /// pre-existing (`initialize_day_night` has no production caller).
@@ -679,7 +678,7 @@ mod tests {
         );
     }
 
-    /// CR 502.2a + CR 731.2a + CR 731.2b + CR 805.4a: with shared team turns the record is the
+    /// CR 502.2a + CR 732.2a + CR 732.2b + CR 805.4a: with shared team turns the record is the
     /// most spells any one member of the previous turn's active team cast; the other team's
     /// casts never count. Two-Headed Giant seats P0 and P1 against P2 and P3 (CR 810.1).
     #[test]
@@ -687,11 +686,11 @@ mod tests {
         use crate::types::format::FormatConfig;
 
         for (spells, expected, start, after) in [
-            // A teammate's two casts make it day from night (CR 731.2b).
+            // A teammate's two casts make it day from night (CR 732.2b).
             ([0, 2, 3, 0], 2, DayNight::Night, DayNight::Day),
-            // One each is not two by one player: night stays (CR 731.2b).
+            // One each is not two by one player: night stays (CR 732.2b).
             ([1, 1, 3, 3], 1, DayNight::Night, DayNight::Night),
-            // A teammate's one cast keeps it day (CR 731.2a).
+            // A teammate's one cast keeps it day (CR 732.2a).
             ([0, 1, 0, 0], 1, DayNight::Day, DayNight::Day),
             // No active member cast, whatever the other team did: day becomes night.
             ([0, 0, 2, 3], 0, DayNight::Day, DayNight::Night),
@@ -779,5 +778,20 @@ mod tests {
         let mut events = Vec::new();
         check_day_night_transition(&mut state, &mut events);
         assert_eq!(state.day_night, Some(DayNight::Day));
+    }
+
+    /// CR 732.2b: the most spells one active player cast is a greatest, an extremum read.
+    #[test]
+    fn the_previous_turn_record_is_an_extremum_read() {
+        let mut state = GameState::new_two_player(42);
+        let active = state.active_player;
+        seed_spells(&mut state, active, 2);
+        let ((), read) =
+            crate::game::extremum::record_extremum_reads(|| record_previous_turn(&mut state));
+        assert_eq!(
+            state.most_spells_cast_by_one_previous_active_player,
+            Some(2)
+        );
+        assert!(read);
     }
 }

@@ -13,6 +13,7 @@
 
 use engine::game::effects::resolve_ability_chain;
 use engine::game::engine::{apply, EngineError};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::parser::oracle::parse_oracle_text;
 use engine::parser::oracle_effect::parse_effect_chain;
@@ -121,12 +122,12 @@ fn life(runner: &GameRunner, player: PlayerId) -> i32 {
 }
 
 fn marked_damage(runner: &GameRunner, id: ObjectId) -> u32 {
-    runner.state().objects[&id].damage_marked
+    runner.state().objects[&id].damage_marked(Reader::Outside)
 }
 
 fn loyalty_counters(runner: &GameRunner, id: ObjectId) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Loyalty)
         .copied()
         .unwrap_or(0)
@@ -745,10 +746,12 @@ fn a_single_candidate_is_chosen_without_a_prompt() {
     assert_eq!(marked_damage(&runner, only), 2, "the only candidate is hit");
     assert_eq!(life(&runner, P0), 21, "the following clause ran once");
     assert_eq!(
-        runner
-            .state()
-            .ability_resolutions_this_turn
-            .get(&(relic, index)),
+        runner.state().ability_resolutions_this_turn.get(
+            &engine::types::game_state::AbilityResolutionKey::Activated(Box::new(
+                engine::game::restrictions::ability_usage_key(runner.state(), relic, index)
+                    .expect("reach-guard: the ability resolves to a usage key"),
+            ))
+        ),
         Some(&1),
         "binding the forced choice does not count a second resolution"
     );
@@ -780,10 +783,12 @@ fn many_candidates_prompt_among_exactly_the_described_population() {
     assert_eq!(marked_damage(&runner, second), 0);
     assert_eq!(life(&runner, P0), 21, "the following clause ran");
     assert_eq!(
-        runner
-            .state()
-            .ability_resolutions_this_turn
-            .get(&(relic, index)),
+        runner.state().ability_resolutions_this_turn.get(
+            &engine::types::game_state::AbilityResolutionKey::Activated(Box::new(
+                engine::game::restrictions::ability_usage_key(runner.state(), relic, index)
+                    .expect("reach-guard: the ability resolves to a usage key"),
+            ))
+        ),
         Some(&1),
         "resuming after the prompt does not count a second resolution"
     );
@@ -1773,20 +1778,23 @@ fn published_answers_stay_select_targets_and_each_has_a_click_twin() {
         }
         for id in creatures {
             assert_eq!(
-                select.objects[&id].damage_marked, click.objects[&id].damage_marked,
+                select.objects[&id].damage_marked(Reader::Outside),
+                click.objects[&id].damage_marked(Reader::Outside),
                 "{target:?}: damage on {id:?}"
             );
         }
         assert_eq!(
             select.objects[&b.walker]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty),
-            click.objects[&b.walker].counters.get(&CounterType::Loyalty),
+            click.objects[&b.walker]
+                .counters(Reader::Outside)
+                .get(&CounterType::Loyalty),
             "{target:?}: walker loyalty"
         );
         assert_eq!(
             select.objects[&b.walker]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Loyalty),
             Some(&3),
             "{target:?}: reach-guard: the chain ran past the damage"

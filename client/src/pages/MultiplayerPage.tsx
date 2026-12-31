@@ -7,6 +7,7 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useLocation, useNavigate } from "react-router";
 
@@ -39,6 +40,8 @@ import { parseRoomCode, stripPeerIdPrefix } from "../network/connection";
 import { evaluateDeckCompatibility } from "../services/deckCompatibility";
 import type { ParsedDeck } from "../services/deckParser";
 import { captureLaunchDeck, submitParsedDeck, type LaunchDeckSnapshot } from "../services/deckSubmission";
+import { launchAiGame } from "../services/aiGameLaunch";
+import { loopDetectionModeToQuery } from "../game/loopDetectionMode";
 import { bracketToEngineTier } from "../types/bracketEstimate";
 import type { ActionableBotLink, BotLink, HostSeed, LiveCheck, MultiplayerView } from "./multiplayerPageState";
 import {
@@ -57,16 +60,21 @@ import {
   reloadIfNoLiveGame,
   updateToLatestBuild,
 } from "../pwa/registerServiceWorker";
+import { probeDraftSpectator } from "../services/draftSpectatorSession";
 import { clearWsSession } from "../services/multiplayerSession";
 import { installServerMetricsLifecycle } from "../services/serverMetrics";
 import {
   adHocLobbySource,
+  dedicatedHostServer,
   findLobbyGameByCode,
   hostingLobbySource,
+  isServerCompatible,
+  lobbySources,
   useMultiplayerStore,
   type ConnectionMode,
   type LobbySource,
 } from "../stores/multiplayerStore";
+import { refreshServerDirectory } from "../services/serverDirectory";
 import { DEFAULT_MULTIPLAYER_SERVER_URL, OFFICIAL_MULTIPLAYER_SERVER_URL } from "../config/multiplayerServer";
 import {
   bindJoinedDraftPodVisit,
@@ -75,6 +83,8 @@ import {
   useMultiplayerDraftStore,
   type DraftSessionOpenOutcome,
 } from "../stores/multiplayerDraftStore";
+import { storedDraftErrorMessage, useDraftPodStore } from "../stores/draftPodStore";
+import { normalizeSpectatorDraftCode, useDraftSpectatorStore } from "../stores/draftSpectatorStore";
 import { assertNever } from "../utils/assertNever";
 import { useGameStore, saveActiveGame } from "../stores/gameStore";
 import { useCardDataStore } from "../stores/cardDataStore";
@@ -93,6 +103,22 @@ type BuildUpdateDialog =
 /** The player builds no deck for this format (engine-fixed or host-supplied pile). */
 function isSuppliedFormat(format: GameFormat | undefined): boolean {
   return format !== undefined && formatSuppliesDeck(format);
+}
+
+/**
+ * What a failed server-hosted join shows: the lobby's own readings first (a
+ * compatibility refusal in the player's language; an address the native route
+ * cannot name, or an offline refusal, as a failed join), then the one mapping
+ * of stored error keys, which shows an adapter's or a server's text as written.
+ */
+function nativeDraftJoinRefusal(
+  outcome: Extract<DraftSessionOpenOutcome, { status: "failed" }>,
+  t: TFunction<"multiplayer">,
+  draftT: TFunction<"draft">,
+): string {
+  if (outcome.code !== undefined) return draftT("podError.incompatible");
+  if (outcome.error === null || outcome.error === DRAFT_OFFLINE_ERROR) return t("page.failedToJoinDraft");
+  return storedDraftErrorMessage(draftT, outcome.error);
 }
 
 function parseViewParam(value: string | null): MultiplayerView {
@@ -205,8 +231,14 @@ function MultiplayerPageContent({
 }) {
   // Only the current page attempt may hand prepared decks to a transport.
   const preparationAttempt = useRef(0);
-  useEffect(() => () => { preparationAttempt.current += 1; }, []);
+  // The current Watch owns its lookup result and any draft probe it opens.
+  const pendingSpectate = useRef<{ serverUrl: string; controller: AbortController } | null>(null);
+  const pendingCodeJoin = useRef<{ serverUrl: string; controller: AbortController } | null>(null);
+  useEffect(() => () => {
+    preparationAttempt.current += 1;
+  }, []);
   const { t } = useTranslation("multiplayer");
+  const { t: draftT } = useTranslation("draft");
   useAudioContext("lobby");
   const navigate = useNavigate();
   const location = useLocation();
@@ -278,6 +310,33 @@ function MultiplayerPageContent({
   const [deckSelectReturn, setDeckSelectReturn] =
     useState<MultiplayerView>("lobby");
   const hostingServer = useMultiplayerStore((s) => s.hostingServer);
+  useEffect(() => {
+    const unsubscribe = useMultiplayerStore.subscribe((state, previous) => {
+      const watch = pendingSpectate.current;
+      const join = pendingCodeJoin.current;
+      if (!watch && !join) return;
+      // The hosting selector remounts the lobby. A membership change only
+      // cancels lookups whose browsed authority disappeared.
+      if (state.hostingServer !== previous.hostingServer) watch?.controller.abort();
+      if (
+        state.userLobbySources === previous.userLobbySources
+        && state.directorySources === previous.directorySources
+        && state.disabledDirectorySources === previous.disabledDirectorySources
+      ) return;
+      const before = lobbySources(previous);
+      const after = lobbySources(state);
+      for (const lookup of [watch, join]) {
+        if (!lookup || lookup.controller.signal.aborted) continue;
+        const matchesOrigin = (source: LobbySource) => source.url === lookup.serverUrl;
+        if (before.some(matchesOrigin) && !after.some(matchesOrigin)) lookup.controller.abort();
+      }
+    });
+    return () => {
+      unsubscribe();
+      pendingSpectate.current?.controller.abort();
+    };
+  }, [lobbyRetryKey, view]);
+  useEffect(() => () => pendingCodeJoin.current?.controller.abort(), []);
   const chosenConnectionMode = useMultiplayerStore((s) => s.connectionMode);
   const setConnectionMode = useMultiplayerStore((s) => s.setConnectionMode);
   const setHostingServer = useMultiplayerStore((s) => s.setHostingServer);
@@ -696,22 +755,17 @@ function MultiplayerPageContent({
             deckName: seat.deckName,
           }));
           const headDifficulty = aiSeats[0]?.difficulty ?? "Medium";
-          const gameId = crypto.randomUUID();
           clearWsSession();
-          saveActiveGame({
-            id: gameId,
-            mode: "ai",
-            difficulty: headDifficulty,
-            aiSeats,
-            formatConfig: action.settings.formatConfig,
-          });
-          useGameStore.setState({ gameId });
           const pileName = action.settings.pile ? pileSourceParam(action.settings.pile) : null;
           const pileParam = pileName ? `&pile=${encodeURIComponent(pileName)}` : "";
-          navigate(
-            `/game/${gameId}?mode=ai&difficulty=${headDifficulty}&format=${action.settings.formatConfig.format}&players=${action.settings.formatConfig.max_players}&match=${action.settings.matchType.toLowerCase()}&source=multiplayer${pileParam}`,
-            { state: { launchDeck } },
-          );
+          const loopMode = loopDetectionModeToQuery(action.settings.loopDetection);
+          const loopParam = loopMode ? `&loop=${loopMode}` : "";
+          launchAiGame(navigate, {
+            formatConfig: action.settings.formatConfig,
+            resume: { difficulty: headDifficulty, aiSeats, pile: pileName ?? undefined },
+            query: `difficulty=${headDifficulty}&format=${action.settings.formatConfig.format}&players=${action.settings.formatConfig.max_players}&match=${action.settings.matchType.toLowerCase()}&source=multiplayer${pileParam}${loopParam}`,
+            launchDeck,
+          });
           return true;
         }
         const deck = await prepareHostDeck(action.settings, launchDeck);
@@ -832,15 +886,63 @@ function MultiplayerPageContent({
     [activeDeckName, executeAction],
   );
 
-  // Navigate to draft setup page. The multiplayer draft page handles its
-  // own set selection and pod configuration — we just route the user there.
-  const handleHostDraft = useCallback(() => {
-    navigate("/draft?mode=multiplayer");
-  }, [navigate]);
+  // Host Draft follows the player's transport choice, as Host Game does. A
+  // player-hosted or unmade choice opens the multiplayer draft setup page. A
+  // dedicated choice opens the server-hosted setup route on the server Host
+  // Game would place a game on, and never silently falls back to a
+  // player-hosted pod: with no server able to host, the lobby says so.
+  const handleHostDraft = useCallback(async () => {
+    const attempt = ++preparationAttempt.current;
+    const current = () => attempt === preparationAttempt.current;
+    const store = useMultiplayerStore.getState();
+    if (store.connectionMode !== "server") {
+      navigate("/draft?mode=multiplayer");
+      return;
+    }
+    // Host Game awaits its chosen server's socket, and its default choice is
+    // the anchor whenever the anchor can host. So the anchor's socket is
+    // awaited first, and a ready anchor is taken at once, waiting on no other
+    // server. The directory refresh starts beside it and never throws.
+    const anchor = store.hostingServer;
+    const directory = refreshServerDirectory();
+    if (anchor !== null) await store.ensureSubscriptionSocket(anchor);
+    if (!current()) return;
+    let serverUrl = dedicatedHostServer(useMultiplayerStore.getState());
+    if (anchor === null || serverUrl !== anchor) {
+      // The anchor cannot host here. Settle what Host Game's form shows before
+      // choosing: the directory, then every other source's socket. The anchor
+      // is not dialed again; its own wait has just settled.
+      await directory;
+      const settled = useMultiplayerStore.getState();
+      await Promise.all(
+        lobbySources(settled)
+          .filter((source) => source.url !== anchor)
+          .map((source) => settled.ensureSubscriptionSocket(source.url)),
+      );
+      if (!current()) return;
+      serverUrl = dedicatedHostServer(useMultiplayerStore.getState());
+    }
+    if (serverUrl === null) {
+      showToast(t("page.serverDraftHostUnavailable"));
+      return;
+    }
+    const admission = useDraftPodStore.getState().admitNativeDraftSetup(serverUrl);
+    switch (admission.type) {
+      case "admitted":
+        navigate(admission.to, { state: admission.state });
+        return;
+      case "refused":
+        showToast(t("page.serverDraftHostUnavailable"));
+        return;
+      default:
+        assertNever(admission);
+    }
+  }, [navigate, showToast, t]);
 
-  // Join a P2P draft pod from the lobby. A row's `game_code` names the
-  // broker listing, not the host's PeerJS room — the room to dial is the
-  // host peer the broker returns from `resolveP2PDialTarget`.
+  // Join a draft pod from the lobby. A server-hosted row joins on the server
+  // that lists it. A P2P row's `game_code` names the broker listing, not the
+  // host's PeerJS room — the room to dial is the host peer the broker returns
+  // from `resolveP2PDialTarget`.
   const handleJoinDraftFromLobby = useCallback(
     async (
       code: string,
@@ -848,10 +950,6 @@ function MultiplayerPageContent({
       password: string | undefined,
       target: Pick<LobbyGame, "is_p2p">,
     ) => {
-      if (target.is_p2p !== true) {
-        showToast(t("page.serverDraftJoinUnsupported"));
-        return;
-      }
       if (isMultiplayerDraftPodLive(useMultiplayerDraftStore.getState())) {
         showToast(t("page.alreadyInDraftPod"));
         return;
@@ -859,6 +957,51 @@ function MultiplayerPageContent({
       if (origin === null) {
         showToast(t("page.joinNeedsServer"));
         return;
+      }
+      // Rows from servers that predate `is_p2p` are server-run, as the lobby
+      // reads them.
+      if (target.is_p2p !== true) {
+        // The row arrived over this origin's lobby socket, so its handshake is
+        // in the store: a server this client cannot play on is refused here,
+        // in the player's language, before any socket.
+        const serverInfo = useMultiplayerStore.getState().sourceStatus.get(origin.url)?.serverInfo ?? null;
+        if (serverInfo !== null && !isServerCompatible(serverInfo)) {
+          showToast(draftT("podError.incompatible"));
+          return;
+        }
+        const nativeJoin = new AbortController();
+        pendingLobbyJoins.current.add(nativeJoin);
+        let nativeOutcome: DraftSessionOpenOutcome;
+        try {
+          nativeOutcome = await useMultiplayerDraftStore.getState().joinNativeDraft({
+            endpoint: origin.url,
+            draftCode: code,
+            // The server refuses a blank name.
+            displayName: useMultiplayerStore.getState().displayName.trim() || "Player",
+            password,
+            signal: nativeJoin.signal,
+          });
+        } catch {
+          showToast(t("page.failedToJoinDraft"));
+          return;
+        } finally {
+          // As for the P2P join below: the unmount abort may end this attempt
+          // before its install, never the session it opened.
+          pendingLobbyJoins.current.delete(nativeJoin);
+        }
+        switch (nativeOutcome.status) {
+          case "opened":
+            // The route's seat recovery finds this live seat and keeps it.
+            navigate("/draft-pod?entry=native");
+            return;
+          case "superseded":
+            return;
+          case "failed":
+            showToast(nativeDraftJoinRefusal(nativeOutcome, t, draftT));
+            return;
+          default:
+            assertNever(nativeOutcome);
+        }
       }
       const join = new AbortController();
       pendingLobbyJoins.current.add(join);
@@ -911,12 +1054,14 @@ function MultiplayerPageContent({
           assertNever(outcome);
       }
     },
-    [joinDraft, navigate, resolveP2PDialTarget, showToast, t],
+    [draftT, joinDraft, navigate, resolveP2PDialTarget, showToast, t],
   );
 
   const handleSpectate = useCallback(
     async (code: string, origin: LobbySource | null, context?: LobbyGame) => {
-      preparationAttempt.current += 1;
+      pendingSpectate.current?.controller.abort();
+      pendingCodeJoin.current?.controller.abort();
+      const attempt = ++preparationAttempt.current;
       // Boundary guard: spectating needs an authority to watch through, so a
       // null origin here is nothing this page can open a socket on.
       if (origin === null) {
@@ -942,19 +1087,36 @@ function MultiplayerPageContent({
         watchDraft(resolved);
         return;
       }
-      // Past the branch above, `resolved` carries no draft metadata. A draft
-      // that is not in the public lobby still resolves via SpectateDraft when
-      // lookup reports not_found.
-      const lookup = await lookupJoinTargetFromStore(code, origin);
+      const watch = new AbortController();
+      pendingSpectate.current = { serverUrl: origin.url, controller: watch };
+      const current = () => !watch.signal.aborted && attempt === preparationAttempt.current;
+      const lookup = await lookupJoinTargetFromStore(code, origin, undefined, { signal: watch.signal });
+      if (!current()) return;
       if (!lookup.ok && lookup.reason === "not_found") {
-        navigate(`/draft-spectator?${spectatorParams.toString()}`);
+        try {
+          const serverUrl = import.meta.env.VITE_WS_URL ?? origin.url;
+          const result = await probeDraftSpectator(serverUrl, normalizeSpectatorDraftCode(code), watch.signal);
+          if (!current()) {
+            if (result.status === "found") result.session.close();
+            return;
+          }
+          if (result.status === "found") {
+            void useDraftSpectatorStore.getState().watchDraft(code, origin.url, result);
+            navigate(`/draft-spectator?${spectatorParams.toString()}`);
+            return;
+          }
+          if (result.status === "failed") {
+            showToast(result.message ?? draftT("spectator.errorGeneric"));
+            return;
+          }
+        } catch {
+          if (current()) showToast(draftT("spectator.errorGeneric"));
+          return;
+        }
+      } else if (!lookup.ok) {
+        showToast(lookup.reason === "password_required" ? t("lobbyView.passwordRequired") : lookup.message);
         return;
-      }
-      if (!lookup.ok) {
-        showToast(lookup.message);
-        return;
-      }
-      if (lookup.info.draft_metadata) {
+      } else if (lookup.info.draft_metadata) {
         watchDraft(lookup.info);
         return;
       }
@@ -964,7 +1126,7 @@ function MultiplayerPageContent({
         `/game/${gameId}?mode=spectate&code=${encodeURIComponent(code)}&server=${encodeURIComponent(origin.url)}`,
       );
     },
-    [navigate, lookupJoinTargetFromStore, showToast, t],
+    [draftT, navigate, lookupJoinTargetFromStore, showToast, t],
   );
 
   // Join from lobby → execute immediately if deck exists, otherwise prompt
@@ -977,7 +1139,9 @@ function MultiplayerPageContent({
       context?: LobbyGame,
       onNotFound?: () => void,
     ) => {
-      preparationAttempt.current += 1;
+      const attempt = ++preparationAttempt.current;
+      pendingCodeJoin.current?.controller.abort();
+      pendingSpectate.current?.controller.abort();
       const trimmedCode = code.trim();
 
       // Draft entries bypass the normal join-with-deck flow entirely — draft
@@ -1024,27 +1188,37 @@ function MultiplayerPageContent({
 
       // The read-only `LookupJoinTarget` RPC lets the deck picker filter by format
       // without accidentally consuming a seat on Full servers.
+      const join = new AbortController();
+      pendingCodeJoin.current = { serverUrl: origin.url, controller: join };
+      const current = () => !join.signal.aborted && attempt === preparationAttempt.current;
+      const lookupOptions = { signal: join.signal };
       let resolvedPassword = password;
       let info: JoinTargetInfo;
-      const first = await lookupJoinTargetFromStore(code, origin, resolvedPassword);
-      if (first.ok) {
-        info = first.info;
-      } else if (first.reason === "password_required") {
-        const entered = window.prompt(t("page.passwordPrompt"));
-        if (!entered) return;
-        resolvedPassword = entered;
-        const retry = await lookupJoinTargetFromStore(code, origin, resolvedPassword);
-        if (!retry.ok) {
-          showToast(retry.message);
+      try {
+        const first = await lookupJoinTargetFromStore(code, origin, resolvedPassword, lookupOptions);
+        if (!current()) return;
+        if (first.ok) {
+          info = first.info;
+        } else if (first.reason === "password_required") {
+          const entered = window.prompt(t("page.passwordPrompt"));
+          if (!entered || !current()) return;
+          resolvedPassword = entered;
+          const retry = await lookupJoinTargetFromStore(code, origin, resolvedPassword, lookupOptions);
+          if (!current()) return;
+          if (!retry.ok) {
+            showToast(retry.message);
+            return;
+          }
+          info = retry.info;
+        } else if (first.reason === "not_found" && onNotFound) {
+          onNotFound();
+          return;
+        } else {
+          showToast(first.message);
           return;
         }
-        info = retry.info;
-      } else if (first.reason === "not_found" && onNotFound) {
-        onNotFound();
-        return;
-      } else {
-        showToast(first.message);
-        return;
+      } finally {
+        if (pendingCodeJoin.current?.controller === join) pendingCodeJoin.current = null;
       }
       if (info.draft_metadata) {
         void handleJoinDraftFromLobby(trimmedCode, origin, resolvedPassword, info);

@@ -30,6 +30,7 @@
 //! corresponding no-trigger cases.
 
 use engine::ai_support::validated_candidate_actions_for_semantic_owner;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::actions::GameAction;
@@ -49,7 +50,10 @@ fn power_toughness(runner: &GameRunner, id: ObjectId) -> (i32, i32) {
         .objects
         .get(&id)
         .expect("object must still be present");
-    (obj.power.unwrap_or(0), obj.toughness.unwrap_or(0))
+    (
+        obj.power(Reader::Outside).unwrap_or(0),
+        obj.toughness(Reader::Outside).unwrap_or(0),
+    )
 }
 
 fn add_mana(runner: &mut GameRunner, green: usize, black: usize, colorless: usize) {
@@ -633,7 +637,7 @@ fn fetch_with_no_legal_target_parks_nothing() {
 //        -> zones.rs:1199 -> emit at zones.rs:1362.
 //      A regression at the other three production emit sites — zones.rs:1430
 //      (`from: None` entries), the `from != Library` path in
-//      `move_to_library_at_index`, or merge.rs:689 (CR 730.3c split) — is NEVER
+//      `move_to_library_at_index`, or merge.rs:689 (CR 731.3c split) — is NEVER
 //      EXECUTED by this fixture and will NOT turn it red. Only the same-library
 //      reorder path is not an emit site: it creates neither a `ZoneChanged` event
 //      nor a ledger row, as covered by `within_library_reposition_does_not_create_a_zone_change`

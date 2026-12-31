@@ -9,6 +9,7 @@
 //! attacking) + CR 700.2b (modal choice).
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -97,13 +98,13 @@ fn mode1_dinosaur_token_power_excludes_ghalta_and_enters_attacking() {
     );
     let token = dinosaurs[0];
     assert_eq!(
-        token.power,
+        token.power(Reader::Outside),
         Some(7),
         "X must be the greatest power among OTHER attacking creatures (max(3, 7) = 7) — \
          Ghalta's own printed power (12) must be excluded, or this would read 12"
     );
     assert_eq!(
-        token.toughness,
+        token.toughness(Reader::Outside),
         Some(7),
         "X/X token: toughness must equal power"
     );
@@ -147,8 +148,8 @@ fn mode2_vampire_token_count_excludes_ghalta() {
          Ghalta must not count itself, or this would read 3"
     );
     for v in &vampires {
-        assert_eq!(v.power, Some(1));
-        assert_eq!(v.toughness, Some(1));
+        assert_eq!(v.power(Reader::Outside), Some(1));
+        assert_eq!(v.toughness(Reader::Outside), Some(1));
         assert!(v.has_keyword(&Keyword::Lifelink));
         assert!(
             !v.tapped,

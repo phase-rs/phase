@@ -23,6 +23,7 @@
 //! `batroc_zero_kicks_gets_no_counters` is the second polarity: `Fixed { 1 }`
 //! would wrongly give 1 counter to an un-kicked Batroc.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::types::ability::{
     AbilityCost, AdditionalCost, AdditionalCostRepeatability, Effect, KickerVariant, QuantityExpr,
@@ -168,7 +169,7 @@ fn batroc_counters_after_kicks(kicks: u32, decoy_kicks: Option<u32>) -> u32 {
     }
 
     runner.state().objects[&batroc]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0)

@@ -1,8 +1,15 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { P2PDraftHost } from "../p2p-draft-host";
-import type { DraftPlayerView, SharedStackPileView, SharedStackView } from "../draft-adapter";
-import { draftProcedureFixture } from "./draftProcedureFixture";
+import type { DraftPlayerView, PickClockClassification, SharedStackPileView, SharedStackView } from "../draft-adapter";
+import * as draftPersistence from "../../services/draftPersistence";
+import { draftLobbyMetadataFixture, draftProcedureFixture } from "./draftProcedureFixture";
+// draft-core's workspace operations cannot load under vitest; contract-faithful
+// fakes stand in for them (and for the preparation that loads them).
+vi.mock("../draft-adapter", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../draft-adapter")>(),
+  ...(await import("../../test/helpers/draftWorkspaceEngineFake")).draftWorkspaceEngineFakeExports,
+}));
 
 /**
  * The P2P pick clock must DRIVE a stalled shared-stack seat, and must keep
@@ -103,11 +110,12 @@ describe("P2PDraftHost shared-stack pick timer", () => {
   }
 
   async function startedWinstonHost(sharedStack: SharedStackView,
-    // WHAT THE ENGINE ANSWERS. The host no longer scans `legality` for the
-    // first unrefused entry -- `shared_stack::forced_decision` chooses and the
-    // host only dispatches -- so the fixture supplies the engine's answer and
-    // the assertions pin that the host relays exactly it.
-    forcedDecision: "Take" | "Decline" | null = "Take") {
+    // WHAT THE ENGINE ANSWERS.
+    forcedDecision: "Take" | "Decline" | null = "Take",
+    // THE PUBLISHED PICK-CLOCK CLASSIFICATION, from the same projection the
+    // lobby banner reads. One authority.
+    pickClock: PickClockClassification = "Timed",
+    podPolicy: "Competitive" | "Casual" = "Competitive") {
     vi.useFakeTimers();
     const host = new P2PDraftHost(
       { id: "host" } as never,
@@ -117,9 +125,7 @@ describe("P2PDraftHost shared-stack pick timer", () => {
       2,
       "Host",
       "Swiss",
-      // The pod policy `startPickTimer` requires. It is also the DEFAULT the
-      // pod page ships, which is why this path is live rather than hypothetical.
-      "Competitive",
+      podPolicy,
     );
     const submitSharedStackDecisionForSeat = vi.fn(
       async (_seat: number, _pile: number, _decision: string) => winstonView(sharedStack),
@@ -128,10 +134,14 @@ describe("P2PDraftHost shared-stack pick timer", () => {
       timerInterval: ReturnType<typeof setInterval> | null;
       timerContext: string | null;
       mutationQueue: Promise<void>;
+      disconnectedSeats: Map<number, { timer: null }>;
+      reconcileEffectivePause: () => void;
+      startPickTimer: (pickNumber?: number, durationOverride?: number) => void;
     };
     const sharedStackForcedDecision = vi.fn(async (_seat: number) => forcedDecision);
     (host as unknown as { adapter: unknown }).adapter = {
       draftProcedure: vi.fn(async () => WINSTON_PROCEDURE),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture({ pick_clock: pickClock })),
       createMultiplayerDraft: vi.fn(async () => {}),
       getViewForSeat: vi.fn(async () => winstonView(sharedStack)),
       allPicksSubmitted: vi.fn(async () => false),
@@ -141,7 +151,7 @@ describe("P2PDraftHost shared-stack pick timer", () => {
 
     await host.initialize();
     await host.startDraft(false);
-    return { host, privateHost, submitSharedStackDecisionForSeat, sharedStackForcedDecision };
+    return { host, privateHost, submitSharedStackDecisionForSeat, sharedStackForcedDecision, pickClock };
   }
 
   /** Runs the clock to zero and lets the detached expiry mutation settle. */
@@ -235,6 +245,86 @@ describe("P2PDraftHost shared-stack pick timer", () => {
     expect(submitSharedStackDecisionForSeat).toHaveBeenCalledWith(1, 2, "Take");
   });
 
+  it("does not arm the pick timer when the projection is Untimed and pod policy is Competitive", async () => {
+    const sharedStack: SharedStackView = {
+      main_stack_remaining: 11,
+      total_cards: 20,
+      active_seat: 1,
+      active_pile: 0,
+      piles: [pile(0, null, null), pile(1, "PileNotActive", "PileNotActive"), pile(2, "PileNotActive", "PileNotActive")],
+      decisions: 5,
+      history: [],
+      forced_draw: null,
+    };
+    const { privateHost } = await startedWinstonHost(sharedStack, "Take", "Untimed");
+
+    expect(privateHost.timerContext).toBeNull();
+    expect(privateHost.timerInterval).toBeNull();
+  });
+
+  it("does not arm the pick timer when the projection is Inapplicable", async () => {
+    const sharedStack: SharedStackView = {
+      main_stack_remaining: 11,
+      total_cards: 20,
+      active_seat: 1,
+      active_pile: 0,
+      piles: [pile(0, null, null), pile(1, "PileNotActive", "PileNotActive"), pile(2, "PileNotActive", "PileNotActive")],
+      decisions: 5,
+      history: [],
+      forced_draw: null,
+    };
+    const { privateHost } = await startedWinstonHost(sharedStack, "Take", "Inapplicable");
+
+    expect(privateHost.timerContext).toBeNull();
+    expect(privateHost.timerInterval).toBeNull();
+  });
+
+  it("arms on start and re-arms across pause/resume strictly from the engine pick_clock classification, not podPolicy", async () => {
+    const sharedStack: SharedStackView = {
+      main_stack_remaining: 11,
+      total_cards: 20,
+      active_seat: 1,
+      active_pile: 0,
+      piles: [pile(0, null, null), pile(1, "PileNotActive", "PileNotActive"), pile(2, null, null)],
+      decisions: 5,
+      history: [],
+      forced_draw: null,
+    };
+
+    // Competitive pod whose engine projection says Untimed: pause -> resume
+    // transition must NOT re-arm the pick timer.
+    const untimed = await startedWinstonHost(sharedStack, "Take", "Untimed", "Competitive");
+    expect(untimed.privateHost.timerContext).toBeNull();
+    Reflect.set(untimed.privateHost, "paused", true);
+    Reflect.set(untimed.privateHost, "manualPause", false);
+    Reflect.set(untimed.privateHost, "frozenTimer", null);
+    untimed.privateHost.disconnectedSeats.clear();
+    untimed.privateHost.reconcileEffectivePause();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(untimed.privateHost.timerContext).toBeNull();
+    expect(untimed.privateHost.timerInterval).toBeNull();
+    await untimed.host.dispose();
+
+    // Casual pod whose engine projection says Timed: start arms the pick timer,
+    // and a pause -> resume transition with no frozen timer re-arms it from the
+    // engine projection rather than skipping because podPolicy is Casual.
+    const timed = await startedWinstonHost(sharedStack, "Take", "Timed", "Casual");
+    expect(timed.privateHost.timerContext).toBe("pick");
+    expect(timed.privateHost.timerInterval).not.toBeNull();
+    Reflect.set(timed.privateHost, "paused", true);
+    Reflect.set(timed.privateHost, "manualPause", false);
+    Reflect.set(timed.privateHost, "frozenTimer", null);
+    if (timed.privateHost.timerInterval) clearInterval(timed.privateHost.timerInterval);
+    timed.privateHost.timerInterval = null;
+    timed.privateHost.timerContext = null;
+    timed.privateHost.disconnectedSeats.clear();
+    timed.privateHost.reconcileEffectivePause();
+    await vi.waitFor(() => expect(timed.privateHost.timerContext).toBe("pick"));
+    expect(timed.privateHost.timerInterval).not.toBeNull();
+    await timed.host.dispose();
+  });
+
   /**
    * The discriminator for "reads the published verdict rather than defaulting
    * to Take": the SAME fixture shape with `Take` refused must submit `Decline`.
@@ -326,5 +416,232 @@ describe("P2PDraftHost shared-stack pick timer", () => {
     // drives a genuine stall a SECOND time — what the one-shot could not do.
     await expireTheClock(privateHost);
     expect(submitSharedStackDecisionForSeat).toHaveBeenCalledWith(1, 2, "Take");
+  });
+
+  it("does not issue a second forced decision when a timed shared-stack decision's save fails and recovers", async () => {
+    vi.useFakeTimers();
+    const saveSpy = vi.spyOn(draftPersistence, "saveDraftHostSession").mockResolvedValue(undefined);
+    let currentStack: SharedStackView = {
+      main_stack_remaining: 11,
+      total_cards: 20,
+      active_seat: 1,
+      active_pile: 2,
+      piles: [
+        pile(0, "PileNotActive", "PileNotActive"),
+        pile(1, "PileNotActive", "PileNotActive"),
+        pile(2, null, null),
+      ],
+      decisions: 5,
+      history: [],
+      forced_draw: null,
+    };
+    const nextSeatStack: SharedStackView = {
+      ...currentStack,
+      active_seat: 0,
+      active_pile: 0,
+      decisions: 6,
+    };
+
+    const host = new P2PDraftHost(
+      { id: "host" } as never,
+      () => () => {},
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      "Winston",
+      2,
+      "Host",
+      "Swiss",
+      "Competitive",
+      undefined,
+      "winston-timer-save-failure",
+      "ABCDE",
+    );
+    const submitSharedStackDecisionForSeat = vi.fn(async () => {
+      currentStack = nextSeatStack;
+      return winstonView(currentStack);
+    });
+    const sharedStackForcedDecision = vi.fn(async (_seat: number) => "Take" as const);
+    const exportSession = vi.fn(async () => JSON.stringify({ decisions: currentStack.decisions }));
+    const privateHost = host as unknown as {
+      adapter: unknown;
+      guestSessions: Map<number, { send: ReturnType<typeof vi.fn> }>;
+      timerInterval: ReturnType<typeof setInterval> | null;
+      timerContext: string | null;
+      mutationQueue: Promise<void>;
+    };
+    const seat1Session = { send: vi.fn(async () => {}), close: vi.fn() };
+    privateHost.guestSessions.set(1, seat1Session);
+    privateHost.adapter = {
+      draftProcedure: vi.fn(async () => WINSTON_PROCEDURE),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
+      createMultiplayerDraft: vi.fn(async () => winstonView(currentStack)),
+      getViewForSeat: vi.fn(async () => winstonView(currentStack)),
+      allPicksSubmitted: vi.fn(async () => false),
+      submitSharedStackDecisionForSeat,
+      sharedStackForcedDecision,
+      exportSession,
+    };
+
+    await host.initialize();
+    await host.startDraft(false);
+    saveSpy.mockClear();
+    seat1Session.send.mockClear();
+    exportSession.mockClear();
+
+    saveSpy.mockRejectedValueOnce(new Error("IDB unavailable"));
+
+    // Expire the 75s clock on seat 1: reducer runs, save fails, timer stays armed.
+    await vi.advanceTimersByTimeAsync(75_000);
+    await privateHost.mutationQueue;
+    expect(sharedStackForcedDecision).toHaveBeenCalledOnce();
+    expect(submitSharedStackDecisionForSeat).toHaveBeenCalledExactlyOnceWith(1, 2, "Take");
+    expect(privateHost.timerContext).toBe("pick");
+    expect(privateHost.timerInterval).not.toBeNull();
+    expect(seat1Session.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "draft_pick_ack" }));
+    expect(seat1Session.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "draft_state_update" }));
+    const failedSnapshot = saveSpy.mock.calls[0]?.[1];
+
+    // Flush the exact captured decision snapshot via getHostView().
+    saveSpy.mockResolvedValue(undefined);
+    await host.getHostView();
+    expect(saveSpy).toHaveBeenCalledTimes(2);
+    expect(saveSpy).toHaveBeenNthCalledWith(2, "winston-timer-save-failure", failedSnapshot);
+    expect(exportSession).toHaveBeenCalledOnce();
+
+    // Next timer tick finishes post-save progression without forcing seat 0.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await privateHost.mutationQueue;
+    expect(sharedStackForcedDecision).toHaveBeenCalledOnce();
+    expect(submitSharedStackDecisionForSeat).toHaveBeenCalledOnce();
+    expect(seat1Session.send).toHaveBeenCalledWith(expect.objectContaining({ type: "draft_state_update" }));
+    expect(host.activeTimerContext).toBe("pick");
+    await host.dispose();
+  });
+
+  it("keeps post-save bot persistence failure from sending draft_error after draft_pick_ack or forcing the next seat", async () => {
+    vi.useFakeTimers();
+    const saveSpy = vi.spyOn(draftPersistence, "saveDraftHostSession").mockResolvedValue(undefined);
+    let currentStack: SharedStackView = {
+      main_stack_remaining: 11,
+      total_cards: 20,
+      active_seat: 1,
+      active_pile: 2,
+      piles: [
+        pile(0, "PileNotActive", "PileNotActive"),
+        pile(1, "PileNotActive", "PileNotActive"),
+        pile(2, null, null),
+      ],
+      decisions: 5,
+      history: [],
+      forced_draw: null,
+    };
+    const botMovedStack: SharedStackView = {
+      ...currentStack,
+      active_seat: 0,
+      active_pile: 0,
+      decisions: 7,
+    };
+    const withBotSeat = (stack: SharedStackView): DraftPlayerView => ({
+      ...winstonView(stack),
+      seats: [
+        { seat_index: 0, display_name: "Host", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Waiting", active_pack_count: 0, drafted_card_count: 0, face_up_draft_cards: [] },
+        { seat_index: 1, display_name: "Guest", is_bot: false, connected: true, has_submitted_deck: false, pick_status: "Pending", active_pack_count: 0, drafted_card_count: 0, face_up_draft_cards: [] },
+        { seat_index: 2, display_name: "Bot", is_bot: true, connected: true, has_submitted_deck: false, pick_status: "Waiting", active_pack_count: 0, drafted_card_count: 0, face_up_draft_cards: [] },
+      ],
+    } as unknown as DraftPlayerView);
+
+    const host = new P2PDraftHost(
+      { id: "host" } as never,
+      () => () => {},
+      { type: "Set", data: { pools: [{ code: "TST" }], sequence: ["TST"] } } as never,
+      "Winston",
+      3,
+      "Host",
+      "Swiss",
+      "Competitive",
+      undefined,
+      "winston-timer-bot-save-failure",
+      "ABCDE",
+    );
+    const submitSharedStackDecisionForSeat = vi.fn(async () => {
+      currentStack = { ...currentStack, active_seat: 2, decisions: 6 };
+      return withBotSeat(currentStack);
+    });
+    let botMoved = false;
+    const resolveSharedStackBotTurns = vi.fn(async () => {
+      if (botMoved) return [];
+      botMoved = true;
+      currentStack = botMovedStack;
+      return [{ seat: 2, pile: 0, decision: "Take" }];
+    });
+    const sharedStackForcedDecision = vi.fn(async (_seat: number) => "Take" as const);
+    const exportSession = vi.fn(async () => JSON.stringify({ decisions: currentStack.decisions }));
+    const privateHost = host as unknown as {
+      adapter: unknown;
+      guestSessions: Map<number, { send: ReturnType<typeof vi.fn> }>;
+      seatNames: Map<number, string>;
+      seatTokens: Map<number, string>;
+      timerInterval: ReturnType<typeof setInterval> | null;
+      timerContext: string | null;
+      mutationQueue: Promise<void>;
+    };
+    const seat1Session = { send: vi.fn(async () => {}), close: vi.fn() };
+    privateHost.guestSessions.set(1, seat1Session);
+    privateHost.seatNames.set(1, "Guest");
+    privateHost.seatTokens.set(1, "guest-token");
+    privateHost.adapter = {
+      draftProcedure: vi.fn(async () => WINSTON_PROCEDURE),
+      draftLobbyMetadata: vi.fn(async () => draftLobbyMetadataFixture()),
+      loadCardDatabase: vi.fn(async () => 0),
+      createMultiplayerDraft: vi.fn(async () => withBotSeat(currentStack)),
+      getViewForSeat: vi.fn(async () => withBotSeat(currentStack)),
+      allPicksSubmitted: vi.fn(async () => false),
+      submitSharedStackDecisionForSeat,
+      resolveSharedStackBotTurns,
+      sharedStackForcedDecision,
+      exportSession,
+    };
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(new Uint8Array(), { status: 200 })));
+
+    await host.initialize();
+    await host.startDraft(true);
+    // Reset bot state after startDraft's initial sweep so the timed decision
+    // exercises a live post-ack bot turn.
+    botMoved = false;
+    currentStack = { ...currentStack, active_seat: 1, active_pile: 2, decisions: 5 };
+    resolveSharedStackBotTurns.mockClear();
+    saveSpy.mockClear();
+    seat1Session.send.mockClear();
+
+    // First save (seat 1's decision) commits; second save (bot turn) fails.
+    saveSpy
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("bot save unavailable"));
+
+    await vi.advanceTimersByTimeAsync(75_000);
+    await privateHost.mutationQueue;
+
+    // Seat 1 received draft_pick_ack and NEVER a spurious draft_error after it.
+    expect(seat1Session.send).toHaveBeenCalledWith(expect.objectContaining({ type: "draft_pick_ack" }));
+    expect(seat1Session.send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "draft_error" }));
+    expect(resolveSharedStackBotTurns).toHaveBeenCalledOnce();
+    expect(sharedStackForcedDecision).toHaveBeenCalledOnce();
+    expect(privateHost.timerContext).toBe("pick");
+    expect(privateHost.timerInterval).not.toBeNull();
+
+    // Recover storage and flush the exact bot snapshot.
+    saveSpy.mockResolvedValue(undefined);
+    seat1Session.send.mockClear();
+    await host.getHostView();
+
+    // Next tick completes finishSharedStackDecision() and re-arms seat 0's
+    // fresh window without issuing a second forced decision.
+    await vi.advanceTimersByTimeAsync(1_000);
+    await privateHost.mutationQueue;
+    expect(sharedStackForcedDecision).toHaveBeenCalledOnce();
+    expect(submitSharedStackDecisionForSeat).toHaveBeenCalledOnce();
+    expect(seat1Session.send).toHaveBeenCalledWith(expect.objectContaining({ type: "draft_state_update" }));
+    expect(host.activeTimerContext).toBe("pick");
+    await host.dispose();
+    vi.unstubAllGlobals();
   });
 });

@@ -2,6 +2,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::BackFaceData;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::apply_card_face_to_back_face;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -131,7 +132,7 @@ fn specialize_applies_chosen_face_and_emits_event() {
 
     let obj = runner.state().objects.get(&creature).unwrap();
     assert_eq!(obj.name, "Test Student — White");
-    assert_eq!(obj.power, Some(3));
+    assert_eq!(obj.power(Reader::Outside), Some(3));
     assert_eq!(obj.specialized_color, Some(ManaColor::White));
     assert!(obj.specialize_faces.is_none());
     assert!(!obj

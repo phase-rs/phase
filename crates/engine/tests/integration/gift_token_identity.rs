@@ -15,6 +15,7 @@
 
 use engine::database::card_db::CardDatabase;
 use engine::game::game_object::GameObject;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{EffectKind, TargetRef};
@@ -194,7 +195,7 @@ fn gift_fish_is_the_recipients_token_and_ceases_to_exist_when_it_dies() {
     assert_eq!(obj.owner, P1, "CR 111.2: the recipient owns it");
     assert!(obj.tapped, "CR 702.174f: it enters tapped");
     assert_eq!(
-        (obj.power, obj.toughness),
+        (obj.power(Reader::Outside), obj.toughness(Reader::Outside)),
         (Some(2), Some(2)),
         "P1's Pollen-Shield Hare pumps P1's creature token"
     );
@@ -555,7 +556,10 @@ fn accepted_jinnie_gift_creates_one_tapped_cat_then_completes() {
     let (board, answered) = flood_maw_jinnie_accepts(0);
     let cat = the_p1_token(&board.runner, "Cat");
     assert_eq!(cat.controller, P1);
-    assert_eq!((cat.power, cat.toughness), (Some(2), Some(2)));
+    assert_eq!(
+        (cat.power(Reader::Outside), cat.toughness(Reader::Outside)),
+        (Some(2), Some(2))
+    );
     assert!(cat.has_keyword(&Keyword::Haste));
     assert!(cat.color.contains(&ManaColor::Green));
     assert!(
@@ -571,7 +575,10 @@ fn accepted_jinnie_gift_creates_one_tapped_cat_then_completes() {
 fn accepted_jinnie_gift_creates_one_tapped_dog() {
     let (board, answered) = flood_maw_jinnie_accepts(1);
     let dog = the_p1_token(&board.runner, "Dog");
-    assert_eq!((dog.power, dog.toughness), (Some(3), Some(1)));
+    assert_eq!(
+        (dog.power(Reader::Outside), dog.toughness(Reader::Outside)),
+        (Some(3), Some(1))
+    );
     assert!(dog.has_keyword(&Keyword::Vigilance));
     assert!(
         dog.tapped,
@@ -702,7 +709,7 @@ fn flood_maw_counters_ordered(first: &str) -> u32 {
     assert_eq!(fish.controller, P1);
     assert!(fish.tapped, "CR 702.174f: the Fish enters tapped");
     let counters = fish
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Plus1Plus1)
         .copied()
         .unwrap_or(0);

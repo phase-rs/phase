@@ -2,12 +2,24 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { GAME_Z_LAYER } from "../../../constants/ui";
 import { ConcedeDialog } from "../ConcedeDialog";
 
 describe("ConcedeDialog", () => {
   afterEach(() => {
     cleanup();
     vi.clearAllMocks();
+  });
+
+  it("keeps the online confirmation backdrop above Restore and cancels without conceding", () => {
+    const onCancel = vi.fn();
+    const onConfirm = vi.fn();
+    render(<ConcedeDialog isOpen gameAction={{ kind: "game", consequence: "ordinary-game", onConfirm }} onCancel={onCancel} />);
+    const backdrop = screen.getByRole("button", { name: /Close Concede Game/ });
+    expect(backdrop.parentElement).toHaveClass(GAME_Z_LAYER.nestedDialog);
+    fireEvent.click(backdrop);
+    expect(onCancel).toHaveBeenCalledOnce();
+    expect(onConfirm).not.toHaveBeenCalled();
   });
 
   it("keeps ordinary-game and whole-match concessions distinct", () => {

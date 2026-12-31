@@ -1,4 +1,5 @@
 use engine::game::ability_utils::declared_targets_in_chain;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -298,7 +299,13 @@ fn reenact_the_crime_offers_a_free_copy_of_the_freshly_exiled_card() {
             assert_zone(&runner, copy, Zone::Battlefield);
             let creature = &runner.state().objects[&copy];
             assert_eq!(creature.controller, P0);
-            assert_eq!((creature.power, creature.toughness), (Some(2), Some(2)));
+            assert_eq!(
+                (
+                    creature.power(Reader::Outside),
+                    creature.toughness(Reader::Outside)
+                ),
+                (Some(2), Some(2))
+            );
         }
         assert_zone(&runner, bears, Zone::Exile);
         assert_resolved(&runner);

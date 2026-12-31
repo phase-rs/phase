@@ -17,8 +17,9 @@
 //! - Cleric of Life's Bond (Creature — Vampire Cleric): "Whenever another Cleric you control
 //!   enters, you gain 1 life."
 //!
-//! CR 700.2b + CR 714.2b (modal chapter ability), CR 714.3c (lore counter in main phase).
+//! CR 700.2b + CR 715.2b (modal chapter ability), CR 715.3c (lore counter in main phase).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::triggers::drain_order_triggers_with_identity;
 use engine::parser::parse_oracle_text;
@@ -50,7 +51,7 @@ fn assert_settled(runner: &GameRunner, what: &str) {
 const NIGHTSTALKERS: &str = "Return all Nightstalker permanent cards from your graveyard to the battlefield. Then destroy all Swamps you control.";
 
 /// Mirror of the `modal_saga_chapter_runtime` driver: move P0 into its precombat main so
-/// CR 714.3c adds lore counter I, pick `mode` at the CR 700.2b mode-choice window, take the
+/// CR 715.3c adds lore counter I, pick `mode` at the CR 700.2b mode-choice window, take the
 /// first legal target for any target prompt, and resolve the stack. Returns whether the
 /// mode-choice window was offered.
 fn fire_chapter_one(runner: &mut GameRunner, saga: ObjectId, mode: usize) -> bool {
@@ -64,13 +65,13 @@ fn fire_chapter_one(runner: &mut GameRunner, saga: ObjectId, mode: usize) -> boo
     }
     runner.advance_to_phase(Phase::PreCombatMain);
     let lore = runner.state().objects[&saga]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Lore)
         .copied()
         .unwrap_or(0);
     assert_eq!(
         lore, 1,
-        "reach: CR 714.3c must add lore counter I (chapter I fires)"
+        "reach: CR 715.3c must add lore counter I (chapter I fires)"
     );
 
     let mut chose_mode = false;
@@ -526,7 +527,9 @@ fn minn_token_power(other_illusions: usize) -> i32 {
         1,
         "reach: the second draw must create exactly one Illusion token"
     );
-    tokens[0].power.expect("the token is a creature")
+    tokens[0]
+        .power(Reader::Outside)
+        .expect("the token is a creature")
 }
 
 /// CR 201.5c + CR 205.3a: inside the token named "Illusion", "each other Illusion you

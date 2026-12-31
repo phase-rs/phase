@@ -18,11 +18,24 @@
 import type { AcceptedLimitedRegistration } from "../adapter/engine-worker-client";
 import { DRAFT_PROTOCOL_VERSION } from "../generated/protocol-versions";
 import { classifyDraft27Compatibility } from "../adapter/draft-compatibility";
+import { DRAFT_KINDS } from "../adapter/draft-adapter";
 import type {
+  DraftCardInstance,
+  DraftKind,
+  DraftLogPackCardView,
+  DraftLogPackGroupView,
+  DraftLogPickView,
+  DraftLogView,
+  DraftLogVisibility,
   DraftPlayerView,
   DraftRarityGroupKind,
   DraftSourceView,
+  GrantableCommanderFiller,
   PackDistribution,
+  PickClockClassification,
+  PodPolicy,
+  PostDraftPlay,
+  SeatDraftLogView,
   SeatPublicView,
   SharedStackDecisionRecord,
   SharedStackDecisionView,
@@ -30,8 +43,9 @@ import type {
   SharedStackPileView,
   SharedStackRefusal,
   SharedStackView,
+  TournamentFormat,
 } from "../adapter/draft-adapter";
-import type { CardPrinting, DeckCardCount, DeckPrinting, DeckSection, MatchConfig, MatchScore } from "../adapter/types";
+import type { CardFinish, CardPrinting, DeckCardCount, DeckPrinting, DeckSection, FoilTreatment, MatchConfig, MatchScore } from "../adapter/types";
 import {
   MAX_MATERIALIZED_VIRTUAL_BASICS,
   MAX_DRAFT_WORKSPACE_NETWORK_PLACEMENTS,
@@ -917,6 +931,12 @@ const VALID_DRAFT_TYPES = new Set([
 
 const MAX_DRAFT_CARD_INSTANCE_ID_LENGTH = 256;
 const MAX_DRAFT_SUGGESTION_REASON_LENGTH = 1024;
+// @sync-with: crates/draft-core/src/types.rs `DRAFT_PICK_LOG_CAPACITY_PER_SEAT`
+const DRAFT_PICK_LOG_CAPACITY_PER_SEAT = 256;
+// @sync-with: crates/draft-core/src/types.rs `MAX_DRAFT_PICK_LOG_PACK_CARDS`
+const MAX_DRAFT_PICK_LOG_PACK_CARDS = 256;
+// @sync-with: crates/draft-core/src/types.rs `MAX_DRAFT_LOG_CARDS`
+const MAX_DRAFT_LOG_CARDS = 4096;
 
 /**
  * The largest `DraftProcedure.cards_per_pick` over every kind — the
@@ -1805,7 +1825,317 @@ function normalizePlayFirstChooser(raw: unknown, seatCount: number): number | nu
   return raw;
 }
 
-function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
+// A peer's view names the deck workspace's additions, and the workspace's
+// engine policy and analysis read every name, so a guest bounds both lists and
+// every name before the view reaches the builder or the draft WASM.
+// @sync-with: crates/draft-core/src/types.rs `MAX_VIEW_ADDABLE_CARDS`
+const MAX_VIEW_ADDABLE_CARDS = 1011;
+// @sync-with: crates/draft-core/src/view.rs `MAX_VIEW_GRANTABLE_COMMANDER_FILLERS`
+const MAX_VIEW_GRANTABLE_COMMANDER_FILLERS = 16;
+// A UTF-8 name of at most this many bytes is at most this many UTF-16 units,
+// so no name the engine admits is refused here.
+// @sync-with: crates/engine/src/types/card_printing.rs `MAX_DECK_CARD_NAME_LEN`
+const MAX_DRAFT_CARD_NAME_LENGTH = 256;
+
+function requireCardName(value: unknown, field: string): string {
+  if (typeof value !== "string" || value.length === 0 || value.length > MAX_DRAFT_CARD_NAME_LENGTH) {
+    throw new Error(
+      `Invalid draft message: ${field} must be a card name of 1..${MAX_DRAFT_CARD_NAME_LENGTH} characters`,
+    );
+  }
+  return value;
+}
+
+function requireBoundedArray(value: unknown, field: string, max: number): unknown[] {
+  if (!Array.isArray(value) || value.length > max) {
+    throw new Error(`Invalid draft message: ${field} must be an array of at most ${max} entries`);
+  }
+  return value;
+}
+
+/** The view's `addable_cards`: at most `MAX_VIEW_ADDABLE_CARDS` card names. */
+function normalizeAddableCards(value: unknown): string[] {
+  return requireBoundedArray(value, "addable_cards", MAX_VIEW_ADDABLE_CARDS)
+    .map((name) => requireCardName(name, "addable_cards"));
+}
+
+/** CR 903.13e: the view's grants, each a card name and its u32 cap. */
+function normalizeGrantableCommanderFillers(value: unknown): GrantableCommanderFiller[] | null {
+  if (value === null) return null;
+  return requireBoundedArray(value, "grantable_commander_fillers", MAX_VIEW_GRANTABLE_COMMANDER_FILLERS)
+    .map((entry) => {
+      if (typeof entry !== "object" || entry === null) {
+        throw new Error("Invalid draft message: malformed grantable_commander_fillers entry");
+      }
+      const grant = entry as Record<string, unknown>;
+      return {
+        card_name: requireCardName(grant.card_name, "grantable_commander_fillers.card_name"),
+        max_copies: requireBoundedInt(grant, "max_copies", "grantable_commander_fillers", 0, U32_MAX),
+      };
+    });
+}
+
+const VALID_DRAFT_LOG_VISIBILITIES: ReadonlySet<DraftLogVisibility> = new Set([
+  "OwnSeatUntilComplete",
+  "OwnSeatOnly",
+  "AllSeats",
+]);
+
+// @sync-with: crates/engine/src/types/card_printing.rs `FoilTreatment`
+const VALID_FOIL_TREATMENTS: ReadonlySet<FoilTreatment> = new Set([
+  "standard",
+  "surge",
+  "fracture",
+  "galaxy",
+  "retro",
+  "ripple",
+  "rainbow",
+  "double_rainbow",
+  "halo",
+  "confetti",
+  "oil_slick",
+  "step_and_compleat",
+  "mana",
+  "textured",
+  "masterpiece",
+  "first_place",
+  "chocobo_track",
+]);
+
+const MAX_DRAFT_PRINTING_FIELD_LENGTH = 32;
+const MAX_DRAFT_RARITY_LENGTH = 64;
+const MAX_DRAFT_TYPE_LINE_LENGTH = 256;
+const MAX_DRAFT_CARD_COLORS = 16;
+const MAX_DRAFT_COLOR_TOKEN_LENGTH = 16;
+
+function requireBoundedString(
+  value: unknown,
+  field: string,
+  context: string,
+  maxLength: number,
+): string {
+  if (typeof value !== "string" || value.length > maxLength) {
+    throw new Error(
+      `Invalid draft message: ${context}.${field} must be a string of at most ${maxLength} characters`,
+    );
+  }
+  return value;
+}
+
+function normalizeDraftCardFinish(raw: unknown, context: string): CardFinish {
+  if (raw === "nonfoil" || raw === "etched") return raw;
+  const record = requireExactOwnKeyRecord(raw, ["foil"], context);
+  if (typeof record.foil !== "string" || !VALID_FOIL_TREATMENTS.has(record.foil as FoilTreatment)) {
+    throw new Error(`Invalid draft message: ${context}.foil must be a known foil treatment`);
+  }
+  return { foil: record.foil as FoilTreatment };
+}
+
+function normalizeDraftCardPrinting(raw: unknown, context: string): CardPrinting {
+  const printing = requireObject(raw, context);
+  const set_code = requireBoundedString(
+    printing.set_code,
+    "set_code",
+    context,
+    MAX_DRAFT_PRINTING_FIELD_LENGTH,
+  );
+  const collector_number = requireBoundedString(
+    printing.collector_number,
+    "collector_number",
+    context,
+    MAX_DRAFT_PRINTING_FIELD_LENGTH,
+  );
+  const normalized: CardPrinting = { set_code, collector_number };
+  if (printing.automatic_art_catalog_version !== undefined) {
+    normalized.automatic_art_catalog_version = requireBoundedInt(
+      printing,
+      "automatic_art_catalog_version",
+      context,
+      1,
+      U8_MAX,
+    );
+  }
+  if (printing.finish !== undefined) {
+    if (!isPrintingFinishJson(printing.finish)) {
+      throw new Error(`Invalid draft message: malformed ${context}.finish`);
+    }
+    normalized.finish = structuredClone(printing.finish);
+  }
+  if (printing.resolved_finish !== undefined) {
+    normalized.resolved_finish = normalizeDraftCardFinish(
+      printing.resolved_finish,
+      `${context}.resolved_finish`,
+    );
+  }
+  return normalized;
+}
+
+function normalizeDraftLogCardInstance(raw: unknown, context: string): DraftCardInstance {
+  const card = requireObject(raw, context);
+  const instance_id = requireDraftCardInstanceId(card.instance_id, "instance_id", context);
+  const name = requireCardName(card.name, `${context}.name`);
+  const set_code = requireBoundedString(
+    card.set_code,
+    "set_code",
+    context,
+    MAX_DRAFT_PRINTING_FIELD_LENGTH,
+  );
+  const collector_number = requireBoundedString(
+    card.collector_number,
+    "collector_number",
+    context,
+    MAX_DRAFT_PRINTING_FIELD_LENGTH,
+  );
+  const rarity = requireBoundedString(card.rarity, "rarity", context, MAX_DRAFT_RARITY_LENGTH);
+  const colors = Array.from(
+    requireBoundedArray(card.colors, `${context}.colors`, MAX_DRAFT_CARD_COLORS),
+    (color, index) =>
+      requireBoundedString(color, `colors[${index}]`, context, MAX_DRAFT_COLOR_TOKEN_LENGTH),
+  );
+  const cmc = requireBoundedInt(card, "cmc", context, 0, U8_MAX);
+  const type_line = requireBoundedString(
+    card.type_line,
+    "type_line",
+    context,
+    MAX_DRAFT_TYPE_LINE_LENGTH,
+  );
+  const normalized: DraftCardInstance = {
+    instance_id,
+    name,
+    set_code,
+    collector_number,
+    rarity,
+    colors,
+    cmc,
+    type_line,
+  };
+  if (card.printing !== undefined) {
+    normalized.printing = normalizeDraftCardPrinting(card.printing, `${context}.printing`);
+  }
+  if (card.draft_effect !== undefined) {
+    if (card.draft_effect !== "additional_pick") {
+      throw new Error(`Invalid draft message: ${context}.draft_effect must be a known draft effect`);
+    }
+    normalized.draft_effect = card.draft_effect;
+  }
+  return normalized;
+}
+
+function normalizeDraftLogVisibility(raw: unknown): DraftLogVisibility {
+  if (typeof raw !== "string" || !VALID_DRAFT_LOG_VISIBILITIES.has(raw as DraftLogVisibility)) {
+    throw new Error("Invalid draft message: draft_log.visibility must be a known visibility");
+  }
+  return raw as DraftLogVisibility;
+}
+
+function normalizeDraftLogPackCard(raw: unknown, context: string): DraftLogPackCardView {
+  const card = requireObject(raw, context);
+  if (typeof card.picked !== "boolean") {
+    throw new Error(`Invalid draft message: ${context}.picked must be a boolean`);
+  }
+  return {
+    instance_id: requireDraftCardInstanceId(card.instance_id, "instance_id", context),
+    picked: card.picked,
+  };
+}
+
+function normalizeDraftLogPick(raw: unknown, context: string): DraftLogPickView {
+  const entry = requireObject(raw, context);
+  const packCards = requireBoundedArray(
+    entry.pack_cards,
+    `${context}.pack_cards`,
+    MAX_DRAFT_PICK_LOG_PACK_CARDS,
+  ).map((card, i) => normalizeDraftLogPackCard(card, `${context}.pack_cards[${i}]`));
+  const pickedIds = requireBoundedArray(
+    entry.picked_instance_ids,
+    `${context}.picked_instance_ids`,
+    MAX_DRAFT_PICK_LOG_PACK_CARDS,
+  ).map((id, i) => requireDraftCardInstanceId(id, `picked_instance_ids[${i}]`, context));
+  return {
+    pack_number: requireBoundedInt(entry, "pack_number", context, 0, U8_MAX),
+    pick_number: requireBoundedInt(entry, "pick_number", context, 0, U8_MAX),
+    pack_cards: packCards,
+    picked_instance_ids: pickedIds,
+  };
+}
+
+function normalizeDraftLogPackGroup(raw: unknown, context: string): DraftLogPackGroupView {
+  const group = requireObject(raw, context);
+  const rawPicks = requireBoundedArray(
+    group.picks,
+    `${context}.picks`,
+    DRAFT_PICK_LOG_CAPACITY_PER_SEAT,
+  );
+  return {
+    pack_number: requireBoundedInt(group, "pack_number", context, 0, U8_MAX),
+    picks: rawPicks.map((pick, pickIdx) =>
+      normalizeDraftLogPick(pick, `${context}.picks[${pickIdx}]`),
+    ),
+  };
+}
+
+function normalizeDraftLogView(raw: unknown, seatBound: number): DraftLogView | null {
+  if (raw === null) return null;
+  const log = requireObject(raw, "draft_log");
+  const visibility = normalizeDraftLogVisibility(log.visibility);
+  const rawSeats = requireBoundedArray(log.seats, "draft_log.seats", seatBound);
+  const seenSeats = new Set<number>();
+  const seats: SeatDraftLogView[] = rawSeats.map((entry, idx) => {
+    const context = `draft_log.seats[${idx}]`;
+    const seatObj = requireObject(entry, context);
+    if (seatBound === 0) {
+      throw new Error(`Invalid draft message: ${context}.seat_index out of range`);
+    }
+    const seat_index = requireBoundedInt(seatObj, "seat_index", context, 0, seatBound - 1);
+    if (seenSeats.has(seat_index)) {
+      throw new Error(`Invalid draft message: duplicate ${context}.seat_index`);
+    }
+    seenSeats.add(seat_index);
+    const rawPacks = requireBoundedArray(
+      seatObj.packs,
+      `${context}.packs`,
+      DRAFT_PICK_LOG_CAPACITY_PER_SEAT,
+    );
+    const packs = rawPacks.map((group, groupIdx) =>
+      normalizeDraftLogPackGroup(group, `${context}.packs[${groupIdx}]`),
+    );
+    const totalPicks = packs.reduce((sum, group) => sum + group.picks.length, 0);
+    if (totalPicks > DRAFT_PICK_LOG_CAPACITY_PER_SEAT) {
+      throw new Error(
+        `Invalid draft message: ${context}.packs exceeds maximum of ${DRAFT_PICK_LOG_CAPACITY_PER_SEAT} picks`,
+      );
+    }
+    return {
+      seat_index,
+      packs,
+    };
+  });
+  const rawCards = requireObject(log.cards, "draft_log.cards");
+  const cardKeys = Object.keys(rawCards);
+  if (cardKeys.length > MAX_DRAFT_LOG_CARDS) {
+    throw new Error(
+      `Invalid draft message: draft_log.cards exceeds maximum of ${MAX_DRAFT_LOG_CARDS} entries`,
+    );
+  }
+  const cards: Record<string, DraftCardInstance> = {};
+  for (const key of cardKeys) {
+    requireDraftCardInstanceId(key, "key", "draft_log.cards");
+    const rawEntry = Object.getOwnPropertyDescriptor(rawCards, key)?.value;
+    const card = normalizeDraftLogCardInstance(rawEntry, `draft_log.cards[${key}]`);
+    if (card.instance_id !== key) {
+      throw new Error(`Invalid draft message: draft_log.cards[${key}].instance_id must match its map key`);
+    }
+    Object.defineProperty(cards, key, {
+      value: card,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return { visibility, seats, cards };
+}
+
+export function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
   if (raw === undefined) {
     throw new Error("Invalid draft message: launch_capability must be a known capability");
   }
@@ -1858,6 +2188,64 @@ function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
       "Invalid draft message: shared_stack requires a SharedStackPiles distribution",
     );
   }
+  let kind: DraftKind | undefined;
+  if (view.kind !== undefined) {
+    if (typeof view.kind !== "string" || !(DRAFT_KINDS as readonly string[]).includes(view.kind)) {
+      throw new Error("Invalid draft message: kind must be a known draft kind");
+    }
+    kind = view.kind as DraftKind;
+  }
+  let pod_policy: PodPolicy | undefined;
+  if (view.pod_policy !== undefined) {
+    if (view.pod_policy !== "Competitive" && view.pod_policy !== "Casual") {
+      throw new Error("Invalid draft message: pod_policy must be Competitive or Casual");
+    }
+    pod_policy = view.pod_policy;
+  }
+  let pick_clock: PickClockClassification | undefined;
+  if (view.pick_clock !== undefined) {
+    if (
+      view.pick_clock !== "Timed"
+      && view.pick_clock !== "Untimed"
+      && view.pick_clock !== "Inapplicable"
+    ) {
+      throw new Error("Invalid draft message: pick_clock must be Timed, Untimed, or Inapplicable");
+    }
+    pick_clock = view.pick_clock;
+  }
+  let tournament_format: TournamentFormat | undefined;
+  if (view.tournament_format !== undefined) {
+    if (view.tournament_format !== "Swiss" && view.tournament_format !== "SingleElimination") {
+      throw new Error("Invalid draft message: tournament_format must be Swiss or SingleElimination");
+    }
+    tournament_format = view.tournament_format;
+  }
+  let post_draft_play: PostDraftPlay | undefined;
+  if (view.post_draft_play !== undefined) {
+    if (view.post_draft_play !== "CompleteImmediately" && view.post_draft_play !== "TournamentPairings") {
+      throw new Error("Invalid draft message: post_draft_play must be a known post-draft play mode");
+    }
+    post_draft_play = view.post_draft_play;
+  }
+  let pack_count: number | undefined;
+  if (view.pack_count !== undefined) {
+    if (
+      typeof view.pack_count !== "number"
+      || !Number.isInteger(view.pack_count)
+      || view.pack_count < 0
+      || view.pack_count > U8_MAX
+    ) {
+      throw new Error("Invalid draft message: pack_count must be a u8 count");
+    }
+    pack_count = view.pack_count;
+  }
+  let pack_set_codes: string[] | undefined;
+  if (view.pack_set_codes !== undefined) {
+    if (!isStringArray(view.pack_set_codes)) {
+      throw new Error("Invalid draft message: pack_set_codes must be a string array");
+    }
+    pack_set_codes = [...view.pack_set_codes];
+  }
   const pool_groups = normalizePoolGroups(view.pool_groups);
   const source = normalizeDraftSourceView(view.source);
   // A v28 peer may still send this former public-view field. Do not preserve
@@ -1866,10 +2254,26 @@ function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
   const { booster_pack_pool: _boosterPackPool, ...publicView } = view;
   return {
     ...publicView,
+    ...(kind !== undefined ? { kind } : {}),
+    ...(pod_policy !== undefined ? { pod_policy } : {}),
+    ...(pick_clock !== undefined ? { pick_clock } : {}),
+    ...(tournament_format !== undefined ? { tournament_format } : {}),
+    ...(post_draft_play !== undefined ? { post_draft_play } : {}),
+    ...(pack_count !== undefined ? { pack_count } : {}),
+    ...(pack_set_codes !== undefined ? { pack_set_codes } : {}),
     ...(pool_groups !== undefined ? { pool_groups } : {}),
     ...(source !== undefined ? { source } : {}),
     draft_effects: normalizeArrayField(view, "draft_effects"),
     seats,
+    // Bounded, validated, and listed AFTER the spread so the checked value is
+    // the one that survives. `addable_cards` is REQUIRED: every engine view
+    // publishes it (an empty list when nothing is addable), and the deck
+    // builder reads it as it renders, so a frame without it is malformed and
+    // never installed. Absent grants stay absent; the builder reads them `?? []`.
+    addable_cards: normalizeAddableCards(view.addable_cards),
+    ...(view.grantable_commander_fillers !== undefined
+      ? { grantable_commander_fillers: normalizeGrantableCommanderFillers(view.grantable_commander_fillers) }
+      : {}),
     // The v30 fields, validated rather than spread. Listed AFTER the spread so
     // the checked value is the one that survives -- a raw `view.distribution`
     // riding the spread would otherwise win.
@@ -1891,6 +2295,9 @@ function normalizeDraftPlayerView(raw: unknown): DraftPlayerView {
       : {}),
     ...(view.play_first_chooser !== undefined
       ? { play_first_chooser: normalizePlayFirstChooser(view.play_first_chooser, seatBound) }
+      : {}),
+    ...(view.draft_log !== undefined
+      ? { draft_log: normalizeDraftLogView(view.draft_log, seatBound) }
       : {}),
   } as unknown as DraftPlayerView;
 }
@@ -2149,7 +2556,9 @@ function validateDraftMatchStart(raw: Record<string, unknown>): DraftP2PMessage 
   const matchConfig: MatchConfig = { match_type: config.match_type };
   if (config.loop_detection !== undefined) {
     const { type } = requireObject(config.loop_detection, "room loop detection");
-    if (type !== "Off" && type !== "Interactive" && type !== "On") throw new Error("Invalid room loop detection");
+    if (type !== "Off" && type !== "Interactive" && type !== "Tournament" && type !== "On") {
+      throw new Error("Invalid room loop detection");
+    }
     matchConfig.loop_detection = { type: type === "On" ? "Interactive" : type };
   }
   const roomBinding: DraftRoomBinding = {

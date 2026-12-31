@@ -87,7 +87,7 @@ pub fn guard_client_message_before_dispatch(
         ClientMessage::Action { action } | ClientMessage::PreviewManaPayment { action, .. } => {
             guard_game_action_payload(action)
         }
-        ClientMessage::Interaction { submission } => {
+        ClientMessage::Interaction { submission, .. } => {
             guard_interaction_submission_payload(submission)
         }
         ClientMessage::PreviewInteraction { request } => {
@@ -112,6 +112,7 @@ pub fn guard_client_message_before_dispatch(
         | ClientMessage::ConcedeMatch
         | ClientMessage::AbandonGame
         | ClientMessage::ExportAuthoritativeState
+        | ClientMessage::SayPhraseExpiry { .. }
         // One `u32` sequence number: no field to bound, so nothing to reject.
         | ClientMessage::ContestClick { .. }
         | ClientMessage::RequestTakeback(_)
@@ -337,7 +338,7 @@ pub fn guard_client_message_before_dispatch(
                 *kind,
                 *tournament_format,
             )?;
-            guard_native_fifo_policy(fifo_policy.as_ref())
+            guard_native_fifo_policy(*kind, *timer_seconds, fifo_policy.as_ref())
         }
         ClientMessage::JoinDraftWithPassword {
             draft_code,
@@ -349,6 +350,7 @@ pub fn guard_client_message_before_dispatch(
             draft_code,
             action,
             request_id: _,
+            stream_generation: _,
         } => {
             guard_draft_action(draft_code)?;
             guard_draft_action_payload(action)
@@ -357,6 +359,7 @@ pub fn guard_client_message_before_dispatch(
             draft_code,
             player_token,
             request_id: _,
+            pending_command: _,
         } => guard_reconnect_draft(draft_code, player_token),
         ClientMessage::SpectateDraft { draft_code } => guard_spectate_draft(draft_code),
     }
@@ -440,6 +443,7 @@ pub fn wire_rejection_message(msg: &ClientMessage, reason: String) -> ServerMess
         | ClientMessage::Reconnect { .. }
         | ClientMessage::AbandonGame
         | ClientMessage::ExportAuthoritativeState
+        | ClientMessage::SayPhraseExpiry { .. }
         | ClientMessage::ResyncState
         | ClientMessage::SubscribeLobby
         | ClientMessage::UnsubscribeLobby
@@ -646,6 +650,7 @@ pub fn guard_broker_projection_inbound(msg: &ClientMessage) -> Result<(), String
         | ClientMessage::PreviewInteraction { .. }
         | ClientMessage::PreviewManaPayment { .. }
         | ClientMessage::ExportAuthoritativeState
+        | ClientMessage::SayPhraseExpiry { .. }
         | ClientMessage::ResyncState
         | ClientMessage::Reconnect { .. }
         | ClientMessage::AbandonGame
@@ -903,6 +908,7 @@ mod tests {
                     penalty: ManaSourcePenalty::None,
                     taps_for_mana: Vec::new(),
                 },
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
             },
         };
 
@@ -957,6 +963,7 @@ mod tests {
                         ]),
                     }],
                 },
+                payment_mode: engine::types::game_state::CastPaymentMode::Auto,
             },
         };
 
@@ -1007,6 +1014,7 @@ mod tests {
                 interaction_id: InteractionId("interaction-1".to_string()),
                 response,
             },
+            at_ms: None,
         }
     }
 
@@ -1632,6 +1640,7 @@ mod tests {
                     draft_code: long_code.clone(),
                     action: draft_core::types::DraftAction::StartDraft,
                     request_id: id(203),
+                    stream_generation: None,
                 },
             ),
             (
@@ -1640,6 +1649,7 @@ mod tests {
                     draft_code: "ABCD12".to_string(),
                     player_token: "t".repeat(MAX_TOKEN_LEN + 1),
                     request_id: id(204),
+                    pending_command: None,
                 },
             ),
         ];

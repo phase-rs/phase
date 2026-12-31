@@ -37,6 +37,7 @@
 //! family without evidence would be speculative. "The discard bug is fixed"
 //! means the cleanup family, not all discard.
 
+use engine::game::object_reads::Reader;
 use std::cmp::Ordering;
 
 use engine::types::card_type::CoreType;
@@ -189,8 +190,8 @@ pub(crate) fn intrinsic_value(state: &GameState, obj_id: ObjectId) -> f64 {
 
     // Creatures: value based on power + toughness
     if obj.card_types.core_types.contains(&CoreType::Creature) {
-        let power = obj.power.unwrap_or(0) as f64;
-        let toughness = obj.toughness.unwrap_or(0) as f64;
+        let power = obj.power(Reader::Outside).unwrap_or(0) as f64;
+        let toughness = obj.toughness(Reader::Outside).unwrap_or(0) as f64;
         value += power * 1.5 + toughness;
     }
 
@@ -242,10 +243,13 @@ pub(crate) fn cost_card_value(state: &GameState, obj_id: ObjectId) -> f64 {
 
     let mut value = 0.0;
     if obj.card_types.core_types.contains(&CoreType::Creature) {
-        let power = obj.power.unwrap_or(obj.base_power.unwrap_or(0)).max(0) as f64;
+        let power = obj
+            .power(Reader::Outside)
+            .unwrap_or(obj.copiable_base_power(Reader::Outside).unwrap_or(0))
+            .max(0) as f64;
         let toughness = obj
-            .toughness
-            .unwrap_or(obj.base_toughness.unwrap_or(0))
+            .toughness(Reader::Outside)
+            .unwrap_or(obj.copiable_base_toughness(Reader::Outside).unwrap_or(0))
             .max(0) as f64;
         value += power * 1.5 + toughness;
     }

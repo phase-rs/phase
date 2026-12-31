@@ -14,6 +14,7 @@
 //! (instructions use the bound referent).
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -102,7 +103,7 @@ fn assaultron_counter_lands_on_the_attacker_not_the_source() {
     let state = runner.state();
     assert_eq!(
         state.objects[&thopter]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),
@@ -111,7 +112,7 @@ fn assaultron_counter_lands_on_the_attacker_not_the_source() {
     );
     assert_eq!(
         state.objects[&dominator]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

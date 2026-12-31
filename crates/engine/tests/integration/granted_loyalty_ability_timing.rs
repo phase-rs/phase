@@ -10,6 +10,7 @@
 
 use engine::ai_support::legal_actions;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{AbilityCost, Effect};
 use engine::types::actions::GameAction;
@@ -98,7 +99,7 @@ fn offered(runner: &GameRunner, id: ObjectId, ability_index: usize) -> bool {
 }
 
 fn loyalty(runner: &GameRunner, id: ObjectId) -> Option<u32> {
-    runner.state().objects[&id].loyalty
+    runner.state().objects[&id].loyalty(Reader::Outside)
 }
 
 fn red(runner: &GameRunner) -> usize {

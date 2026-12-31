@@ -20,6 +20,7 @@ use engine::game::combat::AttackTarget;
 use engine::game::engine::EngineError;
 use engine::game::keywords::effective_mayhem_cost;
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::printed_cards::{apply_card_face_to_object, back_face_for_card_face};
 use engine::game::restrictions::{record_card_discarded, record_discard};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
@@ -395,7 +396,7 @@ fn front_face_connive_feeds_the_graveyard_grant_after_transforming() {
     );
     assert_eq!(
         runner.state().objects[&osborn]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1),
         "CR 701.50a: a nonland card was discarded, so connive resolved and left a counter"

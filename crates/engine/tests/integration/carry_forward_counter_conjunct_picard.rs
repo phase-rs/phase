@@ -26,6 +26,7 @@
 //! counters, and ends settled (empty stack, priority to P0).
 
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -112,7 +113,11 @@ fn plus_one_count(runner: &GameRunner, id: ObjectId) -> u32 {
         .state()
         .objects
         .get(&id)
-        .and_then(|obj| obj.counters.get(&CounterType::Plus1Plus1).copied())
+        .and_then(|obj| {
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Plus1Plus1)
+                .copied()
+        })
         .unwrap_or(0)
 }
 
@@ -122,7 +127,7 @@ fn charge_count(runner: &GameRunner, id: ObjectId) -> u32 {
         .objects
         .get(&id)
         .and_then(|obj| {
-            obj.counters
+            obj.counters(Reader::Outside)
                 .get(&CounterType::Generic("charge".to_string()))
                 .copied()
         })

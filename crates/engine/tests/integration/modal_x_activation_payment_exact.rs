@@ -29,6 +29,7 @@
 //! - Marath, Will of the Wild: "Marath enters with a number of +1/+1 counters on it equal to the amount of mana spent to cast it.\n{X}, Remove X +1/+1 counters from Marath: Choose one \u{2014}\n\u{2022} Put X +1/+1 counters on target creature. X can't be 0.\n\u{2022} Marath deals X damage to any target. X can't be 0.\n\u{2022} Create an X/X green Elemental creature token. X can't be 0."
 //! - Atalya, Samite Master: "{X}, {T}: Choose one \u{2014}\n\u{2022} Prevent the next X damage that would be dealt to target creature this turn. Spend only white mana on X.\n\u{2022} You gain X life. Spend only white mana on X."
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -99,7 +100,7 @@ fn marath_modal_damage_x2_deducts_exactly_x() {
     assert_eq!(pool_total(&runner, P0), 10, "pool before activation");
     assert_eq!(
         runner.state().objects[&marath]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&6),
         "reach-guard: Marath carries 6 counters before activation"
@@ -181,7 +182,7 @@ fn marath_modal_damage_x2_deducts_exactly_x() {
     assert_eq!(pool_total(&runner, P0), 8, "pool after payment");
     assert_eq!(
         runner.state().objects[&marath]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&4),
         "the counter leg removes exactly X=2 (CR 107.3i reach-guard)"
@@ -376,7 +377,7 @@ fn marath_modal_x_over_max_rejected_at_announcement() {
     assert_eq!(pool_total(&runner, P0), 4, "pool after payment");
     assert_eq!(
         runner.state().objects[&marath]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1)
             .copied()
             .unwrap_or(0),

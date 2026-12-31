@@ -13,13 +13,18 @@ export default defineConfig({
   testDir: "./e2e",
   outputDir: "./test-results",
   forbidOnly: Boolean(process.env.CI),
-  retries: 0,
+  // Retries on CI turn a timing flake into a reported "flaky" test rather than a
+  // red run. Two, because a red run ejects its pull request from the merge queue,
+  // and with one retry 5-9% of full runs failed on a test that was not broken.
+  // The failed attempts' traces are kept in test-results, but CI uploads that
+  // folder only when the shard still fails.
+  retries: process.env.CI ? 2 : 0,
   workers: 1,
-  // The wasm-dev engines (opt-level 2, but no LTO or wasm-opt) are large; a slow
+  // The wasm-e2e engines (size-optimized, but no LTO or wasm-opt) are large; a slow
   // runner needs room to fetch and compile them before the first draft view.
   timeout: 120_000,
   expect: { timeout: 15_000 },
-  reporter: process.env.CI ? [["list"], ["github"]] : "list",
+  reporter: process.env.CI ? [["list"], ["github"], ["./e2e/flakySummaryReporter.ts"]] : "list",
   use: {
     baseURL: PREVIEW_URL,
     locale: "en-US",
@@ -29,7 +34,11 @@ export default defineConfig({
     serviceWorkers: "block",
     trace: "retain-on-failure",
   },
-  projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],
+  projects: [
+    // The native draft spec needs a phase-server: it runs only under
+    // playwright.native.config.ts, never under this configuration.
+    { name: "chromium", use: { ...devices["Desktop Chrome"] }, testIgnore: /nativeDraft\.spec\.ts$/ },
+  ],
   webServer: [
     {
       command: "pnpm exec vite preview --host 127.0.0.1 --port 4173 --strictPort",

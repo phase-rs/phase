@@ -80,6 +80,7 @@ type EngineResponse =
       message: string;
       bracketViolation?: true;
       engineOccupied?: true;
+      restoreIncompatible?: true;
       actionRejection?: unknown;
     };
 
@@ -156,9 +157,9 @@ export class EngineWorkerClient {
           if (entry) {
             this.pending.delete(msg.id);
             if (entry.timer) clearTimeout(entry.timer);
-            // Bracket violation and occupied-engine refusals are typed
-            // rejections so the caller can match by code rather than by string
-            // substring on the error message.
+            // Bracket violation, occupied-engine and incompatible-save refusals
+            // are typed rejections so the caller can match by code rather than
+            // by string substring on the error message.
             let err: Error;
             if ("actionRejection" in msg && isActionRejection(msg.actionRejection)) {
               err = actionRejectionError(msg.actionRejection);
@@ -178,6 +179,8 @@ export class EngineWorkerClient {
               err = new AdapterError(AdapterErrorCode.BRACKET_VIOLATION, msg.message, false);
             } else if (msg.engineOccupied) {
               err = new AdapterError(AdapterErrorCode.ENGINE_OCCUPIED, msg.message, false);
+            } else if (msg.restoreIncompatible) {
+              err = new AdapterError(AdapterErrorCode.RESTORE_INCOMPATIBLE, msg.message, false);
             } else {
               err = new Error(msg.message);
             }
@@ -462,9 +465,9 @@ export class EngineWorkerClient {
     );
   }
 
-  async submitInteraction(actor: number, submission: InteractionSubmission): Promise<SubmitResult> {
+  async submitInteraction(actor: number, submission: InteractionSubmission, atMs?: number): Promise<SubmitResult> {
     return this.request<SubmitResult>(
-      { type: "submitInteraction", actor, submission },
+      { type: "submitInteraction", actor, submission, atMs },
       ENGINE_REQUEST_TIMEOUT_MS,
     );
   }
@@ -562,6 +565,14 @@ export class EngineWorkerClient {
     return this.request(
       { type: "getAiActionProposalWithDiagnostics", difficulty, playerId },
       ENGINE_AI_TIMEOUT_MS,
+    );
+  }
+
+  /** Proposal for the loop-recording key one of `seats` (AI seats) is due to report. */
+  async getAiLoopKeyProposal(seats: readonly number[]): Promise<AiActionProposal | null> {
+    return this.request<AiActionProposal | null>(
+      { type: "getAiLoopKeyProposal", seats: [...seats] },
+      ENGINE_REQUEST_TIMEOUT_MS,
     );
   }
 

@@ -1,7 +1,7 @@
 //! Regression for issue #3993: cancelling during delve mana payment leaves the
 //! delved graveyard cards where they were.
 //!
-//! CR 601.2h + CR 733.1: the delve exile is paid with the total cost, so a
+//! CR 601.2h + CR 734.1: the delve exile is paid with the total cost, so a
 //! cancelled cast has no exile to undo.
 //!
 //! https://github.com/phase-rs/phase/issues/3993
@@ -351,12 +351,15 @@ fn cancel_after_signet_activation_leaves_selected_fuel_in_graveyard() {
         .into_iter()
         .flatten()
         .find_map(|action| match action {
-            GameAction::TapLandForMana { selection } => Some(selection.clone()),
+            GameAction::TapLandForMana { selection, .. } => Some(selection.clone()),
             _ => None,
         })
         .expect("engine offers a Forest tap");
     runner
-        .act(GameAction::TapLandForMana { selection })
+        .act(GameAction::TapLandForMana {
+            selection,
+            payment_mode: CastPaymentMode::Auto,
+        })
         .expect("tap Forest");
     delve(&mut runner, ids[0]);
     delve(&mut runner, ids[1]);
@@ -457,7 +460,7 @@ struct DistributionWitness {
     rows_before_cast: usize,
 }
 
-/// `{X}{shard}{1}` delve spell cast with X = 0 and the first `delved` graveyard cards
+/// `{X}{shard}` delve spell cast with X = 1 and the first `delved` graveyard cards
 /// selected, ready for the post-payment step; `[Lightning Bolt, Island, Shock]` is the
 /// graveyard.
 fn delve_volley_payment(
@@ -473,7 +476,7 @@ fn delve_volley_payment(
         .from_oracle_text_with_keywords(&["Delve"], oracle)
         .with_mana_cost(ManaCost::Cost {
             shards: vec![ManaCostShard::X, shard],
-            generic: 1,
+            generic: 0,
         })
         .id();
     let gy: Vec<ObjectId> = ["Lightning Bolt", "Island", "Shock"]
@@ -489,8 +492,11 @@ fn delve_volley_payment(
 
     cast_manual(&mut runner, spell);
     runner
-        .act(GameAction::ChooseX { value: 0 })
-        .expect("announce X = 0");
+        .act(GameAction::ChooseX { value: 1 })
+        .expect("announce X = 1");
+    runner
+        .act(GameAction::ChooseTarget { target: None })
+        .expect("announce no target");
     for &fuel in &gy[..delved] {
         delve(&mut runner, fuel);
     }
@@ -504,6 +510,14 @@ fn delve_volley_payment(
 }
 
 impl DistributionWitness {
+    /// A spell announced with targets is divided before payment, so only targets given to
+    /// the pending cast during payment lead to the post-payment division.
+    fn target_victims(&mut self) {
+        let targets = self.victims.iter().copied().map(TargetRef::Object);
+        let pending = self.runner.state_mut().pending_cast.as_mut();
+        pending.expect("payment window").ability.targets = targets.collect();
+    }
+
     fn pass(&mut self, shard: ManaCostShard) {
         self.runner
             .act(GameAction::PassPriority)
@@ -523,7 +537,8 @@ impl DistributionWitness {
     }
 
     fn at_prompt(shard: ManaCostShard) -> Self {
-        let mut witness = delve_volley_payment(DELVE_DIVIDED_X_ORACLE, shard, 0, 2);
+        let mut witness = delve_volley_payment(DELVE_DIVIDED_X_ORACLE, shard, 1, 2);
+        witness.target_victims();
         witness.pass(shard);
         assert!(
             matches!(
@@ -537,9 +552,8 @@ impl DistributionWitness {
     }
 }
 
-/// CR 601.2h + CR 733.1: the post-payment distribution (opened only because X = 0
-/// leaves the pool empty at target selection) precedes the delve exile, so a cancel
-/// there restores the graveyard order and moves nothing.
+/// CR 601.2h + CR 734.1: the post-payment distribution precedes the delve exile, so a
+/// cancel there restores the graveyard order and moves nothing.
 fn delve_fuel_stays_until_post_payment_distribution_cancels(shard: ManaCostShard) {
     let mut witness = DistributionWitness::at_prompt(shard);
     for fuel in &witness.gy[..2] {
@@ -573,9 +587,9 @@ fn delve_fuel_exiles_when_post_payment_distribution_completes(shard: ManaCostSha
     witness
         .runner
         .act(GameAction::DistributeAmong {
-            distribution: vec![],
+            distribution: vec![(TargetRef::Object(witness.victims[0]), 1)],
         })
-        .expect("empty division for X = 0");
+        .expect("X = 1 at the one target");
 
     let exiled: Vec<ObjectId> = witness.gy[..2]
         .iter()
@@ -609,19 +623,7 @@ fn delve_fuel_stays_until_post_payment_distribution_after_phyrexian_choice() {
 #[test]
 fn even_split_damage_commit_exiles_delve_fuel_and_casts() {
     let mut witness = delve_volley_payment(DELVE_EVEN_SPLIT_ORACLE, ManaCostShard::Red, 2, 1);
-    witness
-        .runner
-        .state_mut()
-        .pending_cast
-        .as_mut()
-        .expect("payment window")
-        .ability
-        .targets = witness
-        .victims
-        .iter()
-        .copied()
-        .map(TargetRef::Object)
-        .collect();
+    witness.target_victims();
 
     witness
         .runner
@@ -879,7 +881,7 @@ fn x_delve_max_excludes_spell_cast_from_graveyard() {
 }
 
 /// CR 118.3a: with Dimir Signet's mana ability activated mid-payment (CR 601.2g),
-/// the pool-mana choices follow pool order, and cancelling (CR 733.1) leaves the
+/// the pool-mana choices follow pool order, and cancelling (CR 734.1) leaves the
 /// graveyard in its pre-cast order (CR 404.2), not the delve markers' pool order.
 #[test]
 fn a_mana_ability_before_cancel_keeps_pool_order_for_choices_and_graveyard_order() {

@@ -9,6 +9,7 @@
 //! effect parser. These tests drive the real cast pipeline and would fail if
 //! the masking fix were reverted (the spell would resolve to a no-op).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::card_type::CoreType;
 use engine::types::keywords::Keyword;
@@ -144,8 +145,8 @@ fn white_suns_twilight_x3_no_wipe() {
 
     for id in &mites {
         let obj = runner.state().objects.get(id).expect("mite exists");
-        assert_eq!(obj.power, Some(1), "Mite is 1/1");
-        assert_eq!(obj.toughness, Some(1), "Mite is 1/1");
+        assert_eq!(obj.power(Reader::Outside), Some(1), "Mite is 1/1");
+        assert_eq!(obj.toughness(Reader::Outside), Some(1), "Mite is 1/1");
         assert!(
             obj.color.is_empty(),
             "Mite is colorless (no colors), got {:?}",

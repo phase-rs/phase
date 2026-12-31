@@ -26,7 +26,7 @@ export function ManaPoolSummary({ playerId, size = "default" }: ManaPoolSummaryP
   const manaUnits = useGameStore(
     (s) => s.gameState?.players[playerId]?.mana_pool.mana ?? EMPTY_MANA,
   );
-  // CR 732.2a: when an unbounded loop pumps the mana family, surface a small `∞`
+  // CR 733.2a: when an unbounded loop pumps the mana family, surface a small `∞`
   // marker on the pool. Engine-decided — this READS the engine's per-seat family
   // channel instead of mapping axes to families itself.
   const { unboundedFamilies } = usePlayerDesignations(playerId);

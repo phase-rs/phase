@@ -5,6 +5,7 @@
 //! return misses the card itself.
 
 use engine::game::merge::{merge_object_onto, MergeSide};
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::zone_pipeline::{move_object_for_test, ZoneMoveRequest};
@@ -145,7 +146,10 @@ fn blistercoil_weird_untaps_itself_not_the_cast_spell() {
     drain_stack(&mut runner);
 
     // Reach guard: the trigger resolved its first instruction.
-    assert_eq!(runner.state().objects[&weird].power, Some(2));
+    assert_eq!(
+        runner.state().objects[&weird].power(Reader::Outside),
+        Some(2)
+    );
     assert!(
         !runner.state().objects[&weird].tapped,
         "\"Untap it.\" names the Weird the previous instruction named"
@@ -177,7 +181,7 @@ fn gwenna_untaps_itself_after_counter() {
     // Reach guard: the trigger resolved its first instruction.
     assert_eq!(
         runner.state().objects[&gwenna]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
@@ -187,7 +191,9 @@ fn gwenna_untaps_itself_after_counter() {
     );
     // The cast spell is the other candidate referent; it gets no counter.
     assert_eq!(zone(&runner, wurm), Zone::Battlefield);
-    assert!(runner.state().objects[&wurm].counters.is_empty());
+    assert!(runner.state().objects[&wurm]
+        .counters(Reader::Outside)
+        .is_empty());
 }
 
 fn hikari_scenario() -> (GameRunner, ObjectId, ObjectId) {
@@ -223,9 +229,9 @@ fn hikari_accept_returns_at_next_end_step() {
     assert_eq!(zone(&runner, reach_through_mists), Zone::Graveyard);
 }
 
-/// CR 730.3c + CR 603.7e: when the exiled source is a merged permanent, "return
+/// CR 731.3c + CR 603.7e: when the exiled source is a merged permanent, "return
 /// it" finds every object that permanent became in exile, so the mutate rider
-/// returns with Hikari, as a separate, unmerged object (CR 730.3).
+/// returns with Hikari, as a separate, unmerged object (CR 731.3).
 #[test]
 fn hikari_merged_returns_every_component() {
     let db = shared_card_db().expect("integration card fixture must load");
@@ -348,7 +354,7 @@ fn drain_answering(
     panic!("the stack never emptied");
 }
 
-/// CR 730.3c + CR 603.7c: Djinn of the Fountain's exile mode ("Exile this
+/// CR 731.3c + CR 603.7c: Djinn of the Fountain's exile mode ("Exile this
 /// creature. Return it … at the beginning of the next end step") returns
 /// through the set its exile tracked. With Gemrazer mutated under it, that
 /// return finds every object the merged permanent became.
@@ -387,7 +393,7 @@ fn djinn_of_the_fountain_merged_exile_mode_returns_every_component() {
     }
 }
 
-/// CR 730.3c + CR 609.3 + CR 400.7: Riftsweeper shuffles the exiled Hikari into
+/// CR 731.3c + CR 609.3 + CR 400.7: Riftsweeper shuffles the exiled Hikari into
 /// its owner's library before the end step. Hikari is a new object there, so
 /// the return leaves it. Gemrazer never left exile and is still an object the
 /// merged permanent became, so it returns.
@@ -494,7 +500,10 @@ fn bloodsky_berserker_gains_menace_itself() {
     drain_stack(&mut runner);
 
     let obj = &runner.state().objects[&berserker];
-    assert_eq!(obj.counters.get(&CounterType::Plus1Plus1), Some(&2));
+    assert_eq!(
+        obj.counters(Reader::Outside).get(&CounterType::Plus1Plus1),
+        Some(&2)
+    );
     assert!(
         obj.has_keyword(&Keyword::Menace),
         "\"It gains menace\" names the Berserker"
@@ -524,7 +533,7 @@ fn primal_amulet_transforms_itself_at_four_charge_counters() {
     assert!(obj.transformed, "Primal Amulet transforms");
     assert_eq!(obj.name, "Primal Wellspring");
     assert!(
-        obj.counters
+        obj.counters(Reader::Outside)
             .get(&CounterType::Generic("charge".to_string()))
             .is_none_or(|&count| count == 0),
         "the charge counters were removed"

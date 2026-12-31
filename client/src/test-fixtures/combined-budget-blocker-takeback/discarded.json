@@ -1,0 +1,28 @@
+{
+  "scenario": "87 Warriors attack 107 Warriors: the blocker prompt before the takeback, opportunities emptied by the combined budget",
+  "viewer": 1,
+  "viewerInteraction": {
+    "attachmentFans": {},
+    "attachmentViews": {},
+    "authorizedSubmitters": [
+      1
+    ],
+    "autoPassRecommended": false,
+    "availability": {
+      "data": {
+        "reason": "payloadTooLarge"
+      },
+      "type": "unsupported"
+    },
+    "canSubmit": true,
+    "interactionIds": [
+      "overflow-before-takeback.0.1"
+    ],
+    "opportunities": [],
+    "waitingForKind": {
+      "code": "relations",
+      "simultaneous": null,
+      "terminal": false
+    }
+  }
+}

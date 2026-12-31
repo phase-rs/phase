@@ -11,6 +11,7 @@
 //! and/or toughness of a creature or creature card."
 
 use engine::game::combat::AttackTarget;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::actions::GameAction;
 use engine::types::game_state::WaitingFor;
@@ -220,7 +221,9 @@ fn skyknight_after_enlisting(befuddle_helper: bool) -> i32 {
     assert!(r.state().objects[&helper].tapped);
     r.resolve_top();
     assert!(r.state().stack.is_empty());
-    r.state().objects[&skyknight].power.unwrap()
+    r.state().objects[&skyknight]
+        .power(Reader::Outside)
+        .unwrap()
 }
 
 /// CR 702.154a + CR 107.1b: enlisting a creature with power -1 adds +0/+0;

@@ -18,6 +18,7 @@
 //! verbatim from data/card-data.json.
 
 use engine::game::layers::evaluate_layers;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
@@ -54,6 +55,18 @@ fn white_pool(n: usize) -> Vec<ManaUnit> {
     vec![ManaUnit::new(ManaType::White, ObjectId(9_999), false, vec![]); n]
 }
 
+/// Runs a per-keyword chain on a 32 MiB stack. Each keyword re-enters
+/// `resolve_chain_body`, so an unoptimized build sits at the 16 MiB
+/// `RUST_MIN_STACK` limit and any growth of that frame overflows it.
+fn on_deep_chain_stack(body: fn()) {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(body)
+        .expect("spawn the deep-chain test on its own stack")
+        .join()
+        .expect("the deep-chain test must not panic");
+}
+
 // Affa Protector ({2}{W}, Human Soldier Ally, 1/4) has exactly one of the listed
 // keywords — Vigilance. It enters under Mutable Pupa's controller: the mirror
 // must grant Vigilance (node 11, reached ONLY because the resolve_chain_body
@@ -61,6 +74,10 @@ fn white_pool(n: usize) -> Vec<ManaUnit> {
 // strike/... gates) and grant NOTHING else.
 #[test]
 fn mutable_pupa_gains_only_the_entering_creatures_vigilance() {
+    on_deep_chain_stack(mutable_pupa_gains_only_the_entering_creatures_vigilance_body);
+}
+
+fn mutable_pupa_gains_only_the_entering_creatures_vigilance_body() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let pupa = scenario
@@ -120,6 +137,10 @@ fn mutable_pupa_gains_only_the_entering_creatures_vigilance() {
 // overwrites), and neither is at keyword[0]'s position.
 #[test]
 fn mutable_pupa_accumulates_every_matching_keyword() {
+    on_deep_chain_stack(mutable_pupa_accumulates_every_matching_keyword_body);
+}
+
+fn mutable_pupa_accumulates_every_matching_keyword_body() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let pupa = scenario
@@ -220,12 +241,7 @@ const KATHRIL: &str = "When Kathril enters, put a flying counter on any creature
 // `.cargo/config.toml` comment ties that 16 MiB to.
 #[test]
 fn kathril_reaches_matching_counter_and_tail_past_false_earlier_gates() {
-    std::thread::Builder::new()
-        .stack_size(32 * 1024 * 1024)
-        .spawn(kathril_reaches_matching_counter_and_tail_past_false_earlier_gates_body)
-        .expect("spawn the deep-chain test on its own stack")
-        .join()
-        .expect("the deep-chain test must not panic");
+    on_deep_chain_stack(kathril_reaches_matching_counter_and_tail_past_false_earlier_gates_body);
 }
 
 fn kathril_reaches_matching_counter_and_tail_past_false_earlier_gates_body() {
@@ -256,7 +272,13 @@ fn kathril_reaches_matching_counter_and_tail_past_false_earlier_gates_body() {
     outcome.assert_zone(&[kathril], Zone::Battlefield);
 
     let kathril_obj = &outcome.state().objects[&kathril];
-    let count = |ct: CounterType| kathril_obj.counters.get(&ct).copied().unwrap_or(0);
+    let count = |ct: CounterType| {
+        kathril_obj
+            .counters(Reader::Outside)
+            .get(&ct)
+            .copied()
+            .unwrap_or(0)
+    };
 
     // The trample gate is true → a trample counter is placed (chain reached it).
     assert_eq!(
@@ -347,8 +369,13 @@ fn kathril_offers_each_matching_counter_its_own_independent_recipient() {
     );
 
     let state = runner.state();
-    let count_on =
-        |id: ObjectId, ct: CounterType| state.objects[&id].counters.get(&ct).copied().unwrap_or(0);
+    let count_on = |id: ObjectId, ct: CounterType| {
+        state.objects[&id]
+            .counters(Reader::Outside)
+            .get(&ct)
+            .copied()
+            .unwrap_or(0)
+    };
     let flying_ct = CounterType::Keyword(Keyword::Flying.kind());
     let trample_ct = CounterType::Keyword(Keyword::Trample.kind());
 

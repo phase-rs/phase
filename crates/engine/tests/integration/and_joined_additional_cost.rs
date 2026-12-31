@@ -10,11 +10,13 @@ use engine::types::ability::{
     ReplacementMode, TargetFilter,
 };
 use engine::types::actions::GameAction;
+use engine::types::events::GameEvent;
 use engine::types::game_state::{CastPaymentMode, PayCostKind, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::replacements::ReplacementEvent;
+use engine::types::resolved_commands::{ResolvedPromptTransition, ResolvedRulesCommand};
 use engine::types::zones::Zone;
 use engine::types::TargetRef;
 
@@ -85,7 +87,7 @@ fn ruthless_disposal_pays_the_discard_and_the_sacrifice() {
 }
 
 /// Ruling: Ruthless Disposal can't be cast without a creature to sacrifice, so
-/// the cast is reversed (CR 733.1) rather than completed on the discard alone.
+/// the cast is reversed (CR 734.1) rather than completed on the discard alone.
 #[test]
 fn ruthless_disposal_without_a_creature_is_not_cast() {
     let (mut board, _) = ruthless_board(false);
@@ -132,7 +134,17 @@ fn ruthless_disposal_without_a_creature_is_not_cast() {
         "the cast is reversed, not continued to a discard prompt: {:?}",
         result.waiting_for
     );
-    assert!(result.events.is_empty());
+    // CR 734.1: reversing the cast reports it (so a viewer can return the card)
+    // and nothing else: no ability triggers and no effect applies.
+    assert_eq!(
+        result.events,
+        vec![GameEvent::SpellCastCancelled {
+            player_id: P0,
+            object_id: board.spell,
+            returned_to: Some(Zone::Hand),
+        }],
+        "the reversed cast reports only its cancellation"
+    );
 
     let state = runner.state();
     assert_eq!(state.objects[&board.fodder].zone, Zone::Hand);
@@ -203,6 +215,25 @@ fn add_skirge_familiar(scenario: &mut GameScenario) -> ObjectId {
         .add_creature(P0, "Skirge Familiar", 3, 2)
         .from_oracle_text_with_keywords(&["Flying"], SKIRGE_FAMILIAR)
         .id()
+}
+
+/// The journaled prompt commands from `start` on whose old or new prompt is a `PayCost`.
+fn pay_cost_prompts_since(runner: &GameRunner, start: usize) -> usize {
+    runner
+        .state()
+        .resolved_rules_journal
+        .entries_since(start)
+        .iter()
+        .filter(|entry| match entry.command.as_ref() {
+            Some(ResolvedRulesCommand::PromptTransition(command)) => matches!(
+                &command.transition,
+                ResolvedPromptTransition::Prompt { expected_old, resulting }
+                    if matches!(expected_old, WaitingFor::PayCost { .. })
+                        || matches!(resulting, WaitingFor::PayCost { .. })
+            ),
+            _ => false,
+        })
+        .count()
 }
 
 /// Casts `spell` with `payment_mode`, answering every target prompt with P1.
@@ -413,10 +444,9 @@ fn kaerveks_spite_with_an_empty_hand_still_resolves() {
     assert_eq!(outcome.life_delta(P1), -5);
 }
 
-/// A chosen-count discard ("discard a card") is still selected before the mana
-/// window; a different card can then be discarded to Skirge Familiar in it.
+/// CR 601.2g–h: the Familiar discards first. The spell then chooses among the remaining cards.
 #[test]
-fn ruthless_disposal_discard_is_chosen_before_the_mana_window() {
+fn ruthless_disposal_discard_is_chosen_after_the_mana_window() {
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let spell = scenario
@@ -432,6 +462,7 @@ fn ruthless_disposal_discard_is_chosen_before_the_mana_window() {
         .collect();
     let a = scenario.add_card_to_hand(P0, "A");
     let b = scenario.add_card_to_hand(P0, "B");
+    let spare = scenario.add_card_to_hand(P0, "Spare");
     let bear = scenario.add_vanilla(P0, 2, 2);
     let targets = [
         scenario.add_vanilla(P1, 2, 2),
@@ -453,6 +484,23 @@ fn ruthless_disposal_discard_is_chosen_before_the_mana_window() {
             targets: targets.iter().map(|&t| TargetRef::Object(t)).collect(),
         })
         .expect("two P1 creatures are legal targets");
+    runner
+        .act(GameAction::SelectCards { cards: vec![bear] })
+        .expect("the bear is sacrificed for the cost");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
+        "{:?}",
+        runner.state().waiting_for
+    );
+    discard_to_familiar(&mut runner, familiar, a);
+    assert_eq!(runner.state().objects[&a].zone, Zone::Graveyard);
+    for &swamp in &swamps {
+        activate(&mut runner, swamp);
+    }
+    runner
+        .act(GameAction::PassPriority)
+        .expect("passing finishes the payment");
+
     assert!(
         matches!(
             runner.state().waiting_for,
@@ -467,25 +515,7 @@ fn ruthless_disposal_discard_is_chosen_before_the_mana_window() {
     runner
         .act(GameAction::SelectCards { cards: vec![b] })
         .expect("B is discarded for the cost");
-    runner
-        .act(GameAction::SelectCards { cards: vec![bear] })
-        .expect("the bear is sacrificed for the cost");
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
-        "{:?}",
-        runner.state().waiting_for
-    );
-    // CR 701.9b + CR 400.2: A is now the whole hand, so Skirge Familiar's
-    // discard is paid without a prompt.
-    activate(&mut runner, familiar);
-    assert_eq!(runner.state().objects[&a].zone, Zone::Graveyard);
-    for &swamp in &swamps {
-        activate(&mut runner, swamp);
-    }
-    runner
-        .act(GameAction::PassPriority)
-        .expect("passing finishes the payment");
-
+    assert_eq!(runner.state().objects[&spare].zone, Zone::Hand);
     let state = runner.state();
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(state.stack.back().map(|e| e.id), Some(spell));
@@ -683,7 +713,7 @@ fn kaerveks_spite_keeps_its_spent_mana_through_the_hand_discard() {
     }
 }
 
-/// CR 733.1: cancelling at the hand-discard prompt reverses the whole cast,
+/// CR 734.1: cancelling at the hand-discard prompt reverses the whole cast,
 /// including the permanents already sacrificed for it.
 #[test]
 fn kaerveks_spite_cancelled_at_the_hand_discard_restores_board_and_hand() {
@@ -699,6 +729,8 @@ fn kaerveks_spite_cancelled_at_the_hand_discard_restores_board_and_hand() {
         .collect();
     let bear = scenario.add_vanilla(P0, 2, 2);
     let mut runner = scenario.build();
+    let journal_start = runner.state().resolved_rules_journal.entries().len();
+    let pre_cast = runner.state().clone();
 
     cast_at_p1(&mut runner, spell, CastPaymentMode::Auto);
     arrange_sacrifices(&mut runner, None);
@@ -718,9 +750,26 @@ fn kaerveks_spite_cancelled_at_the_hand_discard_restores_board_and_hand() {
         Zone::Graveyard,
         "reach guard: the sacrifice was committed before the prompt"
     );
+    assert!(
+        pay_cost_prompts_since(&runner, journal_start) > 0,
+        "reach guard: the payment's prompts are journaled"
+    );
     runner
         .act(GameAction::CancelCast)
         .expect("the cast can be cancelled at the prompt");
+    assert_eq!(
+        pay_cost_prompts_since(&runner, journal_start),
+        0,
+        "no prompt of the abandoned payment survives the rewind"
+    );
+    let slice = engine::analysis::repetition_delta::slice_between(&pre_cast, runner.state())
+        .expect("the cancelled cast's journal extends the pre-cast journal");
+    let mut replayed = pre_cast.clone();
+    assert_eq!(
+        engine::game::period_batch::apply_slice(&mut replayed, &slice),
+        Ok(())
+    );
+    assert_eq!(replayed.waiting_for, runner.state().waiting_for);
 
     let state = runner.state();
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
@@ -1234,7 +1283,7 @@ fn kaerveks_spite_sacrifice_arrangement_survives_each_replacement_choice() {
     }
 }
 
-/// CR 733.1: cancelling at the arrangement prompt reverses the cast before anything is
+/// CR 734.1: cancelling at the arrangement prompt reverses the cast before anything is
 /// sacrificed.
 #[test]
 fn kaerveks_spite_cancelled_at_the_sacrifice_arrangement_restores_the_board() {

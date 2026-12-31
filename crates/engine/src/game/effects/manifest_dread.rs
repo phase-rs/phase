@@ -67,11 +67,11 @@ pub fn resolve(
             state.revealed_cards.insert(card_id);
         }
 
-        state.waiting_for = WaitingFor::ManifestDreadChoice {
+        state.set_waiting_for(WaitingFor::ManifestDreadChoice {
             player,
             cards,
             source_id: ability.source_id,
-        };
+        });
     }
 
     events.push(GameEvent::EffectResolved {
@@ -86,6 +86,7 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::object_reads::Reader;
     use crate::game::zones::create_object;
     use crate::types::ability::Effect;
     use crate::types::identifiers::{CardId, ObjectId};
@@ -164,8 +165,8 @@ mod tests {
         let obj = &state.objects[&id];
         assert!(obj.face_down);
         assert_eq!(obj.zone, Zone::Battlefield);
-        assert_eq!(obj.power, Some(2));
-        assert_eq!(obj.toughness, Some(2));
+        assert_eq!(obj.power(Reader::Outside), Some(2));
+        assert_eq!(obj.toughness(Reader::Outside), Some(2));
     }
 
     #[test]
@@ -215,8 +216,8 @@ mod tests {
         let obj_selected = &state.objects[&selected];
         assert!(obj_selected.face_down);
         assert_eq!(obj_selected.zone, Zone::Battlefield);
-        assert_eq!(obj_selected.power, Some(2));
-        assert_eq!(obj_selected.toughness, Some(2));
+        assert_eq!(obj_selected.power(Reader::Outside), Some(2));
+        assert_eq!(obj_selected.toughness(Reader::Outside), Some(2));
 
         // Verify other card went to graveyard
         let obj_graved = &state.objects[&graved];

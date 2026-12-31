@@ -10,6 +10,7 @@
 //! chosen when that ability is put on the stack (CR 603.3d), so the activation itself chooses
 //! no target (CR 602.2b).
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::TargetRef;
 use engine::types::actions::GameAction;
@@ -152,7 +153,13 @@ fn relic_token_is_named_reliquary_dragon_and_all_colors() {
     let mut all = ManaColor::ALL.to_vec();
     all.sort();
     assert_eq!(colors, all);
-    assert_eq!((dragon.power, dragon.toughness), (Some(4), Some(4)));
+    assert_eq!(
+        (
+            dragon.power(Reader::Outside),
+            dragon.toughness(Reader::Outside)
+        ),
+        (Some(4), Some(4))
+    );
     assert!(dragon.has_keyword(&Keyword::Flying));
     assert!(dragon.has_keyword(&Keyword::Lifelink));
 }

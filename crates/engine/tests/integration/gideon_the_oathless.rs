@@ -1,5 +1,6 @@
 //! Player-scoped loyalty triggers through fresh parsing and shipped card data.
 
+use engine::game::object_reads::Reader;
 use std::sync::Arc;
 
 use engine::game::scenario::{GameRunner, GameScenario, Outcome, P0, P1};
@@ -206,7 +207,7 @@ fn opponent_loyalty(generated: bool) {
         .events;
     assert_activation(&events, P1, walker, ActivatedAbilityKind::Loyalty);
     assert_eq!(
-        runner.state().objects[&walker].counters[&CounterType::Loyalty],
+        runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
         6
     );
     let matching_trigger_count = activation_triggers_on_stack(&runner, source, P1, walker);
@@ -406,7 +407,7 @@ fn gideon_controller_and_event_player_authority() {
     assert_activation(&events, P0, walker, ActivatedAbilityKind::Loyalty);
     assert_eq!(activation_triggers_on_stack(&runner, source, P0, walker), 1);
     assert_eq!(
-        runner.state().objects[&walker].counters[&CounterType::Loyalty],
+        runner.state().objects[&walker].counters(Reader::Outside)[&CounterType::Loyalty],
         6
     );
     // CR 603.3a + CR 113.7a: Brand changes the source's controller after firing.

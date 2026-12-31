@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 
 import { menuButtonClass } from "./buttonStyles";
@@ -26,6 +26,7 @@ export function LoadGameStateModal({ open, onClose, onLoaded }: LoadGameStateMod
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const reducedMotion = useReducedMotion();
 
   const resetAndClose = () => {
     setPasteText("");
@@ -75,7 +76,7 @@ export function LoadGameStateModal({ open, onClose, onLoaded }: LoadGameStateMod
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration: 0.2 }}
+          transition={{ duration: reducedMotion ? 0 : 0.2 }}
           onClick={loading ? undefined : resetAndClose}
         >
           <motion.div
@@ -84,7 +85,7 @@ export function LoadGameStateModal({ open, onClose, onLoaded }: LoadGameStateMod
             initial={{ scale: 0.85, opacity: 0, y: 20 }}
             animate={{ scale: 1, opacity: 1, y: 0 }}
             exit={{ scale: 0.85, opacity: 0, y: 20 }}
-            transition={{ type: "spring", stiffness: 400, damping: 25 }}
+            transition={reducedMotion ? { duration: 0 } : { type: "spring", stiffness: 400, damping: 25 }}
             onClick={(e) => e.stopPropagation()}
           >
             <h2 className="text-center text-xl font-bold text-white">{t("loadState.title")}</h2>

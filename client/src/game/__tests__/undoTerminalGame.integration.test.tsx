@@ -25,6 +25,7 @@ import type {
   TrustedGameStateEnvelope,
   PersistedGameState,
 } from "../../adapter/types";
+import { AdapterErrorCode } from "../../adapter/types";
 import { UndoButton } from "../../components/board/UndoButton";
 import { formatMetadata } from "../../data/formatRegistry";
 import { loadGameStrict } from "../../services/gamePersistence";
@@ -63,10 +64,37 @@ vi.mock("../../network/connection", async (importOriginal) => ({
   })),
 }));
 vi.mock("../../adapter/draftPodHostAdapter", () => ({
+  UnreadableSavedDraftError: class UnreadableSavedDraftError extends Error {},
   DraftPodHostAdapter: vi.fn(function () {
     return {
       onEvent: (handler: (event: unknown) => void) => { draftMatch.podEvents = handler; return () => {}; },
-      initialize: async () => {},
+      initialize: async (
+        config: { preferredRoomCode?: string },
+        installation: {
+          enter(): Promise<() => void>;
+          isPreparingCurrent(): boolean;
+          prepare(pub: { roomCode: string; status: string; view: null; workspaceState: null }): {
+            locator: null;
+            commit(): () => void;
+          };
+          isPublishedCurrent(locator: null): boolean;
+        },
+      ) => {
+        const release = await installation.enter();
+        try {
+          if (!installation.isPreparingCurrent()) throw new Error("superseded");
+          const prepared = installation.prepare({
+            roomCode: config.preferredRoomCode ?? "MATCH",
+            status: "lobby",
+            view: null,
+            workspaceState: null,
+          });
+          if (!installation.isPublishedCurrent(prepared.locator)) throw new Error("superseded");
+          prepared.commit()();
+        } finally {
+          release();
+        }
+      },
       dispose: async () => {},
       updateWorkspace: async () => {},
       roomCode: null,
@@ -146,7 +174,7 @@ function cardInHand(state: GameState, name: string, player = 0): number | undefi
  * too, and never a Debug action, so the replay recording `initialize_game`
  * starts records every move of the game.
  *
- * `loopDetection` opts the match into the live combo detector (CR 732.2a), which
+ * `loopDetection` opts the match into the live combo detector (CR 733.2a), which
  * a real loop offer needs.
  */
 function startAtFirstMain(loopDetection?: LoopDetectionMode): number {
@@ -221,7 +249,7 @@ function createSpikeFeederBoard(owner: number): number {
 }
 
 /**
- * Drives the Feeder's own life-gain ability until the engine's CR 732.2a detector
+ * Drives the Feeder's own life-gain ability until the engine's CR 733.2a detector
  * offers the loop to its controller, as `loop_shortcut_representable_count.rs` does.
  */
 function driveSpikeFeederLoop(feeder: number, controller: number): void {
@@ -423,6 +451,23 @@ it.each(["undo", "debug"] as const)("preserves the game ended by a lethal Bolt d
   const beforeLethal = (replay_seek_js(recorded - 1) as { state: GameState }).state;
   expect(beforeLethal.waiting_for).toEqual({ type: "Priority", data: { player: 0 } });
   expect(beforeLethal.stack).toHaveLength(1);
+}, 60_000);
+
+it("types the engine's refusal of an earlier version's save, and no other restore failure", async () => {
+  startAtFirstMain();
+  const installed = export_game_state_json();
+  const older = JSON.parse(installed) as TrustedGameStateEnvelope;
+  // Earlier versions saved one total for the previous turn, without saying who cast the spells.
+  Object.assign(older.state, { spells_cast_last_turn: 1 });
+  await expect(adapter.restoreState(older)).rejects.toMatchObject({
+    code: AdapterErrorCode.RESTORE_INCOMPATIBLE,
+    message: expect.stringContaining("restore a save taken after a turn in which no spell was cast"),
+  });
+
+  const damaged = JSON.parse(installed) as TrustedGameStateEnvelope;
+  Object.assign(damaged.state, { phase: "NoSuchPhase" });
+  await expect(adapter.restoreState(damaged)).rejects.toEqual(expect.stringContaining("NoSuchPhase"));
+  expect(export_game_state_json()).toBe(installed);
 }, 60_000);
 
 it("steps back one reversible tap at a time, from the engine's newest action, and never across a pass", async () => {
@@ -670,14 +715,11 @@ it("settles one Normal pick on Normal after a real recovery restores the Auto-pa
 }, 60_000);
 
 /**
- * F1 (maintainer review 3): the same one Normal selection, after the REAL engine
- * refuses it. The pick is handed off while the board still looks free; the
- * Feeder/Archangel loop then opens the engine's own CR 732.2a offer, which freezes
- * preferences, and the engine refuses the write. Closing the offer lets the
- * preference sync's retry settle the engine and the chip on Normal. Delete the
- * retry and both stay on Auto-pass.
+ * The same one Normal selection, handed off while the board still looks free; the
+ * Feeder/Archangel loop then opens the engine's own CR 733.2a offer before the
+ * write reaches it, and the engine takes the write while the offer is open.
  */
-it("settles one Normal pick on Normal after the real offer refused it", async () => {
+it("takes one Normal pick that reaches the engine while the real offer is open", async () => {
   usePreferencesStore.setState({ priorityPassingMode: "Standard", phaseStops: [] });
   startAtFirstMain({ type: "Interactive" });
   const boundary = engine().players[0].auto_pass_boundary ?? 0;
@@ -728,7 +770,6 @@ it("settles one Normal pick on Normal after the real offer refused it", async ()
     driveSpikeFeederLoop(feeder, 1);
     const offer = await adapter.getSnapshot();
     expect(offer.state.waiting_for.type).toBe("LoopShortcut");
-    expect(offer.legalResult.viewerInteraction?.waitingForKind.preferencesFrozen).toBe(true);
     // The client learns the offer is open only after the write was handed off.
     reactAct(() => {
       expect(useGameStore.getState().commitEngineSnapshot(offer)).toBe(true);
@@ -740,26 +781,10 @@ it("settles one Normal pick on Normal after the real offer refused it", async ()
 
   await waitFor(() => expect(isDispatchIdle()).toBe(true));
   expect(useGameStore.getState().priorityModeRequest).toBeNull();
-  // The engine refused the frozen write, and still holds the Auto-pass.
-  expect(refusal).toMatchObject({ rejection: { code: "action_not_allowed" } });
-  expect(engine().priority_passing_modes?.[0]).toBe("AutoPass");
-
-  // Closing the offer (the proposer declines) lets the sync make the exit good.
-  act({ type: "DeclineShortcut" }, 1);
-  // The declined offer discards its plays but not the Auto-pass the pick is leaving:
-  // no retry, and the engine stays on Auto-pass for good.
-  expect(engine().priority_passing_modes?.[0]).toBe("AutoPass");
-  const closed = await adapter.getSnapshot();
-  expect(closed.state.waiting_for.type).toBe("Priority");
-  reactAct(() => {
-    expect(useGameStore.getState().commitEngineSnapshot(closed)).toBe(true);
-  });
-
-  await waitFor(() => expect(engine().priority_passing_modes?.[0]).toBeUndefined());
-  await waitFor(() => expect(isDispatchIdle()).toBe(true));
-  // The retry's own dispatch publishes the board: the chip shows what the engine holds.
+  expect(refusal).toBeUndefined();
+  expect(engine().waiting_for.type).toBe("LoopShortcut");
+  expect(engine().priority_passing_modes?.[0]).toBeUndefined();
   await waitFor(() => expect(chip.result.current).toBe("Standard"));
-  expect(useGameStore.getState().gameState?.priority_passing_modes?.[0]).toBeUndefined();
 }, 60_000);
 
 /**

@@ -1,5 +1,4 @@
 use crate::game::engine::EngineError;
-use crate::game::game_object::ObjectIncarnationRefExt;
 use crate::game::replacement::CounterPlacementProhibitions;
 use crate::types::ability::{Effect, EffectError, EffectKind, ResolvedAbility};
 use crate::types::card_type::CoreType;
@@ -36,14 +35,12 @@ pub(crate) fn place_blight_cost(
     count: u32,
     events: &mut Vec<GameEvent>,
 ) -> super::counters::CounterAdditionOutcome {
-    super::counters::place_counter_addition(
+    super::counters::place_cost_counters(
         state,
         player,
         recipient,
         CounterType::Minus1Minus1,
         count,
-        // CR 614.16: paying a cost is neither a resolving effect nor a replacement.
-        crate::types::proposed_event::CounterCause::Other,
         events,
     )
 }
@@ -81,22 +78,33 @@ pub(crate) fn blightable_creatures(
     })
 }
 
-/// The live creatures that can receive a Blight payment.
+/// The live creatures that can receive a Blight payment. For a positive count
+/// each candidate copies the state, so they are found one at a time.
+fn blight_recipients(
+    state: &GameState,
+    player: PlayerId,
+    count: u32,
+) -> impl Iterator<Item = ObjectId> + '_ {
+    blightable_creatures(state, player, count).filter(move |id| {
+        crate::game::effects::counters::cost_counters_can_be_put(
+            state,
+            player,
+            *id,
+            CounterType::Minus1Minus1,
+            count,
+        )
+    })
+}
+
+/// Every live creature that can receive a Blight payment.
 pub fn eligible_blight_creatures(state: &GameState, player: PlayerId, count: u32) -> Vec<ObjectId> {
-    blightable_creatures(state, player, count)
-        .filter(|id| {
-            let object = &state.objects[id];
-            crate::game::effects::counters::preview_counter_addition(
-                state,
-                player,
-                crate::types::identifiers::ObjectIncarnationRef::from_object(object),
-                CounterType::Minus1Minus1,
-                count,
-                crate::types::proposed_event::CounterCause::Other,
-            )
-            .is_some_and(|preview| !preview.is_prohibited())
-        })
-        .collect()
+    blight_recipients(state, player, count).collect()
+}
+
+/// CR 701.68b: whether some creature can receive a Blight payment. Stops at the
+/// first one.
+pub(crate) fn can_pay_blight(state: &GameState, player: PlayerId, count: u32) -> bool {
+    blight_recipients(state, player, count).next().is_some()
 }
 
 /// CR 101.4 + CR 608.2c + CR 701.68b: the generic gate's judge of an optional blight, asked
@@ -176,7 +184,8 @@ pub fn resolve(
     // CR 701.68a: The blighting player chooses exactly one creature they control.
     // `count` (in EffectZoneChoice) is the number of creatures chosen (1);
     // `count_param` carries N — the number of -1/-1 counters to place.
-    state.waiting_for = WaitingFor::EffectZoneChoice {
+    state.set_waiting_for(WaitingFor::EffectZoneChoice {
+        prior_choices: Default::default(),
         performed_by: None,
         player: blighting_player,
         cards: eligible,
@@ -207,7 +216,8 @@ pub fn resolve(
         enters_modified_if: None,
         duration: None,
         privacy_zones: None,
-    };
+        entry_withheld: None,
+    });
 
     Ok(())
 }
@@ -230,6 +240,7 @@ mod tests {
     use super::*;
     use crate::game::engine::apply;
     use crate::game::game_object::{PhaseOutCause, PhaseStatus};
+    use crate::game::object_reads::Reader;
     use crate::game::zones;
     use crate::types::ability::TargetFilter;
     use crate::types::actions::GameAction;
@@ -245,10 +256,10 @@ mod tests {
         );
         let obj = state.objects.get_mut(&id).unwrap();
         obj.card_types.core_types.push(CoreType::Creature);
-        obj.base_power = Some(3);
-        obj.base_toughness = Some(3);
-        obj.power = Some(3);
-        obj.toughness = Some(3);
+        obj.set_copiable_base_power(Some(3));
+        obj.set_copiable_base_toughness(Some(3));
+        obj.set_power(Some(3));
+        obj.set_toughness(Some(3));
         id
     }
 
@@ -303,7 +314,9 @@ mod tests {
 
         let obj = state.objects.get(&creature).unwrap();
         assert_eq!(
-            obj.counters.get(&CounterType::Minus1Minus1).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Minus1Minus1)
+                .copied(),
             Some(2),
             "blight 2 must place 2 -1/-1 counters"
         );
@@ -458,7 +471,9 @@ mod tests {
 
         let obj = state.objects.get(&creature).unwrap();
         assert_eq!(
-            obj.counters.get(&CounterType::Minus1Minus1).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Minus1Minus1)
+                .copied(),
             Some(1),
             "blight ignores hexproof — it is a choice, not a target"
         );
@@ -520,7 +535,9 @@ mod tests {
 
         let obj = state.objects.get(&creature).unwrap();
         assert_eq!(
-            obj.counters.get(&CounterType::Minus1Minus1).copied(),
+            obj.counters(Reader::Outside)
+                .get(&CounterType::Minus1Minus1)
+                .copied(),
             Some(2),
             "counter-doubling replacement (CR 614.1a) must double blight's counters"
         );
@@ -598,7 +615,7 @@ mod tests {
                 .objects
                 .get(&theirs)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied(),
             Some(2),
@@ -609,7 +626,7 @@ mod tests {
                 .objects
                 .get(&mine)
                 .unwrap()
-                .counters
+                .counters(Reader::Outside)
                 .contains_key(&CounterType::Minus1Minus1),
             "the controller's creature is untouched when the opponent blights"
         );
@@ -720,7 +737,7 @@ mod tests {
         .expect("the blighting seat chooses its creature");
         assert_eq!(
             state.objects[&creature]
-                .counters
+                .counters(Reader::Outside)
                 .get(&CounterType::Minus1Minus1)
                 .copied(),
             Some(1)

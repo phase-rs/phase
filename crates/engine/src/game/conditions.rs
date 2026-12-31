@@ -6,6 +6,7 @@
 
 use crate::game::combat::AttackTarget;
 use crate::game::game_object::GameObject;
+use crate::game::object_reads::Reader;
 use crate::game::targeting::source_attachment_host;
 use crate::types::ability::{DamageKindFilter, ResolvedAbility};
 use crate::types::card_type::CoreType;
@@ -27,7 +28,11 @@ pub(crate) fn counter_condition_matches(
     minimum: u32,
     maximum: Option<u32>,
 ) -> bool {
-    counter_count_within_bounds(counters.count_in(&obj.counters), minimum, maximum)
+    counter_count_within_bounds(
+        counters.count_in(obj.counters(Reader::Ability)),
+        minimum,
+        maximum,
+    )
 }
 
 /// CR 500.8 + CR 506.1 + CR 506.2: True while the turn's FIRST combat phase is
@@ -54,7 +59,11 @@ pub(crate) fn counter_condition_matches_lki(
     minimum: u32,
     maximum: Option<u32>,
 ) -> bool {
-    counter_count_within_bounds(counters.count_in(&lki.counters), minimum, maximum)
+    counter_count_within_bounds(
+        counters.count_in(lki.counters.read(Reader::Ability)),
+        minimum,
+        maximum,
+    )
 }
 
 /// CR 122.1: Compare an exact counter total against a threshold band. The
@@ -93,8 +102,8 @@ pub(crate) fn eval_chosen_label_is(state: &GameState, source_id: ObjectId, label
         .is_some_and(|chosen| chosen.eq_ignore_ascii_case(label))
 }
 
-/// CR 716.2a: True when the source Class enchantment is at or above the given level.
-/// CR 716.2d: a source with no stored level reads as level 1 (`GameObject::level`),
+/// CR 717.2a: True when the source Class enchantment is at or above the given level.
+/// CR 717.2d: a source with no stored level reads as level 1 (`GameObject::level`),
 /// so a Class copy is gated by its actual level rather than failing every gate.
 /// Does NOT include a battlefield zone guard — callers that require the source to be
 /// on the battlefield (e.g. `replacement.rs`) must apply the guard before calling.
@@ -177,17 +186,17 @@ pub(crate) fn eval_recipient_attacking_owner_target(
     }
 }
 
-/// CR 725.1: True when no player holds the monarch designation.
+/// CR 726.1: True when no player holds the monarch designation.
 pub(crate) fn eval_no_monarch(state: &GameState) -> bool {
     state.monarch.is_none()
 }
 
-/// CR 725.1: True when the given player is the monarch.
+/// CR 726.1: True when the given player is the monarch.
 pub(crate) fn eval_is_monarch(state: &GameState, controller: PlayerId) -> bool {
     state.monarch == Some(controller)
 }
 
-/// CR 726.3: True when the given player has the initiative.
+/// CR 727.3: True when the given player has the initiative.
 pub(crate) fn eval_is_initiative(state: &GameState, controller: PlayerId) -> bool {
     state.initiative == Some(controller)
 }
@@ -272,7 +281,7 @@ pub(crate) fn eval_shares_color_with_most_common_color(
             }
         }
     }
-    let Some(&max) = counts.values().max() else {
+    let Some(&max) = crate::game::extremum::greatest(counts.values()) else {
         return false; // no colored permanent — there is no "most common color"
     };
     // A source color is most-common (or tied) iff its board-wide count equals the
@@ -450,14 +459,15 @@ mod tests {
         let charge = CounterType::Generic("charge".to_string());
         let oil = CounterType::Generic("oil".to_string());
         let obj = state.objects.get_mut(&id).unwrap();
-        obj.counters.insert(charge.clone(), u32::MAX);
+        obj.counters_mut(Reader::Outside)
+            .insert(charge.clone(), u32::MAX);
         assert!(counter_condition_matches(
             obj,
             &CounterMatch::Any,
             0,
             Some(u32::MAX)
         ));
-        obj.counters.insert(oil, 1);
+        obj.counters_mut(Reader::Outside).insert(oil, 1);
         assert!(!counter_condition_matches(
             obj,
             &CounterMatch::Any,

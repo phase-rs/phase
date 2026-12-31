@@ -5,6 +5,7 @@
 //! pipeline, then crosses a turn boundary before checking that the draw ordinal
 //! resets.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::types::ability::EffectKind;
 use engine::types::actions::GameAction;
@@ -32,7 +33,7 @@ fn blue_cost() -> ManaCost {
 
 fn ingenuity_counters(runner: &GameRunner, lady: ObjectId) -> u32 {
     runner.state().objects[&lady]
-        .counters
+        .counters(Reader::Outside)
         .get(&CounterType::Generic("ingenuity".to_string()))
         .copied()
         .unwrap_or(0)

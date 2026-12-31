@@ -7,6 +7,7 @@
 //! CR 508.1: declaring attackers. CR 120.3: damage to players.
 //! CR 202.3: mana value. CR 702.10: haste.
 
+use engine::game::object_reads::Reader;
 use engine::game::players;
 use engine::types::actions::GameAction;
 use engine::types::game_state::GameState;
@@ -85,7 +86,7 @@ fn score_declare_attackers(
         let total_power: f64 = attacks
             .iter()
             .filter_map(|(id, _)| ctx.state.objects.get(id))
-            .map(|obj| obj.power.unwrap_or(0).max(0) as f64)
+            .map(|obj| obj.power(Reader::Outside).unwrap_or(0).max(0) as f64)
             .sum();
 
         // Bonus: 0.5 per attacker + 0.3 per total power, capped at 5.0.
@@ -261,6 +262,9 @@ mod tests {
             waiting_for: WaitingFor::DeclareAttackers {
                 player: AI,
                 valid_attacker_ids: vec![],
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),
@@ -314,8 +318,8 @@ mod tests {
             subtypes: Vec::new(),
         };
         obj.mana_cost = ManaCost::generic(mv);
-        obj.power = Some(mv as i32);
-        obj.toughness = Some(mv as i32);
+        obj.set_power(Some(mv as i32));
+        obj.set_toughness(Some(mv as i32));
         if let Some(k) = kw {
             obj.keywords.push(k);
         }
@@ -337,8 +341,8 @@ mod tests {
             core_types: vec![CoreType::Creature],
             subtypes: Vec::new(),
         };
-        obj.power = Some(power);
-        obj.toughness = Some(power);
+        obj.set_power(Some(power));
+        obj.set_toughness(Some(power));
         state.battlefield.push_back(oid);
         oid
     }
@@ -504,6 +508,9 @@ mod tests {
             waiting_for: WaitingFor::DeclareAttackers {
                 player: AI,
                 valid_attacker_ids: vec![oid],
+                declarer_valid_attacker_ids: vec![],
+                valid_attacker_ids_by_owner: Default::default(),
+                reopened_reason: None,
                 valid_attack_targets: vec![],
                 valid_attack_targets_by_attacker: None,
                 attacker_constraints: Default::default(),

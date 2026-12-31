@@ -4,6 +4,7 @@
 use engine::ai_support::{legal_actions, legal_actions_full};
 use engine::game::game_object::ObjectIncarnationRefExt;
 use engine::game::mana_abilities::is_mana_ability;
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::{play_trace_view, EntryKind};
@@ -932,7 +933,7 @@ fn a_suspended_ancestors_other_mana_ability_is_left_for_the_player_to_tap() {
         .objects
         .get_mut(&pools)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(storage.clone(), 2);
     let outer = composite_costed(runner.state(), pools);
     let inner = composite_costed(runner.state(), prism);
@@ -993,7 +994,12 @@ fn a_suspended_ancestors_other_mana_ability_is_left_for_the_player_to_tap() {
     let state = runner.state();
     assert!(matches!(state.waiting_for, WaitingFor::Priority { .. }));
     assert_eq!(pool_total(state), 1);
-    assert_eq!(state.objects[&pools].counters.get(&storage), Some(&1));
+    assert_eq!(
+        state.objects[&pools]
+            .counters(Reader::Outside)
+            .get(&storage),
+        Some(&1)
+    );
 }
 
 /// The plays and answers the play trace holds, in order.
@@ -1086,7 +1092,7 @@ fn offers_mana_ability_of(state: &GameState, id: ObjectId) -> bool {
         .chain(per_object)
         .any(|action| match action {
             GameAction::ActivateAbility { source_id, .. } => source_id == id,
-            GameAction::TapLandForMana { selection }
+            GameAction::TapLandForMana { selection, .. }
             | GameAction::ActivateManaSource { selection } => selection.source.object_id == id,
             _ => false,
         })
@@ -1098,7 +1104,7 @@ fn set_tapped(runner: &mut GameRunner, id: ObjectId) {
 
 /// Celestial Prism: "{2}, {T}: Add one mana of any color." One mana is all the board can make, so
 /// the Prism's activation, submitted directly, cannot be completed and is reversed (CR 602.2);
-/// Phyrexian Altar's resolved ability stands (CR 733.1).
+/// Phyrexian Altar's resolved ability stands (CR 734.1).
 #[test]
 fn a_window_left_short_of_its_cost_reverses_the_suspended_activation() {
     let Some((mut runner, ids)) = traced(&["Phyrexian Altar", "Grizzly Bears", "Celestial Prism"])
@@ -1422,7 +1428,7 @@ fn filter_land_hybrid_payment_uses_the_active_spend_concession() {
     );
 }
 
-/// CR 733.1: no effect applies as a result of an undone action. Paying the suspended filter
+/// CR 734.1: no effect applies as a result of an undone action. Paying the suspended filter
 /// ability, submitted directly, activates the Signet before the Ruins turns out to be tapped; the
 /// action's events are those of the Ruins' tap alone.
 #[test]
@@ -1467,7 +1473,7 @@ fn a_reversed_activation_emits_no_events() {
     assert_eq!(events.len(), tap_events.len());
 }
 
-/// CR 733.2: after the reversal the player goes on with what the activation was paying for, here
+/// CR 734.2: after the reversal the player goes on with what the activation was paying for, here
 /// the spell's mana payment. The Lens's "{1}, {T}" is submitted directly.
 #[test]
 fn a_reversal_inside_a_spells_payment_returns_to_that_payment() {
@@ -1863,7 +1869,7 @@ fn an_amount_answer_that_cannot_be_carried_out_reverses_the_activation() {
         .objects
         .get_mut(&pools)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(storage.clone(), 2);
     let opener = composite_costed(runner.state(), pools);
     assert!(
@@ -1884,7 +1890,12 @@ fn an_amount_answer_that_cannot_be_carried_out_reverses_the_activation() {
 
     let state = runner.state();
     assert!(at_priority(state), "{:?}", state.waiting_for);
-    assert_eq!(state.objects[&pools].counters.get(&storage), Some(&2));
+    assert_eq!(
+        state.objects[&pools]
+            .counters(Reader::Outside)
+            .get(&storage),
+        Some(&2)
+    );
     assert!(pool(state).is_empty());
     assert!(trace(state).is_empty(), "{:?}", trace(state));
 }
@@ -1993,7 +2004,7 @@ fn a_selection_spent_inside_the_window_reverses_the_activation() {
     assert_eq!(trace(state), [altar, pick, color(ManaType::Black)]);
 }
 
-/// Cancelling the Prism nested in the Pools' window reverses the Prism alone (CR 733.1); the
+/// Cancelling the Prism nested in the Pools' window reverses the Prism alone (CR 734.1); the
 /// Pools' activation, submitted directly, decides its payment again, and the Altar's {R} pays its
 /// {1}.
 #[test]
@@ -2014,7 +2025,7 @@ fn an_inner_cancel_continues_the_outer_activation() {
         .objects
         .get_mut(&pools)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(storage.clone(), 2);
     let outer = composite_costed(runner.state(), pools);
     let inner = composite_costed(runner.state(), prism);
@@ -2059,7 +2070,12 @@ fn an_inner_cancel_continues_the_outer_activation() {
         "the Pools' activation went on: {:?}",
         state.waiting_for
     );
-    assert_eq!(state.objects[&pools].counters.get(&storage), Some(&1));
+    assert_eq!(
+        state.objects[&pools]
+            .counters(Reader::Outside)
+            .get(&storage),
+        Some(&1)
+    );
     assert_eq!(pool_total(state), 1);
     assert_eq!(state.players[0].mana_pool.count_color(ManaType::Red), 0);
     assert!(!state.objects[&prism].tapped);
@@ -2076,7 +2092,7 @@ fn an_inner_cancel_continues_the_outer_activation() {
 
 /// The Lens's own tap funds one mana of the Prism nested in the window of the Lens's "{1}, {T}",
 /// submitted directly. Cancelling the Prism leaves the Lens's suspended ability unpayable
-/// (CR 118.3), so it is reversed with it; the Lens's completed tap stands (CR 733.1).
+/// (CR 118.3), so it is reversed with it; the Lens's completed tap stands (CR 734.1).
 #[test]
 fn an_inner_cancel_reverses_an_outer_activation_it_leaves_unpayable() {
     let Some((mut runner, ids)) = traced(&[
@@ -2168,7 +2184,7 @@ fn mimic_board_after_rishkar_leaves() -> Option<MimicBoard> {
         .objects
         .get_mut(&marvin)
         .unwrap()
-        .counters
+        .counters_mut(Reader::Outside)
         .insert(CounterType::Plus1Plus1, 1);
     engine::game::layers::evaluate_layers(runner.state_mut());
     let begun_at = granted(runner.state(), marvin, prismite);
@@ -2221,7 +2237,7 @@ fn a_suspended_mana_ability_cannot_be_activated_again_where_it_has_moved() {
 }
 
 /// Bog Initiate's ability, now where the suspended one was activated, is another ability
-/// (CR 605.3c); cancelling afterwards withdraws the suspended "{2}" alone (CR 733.1).
+/// (CR 605.3c); cancelling afterwards withdraws the suspended "{2}" alone (CR 734.1).
 #[test]
 fn another_ability_where_the_suspended_one_was_is_activated_and_survives_its_cancel() {
     let Some(mut board) = mimic_board_after_rishkar_leaves() else {
@@ -2382,7 +2398,10 @@ fn quicksilver_elemental_pays_only_its_own_activation_with_blue() {
     add_test_mana(&mut dragon_control, P0, dragon, &[ManaType::Red]);
     dragon_control.activate(dragon, dragon_index).resolve();
     assert_eq!(pool(dragon_control.state()), pool(runner.state()));
-    assert_eq!(dragon_control.state().objects[&dragon].power, Some(6));
+    assert_eq!(
+        dragon_control.state().objects[&dragon].power(Reader::Outside),
+        Some(6)
+    );
     assert!(dragon_control.state().stack.is_empty() && at_priority(dragon_control.state()));
 
     assert!(can_activate_ability_now(
@@ -2421,8 +2440,14 @@ fn quicksilver_elemental_pays_only_its_own_activation_with_blue() {
         act(&mut runner, GameAction::PassPriority);
     }
     assert!(at_priority(runner.state()));
-    assert_eq!(runner.state().objects[&elemental].power, Some(4));
-    assert_eq!(runner.state().objects[&dragon].power, Some(5));
+    assert_eq!(
+        runner.state().objects[&elemental].power(Reader::Outside),
+        Some(4)
+    );
+    assert_eq!(
+        runner.state().objects[&dragon].power(Reader::Outside),
+        Some(5)
+    );
     let pool = &runner.state().players[P0.0 as usize].mana_pool;
     assert_eq!(pool.total(), 1);
     assert_eq!(pool.count_where(|unit| unit.color == ManaType::Green), 1);
@@ -2623,7 +2648,10 @@ fn quicksilver_elemental_auto_assigns_island_blue_to_green() {
     assert_eq!(pool_total(runner.state()), 0);
     assert_eq!(runner.state().stack.len(), 1);
     runner.pass_both_players();
-    assert_eq!(runner.state().objects[&elemental].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&elemental].power(Reader::Outside),
+        Some(4)
+    );
     assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
 }
 
@@ -2684,7 +2712,7 @@ fn quicksilver_elemental_manual_payment_keeps_the_pinned_treasure() {
     runner.pass_both_players();
     assert_eq!(
         runner.state().objects[&elemental]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Plus1Plus1),
         Some(&1)
     );
@@ -2726,7 +2754,10 @@ fn quicksilver_elemental_auto_uses_both_boilerworks_units() {
     assert_eq!(pool_total(runner.state()), 0);
     assert_eq!(runner.state().stack.len(), 1);
     runner.pass_both_players();
-    assert_eq!(runner.state().objects[&elemental].power, Some(4));
+    assert_eq!(
+        runner.state().objects[&elemental].power(Reader::Outside),
+        Some(4)
+    );
     assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
 }
 
@@ -2768,8 +2799,14 @@ fn quicksilver_elemental_auto_reserves_aqueduct_blue_for_green() {
     assert_eq!(pool(runner.state()), vec![(ManaType::Black, 1)]);
     assert_eq!(runner.state().stack.len(), 1);
     runner.pass_both_players();
-    assert_eq!(runner.state().objects[&elemental].power, Some(4));
-    assert_eq!(runner.state().objects[&elemental].toughness, Some(5));
+    assert_eq!(
+        runner.state().objects[&elemental].power(Reader::Outside),
+        Some(4)
+    );
+    assert_eq!(
+        runner.state().objects[&elemental].toughness(Reader::Outside),
+        Some(5)
+    );
     assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
 }
 
@@ -3238,7 +3275,7 @@ fn grell_philosopher_rechecks_restricted_mana_after_nexus_leaves() {
             // CR 611.2c: the Bears retain the grant after ceasing to be a Horror.
             assert_eq!(
                 runner.state().objects[&bears]
-                    .counters
+                    .counters(Reader::Outside)
                     .get(&CounterType::Generic("charge".into())),
                 Some(&1)
             );
@@ -3354,8 +3391,14 @@ fn grell_philosopher_concession_follows_ordinary_and_inline_granted_abilities() 
     add_test_mana(&mut native_control, P0, horror, &[ManaType::Black]);
     native_control.activate(horror, native).resolve();
     assert_eq!(pool(native_control.state()), pool(runner.state()));
-    assert_eq!(native_control.state().objects[&horror].power, Some(2));
-    assert_eq!(native_control.state().objects[&horror].toughness, Some(3));
+    assert_eq!(
+        native_control.state().objects[&horror].power(Reader::Outside),
+        Some(2)
+    );
+    assert_eq!(
+        native_control.state().objects[&horror].toughness(Reader::Outside),
+        Some(3)
+    );
     assert!(native_control.state().stack.is_empty() && at_priority(native_control.state()));
 
     let mut spell_attempt = GameRunner::from_state(runner.state().clone());
@@ -3424,7 +3467,7 @@ fn grell_philosopher_concession_follows_ordinary_and_inline_granted_abilities() 
     runner.pass_both_players();
     assert_eq!(
         runner.state().objects[&horror]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("charge".into())),
         Some(&1)
     );
@@ -3455,7 +3498,7 @@ fn grell_philosopher_concession_follows_ordinary_and_inline_granted_abilities() 
     runner.activate(horror, turret_index).resolve();
     assert_eq!(
         runner.state().objects[&horror]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("charge".into())),
         Some(&2)
     );
@@ -3550,13 +3593,19 @@ fn grell_philosopher_does_not_enroll_an_identical_grant_from_another_source() {
     add_test_mana(&mut unqualified_control, P0, kraj, &[ManaType::Red]);
     unqualified_control.activate(kraj, unqualified).resolve();
     assert_eq!(pool(unqualified_control.state()), pool(runner.state()));
-    assert_eq!(unqualified_control.state().objects[&kraj].power, Some(5));
+    assert_eq!(
+        unqualified_control.state().objects[&kraj].power(Reader::Outside),
+        Some(5)
+    );
     assert!(
         unqualified_control.state().stack.is_empty() && at_priority(unqualified_control.state())
     );
 
     runner.activate(kraj, qualified).resolve();
-    assert_eq!(runner.state().objects[&kraj].power, Some(5));
+    assert_eq!(
+        runner.state().objects[&kraj].power(Reader::Outside),
+        Some(5)
+    );
     assert!(runner.state().stack.is_empty() && at_priority(runner.state()));
 }
 
@@ -3652,7 +3701,7 @@ fn grell_philosopher_concession_keeps_the_original_beneficiary_after_control_cha
     runner.activate(horror, grant_index).resolve();
     assert_eq!(
         runner.state().objects[&horror]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("charge".into())),
         Some(&1)
     );
@@ -3668,7 +3717,7 @@ fn grell_philosopher_concession_keeps_the_original_beneficiary_after_control_cha
     runner.activate(horror, grant_index).resolve();
     assert_eq!(
         runner.state().objects[&horror]
-            .counters
+            .counters(Reader::Outside)
             .get(&CounterType::Generic("charge".into())),
         Some(&2)
     );

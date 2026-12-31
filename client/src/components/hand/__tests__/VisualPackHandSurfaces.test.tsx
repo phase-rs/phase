@@ -25,6 +25,7 @@ import { OpponentHand } from "../OpponentHand.tsx";
 
 vi.mock("../../../game/dispatch.ts", () => ({
   dispatchAction: vi.fn(),
+  dispatchActionWithOutcome: vi.fn(async () => ({ status: "applied" })),
   dispatchInteraction: vi.fn(),
 }));
 vi.mock("../../../hooks/useCardImage.ts", () => ({
@@ -183,6 +184,8 @@ describe("visual-pack owned hand surfaces", () => {
         hoverY={0}
         marginLeft={0}
         zIndex={1}
+        slimBar={false}
+        expanded={false}
       />,
     );
 
@@ -341,6 +344,7 @@ it("gates the drawer face before pickup and the companion face while admitted", 
     <CompanionFanCard
       companion={{ card: { card: { name, scryfall_oracle_id: oracleId }, count: 1 }, used: false, printing: projected ? printing : undefined }}
       canActivate={false} theme={ZONE_THEME.companion} rotation={0} arcOffset={0} restingY={0} hoverY={0} marginLeft={0} zIndex={1}
+      slimBar={false} expanded={false}
     />
   );
   const { rerender, container } = render(companion(true));

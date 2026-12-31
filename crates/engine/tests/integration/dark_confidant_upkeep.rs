@@ -38,6 +38,7 @@
 //! The new `effect_context_object` path and the `last_revealed_ids` target
 //! injection therefore do not double-bind for this card.
 
+use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -175,7 +176,7 @@ fn conclave_mentor_dies_trigger_gains_life_equal_to_its_power() {
         .objects
         .get(&mentor)
         .unwrap()
-        .power
+        .power(Reader::Outside)
         .expect("Conclave Mentor has a power");
     assert_eq!(mentor_power, 2, "precondition: Conclave Mentor is a 2/1");
 

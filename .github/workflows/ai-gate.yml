@@ -15,6 +15,12 @@ on:
     - cron: "0 9 * * *"
   workflow_dispatch:
 
+# A new push to a pull request replaces its running gate. Nightly and manual runs
+# are grouped by run id, so nothing cancels them.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   issues: write

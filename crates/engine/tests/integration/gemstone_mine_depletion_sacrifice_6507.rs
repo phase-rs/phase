@@ -16,7 +16,10 @@
 //!   sacrifices the TRIGGERING Mountain instead of the source enchantment
 //!   (test 5 — both zone assertions flip).
 
+use engine::ai_support::legal_actions;
 use engine::database::card_db::CardDatabase;
+use engine::game::object_reads::Reader;
+use engine::game::perf_counters;
 use engine::game::scenario::{GameScenario, P0};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::Effect;
@@ -41,7 +44,7 @@ const REVELATION_OF_POWER_ORACLE: &str = "Target creature gets +2/+2 until end o
 
 fn counter_count(runner: &engine::game::scenario::GameRunner, id: ObjectId, counter: &str) -> u32 {
     runner.state().objects[&id]
-        .counters
+        .counters(Reader::Outside)
         .get(&parse_counter_type(counter))
         .copied()
         .unwrap_or(0)
@@ -285,6 +288,21 @@ fn peat_bog_merged_death_during_autopayment_draws_once() {
         .expect("merge Gemrazer under Peat Bog");
     runner.advance_until_stack_empty();
     assert_eq!(runner.state().objects[&bog].merged_components.len(), 2);
+    // CR 731.3: each part of a merged permanent goes to a zone of its own, so its sacrifice is
+    // tried on a copy even with no effect that watches it. The same land unmerged isn't.
+    let copies = |merged: bool| {
+        let mut unpaid = runner.state().clone();
+        unpaid.players[P0.0 as usize].mana_pool.clear();
+        let land = unpaid.objects.get_mut(&bog).expect("the land");
+        assert!(!land.tapped);
+        if !merged {
+            land.merged_components.clear();
+        }
+        perf_counters::reset();
+        legal_actions(&unpaid);
+        perf_counters::snapshot().state_clone_for_legality
+    };
+    assert!(copies(true) > copies(false));
 
     runner.cast(day).target_object(bog).resolve();
     assert!(runner.state().delayed_triggers.iter().any(|watcher| {
@@ -374,6 +392,11 @@ fn source_counter_rider_sacrifices_source_not_triggering_object() {
             _ => break,
         }
     }
+
+    // CR 608.2d: the search asks for its zones first; branch 0 is every listed zone.
+    runner
+        .act(GameAction::ChooseBranch { index: 0 })
+        .expect("the zone choice is answered");
 
     // Reach-guard: the trigger body ran through the counter placement AND the
     // sacrifice gate — the "If you do" search prompt only surfaces after a
