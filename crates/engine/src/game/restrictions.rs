@@ -575,7 +575,8 @@ pub(crate) fn spell_cast_record_for(
 
 /// CR 106.3 + CR 601.2i: refuse a save that lacks the sources of the mana spent on a spell
 /// this turn, or of mana still in a pool, when an ability in the game, or on a card it can
-/// bring in, may ask. Mana in a pool may be from an earlier turn.
+/// bring in, may ask. Mana in a pool may be from an earlier turn. A spell still being cast
+/// counts whether or not mana was spent on it yet.
 pub(crate) fn validate_legacy_mana_sources(
     state: &crate::types::game_state::GameState,
     outside: super::effects::deal_damage::OutsideCards<'_>,
@@ -584,16 +585,22 @@ pub(crate) fn validate_legacy_mana_sources(
     use crate::types::ability::{
         quantity_expr_grammar_any, FilterGrammarNode, FilterProp, StaticCondition,
     };
+    use crate::types::game_state::StackEntryKind;
+    use crate::types::mana::ManaPool;
 
     let unrecorded_cast = state
         .spells_cast_this_turn_by_player
         .values()
         .flatten()
         .any(|record| record.mana_source_types.is_none());
-    let unrecorded_mana = state
-        .players
+    // CR 601.2a: a spell is on the stack from the start of its casting, before anything is paid.
+    let casting = state
+        .stack
         .iter()
-        .any(|player| player.mana_pool.has_unrecorded_mana());
+        .any(|entry| matches!(entry.kind, StackEntryKind::Spell { .. }));
+    let mut pools = state.players.iter().map(|player| &player.mana_pool);
+    let unrecorded_mana = pools.clone().all(ManaPool::lacks_sources)
+        && (casting || pools.any(|pool| !pool.is_empty()));
     let probe = HistoryReaderProbe {
         static_condition: Some(|condition| {
             condition.any_leaf(|leaf| {

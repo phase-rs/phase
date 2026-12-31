@@ -30202,8 +30202,9 @@ pub enum PersistedRestoreError {
     #[error("RESTORE_INCOMPATIBLE_ATTACK_REQUIREMENTS: This saved game was made during combat by an earlier version of the game that did not record which creatures had to attack. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save from before attackers were declared or start a new game.")]
     LegacyAttackRequirementsNotRestorable,
     /// CR 106.3 + CR 601.2i: a save written before the game recorded what made mana, with
-    /// a spell cast this turn or mana still in a pool, and an ability that may ask.
-    #[error("RESTORE_INCOMPATIBLE_CAST_MANA_SOURCES: This saved game was made by an earlier version of the game that did not record what made the mana spent on spells this turn or still unspent. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save made before the first spell of a turn was cast, while no player had unspent mana, or start a new game.")]
+    /// a spell cast this turn or still being cast, or mana still in a pool, and an ability
+    /// that may ask.
+    #[error("RESTORE_INCOMPATIBLE_CAST_MANA_SOURCES: This saved game was made by an earlier version of the game that did not record what made the mana spent on spells this turn or still unspent. An ability in this game, or a card it can bring in, may need to know that, so the game cannot be continued. Load a save made before anyone started to cast a spell that turn, while no player had unspent mana, or start a new game.")]
     LegacyCastManaSourcesNotRestorable,
     /// CR 608.2i: A game-long recipient look-back cannot be reconstructed
     /// from the current turn's journal or an object's per-kind latch.

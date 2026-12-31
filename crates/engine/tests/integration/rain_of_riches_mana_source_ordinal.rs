@@ -595,8 +595,8 @@ fn pay_with_help(runner: &mut GameRunner, spell: ObjectId, generic: u32) {
     assert!(untapped(runner, P1, "Mountain").is_empty());
 }
 
-/// P0 casts `spell`, and P1 commits to pay `generic` of its cost.
-fn ask_for_help(runner: &mut GameRunner, spell: ObjectId, generic: u32) {
+/// P0 starts to cast `spell`.
+fn start_cast(runner: &mut GameRunner, spell: ObjectId) {
     let card_id = runner.state().objects[&spell].card_id;
     runner
         .act(GameAction::CastSpell {
@@ -606,6 +606,11 @@ fn ask_for_help(runner: &mut GameRunner, spell: ObjectId, generic: u32) {
             payment_mode: CastPaymentMode::Auto,
         })
         .expect("cast the spell");
+}
+
+/// P0 casts `spell`, and P1 commits to pay `generic` of its cost.
+fn ask_for_help(runner: &mut GameRunner, spell: ObjectId, generic: u32) {
+    start_cast(runner, spell);
     loop {
         let action = match &runner.state().waiting_for {
             WaitingFor::AssistChoosePlayer { .. } => {
@@ -1198,6 +1203,14 @@ fn released_save_with_unspent_mana() -> serde_json::Value {
     ))
 }
 
+/// The save the released v0.153.0 wrote with a Treasure's mana spent on Soulblast, while P0
+/// orders the creatures its cost sacrifices.
+fn released_save_while_paying() -> serde_json::Value {
+    unpack(include_bytes!(
+        "../fixtures/rain_of_riches_v0_153_paying_save.json.gz"
+    ))
+}
+
 fn unpack(packed: &[u8]) -> serde_json::Value {
     serde_json::from_reader(flate2::read::GzDecoder::new(packed)).expect("the save is JSON")
 }
@@ -1208,6 +1221,33 @@ fn save(state: &GameState) -> serde_json::Value {
 
 fn restore(save: serde_json::Value) -> Result<GameState, PersistedRestoreError> {
     load(serde_json::from_value(save).expect("the save decodes"))
+}
+
+/// `state` written out and loaded, and only captured and loaded.
+fn reload(state: &GameState) -> [GameRunner; 2] {
+    let captured = PersistedGameState::capture(state.clone());
+    [restore(save(state)), load(captured)]
+        .map(|loaded| GameRunner::from_state(loaded.expect("a current save loads")))
+}
+
+/// Take from a saved `state` what versions before mana sources were recorded didn't write.
+fn forget_sources(state: &mut serde_json::Value) {
+    for player in state["players"].as_array_mut().expect("players") {
+        player["mana_pool"]
+            .as_object_mut()
+            .expect("a pool")
+            .remove("sources")
+            .expect("a current save always has the record");
+    }
+}
+
+fn assert_refused_without_sources(state: &GameState) {
+    let mut old = save(state);
+    forget_sources(&mut old["state"]);
+    assert_eq!(
+        restore(old).err(),
+        Some(PersistedRestoreError::LegacyCastManaSourcesNotRestorable)
+    );
 }
 
 /// Load `save` with the current card definitions, as the client does.
@@ -1246,14 +1286,126 @@ fn a_released_save_with_unspent_mana_is_refused_while_rain_can_ask() {
     );
 }
 
-/// Without mana spent this turn or unspent, or without a card that asks, nothing is missing.
+/// CR 601.2h: the Treasure's mana has left the pool, and the cast isn't recorded yet.
+#[test]
+fn a_released_save_made_while_paying_is_refused_while_rain_can_ask() {
+    let old = released_save_while_paying();
+    assert_eq!(
+        old["state"]["spells_cast_this_turn_by_player"],
+        serde_json::json!({})
+    );
+    for player in old["state"]["players"].as_array().expect("players") {
+        assert_eq!(player["mana_pool"], serde_json::json!({ "mana": [] }));
+    }
+    assert_eq!(
+        restore(old).err(),
+        Some(PersistedRestoreError::LegacyCastManaSourcesNotRestorable)
+    );
+}
+
+/// The board of the released save made while paying, played and saved by this version.
+#[test]
+fn a_save_made_while_paying_keeps_what_made_the_mana() {
+    let mut scenario = board_with_rain(5);
+    for name in ["Upwelling", "Grizzly Bears", "Llanowar Elves"] {
+        scenario.add_real_card(P0, name, Zone::Battlefield, db());
+    }
+    let rich = hand(&mut scenario, P0, "Strike It Rich");
+    let soulblast = hand(&mut scenario, P0, "Soulblast");
+    let mut runner = scenario.build();
+    strike_it_rich(&mut runner, P0, &[rich]);
+    advance_to_turn(&mut runner, P1);
+    advance_to_turn(&mut runner, P0);
+    crack(&mut runner, P0, 1);
+    advance_to_phase(&mut runner, Phase::PostCombatMain);
+    tap_mountains(&mut runner, P0, 5);
+    start_cast(&mut runner, soulblast);
+    assert_eq!(runner.state().players[0].mana_pool.total(), 0);
+
+    for mut runner in reload(runner.state()) {
+        let WaitingFor::PayCost { choices, .. } = &runner.state().waiting_for else {
+            panic!("{:?}", runner.state().waiting_for);
+        };
+        let cards = choices.clone();
+        assert_eq!(cards.len(), 2);
+        runner
+            .act(GameAction::SelectCards { cards })
+            .expect("order the sacrificed creatures");
+        assert_eq!(cascade_triggers(&runner, soulblast), 1);
+    }
+}
+
+/// CR 616.1: P1 has paid with a Treasure. P0 is paying with Buried Treasure, which both P0's
+/// Rest in Peace and P1's Dauthi Voidwalker would exile, so P0 chooses one.
+#[test]
+fn a_save_made_after_a_helper_paid_keeps_what_made_the_mana() {
+    let mut scenario = board_with_rain(1);
+    for (player, name) in [
+        (P0, "Rest in Peace"),
+        (P0, "Buried Treasure"),
+        (P1, "Dauthi Voidwalker"),
+    ] {
+        scenario.add_real_card(player, name, Zone::Battlefield, db());
+    }
+    let theirs = hand(&mut scenario, P1, "Strike It Rich");
+    let huddle = hand(&mut scenario, P0, "Huddle Up");
+    let mut runner = scenario.build();
+    advance_to_turn(&mut runner, P1);
+    strike_it_rich(&mut runner, P1, &[theirs]);
+    advance_to_turn(&mut runner, P0);
+    ask_for_help(&mut runner, huddle, 1);
+    let state = runner.state();
+    let WaitingFor::ReplacementChoice { player, .. } = state.waiting_for else {
+        panic!("{:?}", state.waiting_for);
+    };
+    assert_eq!(player, P0);
+    assert!(treasures(&runner, P1).is_empty());
+    assert!(state
+        .players
+        .iter()
+        .all(|player| player.mana_pool.is_empty()));
+
+    assert_refused_without_sources(state);
+    for mut runner in reload(state) {
+        runner
+            .act(GameAction::ChooseReplacement { index: 0 })
+            .expect("P0 chooses what exiles Buried Treasure");
+        while runner.state().pending_cast.is_some() {
+            runner
+                .act(GameAction::PassPriority)
+                .expect("finish the payment");
+        }
+        assert_eq!(cascade_triggers(&runner, huddle), 1);
+    }
+}
+
+/// A current game in which no mana was made yet records its sources all the same.
+#[test]
+fn a_save_made_before_any_mana_loads_while_a_spell_is_cast() {
+    let mut scenario = board_with_rain(2);
+    let strike = hand(&mut scenario, P0, "Lightning Strike");
+    let mut runner = scenario.build();
+    start_cast(&mut runner, strike);
+    assert!(matches!(
+        runner.state().waiting_for,
+        WaitingFor::TargetSelection { .. }
+    ));
+    assert_refused_without_sources(runner.state());
+    reload(runner.state());
+}
+
+/// Without a cast or unspent mana, or without a card that asks, nothing is missing.
 #[test]
 fn other_released_saves_load() {
     let mut no_cast = released_save();
     no_cast["state"]["spells_cast_this_turn_by_player"] = serde_json::json!({});
     restore(no_cast).expect("no spell was cast this turn");
 
-    for (old, unspent) in [(released_save(), 0), (released_save_with_unspent_mana(), 1)] {
+    for (old, unspent) in [
+        (released_save(), 0),
+        (released_save_with_unspent_mana(), 1),
+        (released_save_while_paying(), 0),
+    ] {
         let text = old.to_string().replace("Rain of Riches", "Upwelling");
         let mut no_rain: serde_json::Value = serde_json::from_str(&text).expect("still JSON");
         for object in no_rain["state"]["objects"]
@@ -1330,52 +1482,6 @@ fn a_current_save_with_mana_from_a_copy_that_ceased_to_exist_loads() {
     assert_eq!(loaded.players[0].mana_pool.total(), 2);
 }
 
-/// CR 702.126a: a Treasure tapped for improvise makes no mana, but the Mountain does.
-#[test]
-fn an_old_save_paused_while_improvising_is_refused_only_for_its_mana() {
-    let mut scenario = board_with_rain(5);
-    let rich = hand(&mut scenario, P0, "Strike It Rich");
-    let blast = hand(&mut scenario, P0, "Bottle-Cap Blast");
-    let mut runner = scenario.build();
-    strike_it_rich(&mut runner, P0, &[rich]);
-    let treasure = treasures(&runner, P0)[0];
-    let card_id = runner.state().objects[&blast].card_id;
-    for action in [
-        GameAction::CastSpell {
-            object_id: blast,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Manual,
-        },
-        GameAction::SelectTargets {
-            targets: vec![TargetRef::Player(P1)],
-        },
-        GameAction::TapForConvoke {
-            object_id: treasure,
-            mana_type: ManaType::Colorless,
-        },
-    ] {
-        runner.act(action).expect("pay with improvise");
-    }
-    for (mountains, refused) in [
-        (0, None),
-        (
-            1,
-            Some(PersistedRestoreError::LegacyCastManaSourcesNotRestorable),
-        ),
-    ] {
-        tap_mountains(&mut runner, P0, mountains);
-        assert_eq!(runner.state().players[0].mana_pool.total(), 1 + mountains);
-        let mut old = save(runner.state());
-        old["state"]["players"][0]["mana_pool"]
-            .as_object_mut()
-            .expect("a pool")
-            .remove("sources")
-            .expect("a current save always has the record");
-        assert_eq!(restore(old).err(), refused);
-    }
-}
-
 /// The board a paused payment falls back to is a game too.
 #[test]
 fn a_recovery_board_without_the_record_is_refused() {
@@ -1387,18 +1493,18 @@ fn a_recovery_board_without_the_record_is_refused() {
     let current = save(&with_recovered_payment_board(runner.state().clone()));
     restore(current.clone()).expect("a current save records that no Treasure made the mana");
 
-    for (holder, record) in [
-        ("spells_cast_this_turn_by_player/0/0", "mana_source_types"),
-        ("players/0/mana_pool", "sources"),
-    ] {
+    for record in ["mana_source_types", "sources"] {
         let mut old = current.clone();
-        old.pointer_mut(&format!(
-            "/state/payment_transaction/recovered/state/{holder}"
-        ))
-        .and_then(serde_json::Value::as_object_mut)
-        .expect("the recovery board has the cast and the mana")
-        .remove(record)
-        .expect("a current save always has the record");
+        let board = &mut old["state"]["payment_transaction"]["recovered"]["state"];
+        if record == "sources" {
+            forget_sources(board);
+        } else {
+            board["spells_cast_this_turn_by_player"]["0"][0]
+                .as_object_mut()
+                .expect("the recovery board has the cast")
+                .remove(record)
+                .expect("a current save always has the record");
+        }
         assert_eq!(
             restore(old).err(),
             Some(PersistedRestoreError::LegacyCastManaSourcesNotRestorable),

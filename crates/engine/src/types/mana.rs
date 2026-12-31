@@ -689,7 +689,7 @@ impl From<ManaPool> for ManaPoolWire {
 /// [`Self::first_pinned_where`] or [`Self::unit_by_pip`], each of which answers
 /// at the minimum matching slot. Every other reader (counts, `any`/`all`, pip
 /// membership) reads [`Self::shapes`] or an operation built on it.
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[cfg_attr(not(feature = "test-support"), derive(Clone))]
 #[serde(from = "ManaPoolWire", into = "ManaPoolWire")]
 pub struct ManaPool {
@@ -697,8 +697,20 @@ pub struct ManaPool {
     next_slot: u64,
     provenance: PoolProvenance,
     /// In pip order: a unit's record is its source's latest at or before the unit's pip.
-    /// `None` if nothing recorded them: no unit was inserted yet, or an old save was loaded.
+    /// `None` only if this was loaded without them and no mana was added since.
     sources: Option<Vec<ManaProduction>>,
+}
+
+impl Default for ManaPool {
+    fn default() -> Self {
+        ManaPool {
+            entries: Vec::new(),
+            next_slot: 0,
+            provenance: PoolProvenance::default(),
+            // Not `None`, which would make a new game look like an old save.
+            sources: Some(Vec::new()),
+        }
+    }
 }
 
 // Counts the slots a copy does not share with its original.
@@ -835,10 +847,9 @@ impl ManaPool {
             .map(|made| &mut made.source)
     }
 
-    /// Whether this holds mana loaded from a save that didn't record what made it. Payments
-    /// by convoke, improvise and delve aren't mana (CR 702.51a, CR 702.126a, CR 702.66a).
-    pub(crate) fn has_unrecorded_mana(&self) -> bool {
-        self.sources.is_none() && self.produced_mana_total() > 0
+    /// Whether this was loaded from a save that didn't record what made mana.
+    pub(crate) fn lacks_sources(&self) -> bool {
+        self.sources.is_none()
     }
 
     fn push_merged(&mut self, unit: ManaUnit) -> PoolSlot {
@@ -1140,7 +1151,6 @@ impl ManaPool {
 
     pub fn clear(&mut self) {
         self.entries.clear();
-        self.sources = None;
     }
 
     /// CR 500.5 + CR 703.4q: End-of-combat retention expires before constructing
