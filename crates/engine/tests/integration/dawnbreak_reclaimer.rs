@@ -238,3 +238,50 @@ fn dawnbreak_reclaimer_empty_first_choice_lets_the_controller_pick_the_second_ch
     assert_eq!(object.zone, Zone::Battlefield);
     assert_eq!(object.controller, P0);
 }
+
+/// CR 800.4a: the only opponent with a creature card in their graveyard leaves while the controller
+/// is choosing it. As with no such card from the start, another opponent still chooses from the
+/// controller's graveyard.
+#[test]
+fn dawnbreak_reclaimer_goes_on_to_the_second_choice_when_the_first_leaves_with_its_owner() {
+    let p2 = PlayerId(2);
+    let mut scenario = GameScenario::new_n_player(3, 42);
+    scenario.at_phase(Phase::PreCombatMain);
+    let first = scenario
+        .add_creature_to_graveyard(P1, "Opponent Graveyard Creature", 2, 2)
+        .id();
+    let second = scenario
+        .add_creature_to_graveyard(P0, "Controller Graveyard Creature", 3, 3)
+        .id();
+    let source = scenario.add_basic_land(P0, ManaColor::White);
+    let mut runner = scenario.build();
+
+    let definition = parse_effect_chain(ORACLE, AbilityKind::Spell);
+    let ability = build_resolved_from_def(&definition, source, P0);
+    resolve_ability_chain(runner.state_mut(), &ability, &mut Vec::new(), 0)
+        .expect("Dawnbreak's first choice reaches the interactive resolver");
+    assert!(matches!(
+        &runner.state().waiting_for,
+        WaitingFor::ChooseFromZoneChoice { player: P0, cards, .. } if *cards == [first]
+    ));
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a player may concede at any time");
+
+    match &runner.state().waiting_for {
+        WaitingFor::ChooseFromZoneChoice { player, cards, .. } => {
+            assert_eq!(*player, p2, "the opponent who is left chooses");
+            assert_eq!(cards, &vec![second]);
+        }
+        other => panic!("expected the second graveyard choice, got {other:?}"),
+    }
+    runner
+        .act(GameAction::SelectCards {
+            cards: vec![second],
+        })
+        .expect("P2 chooses from the controller's graveyard");
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: true })
+        .expect("the controller may return the chosen card");
+    assert_eq!(runner.state().objects[&second].zone, Zone::Battlefield);
+}

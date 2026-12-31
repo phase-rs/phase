@@ -12,6 +12,8 @@ use engine::types::player::PlayerId;
 use engine::types::resolution::LookEvidence;
 use engine::types::zones::Zone;
 
+use crate::support::left_the_game;
+
 const P2: PlayerId = PlayerId(2);
 const PORTENT: &str = "Look at the top three cards of target player's library, then put them back in any order. You may have that player shuffle.\nDraw a card at the beginning of the next turn's upkeep.";
 const GONTI: &str = "Deathtouch\nWhen Gonti enters, look at the top four cards of target opponent's library, exile one of them face down, then put the rest on the bottom of that library in a random order. You may cast that card for as long as it remains exiled, and mana of any type can be spent to cast that spell.";
@@ -161,7 +163,7 @@ fn portent_finishes_when_the_looked_at_library_owner_concedes() {
     );
     assert_portent_steps(&runner, 0);
     for card in &cards {
-        assert_eq!(runner.state().objects[card].zone, Zone::Exile);
+        assert!(left_the_game(runner.state(), *card));
     }
 
     runner
@@ -272,7 +274,7 @@ fn gonti_trigger_finishes_when_the_looked_at_library_owner_concedes() {
     );
     assert!(runner.state().resolving_stack_entry.is_none());
     for card in &cards {
-        assert_eq!(runner.state().objects[card].zone, Zone::Exile);
+        assert!(left_the_game(runner.state(), *card));
         assert!(!runner.state().library_of(P1).contains(card));
     }
 }

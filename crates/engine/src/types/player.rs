@@ -1,6 +1,7 @@
 pub use phase_ast::types::player::*;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +13,7 @@ use super::identifiers::ObjectId;
 use super::mana::{ManaColor, ManaPool};
 
 use crate::game::deck_loading::DeckEntry;
+use crate::game::game_object::GameObject;
 
 /// `skip_serializing_if` for zero-default turn-window counters: omitting them
 /// at rest keeps the StateUpdate wire shape identical to upstream (fixture +
@@ -73,6 +75,31 @@ pub struct CompanionInfo {
     pub printing: DisplayOnly<Option<SharedPrinting>>,
 }
 
+/// CR 800.4a: an object as it was when it left the game with its owner.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct DepartedObject(Arc<GameObject>);
+
+impl DepartedObject {
+    pub(crate) fn new(object: GameObject) -> Self {
+        Self(Arc::new(object))
+    }
+
+    pub(crate) fn object(&self) -> &GameObject {
+        &self.0
+    }
+}
+
+/// The record is written once and never changes, so the occurrence it is of identifies it. Its
+/// fields are not compared: the decoder leaves out what the engine derives for live objects.
+impl PartialEq for DepartedObject {
+    fn eq(&self, other: &Self) -> bool {
+        (self.0.id, self.0.incarnation) == (other.0.id, other.0.incarnation)
+    }
+}
+
+impl Eq for DepartedObject {}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Player {
     pub id: PlayerId,
@@ -112,6 +139,14 @@ pub struct Player {
     /// top at front.
     #[serde(default)]
     pub contraption_deck: im::Vector<ObjectId>,
+    /// CR 800.4a: the objects this player owned when they left the game. None of them is an
+    /// object of the game any longer, but CR 108.3: who owned it never changes, so an effect
+    /// that names "its owner" later still names this player (CR 608.2h, CR 800.4i) and does
+    /// nothing for them. Each is kept as it was when it left, for the abilities of it that other
+    /// players still resolve (CR 113.7a; `stack::read_departed_objects_while_resolving`).
+    /// Engine authority; no viewer is sent it.
+    #[serde(default, skip_serializing_if = "im::Vector::is_empty")]
+    pub(crate) departed_objects: im::Vector<DepartedObject>,
     /// Unstable Contraptions: the sprocket currently holding the CRANK!
     /// counter for this player. Starts on sprocket 3.
     #[serde(default = "default_contraption_crank_sprocket")]
@@ -299,6 +334,7 @@ impl Default for Player {
             graveyard: im::Vector::new(),
             attraction_deck: im::Vector::new(),
             contraption_deck: im::Vector::new(),
+            departed_objects: im::Vector::new(),
             contraption_crank_sprocket: default_contraption_crank_sprocket(),
             sticker_sheets: Vec::new(),
             has_drawn_this_turn: false,

@@ -1417,7 +1417,7 @@ pub fn move_object_for_test(
 }
 
 /// Whether `zones::move_to_zone` will reject moving `object` to `to` as one of
-/// its two object-level no-ops (below); its other rejections — CR 304.4 /
+/// its three object-level no-ops (below); its other rejections — CR 304.4 /
 /// CR 307.4 instants and sorceries, CR 712.11a a card with no back face put
 /// onto the battlefield transformed, CR 614.17 "can't enter" statics — are
 /// decided at delivery. Its callers (below) run it before they build a
@@ -1433,6 +1433,10 @@ pub fn move_object_for_test(
 /// "enters with" / "as enters" replacement — including the CR 306.5b /
 /// CR 310.4b intrinsic counters — to modify. CR 603.2g + CR 603.6a: and no
 /// enters-the-battlefield trigger event occurs.
+/// CR 400.11 + CR 800.4a: an object that left the game with its owner is in no zone. While its
+/// spell or ability is being resolved its record can be read
+/// (`stack::read_departed_objects_while_resolving`), but an instruction to move it ("Exile
+/// Emergent Ultimatum") does nothing.
 /// Callers: `move_object_with_terminal` (THE zone-change entry point),
 /// `execute_zone_move_with_applied_terminal` (the effect-driven funnel every
 /// `execute_zone_move*` wrapper reaches) and
@@ -1448,6 +1452,7 @@ pub(crate) fn zone_move_is_primitive_noop(
     zones::token_cannot_change_zones(state, object)
         // CR 400.6 + CR 603.6d: Battlefield -> Battlefield is no entry event.
         || (object.zone == Zone::Battlefield && to == Zone::Battlefield)
+        || state.departed_object_owner(object.id).is_some()
 }
 
 /// CR 800.4b: an object that would enter under a departed player's control

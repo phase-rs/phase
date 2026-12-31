@@ -427,6 +427,15 @@ fn authority_matrix() -> Value {
             "rebuild_entry": "crate::game::printed_cards::rehydrate_game_from_card_db",
             "derivability": "Rehydrates the skipped canonical database-order face pairs for multi-face cards in outside-the-game pools (CR 709.3 + CR 702.102d + CR 712.6a + CR 400.11b) from the card database."
         }));
+    // The compressed P0 snapshot also predates the cast whose card left the game with its owner.
+    matrix["fields"]
+        .as_array_mut()
+        .expect("CR733 authority matrix must contain a fields array")
+        .push(serde_json::json!({
+            "field": "abandoned_cast",
+            "classification": "out_of_reachable_closure",
+            "reason": "Written by a departure (park_abandoned_cast, and eliminate_players when the caster leaves too), taken by settle_abandoned_cast_if_due once what outlived the cast is done, and cleared by a finished game and the viewer projection. No ability-cost, mana-ability or replacement-resolution writer: what its settlement does is journaled by the offer and priority authorities it calls."
+        }));
     // The compressed P0 snapshot predates the scheduled combat the turn is in
     // (`current_added_combat`), written beside `current_combat_attacker_restriction`.
     matrix["fields"]

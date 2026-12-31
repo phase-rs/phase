@@ -42,7 +42,7 @@ use engine::types::triggers::ExploredCard;
 use engine::types::zones::Zone;
 use engine::types::ProposedEvent;
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 /// Nicanzil, Current Conductor — verbatim Oracle text.
 const NICANZIL: &str = "Whenever a creature you control explores a land card, you may put a land card from your hand onto the battlefield tapped.\nWhenever a creature you control explores a nonland card, put a +1/+1 counter on Nicanzil.";
@@ -1047,9 +1047,8 @@ fn explore_prompt_controllers_concession_still_completes_the_explore() {
         "the departure answered the prompt, got {:?}",
         runner.state().waiting_for
     );
-    assert_eq!(
-        zone(&runner, bolt),
-        Zone::Exile,
+    assert!(
+        left_the_game(runner.state(), bolt),
         "CR 800.4a: the card left the game with its owner"
     );
     // DISCRIMINATING: the departure's answer completes the explore.
@@ -1832,9 +1831,8 @@ fn explore_prompt_survives_its_abilitys_controller_leaving() {
 
     let (conceded, conceded_end) = concede(&mut runner, &mut events, P0);
     assert!(runner.state().players[0].is_eliminated, "P0 left the game");
-    assert_eq!(
-        zone(&runner, crewer),
-        Zone::Exile,
+    assert!(
+        left_the_game(runner.state(), crewer),
         "CR 800.4a: the explorer left the game with its owner"
     );
     match &runner.state().waiting_for {
@@ -1940,7 +1938,7 @@ fn explore_spell_prompt_survives_its_casters_concession() {
 
     let (conceded, conceded_end) = concede(&mut runner, &mut events, P0);
     assert!(runner.state().players[0].is_eliminated, "P0 left the game");
-    assert_eq!(zone(&runner, spell), Zone::Exile);
+    assert!(left_the_game(runner.state(), spell));
     // DISCRIMINATING: the departure's answer completes the explore.
     assert_pair_in_concession(&events[conceded..conceded_end], explorer);
 
@@ -1965,7 +1963,7 @@ fn explore_spell_paused_disposition_survives_its_casters_concession() {
 
     let (conceded, conceded_end) = concede(&mut runner, &mut events, P0);
     assert!(runner.state().players[0].is_eliminated, "P0 left the game");
-    assert_eq!(zone(&runner, spell), Zone::Exile);
+    assert!(left_the_game(runner.state(), spell));
     // DISCRIMINATING: the departure's settlement completes the explore.
     assert_pair_in_concession(&events[conceded..conceded_end], explorer);
 

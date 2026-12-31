@@ -24,6 +24,8 @@ use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 use serde_json::{json, Value};
 
+use crate::support::left_the_game;
+
 const P0: PlayerId = PlayerId(0);
 const P1: PlayerId = PlayerId(1);
 const P2: PlayerId = PlayerId(2);
@@ -948,17 +950,8 @@ fn public_faces_are_snapshotted_before_departure_and_concealed_even_for_the_owne
     let set = state.chain_tracked_set_id.unwrap();
     prompt(state, P2, vec![hidden]);
     apply(state, P1, GameAction::Concede { player_id: P1 }).unwrap();
-    // Departure puts the owner's cards in exile. Drop the retained record
-    // through the debug action to exercise a later prompt with no lookup.
-    assert_eq!(state.objects[&first].zone, Zone::Exile);
-    state.debug_mode = true;
-    apply(
-        state,
-        P0,
-        GameAction::Debug(engine::types::actions::DebugAction::RemoveObject { object_id: first }),
-    )
-    .unwrap();
-    assert!(!state.objects.contains_key(&first));
+    // CR 800.4a: a later prompt has no object to look the departed card up in.
+    assert!(left_the_game(state, first));
     prompt(state, P2, vec![hidden]);
     assert_eq!(state.objects[&hidden].base_name, "Private face");
     assert!(state.objects[&hidden].face_down);
@@ -1820,8 +1813,8 @@ fn rejoin_closes_the_returned_casters_open_opponent_pick() {
     assert_eq!(state.objects[&caster_bear].zone, Zone::Graveyard);
     // CR 400.3 + CR 800.4a: P1 owns the cards in P1's graveyard, so even
     // the card P2 chose has left the game before Rejoin can return it.
-    assert_eq!(state.objects[&chosen].zone, Zone::Exile);
-    assert_eq!(state.objects[&unchosen].zone, Zone::Exile);
+    assert!(left_the_game(state, chosen));
+    assert!(left_the_game(state, unchosen));
 }
 
 #[test]
@@ -2195,7 +2188,7 @@ fn manifold_insights_keeps_the_revealed_cohort_when_commandeer_ends() {
     assert_eq!(state.lki_cache[&spell].controller, P0);
     assert!(state.graveyard_of(P0).contains(&spell));
     for id in [chosen, unchosen, land] {
-        assert_eq!(state.objects[&id].zone, Zone::Exile);
+        assert!(left_the_game(state, id));
     }
     assert_eq!(state.library_of(P0), &owner_library);
     assert!(owner_cards.iter().all(|pin| pin.is_current(state)));

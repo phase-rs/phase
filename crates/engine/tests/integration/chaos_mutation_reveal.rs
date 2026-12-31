@@ -1,4 +1,4 @@
-use crate::support::{restore, save, shared_card_db};
+use crate::support::{left_the_game, restore, save, shared_card_db};
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::TargetRef;
@@ -233,6 +233,23 @@ fn concession_during_entry_retires_only_the_departing_players_pile() {
         .find(|option| option.eq_ignore_ascii_case("blue"))
         .expect("blue is available")
         .clone();
+
+    // CR 800.4a: if P1 leaves instead, their card isn't entering any more, and
+    // P0 and P2 finish the instruction.
+    let mut without_p1 = GameRunner::from_state(r.state().clone());
+    without_p1
+        .act(GameAction::Concede { player_id: P1 })
+        .unwrap();
+    done(&without_p1, spell);
+    for id in piles[1] {
+        assert!(left_the_game(without_p1.state(), id));
+    }
+    for (seat, [miss, hit, deep]) in [(P0, piles[0]), (P2, piles[2])] {
+        assert_eq!(library(&without_p1, seat), [deep, miss]);
+        let obj = &without_p1.state().objects[&hit];
+        assert_eq!((obj.zone, obj.controller), (Zone::Battlefield, seat));
+    }
+
     r.act(GameAction::Concede { player_id: P2 }).unwrap();
     assert!(matches!(
         r.state().waiting_for,
@@ -240,11 +257,11 @@ fn concession_during_entry_retires_only_the_departing_players_pile() {
     ));
     r.act(GameAction::ChooseOption { choice }).unwrap();
     done(&r, spell);
-    // CR 800.4a: neither the pending hit nor the deferred miss can return.
+    // CR 800.4a: P2's cards leave the game, so neither the pending hit nor the
+    // deferred miss can return.
     assert!(library(&r, P2).is_empty());
     for id in piles[2] {
-        assert!(r.state().exile.contains(&id));
-        assert_eq!(r.state().objects[&id].zone, Zone::Exile);
+        assert!(left_the_game(r.state(), id));
     }
     // CR 608.2c + CR 110.2a: both surviving players finish the instruction.
     assert_eq!(

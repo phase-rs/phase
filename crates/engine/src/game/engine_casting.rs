@@ -11,10 +11,10 @@ use crate::types::ability::{
 use crate::types::actions::GameAction;
 use crate::types::events::GameEvent;
 use crate::types::game_state::{
-    ActivationReversal, CastOfferKind, CastTimingRoute, CastingVariant, CollectEvidenceResume,
-    GameState, PendingCast, PendingCastOwner, PendingCastStage, PendingManaAbility,
-    PersistedRestoreError, PlayerDeckPool, SpellCastReversal, SpellCastUndo, SpellPaymentInverse,
-    WaitingFor,
+    AbandonedCast, AbandonedCastDebt, ActivationReversal, CastOfferKind, CastTimingRoute,
+    CastingVariant, CollectEvidenceResume, GameState, PendingCast, PendingCastOwner,
+    PendingCastStage, PendingManaAbility, PersistedRestoreError, PlayerDeckPool, SpellCastReversal,
+    SpellCastUndo, SpellPaymentInverse, WaitingFor,
 };
 use crate::types::identifiers::ObjectId;
 use crate::types::mana::ManaCost;
@@ -2371,6 +2371,100 @@ pub(super) fn reverse_pending_cast(
     pending_cast: &PendingCast,
     events: &mut Vec<GameEvent>,
 ) -> Result<WaitingFor, EngineError> {
+    match undo_pending_cast(state, player, pending_cast, events)? {
+        UndoneCast::Offered(cleanup) => {
+            let resumed_from = events.len();
+            let waiting_for = super::engine_resolution_choices::abort_resolution_cast(
+                state,
+                player,
+                pending_cast.object_id,
+                *cleanup,
+                events,
+            )?;
+            // CR 603.2 + CR 608.2g: the rest of the resolution that offered the cast can stop at
+            // another choice. What it triggered until then waits for the next priority.
+            super::triggers::park_observer_triggers_if_paused(state, events, resumed_from);
+            Ok(waiting_for)
+        }
+        UndoneCast::BeganFrom(waiting_for) => Ok(*waiting_for),
+    }
+}
+
+/// Where a cast that was undone began.
+enum UndoneCast {
+    /// CR 734.2: with priority, or at the madness or miracle offer it was made from.
+    BeganFrom(Box<WaitingFor>),
+    /// CR 608.2g: at the offer of a resolving effect, which is still to be settled.
+    Offered(Box<crate::types::ability::ResolutionCastCleanup>),
+}
+
+/// CR 800.4a + CR 734.1: a player among `leaving` is about to take the card of the cast under way out
+/// of the game, while its caster plays on. The caster can't complete the cast any more, so "the
+/// entire action is reversed and any payments already made are canceled". That happens here, before
+/// the departure, so the inverse applies to the state it was recorded for, and the card then leaves
+/// from where it was. What the cast owes its caster waits in [`GameState::abandoned_cast`] until the
+/// departure is done.
+///
+/// Changes nothing if there is no such cast, or nothing paid for it that can be taken back: a mana
+/// ability activated for it isn't a payment and is finished (CR 605.3b), and
+/// "Players may not reverse actions that moved cards to a library, moved cards from a library to any
+/// zone other than the stack, …" The departure then abandons the cast as it is.
+pub(super) fn reverse_cast_of_departing_card(
+    state: &mut GameState,
+    leaving: &std::collections::HashSet<PlayerId>,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EngineError> {
+    let Some(cast) = casting::cast_under_way(state) else {
+        return Ok(());
+    };
+    let card_leaves = state
+        .objects
+        .get(&cast.card)
+        .is_some_and(|card| leaving.contains(&card.owner));
+    if !card_leaves || leaving.contains(&cast.caster) {
+        return Ok(());
+    }
+    let Some(pending) = state
+        .live_pending_cast_owners()
+        .into_iter()
+        .filter_map(|owner| state.pending_cast_at(owner))
+        .find(|pending| pending.object_id == cast.card)
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let owns_inverse = |root: &SpellCastReversal| {
+        root.object_id == cast.card
+            && root.player == cast.caster
+            && (root.payment.is_some() || (root.cost_mutations && whole_cast_is_reversible(root)))
+    };
+    if !state
+        .spell_cast_reversal
+        .as_deref()
+        .is_some_and(owns_inverse)
+    {
+        return Ok(());
+    }
+    prefer_whole_cast_inverse(state);
+    let owed = match undo_pending_cast(state, cast.caster, &pending, events)? {
+        UndoneCast::Offered(cleanup) => AbandonedCastDebt::Offer(cleanup),
+        // The offer a madness or miracle cast was made from leaves with its card.
+        UndoneCast::BeganFrom(_) => AbandonedCastDebt::Priority,
+    };
+    state.abandoned_cast = Some(Box::new(AbandonedCast { owed, ..cast }));
+    let player = pending.ability.controller;
+    state.set_waiting_for(WaitingFor::Priority { player });
+    Ok(())
+}
+
+/// CR 734.1: take back everything the cast did, up to where it began. An offer of a resolving effect
+/// is not settled here.
+fn undo_pending_cast(
+    state: &mut GameState,
+    player: PlayerId,
+    pending_cast: &PendingCast,
+    events: &mut Vec<GameEvent>,
+) -> Result<UndoneCast, EngineError> {
     if pending_cast.activation_cost_committed {
         return Err(EngineError::ActionNotAllowed(
             "Cannot cancel an activation after a cost is paid".to_string(),
@@ -2425,21 +2519,10 @@ pub(super) fn reverse_pending_cast(
         state.pending_cast = None;
     }
     casting::handle_cancel_cast(state, pending_cast, events);
-    if let Some(cleanup) = resolution_cleanup {
-        let resumed_from = events.len();
-        let waiting_for = super::engine_resolution_choices::abort_resolution_cast(
-            state,
-            player,
-            pending_cast.object_id,
-            cleanup,
-            events,
-        )?;
-        // CR 603.2 + CR 608.2g: the rest of the resolution that offered the cast can stop at
-        // another choice. What it triggered until then waits for the next priority.
-        super::triggers::park_observer_triggers_if_paused(state, events, resumed_from);
-        return Ok(waiting_for);
-    }
-    Ok(offer.unwrap_or(WaitingFor::Priority { player }))
+    Ok(match resolution_cleanup {
+        Some(cleanup) => UndoneCast::Offered(Box::new(cleanup)),
+        None => UndoneCast::BeganFrom(Box::new(offer.unwrap_or(WaitingFor::Priority { player }))),
+    })
 }
 
 /// CR 734.1 + CR 734.2: the "may cast" offer a madness or miracle cast was made from

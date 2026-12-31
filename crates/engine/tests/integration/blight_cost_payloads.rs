@@ -22,6 +22,8 @@ use engine::types::proposed_event::ProposedEvent;
 use engine::types::zones::Zone;
 use std::sync::OnceLock;
 
+use crate::support::left_the_game;
+
 const P2: PlayerId = PlayerId(2);
 const SOUL: &str = "As an additional cost to cast this spell, blight X. X can't be greater than the greatest toughness among creatures you control. (Put X -1/-1 counters on a creature you control.)\nSoul Immolation deals X damage to each opponent and each creature they control.";
 const AUNTIE: &str = "Ward—Blight 2. (To blight 2, a player puts two -1/-1 counters on a creature they control.)\nWhenever one or more -1/-1 counters are put on a creature, draw a card if you control that creature. If you don't control it, its controller loses 1 life.";
@@ -478,7 +480,7 @@ fn soul_immolation_recipient_owner_concession_rolls_back() {
         GameEvent::CounterAdded { object_id, .. } if *object_id == recipient
     )));
     assert!(runner.state().players[2].is_eliminated);
-    assert_eq!(runner.state().objects[&recipient].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), recipient));
     assert_eq!(runner.state().players[0].mana_pool.total(), before);
     assert_eq!(runner.state().objects[&spell].zone, Zone::Hand);
     assert!(runner.state().stack.is_empty());
@@ -1084,7 +1086,7 @@ fn auntie_ward_recipient_owner_concession_counters_targeting_ability() {
         GameEvent::CounterAdded { object_id, .. } if *object_id == recipient
     )));
     assert!(runner.state().players[2].is_eliminated);
-    assert_eq!(runner.state().objects[&recipient].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), recipient));
     assert!(!on_stack(&runner, targeting_entry));
     assert!(on_stack(&runner, lower_entry));
     assert!(!runner

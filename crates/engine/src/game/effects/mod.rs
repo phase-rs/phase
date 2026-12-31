@@ -2228,7 +2228,10 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
     // CR 601.2h + CR 605.3b + CR 608.2c: a parked counter-cost root whose
     // replacement subtree has retired resumes before any further resolution
     // work; every frame left on top of it is outer work.
-    if state.counter_cost_root_is_due() || state.outside_game_entry_resume_is_due() {
+    if state.counter_cost_root_is_due()
+        || state.outside_game_entry_resume_is_due()
+        || state.abandoned_cast_is_due()
+    {
         return;
     }
     counters::drain_pending_counter_moves(state, events);
@@ -2656,7 +2659,7 @@ pub(crate) fn drain_pending_continuation(state: &mut GameState, events: &mut Vec
     // CR 601.2h + CR 605.3b + CR 608.2c: a parked counter-cost root whose
     // replacement subtree has retired resumes before any further resolution
     // work; every frame left on top of it is outer work.
-    if state.counter_cost_root_is_due() {
+    if state.counter_cost_root_is_due() || state.abandoned_cast_is_due() {
         return;
     }
     // CR 701.38d: Resume per-ballot vote iteration after an interactive
@@ -3062,7 +3065,10 @@ pub(crate) fn resume_resolution_frames(state: &mut GameState, events: &mut Vec<G
     // CR 601.2h + CR 605.3b + CR 608.2c: a parked counter-cost root whose
     // replacement subtree has retired resumes before any further resolution
     // work; every frame left on top of it is outer work.
-    if state.counter_cost_root_is_due() || state.outside_game_entry_resume_is_due() {
+    if state.counter_cost_root_is_due()
+        || state.outside_game_entry_resume_is_due()
+        || state.abandoned_cast_is_due()
+    {
         return;
     }
 
@@ -11194,13 +11200,9 @@ fn declined_search_parent_owner_available(state: &GameState, ability: &ResolvedA
         .into_iter()
         .enumerate()
         .find_map(|(position, (target, _))| match target {
-            TargetRef::Object(id)
-                if state.objects.contains_key(&id) || state.lki_cache.contains_key(&id) =>
-            {
-                Some(declined_search_selected_object(
-                    state, ability, position, id,
-                ))
-            }
+            TargetRef::Object(id) if state.last_known_owner(id).is_some() => Some(
+                declined_search_selected_object(state, ability, position, id),
+            ),
             TargetRef::Object(_) | TargetRef::Player(_) => None,
         })
         .unwrap_or_else(|| ability.effect_context_object.is_some())
@@ -23214,7 +23216,7 @@ pub(crate) fn prospective_subject_participants(
 ) -> Vec<PlayerId> {
     let mut participants: Vec<PlayerId> = objects
         .iter()
-        .filter_map(|id| state.objects.get(id).map(|object| object.owner))
+        .filter_map(|id| state.last_known_owner(*id))
         .collect();
     if let Some(filter) = prospective_subject_filter(&ability.effect) {
         collect_filter_participants(state, ability, filter, &mut participants);
@@ -23279,7 +23281,7 @@ pub(crate) fn publish_selected_owner_library_subjects(
 ) {
     let mut participants: Vec<_> = objects
         .iter()
-        .filter_map(|id| state.objects.get(id).map(|object| object.owner))
+        .filter_map(|id| state.last_known_owner(*id))
         .collect();
     participants.sort_unstable();
     participants.dedup();
@@ -23431,7 +23433,7 @@ pub(crate) fn stamp_member_observations(state: &mut GameState, set: TrackedSetId
 
 /// Allocates a set strictly greater than every earlier one and publishes
 /// `members`, with `stamps` when given, as its row in one rewrite.
-fn publish_new_tracked_set(
+pub(super) fn publish_new_tracked_set(
     state: &mut GameState,
     members: Vec<ObjectId>,
     stamps: Option<Vec<MemberStamp>>,
@@ -23742,11 +23744,43 @@ fn drive_empty_reciprocal_producer(
             "reciprocal producer's immediate successor is not its consumer".to_string(),
         ));
     }
-    let opponents = crate::game::players::choosable_opponents(state, ability.controller);
+    drive_reciprocal_consumer_without_producer(state, ability.controller, consumer, events, depth)
+        .map(Some)
+}
+
+/// CR 800.4a + CR 609.3: every card the open first choice of a reciprocal pair could name left the
+/// game with its owner. Nothing is chosen, and the second choice follows as when there was no such
+/// card from the start.
+pub(super) fn skip_reciprocal_producer(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<(), EffectError> {
+    let consumer = state
+        .take_active_ability_continuation()
+        .ok()
+        .flatten()
+        .map(|frame| frame.pending.chain)
+        .ok_or_else(|| {
+            EffectError::MissingParam("reciprocal producer parked no consumer".to_string())
+        })?;
+    let controller = consumer.controller;
+    state.set_waiting_for(WaitingFor::Priority { player: controller });
+    drive_reciprocal_consumer_without_producer(state, controller, &consumer, events, 0).map(drop)
+}
+
+/// The second choice of a reciprocal pair whose first chose nothing.
+fn drive_reciprocal_consumer_without_producer(
+    state: &mut GameState,
+    controller: PlayerId,
+    consumer: &ResolvedAbility,
+    events: &mut Vec<GameEvent>,
+    depth: u32,
+) -> Result<ResolutionProgress, EffectError> {
+    let opponents = crate::game::players::choosable_opponents(state, controller);
     match opponents.as_slice() {
         [] => {
             if let Some(tail) = consumer.sub_ability.as_deref() {
-                return resolve_ability_chain_step(state, tail, events, depth + 1).map(Some);
+                return resolve_ability_chain_step(state, tail, events, depth + 1);
             }
         }
         [opponent] => {
@@ -23765,23 +23799,23 @@ fn drive_empty_reciprocal_producer(
                     .clone();
                 choose_from_zone::resolve_with_choosing_player(state, &bound, *opponent, events)
             })?;
-            return Ok(Some(progress));
+            return Ok(progress);
         }
         _ => {
             prepend_to_pending_continuation(state, consumer.clone());
             state.set_waiting_for(WaitingFor::ChooseFromZoneOpponentChooser {
                 prior_choices: Default::default(),
-                player: ability.controller,
+                player: controller,
                 candidates: opponents,
                 ability: Box::new(consumer.clone()),
                 purpose: ZoneOpponentChooserPurpose::BindReciprocalConsume,
                 outside_game_subset: None,
                 suspended_vote: None,
             });
-            return Ok(Some(ResolutionProgress::Waiting));
+            return Ok(ResolutionProgress::Waiting);
         }
     }
-    Ok(Some(ResolutionProgress::Complete))
+    Ok(ResolutionProgress::Complete)
 }
 
 /// CR 608.2c + CR 701.62a (#7467): publish `object_id` as the chain's fresh
@@ -24937,9 +24971,9 @@ fn conjunct_obstacle(
             } => {
                 // CR 800.4a + CR 118.12: the committed self-exile of a spell
                 // ("exile this spell") names the resolving spell itself. Once
-                // its owner leaves the game, the departure sweep keeps the card
-                // only as an exile record — no longer the resolving spell — so
-                // the payment can't be made in full and the option is impossible.
+                // its owner leaves the game, the card leaves with them and is no
+                // longer the resolving spell, so the payment can't be made in
+                // full and the option is impossible.
                 if matches!(target, TargetFilter::SelfRef)
                     && change_zone::is_committed_source_exile_continuation(step)
                     && !crate::game::stack::resolving_spell_is_still_on_the_stack(
@@ -26667,11 +26701,7 @@ pub(crate) fn controller_for_relative_filter(
 /// Reads the live object first, then its LKI snapshot. Used by the source-owner
 /// shuffle and the third-person reveal/owner anaphors that follow it.
 pub(crate) fn source_owner(state: &GameState, ability: &ResolvedAbility) -> Option<PlayerId> {
-    state
-        .objects
-        .get(&ability.source_id)
-        .map(|object| object.owner)
-        .or_else(|| state.lki_cache.get(&ability.source_id).map(|lki| lki.owner))
+    state.last_known_owner(ability.source_id)
 }
 
 /// CR 508.5 + CR 508.7a: whether `filter` is a `DefendingPlayer { reading }`

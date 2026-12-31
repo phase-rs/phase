@@ -2004,6 +2004,8 @@ pub(crate) fn move_to_zone_with_entry_flags(
         .objects
         .get(&object_id)
         .is_some_and(|obj| token_cannot_change_zones(state, obj))
+        // CR 400.11: nor can an object that left the game with its owner.
+        || state.departed_object_owner(object_id).is_some()
     {
         return;
     }
@@ -4418,6 +4420,8 @@ pub fn remove_from_zone(state: &mut GameState, object_id: ObjectId, zone: Zone, 
 }
 
 /// CR 704.5d + CR 704.5e: Remove a token or copy that ceases to exist.
+/// CR 800.4a + CR 400.11: Remove an object that left the game with its owner, once its
+/// departure is recorded; it is in none of the game's zones.
 /// This is not a zone change and deliberately emits no event.
 pub(crate) fn cease_object(
     state: &mut GameState,
@@ -4480,7 +4484,22 @@ pub fn apply_resolved_object_cease(
     }
 
     remove_from_zone(state, object_id, command.expected_zone, command.owner);
-    state.objects.remove(&object_id);
+    let object = state.objects.remove(&object_id);
+    // CR 800.4a + CR 108.3: whose the object was stays known after it left with them.
+    if matches!(
+        command.cause,
+        crate::types::resolved_commands::RulesExecutionNodeRef::PlayerLeave(_)
+    ) {
+        let owner = state
+            .players
+            .iter_mut()
+            .find(|player| player.id == command.owner);
+        if let (Some(owner), Some(object)) = (owner, object) {
+            owner
+                .departed_objects
+                .push_back(crate::types::player::DepartedObject::new(object));
+        }
+    }
     Ok(())
 }
 

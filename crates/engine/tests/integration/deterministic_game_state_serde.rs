@@ -1919,6 +1919,7 @@ const KEPT_SCALAR_OPTION_OR_ALLOCATOR: &[&str] = &[
     "resolving_stack_object",
     "resolving_stack_metadata",
     "pending_resolution_completion",
+    "abandoned_cast",
     "announced_source_x",
     "turn_up_paid_cost_source",
     "resolution_source_relatch",

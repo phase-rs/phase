@@ -973,8 +973,12 @@ fn library_bottom_requests_in_random_order(
     // CR 608.2e: each library contributes one contiguous pile, even on resume.
     let mut remaining = shuffled.as_mut_slice();
     while let Some(first) = remaining.first() {
-        let library =
-            |id: &ObjectId| state.zone_storage_seat(Zone::Library, state.objects[id].owner);
+        // CR 800.4a: a card may have left the game with its owner since it was revealed.
+        let library = |id: &ObjectId| {
+            state
+                .last_known_owner(*id)
+                .map(|owner| state.zone_storage_seat(Zone::Library, owner))
+        };
         let owner = library(first);
         let n = remaining
             .iter()
@@ -999,6 +1003,46 @@ mod tests {
     use crate::types::identifiers::{CardId, ObjectId};
     use crate::types::player::PlayerId;
     use crate::types::replacements::ReplacementEvent;
+
+    /// CR 800.4a: a pile that still names a card whose owner left the game is put on the bottom
+    /// without it.
+    #[test]
+    fn a_random_rest_pile_goes_on_without_a_departed_players_card() {
+        let mut state = GameState::new(crate::types::format::FormatConfig::commander(), 3, 42);
+        let pile = [1, 0, 1, 2].map(|seat| {
+            create_object(
+                &mut state,
+                CardId(1),
+                PlayerId(seat),
+                "Island".to_string(),
+                Zone::Library,
+            )
+        });
+        crate::game::elimination::eliminate_player(
+            &mut state,
+            PlayerId(1),
+            crate::types::events::LossReason::Conceded,
+            &mut Vec::new(),
+        );
+        assert!(!state.objects.contains_key(&pile[0]), "reach: it left");
+
+        let result = move_rest_then(
+            &mut state,
+            &pile,
+            Zone::Library,
+            DigRestOrder::Random,
+            None,
+            &mut Vec::new(),
+        );
+
+        assert!(matches!(result, zone_pipeline::BatchMoveResult::Done));
+        let libraries: Vec<Vec<ObjectId>> = state
+            .players
+            .iter()
+            .map(|player| player.library.iter().copied().collect())
+            .collect();
+        assert_eq!(libraries, [vec![pile[1]], vec![], vec![pile[3]]]);
+    }
 
     /// Synthetic board-wide replacement: "If an object would be put into
     /// `destination`, exile it instead." No pool card currently defines the

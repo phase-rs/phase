@@ -1877,6 +1877,14 @@ impl ResolutionStack {
         self.frames.last()
     }
 
+    /// CR 614.6: whether what a replacement effect does is not finished, on top of the stack or
+    /// beneath what it raised.
+    pub(crate) fn holds_replacement_work(&self) -> bool {
+        self.frames
+            .iter()
+            .any(|frame| matches!(frame, ResolutionFrame::PostReplacement(_)))
+    }
+
     pub(crate) fn ability_continuations(&self) -> impl Iterator<Item = &PendingContinuation> {
         self.frames.iter().filter_map(|frame| match frame {
             ResolutionFrame::AbilityContinuation(frame) => Some(&frame.pending),
@@ -5914,6 +5922,17 @@ impl ResolutionStack {
 
     pub fn iter(&self) -> impl ExactSizeIterator<Item = &ResolutionFrame> {
         self.frames.iter()
+    }
+
+    /// The repeat loop at `index` of [`Self::iter`], if that frame is one.
+    pub(crate) fn repeat_for_at_mut(
+        &mut self,
+        index: usize,
+    ) -> Option<&mut PendingRepeatIteration> {
+        match self.frames.iter_mut().nth(index) {
+            Some(ResolutionFrame::RepeatFor(frame)) => Some(frame),
+            _ => None,
+        }
     }
 
     /// Held deliveries in enclosing-to-nested order. A paused member's

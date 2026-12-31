@@ -528,7 +528,7 @@ fn stolen_bear_owner_concession_reopens_declaration_and_survivors_finish_combat(
                 "departed Bear must not be offered"
             );
             assert!(
-                reason.contains("not on the battlefield"),
+                reason.contains("not found"),
                 "reopen reason should explain the departed attacker, got {reason:?}"
             );
         }

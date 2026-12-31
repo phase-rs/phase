@@ -28519,6 +28519,10 @@ mod state_transport_derived_tests {
     async fn an_archenemy_spectator_is_not_sent_the_hand_of_a_hero_who_concedes() {
         let table = archenemy_table().await;
         let mut session = table.session.lock().await;
+        assert!(
+            game_started_json(&session, PlayerId(1)).contains("Serra Angel"),
+            "reach: the teammate reads the hand"
+        );
         let result = session
             .handle_action(
                 &table.tokens[2],
@@ -28538,7 +28542,7 @@ mod state_transport_derived_tests {
                 .contains("Serra Angel"),
             "reach: the engine's own events name the card that left"
         );
-        assert!(game_started_json(&session, PlayerId(1)).contains("Serra Angel"));
+        assert!(!game_started_json(&session, PlayerId(1)).contains("Serra Angel"));
 
         let leaks =
             names_sent_to_a_spectator(&session, &table.key, &result.1, &result.3, &["Serra Angel"]);

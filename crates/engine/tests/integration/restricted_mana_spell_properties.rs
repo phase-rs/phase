@@ -54,7 +54,7 @@ use engine::types::phase::Phase;
 use engine::types::statics::CastFrequency;
 use engine::types::zones::{EtbTapState, Zone};
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 fn db() -> &'static CardDatabase {
     shared_card_db().expect("integration card fixture must load")
@@ -2078,9 +2078,8 @@ fn concede_between_kicker_prompts_keeps_remaining_kicker_offered() {
         "the first kicker prompt remains open after P1 concedes, got {:?}",
         result.waiting_for
     );
-    assert_eq!(
-        runner.state().objects[&bears].zone,
-        Zone::Exile,
+    assert!(
+        left_the_game(runner.state(), bears),
         "concession removes P1's Grizzly Bears from the battlefield"
     );
 

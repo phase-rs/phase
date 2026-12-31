@@ -22,7 +22,7 @@ use engine::types::PlayerId;
 
 const P2: PlayerId = PlayerId(2);
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 
 const IZZET_STATICASTER_ORACLE: &str =
     "Flash (You may cast this spell any time you could cast an instant.)\nHaste\n{T}: This creature deals 1 damage to target creature and each other creature with the same name as that creature.";
@@ -2353,7 +2353,7 @@ fn homing_lightning_keeps_dralnu_sacrifice_when_owner_concedes_between_replaceme
         // CR 104.3a + CR 800.4a: the borrowed Dralnu leaves during P2's prompt.
         runner.act(GameAction::Concede { player_id: P1 }).unwrap();
         assert!(!engine::game::players::is_alive(runner.state(), P1));
-        assert_eq!(runner.state().objects[&borrowed].zone, Zone::Exile);
+        assert!(left_the_game(runner.state(), borrowed));
         let index = dralnu_index(&runner.state().waiting_for, P2, target);
         runner.act(GameAction::ChooseReplacement { index }).unwrap();
 
@@ -2435,8 +2435,8 @@ fn oracle_text_homing_lightning_keeps_dralnu_chooser_after_owner_concedes() {
 
     runner.act(GameAction::Concede { player_id: P1 }).unwrap();
     let state = runner.state();
-    assert_eq!(state.objects[&borrowed_dralnu].zone, Zone::Exile);
-    assert_eq!(state.objects[&borrowed_land].zone, Zone::Exile);
+    assert!(left_the_game(state, borrowed_dralnu));
+    assert!(left_the_game(state, borrowed_land));
     let WaitingFor::EffectZoneChoice {
         player: P2,
         count: 4,
@@ -2487,7 +2487,7 @@ fn oracle_text_homing_lightning_keeps_dralnu_chooser_after_owner_concedes() {
     ));
     assert!(state.stack.is_empty());
     assert_eq!(state.objects[&spell].zone, Zone::Graveyard);
-    assert_eq!(state.objects[&borrowed_land].zone, Zone::Exile);
+    assert!(left_the_game(state, borrowed_land));
     assert_eq!(state.objects[&dralnu].zone, Zone::Battlefield);
     assert_eq!(state.objects[&islands[0]].zone, Zone::Battlefield);
     for id in mountains.iter().chain(&islands[1..]) {

@@ -1,6 +1,6 @@
 //! Fixture-backed private library piles through casts, ETBs and scheme entry.
 
-use crate::support::shared_card_db;
+use crate::support::{left_the_game, shared_card_db};
 use engine::database::card_db::CardDatabase;
 use engine::game::derived_views::derive_filtered_views;
 use engine::game::match_flow::apply_trusted_match_forfeit;
@@ -108,6 +108,13 @@ fn staged_order(runner: &GameRunner) -> Option<Vec<ObjectId>> {
 fn assert_zones(runner: &GameRunner, cards: &[ObjectId], zone: Zone) {
     for id in cards {
         assert_eq!(runner.state().objects[id].zone, zone, "{id:?}");
+    }
+}
+
+/// CR 800.4a: the cards left the game with their owner.
+fn assert_left_the_game(runner: &GameRunner, cards: &[ObjectId]) {
+    for id in cards {
+        assert!(left_the_game(runner.state(), *id), "{id:?}");
     }
 }
 
@@ -667,7 +674,7 @@ fn fortunes_favor_graveyard_arranger_can_concede_in_a_three_player_game() {
     runner.act(GameAction::Concede { player_id: P0 }).unwrap();
     assert!(runner.state().private_library_piles.is_none());
     assert!(runner.state().active_batch_delivery().is_none());
-    assert_zones(&runner, &cards, Zone::Exile);
+    assert_left_the_game(&runner, &cards);
     assert!(matches!(
         runner.state().waiting_for,
         WaitingFor::Priority { player } if player != P0
@@ -1736,7 +1743,7 @@ fn stolen_ransom_tempts_the_live_controller_when_the_library_owner_leaves() {
     ));
     let outcome = runner.act(GameAction::Concede { player_id: P1 }).unwrap();
     assert!(runner.state().library_of(P1).is_empty());
-    assert_zones(&runner, &p1_library, Zone::Exile);
+    assert_left_the_game(&runner, &p1_library);
     assert_eq!(
         runner
             .state()
@@ -1777,7 +1784,7 @@ fn departed_ransom_controller_drops_its_look_and_is_never_tempted() {
 
     let outcome = runner.act(GameAction::Concede { player_id: P0 }).unwrap();
     assert!(runner.state().library_of(P0).is_empty());
-    assert_zones(&runner, &cards, Zone::Exile);
+    assert_left_the_game(&runner, &cards);
     for id in &cards {
         assert!(outcome.events.iter().any(|event| matches!(
             event,

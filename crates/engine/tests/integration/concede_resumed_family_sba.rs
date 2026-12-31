@@ -23,6 +23,8 @@ use engine::types::player::PlayerId;
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::{EtbTapState, Zone};
 
+use crate::support::left_the_game;
+
 const P2: PlayerId = PlayerId(2);
 
 // Verbatim AtomicCards Oracle text, including the loyalty minus signs.
@@ -148,7 +150,7 @@ fn liliana_vess_concession_resumes_family_through_sba_before_triggers() {
     assert!(!state.players[P2.0 as usize].is_eliminated);
     assert!(state.players[P2.0 as usize].graveyard.contains(&ballista));
     assert!(!state.battlefield.contains(&ballista));
-    assert_eq!(state.objects[&clone].zone, Zone::Exile);
+    assert!(left_the_game(state, clone));
     assert_eq!(state.objects[&liliana].zone, Zone::Battlefield);
     assert!(state.pending_replacement.is_none());
     assert!(state.resolution_stack.is_empty());
@@ -371,7 +373,7 @@ fn staged_death_keeps_a_typed_delayed_observer_once_after_concession() {
     ));
     let result = runner.act(GameAction::Concede { player_id: P1 }).unwrap();
     assert_eq!(runner.state().objects[&bear].zone, Zone::Graveyard);
-    assert_eq!(runner.state().objects[&skeleton].zone, Zone::Exile);
+    assert!(left_the_game(runner.state(), skeleton));
     assert_eq!(runner.life(P2), 20);
     assert_eq!(
         move_count(&result.events, bear, Zone::Battlefield, Zone::Graveyard),
@@ -582,7 +584,7 @@ fn beacon_of_unrest_departed_mox_discard_payer_completes_family_before_priority(
         0
     );
     for land in [forest, island] {
-        assert_eq!(state.objects[&land].zone, Zone::Exile);
+        assert!(left_the_game(state, land));
         assert_eq!(move_count(&result.events, land, Zone::Hand, Zone::Exile), 1);
         assert_eq!(
             move_count(&result.events, land, Zone::Hand, Zone::Graveyard),

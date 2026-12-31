@@ -524,7 +524,7 @@ fn matching_hand_cards(
 
 /// CR 609.3: an exact selection asking for more cards than are eligible takes
 /// all that are eligible, so the published prompt is always satisfiable.
-fn achievable_cardinality(
+pub(crate) fn achievable_cardinality(
     cardinality: ObjectSelectionCardinality,
     available: usize,
 ) -> ObjectSelectionCardinality {

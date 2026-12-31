@@ -21,7 +21,8 @@ use engine::game::interaction::{
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::game::visibility::{
-    filter_state_for_unseated_viewer, filter_state_for_viewer, HIDDEN_CARD_NAME,
+    filter_events_for_viewer, filter_state_for_unseated_viewer, filter_state_for_viewer,
+    HIDDEN_CARD_NAME,
 };
 use engine::types::ability::{BasicLandType, Chooser, EffectKind, TargetRef};
 use engine::types::actions::{GameAction, MulliganChoice, OutsideGameSelection};
@@ -1020,39 +1021,66 @@ fn vm8_visibility_redaction_stage1_private_vs_stage1_5_and_stage2_public() {
         );
     }
 
-    // CR 800.4a (#12655): P0 concedes while P1 and P2 remain in the game. On
-    // departure, the engine preserves the already-known Dark Ritual identity and
-    // redacts the unrevealed hand card.
-    runner
+    // CR 800.4a + CR 400.11 (#12655): P0 concedes while P1 and P2 remain in
+    // the game. Both owned cards leave the game, while the departure records
+    // preserve the already-known Dark Ritual identity and redact the unrevealed
+    // hand card.
+    let concede_result = runner
         .act(GameAction::Concede { player_id: P0 })
         .expect("P0 concession in 3P should succeed");
     assert!(
-        runner.state().exile.contains(&dark_ritual_id)
-            && runner.state().exile.contains(&unrevealed_hand_card),
-        "The engine stores both cards that left the game in its exile collection"
+        crate::support::left_the_game(runner.state(), dark_ritual_id)
+            && crate::support::left_the_game(runner.state(), unrevealed_hand_card),
+        "CR 800.4a + CR 400.11: both of P0's cards leave the game on departure"
     );
-    for (label, view) in [
-        ("P1", filter_state_for_viewer(runner.state(), P1)),
-        ("P2", filter_state_for_viewer(runner.state(), p2)),
+    fn departure_record_name(view: &GameState, id: ObjectId) -> Option<&str> {
+        view.zone_changes_this_turn
+            .iter()
+            .find(|record| record.object_id == id && record.departure.left_game())
+            .map(|record| record.name.as_str())
+    }
+    for (label, seat, view) in [
+        ("P1", Some(P1), filter_state_for_viewer(runner.state(), P1)),
+        ("P2", Some(p2), filter_state_for_viewer(runner.state(), p2)),
         (
             "spectator",
+            None,
             filter_state_for_unseated_viewer(runner.state()),
         ),
     ] {
         assert_eq!(
-            view.objects
-                .get(&dark_ritual_id)
-                .map(|obj| obj.name.as_str()),
+            departure_record_name(&view, dark_ritual_id),
             Some("Dark Ritual"),
             "{label} retains Dark Ritual's known identity after P0 departs"
         );
         assert_eq!(
-            view.objects
-                .get(&unrevealed_hand_card)
-                .map(|obj| obj.name.as_str()),
+            departure_record_name(&view, unrevealed_hand_card),
             Some(HIDDEN_CARD_NAME),
             "CR 800.4a reach-guard: {label} must still see P0's unrevealed hand card redacted after departure"
         );
+        if let Some(viewer) = seat {
+            let events = filter_events_for_viewer(&concede_result.events, runner.state(), viewer);
+            let departure_event_name = |id: ObjectId| {
+                events.iter().find_map(|event| match event {
+                    GameEvent::ZoneChanged {
+                        object_id, record, ..
+                    } if *object_id == id && record.departure.left_game() => {
+                        Some(record.name.as_str())
+                    }
+                    _ => None,
+                })
+            };
+            assert_eq!(
+                departure_event_name(dark_ritual_id),
+                Some("Dark Ritual"),
+                "{label} is told Dark Ritual left by name"
+            );
+            assert_eq!(
+                departure_event_name(unrevealed_hand_card),
+                None,
+                "CR 800.4a reach-guard: {label} must not receive a departure event for P0's unrevealed hand card"
+            );
+        }
     }
 }
 

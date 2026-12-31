@@ -44,6 +44,27 @@ use engine::types::zones::Zone;
 use engine::types::{PlayerId, TargetRef};
 use serde_json::{Map, Value};
 
+/// CR 800.4a + CR 400.11: whether `id` left the game with its owner. It is no object of the
+/// game any longer, and in none of its zones.
+pub fn left_the_game(state: &GameState, id: ObjectId) -> bool {
+    !state.objects.contains_key(&id) && is_in_no_zone(state, id)
+}
+
+/// CR 400.11: whether `id` is in none of the game's zones. A spell that left the game while it was
+/// being resolved can still be read until the resolution is done (CR 608.2m); then
+/// [`left_the_game`] holds.
+pub fn is_in_no_zone(state: &GameState, id: ObjectId) -> bool {
+    !state.battlefield.contains(&id)
+        && !state.exile.contains(&id)
+        && !state.command_zone.contains(&id)
+        && !state.stack.iter().any(|entry| entry.id == id)
+        && state.players.iter().all(|player| {
+            !player.hand.contains(&id)
+                && !player.library.contains(&id)
+                && !player.graveyard.contains(&id)
+        })
+}
+
 /// The coins a `CoinFlipKeepChoice` offers, one row per flip; `true` is a won coin.
 pub fn coin_sets(sets: &[Vec<CoinFlipResult>]) -> Vec<Vec<bool>> {
     sets.iter()

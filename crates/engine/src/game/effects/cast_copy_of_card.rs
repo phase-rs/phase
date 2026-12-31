@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use crate::game::filter::{matches_target_filter, FilterContext};
 use crate::types::ability::{
     AbilityCost, CastPermissionConstraint, ChooseFromZoneConstraint, Comparator, Effect,
@@ -8,6 +10,8 @@ use crate::types::ability::{
 use crate::types::events::GameEvent;
 use crate::types::game_state::{GameState, WaitingFor};
 use crate::types::identifiers::{ObjectId, TrackedSetId};
+use crate::types::player::PlayerId;
+use crate::types::resolution::ResolutionFrame;
 use crate::types::zones::Zone;
 
 pub(crate) fn cast_copy_spell_cast_ledger_error(
@@ -379,6 +383,140 @@ fn offer_copies(state: &mut GameState, ability: &ResolvedAbility, copies: Vec<Ob
         source_id: ability.source_id,
         reciprocal_role: None,
     });
+}
+
+/// Whether `node` is the rest of a `CastCopyOfCard` that already has its cards (see
+/// [`offer_copies`]): it casts the copies that `player` names, or the ones it holds.
+fn casts_copies_of_found_cards(node: &ResolvedAbility, player: PlayerId) -> bool {
+    node.controller == player
+        && matches!(
+            node.effect,
+            Effect::CastCopyOfCard {
+                target: TargetFilter::None,
+                ..
+            }
+        )
+}
+
+/// CR 707.12 + CR 800.4a: make the copies that are still owed of cards the `leaving` players own,
+/// before those cards leave the game. "Copy that card. You may cast the copy" makes the copy
+/// before its controller is asked, and the copy is theirs, so it stays in the game. The engine
+/// makes each copy only when it is cast. Nothing but its owner's departure can take the card away
+/// in between, so this is the one place where that shows. It covers:
+///
+/// - the cards offered at the open choice (Flawless Forgery),
+/// - the chosen ones that wait while an earlier copy is being cast (Spelltwine),
+/// - the repetitions of "copy that card three times" still to come (Mnemonic Deluge). All of
+///   those copies already exist, so they are offered together (CR 707.12a).
+///
+/// An instruction that has not copied anything yet is left alone: its card is gone. Nothing is
+/// copied for a player who leaves too (CR 800.4d). Returns whether it made a copy.
+pub(crate) fn copy_cards_of_leaving_players(
+    state: &mut GameState,
+    leaving: &HashSet<PlayerId>,
+) -> bool {
+    let leaves = |state: &GameState, card: ObjectId| {
+        !is_uncast_card_copy(state, card)
+            && state
+                .objects
+                .get(&card)
+                .is_some_and(|object| leaving.contains(&object.owner))
+    };
+    // Each player who still casts copies, with the leaving cards they are to be made of.
+    let mut owed: Vec<(PlayerId, ObjectId)> = Vec::new();
+    let mut offers_copies = false;
+    if let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = &state.waiting_for {
+        offers_copies = state
+            .active_ability_continuation()
+            .is_some_and(|pending| casts_copies_of_found_cards(&pending.chain, *player));
+        if offers_copies {
+            owed.extend(cards.iter().map(|card| (*player, *card)));
+        }
+    }
+    let mut repetitions: Vec<(usize, PlayerId, Vec<ObjectId>)> = Vec::new();
+    for (index, frame) in state.resolution_stack.iter().enumerate() {
+        match frame {
+            ResolutionFrame::AbilityContinuation(frame) => {
+                let nodes = std::iter::successors(Some(frame.pending.chain.as_ref()), |node| {
+                    node.sub_ability.as_deref()
+                });
+                for node in nodes.filter(|node| casts_copies_of_found_cards(node, node.controller))
+                {
+                    owed.extend(node.targets.iter().filter_map(|target| match target {
+                        TargetRef::Object(card) => Some((node.controller, *card)),
+                        TargetRef::Player(_) => None,
+                    }));
+                }
+            }
+            ResolutionFrame::RepeatFor(frame) => {
+                let Effect::CastCopyOfCard { target, .. } = &frame.ability.effect else {
+                    continue;
+                };
+                let player = frame.ability.controller;
+                let cards = tracked_cards_to_copy(state, &frame.ability, target);
+                if !leaving.contains(&player) && cards.iter().any(|card| leaves(state, *card)) {
+                    let times = frame.total_iterations.saturating_sub(frame.next_iteration);
+                    repetitions.push((index, player, cards.repeat(times)));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut copies: HashMap<(PlayerId, ObjectId), ObjectId> = HashMap::new();
+    for (player, card) in owed {
+        if leaving.contains(&player) || copies.contains_key(&(player, card)) || !leaves(state, card)
+        {
+            continue;
+        }
+        if let Ok(copy) = synthesize_card_copy_for_cast(state, card, player) {
+            copies.insert((player, card), copy);
+        }
+    }
+    if !copies.is_empty() {
+        if offers_copies {
+            state.edit_waiting_for(|waiting| {
+                if let WaitingFor::ChooseFromZoneChoice { player, cards, .. } = waiting {
+                    for card in cards {
+                        *card = copies.get(&(*player, *card)).copied().unwrap_or(*card);
+                    }
+                }
+            });
+        }
+        for ability in state.resolution_stack.paused_abilities_mut() {
+            let mut next = Some(ability);
+            while let Some(node) = next {
+                if casts_copies_of_found_cards(node, node.controller) {
+                    for index in 0..node.targets.len() {
+                        let TargetRef::Object(card) = node.targets[index] else {
+                            continue;
+                        };
+                        if let Some(copy) = copies.get(&(node.controller, card)) {
+                            node.set_target_at(index, TargetRef::Object(*copy), None);
+                        }
+                    }
+                }
+                next = node.sub_ability.as_deref_mut();
+            }
+        }
+    }
+
+    let mut made = !copies.is_empty();
+    for (index, player, cards) in repetitions {
+        let copies: Vec<_> = cards
+            .into_iter()
+            .filter_map(|card| synthesize_card_copy_for_cast(state, card, player).ok())
+            .collect();
+        made |= !copies.is_empty();
+        let id = super::publish_new_tracked_set(state, copies, None);
+        if let Some(frame) = state.resolution_stack.repeat_for_at_mut(index) {
+            if let Effect::CastCopyOfCard { target, .. } = &mut frame.ability.effect {
+                *target = TargetFilter::TrackedSet { id };
+            }
+            frame.total_iterations = frame.next_iteration + 1;
+        }
+    }
+    made
 }
 
 /// CR 707.12: whether `id` is a copy of a card that waits in exile to be cast, rather than a

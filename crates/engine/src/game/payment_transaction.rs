@@ -1176,6 +1176,7 @@ fn hydrate_runtime_authorities(shadow: &mut GameState, live: &GameState) {
     shadow.copied_card_data = live.copied_card_data;
     shadow.stored_face_cleanup_rules = live.stored_face_cleanup_rules;
     shadow.solved_trigger_rules = live.solved_trigger_rules;
+    shadow.departed_owned_objects_rules = live.departed_owned_objects_rules;
     shadow.card_face_registry = live.card_face_registry.clone();
     shadow.meld_pair_registry = live.meld_pair_registry.clone();
     shadow.outside_game_back_faces = live.outside_game_back_faces.clone();
@@ -3321,7 +3322,7 @@ mod tests {
             state.players[0].life, 23,
             "the surviving root controller keeps the unconditional continuation"
         );
-        assert_eq!(state.objects[&payer_card].zone, Zone::Exile);
+        assert!(!state.objects.contains_key(&payer_card));
         assert!(!result.events.iter().any(|event| matches!(
             event,
             GameEvent::LifeChanged {

@@ -4,7 +4,9 @@
 //! choice is not a target (CR 115.10a), and an object that has left its zone, even
 //! if it came back, is not one of them (CR 400.7).
 
-use crate::support::{assert_complete, pass_until_prompt, restore, save, shared_card_db};
+use crate::support::{
+    assert_complete, left_the_game, pass_until_prompt, restore, save, shared_card_db,
+};
 use engine::game::combat::AttackTarget;
 use engine::game::effects::attach::attach_to;
 use engine::game::object_reads::Reader;
@@ -505,7 +507,7 @@ fn godsend_pick_drops_a_blocker_that_left_with_its_owner() {
     answer_may(runner, true);
     assert_eq!(open_pool(runner), sorted(board.blockers), "reach");
     concede(runner, P2);
-    assert_ne!(zone(runner, departed), Zone::Battlefield, "reach");
+    assert!(left_the_game(runner.state(), departed), "reach");
     assert!(runner
         .act(GameAction::SelectCards {
             cards: vec![departed]
@@ -548,7 +550,7 @@ fn godsend_pick_ends_when_every_blocker_left_with_its_owner() {
     assert_eq!(open_pool(runner), sorted(board.blockers), "reach");
     concede(runner, P1);
     for id in board.blockers {
-        assert_ne!(zone(runner, id), Zone::Battlefield, "reach");
+        assert!(left_the_game(runner.state(), id), "reach");
     }
     assert_complete(runner.state());
     for id in [board.godsend, board.bearer, board.other_attacker] {
@@ -1271,13 +1273,22 @@ fn cannibalize_pick_drops_the_targets_that_left_with_their_owner() {
         assert_complete(runner.state());
         assert_eq!(zone(&runner, spell), Zone::Graveyard);
         assert_eq!(zone(&runner, bystander), Zone::Battlefield);
-        for id in targets.into_iter().chain([bystander]) {
-            let counters = runner.state().objects[&id]
-                .counters(Reader::Outside)
-                .values()
-                .sum::<u32>();
-            assert_eq!(counters, 0, "no other creature gets the counters");
+        for (id, owner) in targets.into_iter().zip(owners) {
+            if owner == P2 {
+                assert!(left_the_game(runner.state(), id));
+            } else {
+                let counters = runner.state().objects[&id]
+                    .counters(Reader::Outside)
+                    .values()
+                    .sum::<u32>();
+                assert_eq!(counters, 0, "no other creature gets the counters");
+            }
         }
+        let counters = runner.state().objects[&bystander]
+            .counters(Reader::Outside)
+            .values()
+            .sum::<u32>();
+        assert_eq!(counters, 0, "no other creature gets the counters");
     }
 }
 

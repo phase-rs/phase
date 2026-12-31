@@ -4915,6 +4915,87 @@ fn settle_unless_selection_unpaid(
     Ok(state.waiting_for.clone())
 }
 
+/// CR 118.3 + CR 800.4a: a payer who is choosing what to sacrifice or return for an unless cost
+/// can't use what a departed player took along. That can be the source itself (P1's Phyrexian
+/// Dreadnought, which "unless you sacrifice any number of creatures with total power 12 or
+/// greater" lets P0 sacrifice), or any enchantment (Drake Familiar). The choice goes on with the
+/// permanents that are left. If they can't pay the cost any more, no answer could, so the payment
+/// settles as unpaid.
+pub(crate) fn settle_unless_selection_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+) -> Result<DepartureSettlement, EngineError> {
+    let (player, permanents, pending_effect, remaining, min_total_power, trigger_event) =
+        match &state.waiting_for {
+            WaitingFor::WardSacrificeChoice {
+                player,
+                permanents,
+                pending_effect,
+                remaining,
+                min_total_power,
+                trigger_event,
+            } => (
+                *player,
+                permanents,
+                pending_effect,
+                *remaining,
+                *min_total_power,
+                trigger_event.clone(),
+            ),
+            WaitingFor::UnlessBounceChoice {
+                player,
+                permanents,
+                pending_effect,
+                remaining,
+            } => (*player, permanents, pending_effect, *remaining, None, None),
+            _ => return Ok(DepartureSettlement::NotSettled),
+        };
+    // A departed payer's prompt has its own handling, and so has a simultaneous poll.
+    if !super::players::is_alive(state, player)
+        || effects::simultaneous_unless::binds(state, player, pending_effect.source_id)
+    {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let left: Vec<ObjectId> = permanents
+        .iter()
+        .copied()
+        .filter(|id| {
+            state
+                .objects
+                .get(id)
+                .is_some_and(|object| object.zone == Zone::Battlefield)
+        })
+        .collect();
+    if left == *permanents {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let payable = match min_total_power {
+        Some(threshold) => sacrifice_pool_meets_aggregate_constraint(
+            state,
+            &left,
+            crate::types::ability::SacrificeAggregateStat::TotalPower,
+            crate::types::ability::Comparator::GE,
+            threshold,
+        ),
+        None => u32::try_from(left.len()).is_ok_and(|count| count >= remaining),
+    };
+    if payable {
+        state.edit_waiting_for(|waiting| {
+            if let WaitingFor::WardSacrificeChoice { permanents, .. }
+            | WaitingFor::UnlessBounceChoice { permanents, .. } = waiting
+            {
+                *permanents = left;
+            }
+        });
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let pending_effect = pending_effect.clone();
+    let waiting_for =
+        settle_unless_selection_unpaid(state, player, pending_effect, trigger_event, events)?;
+    state.set_waiting_for(waiting_for);
+    Ok(DepartureSettlement::Settled)
+}
+
 /// CR 702.21a + CR 701.21 + CR 614.1 + CR 616.1: Resume only the ward
 /// sacrifice work that followed the sacrifice completed by the replacement
 /// action. This is reached exclusively through the typed cost-move dispatcher.
