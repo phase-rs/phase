@@ -22247,7 +22247,8 @@ mod tests {
         );
         assert!(matches!(
             damage_source_filter,
-            Some(TargetFilter::Typed(tf)) if tf.controller == Some(ControllerRef::Opponent)
+            Some(TargetFilter::Typed(tf))
+                if tf.controller.is_none() && tf.properties == [not_controlled_by()]
         ));
 
         // Rider 1 (creature source): gated on Creature, reflects to the source.
