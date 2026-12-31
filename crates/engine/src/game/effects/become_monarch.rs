@@ -34,9 +34,10 @@ pub fn resolve(
     if !crate::game::players::is_alive(state, player_id) {
         return Ok(());
     }
-    // CR 726.3: a player who already is the monarch does not become it again.
     // Custodi Lich ruling (2016-08-23): abilities that trigger whenever you
-    // "become the monarch" trigger only if you aren't already the monarch.
+    // "become the monarch" trigger only if you aren't already the monarch, so a
+    // player who already has the designation (CR 726.1) does not become the
+    // monarch again.
     if state.monarch == Some(player_id) {
         return Ok(());
     }

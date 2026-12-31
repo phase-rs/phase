@@ -672,7 +672,7 @@ fn assert_only_sacrifice(state: &GameState, victim: ObjectId, survivor: ObjectId
     assert_eq!(state.monarch, Some(P0));
 }
 
-/// CR 726.3 and the Custodi Lich ruling of 2016-08-23: "Abilities that trigger
+/// The Custodi Lich ruling of 2016-08-23: "Abilities that trigger
 /// whenever you “become the monarch” trigger only if you aren't already the
 /// monarch." P0 becomes the monarch as the Lich enters, and is told to again as
 /// the Admiral enters.
@@ -718,7 +718,7 @@ fn a_monarch_does_not_become_the_monarch_again_as_the_admiral_enters() {
     assert_only_sacrifice(runner.state(), victim, survivor);
 }
 
-/// CR 726.3: two of P0's creatures hit the monarch. The first trigger to resolve
+/// CR 726.2 and the Custodi Lich ruling of 2016-08-23: two of P0's creatures hit the monarch. The first trigger to resolve
 /// makes P0 the monarch, and the second finds P0 already the monarch.
 #[test]
 fn two_hits_on_the_monarch_make_the_attacker_the_monarch_once() {
@@ -782,19 +782,22 @@ fn the_last_controller_of_a_departed_attacker_becomes_the_monarch() {
 }
 
 /// CR 726.4 lets only a "player still in the game" become the monarch, so the
-/// trigger does nothing once the attacker's controller has left.
+/// trigger does nothing once the attacker's controller has left. P2 is the
+/// monarch by then, so neither P0 nor the trigger's controller may be crowned.
 #[test]
 fn a_departed_attacking_player_does_not_become_the_monarch() {
     let mut scenario = at_main(3);
     let attacker = scenario.add_vanilla(P0, 2, 2);
+    let throne = throne(&mut scenario, P2);
     let mut runner = build(scenario, Some(P1));
     hit_the_monarch(&mut runner, attacker);
+    become_monarch_with_throne(&mut runner, P2, throne);
     runner
         .act(GameAction::Concede { player_id: P0 })
         .expect("P0 concedes");
     assert!(runner.state().players[0].is_eliminated);
     resolve_the_last_trigger(&mut runner);
-    assert_eq!(runner.state().monarch, Some(P1));
+    assert_eq!(runner.state().monarch, Some(P2));
 }
 
 /// CR 726.2 and the 2020-11-10 ruling: "If the triggered ability that causes the
