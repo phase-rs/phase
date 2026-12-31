@@ -1834,12 +1834,10 @@ pub(super) fn parse_continuous_modifications_for(
         }
     }
 
-    // CR 205.3m + CR 613.1d: a "gain(s) all creature types" conjunct in any
-    // position of a coordinated predicate. `extract_keyword_clause` keeps only
-    // the tail after the last grant verb, so an interior conjunct is dropped
-    // there (Wings of Velis Vel: "has base power and toughness 4/4, gains all
-    // creature types, and gains flying"). The list path above already pushed
-    // the grant when the conjunct is the tail.
+    // CR 604.2 + CR 205.3m + CR 613.1d: "is/are all creature types" adds
+    // a layer-4 type change to the same continuous effect as the P/T bonus.
+    // Scan the whole predicate for this and interior grants (Wings of Velis
+    // Vel). The keyword list above can already capture a trailing grant.
     if !modifications.contains(&ContinuousModification::AddAllCreatureTypes)
         && nom_primitives::scan_at_word_boundaries(
             &unquoted_lower,
@@ -1893,11 +1891,18 @@ pub(super) fn parse_continuous_modifications_for(
     modifications
 }
 
-/// nom combinator: a "gain(s)/has/have all creature types" conjunct ending at a
-/// conjunct boundary (",", " and ", " until", ".", or the end). The grant verb
-/// keeps "loses all creature types" out.
+/// Match "gain(s)/has/have/is/are all creature types" at a conjunct boundary.
+/// Requiring a positive verb keeps "loses all creature types" out.
 fn parse_all_creature_types_grant_conjunct(input: &str) -> OracleResult<'_, ()> {
-    let (input, _) = alt((tag("gains "), tag("gain "), tag("has "), tag("have "))).parse(input)?;
+    let (input, _) = alt((
+        tag("gains "),
+        tag("gain "),
+        tag("has "),
+        tag("have "),
+        tag("is "),
+        tag("are "),
+    ))
+    .parse(input)?;
     let (input, _) = tag("all creature types").parse(input)?;
     let (input, _) =
         peek(alt((tag(","), tag(" and "), tag(" until "), tag("."), eof))).parse(input)?;

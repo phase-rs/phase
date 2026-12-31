@@ -24395,6 +24395,103 @@ fn conjunctive_every_creature_type_runed_stalactite() {
 }
 
 #[test]
+fn conjunctive_all_creature_types_keeps_the_pump_subject_and_condition() {
+    use crate::parser::oracle::parse_oracle_text;
+    use crate::types::ability::{AbilityCost, AbilityTag};
+
+    let dagger = parse_oracle_text(
+        "When this Equipment enters, create a 1/1 colorless Shapeshifter creature token with changeling. (It's every creature type.)\n\
+         Equipped creature gets +1/+1 and is all creature types.\n\
+         Equip {2} ({2}: Attach to target creature you control. Equip only as a sorcery.)",
+        "Stalactite Dagger",
+        &["Equip".into()],
+        &["Artifact".into()],
+        &["Equipment".into()],
+    );
+    let skrull = parse_oracle_text(
+        "As long as there are two or more creature cards in your graveyard, this creature gets +2/+2 and is all creature types.\n\
+         {T}: Add one mana of any color.",
+        "Undercover Skrull",
+        &[],
+        &["Creature".into()],
+        &["Skrull".into(), "Shapeshifter".into(), "Villain".into()],
+    );
+
+    // SHAPE: CR 604.2 + CR 604.3a: a grant to another object or a conditional
+    // self-grant is one continuous effect, with no characteristic-defining ability.
+    for (parsed, value) in [(&dagger, 1), (&skrull, 2)] {
+        assert_eq!(parsed.statics.len(), 1);
+        let def = &parsed.statics[0];
+        assert_eq!(def.mode, StaticMode::Continuous);
+        assert!(!def.characteristic_defining);
+        assert_eq!(
+            def.modifications,
+            [
+                ContinuousModification::AddPower { value },
+                ContinuousModification::AddToughness { value },
+                ContinuousModification::AddAllCreatureTypes,
+            ]
+        );
+    }
+
+    // CR 604.4: only the attached creature receives the static grant.
+    assert_eq!(dagger.statics[0].affected, Some(equipped_creature_filter()));
+    assert_eq!(dagger.statics[0].condition, None);
+    assert_eq!(dagger.triggers.len(), 1);
+    let trigger = &dagger.triggers[0];
+    assert_eq!(trigger.mode, TriggerMode::ChangesZone);
+    assert!(matches!(
+        trigger.execute.as_ref().map(|a| a.effect.as_ref()),
+        Some(Effect::Token { .. })
+    ));
+    assert_eq!(dagger.abilities.len(), 1);
+    let equip = &dagger.abilities[0];
+    assert_eq!(equip.ability_tag, Some(AbilityTag::Equip));
+    assert!(matches!(*equip.effect, Effect::Attach { .. }));
+
+    // CR 109.5: the static counts creature cards in its controller's graveyard.
+    assert_eq!(skrull.statics[0].affected, Some(TargetFilter::SelfRef));
+    assert_eq!(
+        skrull.statics[0].condition,
+        Some(StaticCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ZoneCardCount {
+                    zone: ZoneRef::Graveyard,
+                    card_types: vec![TypeFilter::Creature],
+                    filter: None,
+                    scope: CountScope::Controller,
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 2 },
+        })
+    );
+    assert_eq!(skrull.abilities.len(), 1);
+    let mana = &skrull.abilities[0];
+    assert_eq!(mana.cost, Some(AbilityCost::Tap));
+    assert!(matches!(*mana.effect, Effect::Mana { .. }));
+}
+
+#[test]
+fn conjunctive_all_creature_types_requires_a_boundary_after_types() {
+    // SHAPE: Stalactite Dagger prints the singular. No card prints the plural
+    // conjunct, so exercise both agreement forms directly in the grammar.
+    for (pump, copula) in [("gets", "is"), ("get", "are")] {
+        let text = format!("{pump} +1/+1 and {copula} all creature types");
+        let mut expected = vec![
+            ContinuousModification::AddPower { value: 1 },
+            ContinuousModification::AddToughness { value: 1 },
+        ];
+        assert_eq!(
+            parse_continuous_modifications(&format!("{text}etter")),
+            expected
+        );
+        expected.push(ContinuousModification::AddAllCreatureTypes);
+        assert_eq!(parse_continuous_modifications(&text), expected);
+    }
+}
+
+#[test]
 fn conjunctive_pump_and_color_on_enchanted_creature() {
     // SHAPE: CR 303.4m + CR 604.4: both changes belong to one grant on the Aura's host.
     for (name, text, toughness) in [
