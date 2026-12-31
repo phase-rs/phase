@@ -27,6 +27,7 @@ type DistributeAmong = Extract<WaitingFor, { type: "DistributeAmong" }>;
 function unitLabel(unit: DistributionUnit, t: TFunction<"game">): string {
   if (unit.type === "Counters")
     return t("distributeAmong.unitCounter", { counter: formatCounterType(unit.data) });
+  if (unit.type === "Prevention") return t("distributeAmong.unitPrevention");
   return unit.type === "Damage"
     ? t("distributeAmong.unitDamage")
     : t("distributeAmong.unitLife");
