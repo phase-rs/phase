@@ -15,6 +15,7 @@ use crate::types::events::{
 };
 use crate::types::game_state::{DamageRecord, GameState, TriggerSourceContext};
 use crate::types::identifiers::{ObjectId, ObjectIncarnationRef};
+use crate::types::mana::ManaType;
 use crate::types::player::PlayerId;
 use crate::types::statics::TriggerCause;
 use crate::types::triggers::{
@@ -4975,6 +4976,21 @@ pub(crate) fn taps_for_mana_card_matches(
     }
 }
 
+/// CR 106.12a: does a tap that produced `produced` make any of the mana `trigger`
+/// watches for? "Whenever you tap a permanent for {C}" (Forsaken Monument) needs
+/// {C} among it; a trigger that names no type accepts any.
+///
+/// The live matcher and the mana planners both ask this.
+pub(crate) fn taps_for_mana_produced_matches(
+    trigger: &TriggerDefinition,
+    produced: &[ManaType],
+) -> bool {
+    trigger
+        .taps_for_mana_produced
+        .as_ref()
+        .is_none_or(|required| produced.iter().any(|made| required.contains(made)))
+}
+
 /// TapsForMana: fires when source taps and produces mana.
 ///
 /// CR 106.12a: triggers once per resolution of a mana ability whose activation
@@ -4997,13 +5013,8 @@ pub(super) fn match_taps_for_mana(
             return false;
         }
 
-        if let Some(required) = &trigger.taps_for_mana_produced {
-            if !produced
-                .iter()
-                .any(|mana_type| required.contains(mana_type))
-            {
-                return false;
-            }
+        if !taps_for_mana_produced_matches(trigger, produced) {
+            return false;
         }
 
         valid_player_matches(trigger, state, *player_id, source_context)

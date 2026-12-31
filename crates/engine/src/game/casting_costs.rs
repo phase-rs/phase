@@ -27263,7 +27263,8 @@ impl AutoTapSourceCache {
 /// beyond `{T}` or a resolution beyond adding mana
 /// ([`mana_sources::mana_source_option_has_drawback`]), or any source when a
 /// `TapsForMana` triggered mana ability with a non-mana effect is on the
-/// battlefield ([`mana_sources::taps_for_mana_trigger_has_non_mana_effect`]).
+/// battlefield or functioning in the command zone
+/// ([`mana_sources::taps_for_mana_trigger_has_non_mana_effect`]).
 /// Tapping any other source only adds mana (CR 106.4), which changes nothing
 /// beyond the mana pool.
 pub(super) fn auto_tap_sources_beyond_mana(state: &GameState, player: PlayerId) -> Vec<ObjectId> {
@@ -28736,8 +28737,12 @@ fn fixed_auto_tap_plan_covers_cost(
                         option.object_id,
                         controller,
                     )
-                    .next()
-                    .is_some()
+                    .any(|(_, trigger)| {
+                        super::trigger_matchers::taps_for_mana_produced_matches(
+                            trigger,
+                            option.own_mana_types(),
+                        )
+                    })
                 })
             })
     {
@@ -29150,6 +29155,26 @@ fn plan_auto_tap_rows_with_bundle_order(
             3
         }
     };
+    // CR 107.4b + CR 106.6: one eligible scalar is width one. Only
+    // projected/atomic output needs a materialized per-producer view.
+    // Mana that can't pay generic costs has no width here.
+    let is_scalar = |option: &ManaSourceOption| {
+        option.atomic_combination.is_none()
+            && projected_mana_output(option, output_projection).is_none()
+    };
+    let generic_width = |option: &ManaSourceOption| -> usize {
+        if is_scalar(option) {
+            usize::from(
+                option_satisfies(option, &[], false, None, output_projection, payment_context)
+                    && !option_adds_typed_only_mana(option, None),
+            )
+        } else {
+            option_units_for_context(option, payment_context, output_projection)
+                .iter()
+                .filter(|unit| unit.reach == ManaCostComponent::Generic)
+                .count()
+        }
+    };
     for class in 0u8..=3 {
         if remaining_generic == 0 {
             break;
@@ -29161,28 +29186,24 @@ fn plan_auto_tap_rows_with_bundle_order(
             if generic_priority(option) != class {
                 continue;
             }
-            // CR 107.4b + CR 106.6: one eligible scalar is width one. Only
-            // projected/atomic output needs a materialized per-producer view.
-            // Mana that can't pay generic costs has no width here.
-            let scalar = option.atomic_combination.is_none()
-                && projected_mana_output(option, output_projection).is_none();
-            let eligible_width = if scalar {
-                usize::from(
-                    option_satisfies(option, &[], false, None, output_projection, payment_context)
-                        && !option_adds_typed_only_mana(option, None),
-                )
-            } else {
-                option_units_for_context(option, payment_context, output_projection)
-                    .iter()
-                    .filter(|unit| unit.reach == ManaCostComponent::Generic)
-                    .count()
-            };
+            let eligible_width = generic_width(option);
             if eligible_width == 0 {
+                continue;
+            }
+            // CR 106.6 + CR 107.5: a source is tapped once. When this row's own mana
+            // can't pay generic costs, leave the source to a row of it that adds
+            // more mana that can.
+            if eligible_width < remaining_generic
+                && option_adds_typed_only_mana(option, output_projection)
+                && available.iter().any(|other| {
+                    other.object_id == option.object_id && generic_width(other) > eligible_width
+                })
+            {
                 continue;
             }
             if used_sources.insert(option.object_id) {
                 #[cfg(test)]
-                if scalar {
+                if is_scalar(option) {
                     record_auto_tap_row_work(option, output_projection, "generic width");
                 }
                 // CR 118.10: a costed source selected for generic demand can
@@ -29666,12 +29687,9 @@ pub(crate) fn production_override_for_option(
         crate::types::ability::ManaProduction::ChoiceAmongCombinations { .. }
     ) {
         // The option also includes aura bonus units, which resolve separately.
-        let combo = option.atomic_combination.as_ref()?;
-        let land_end = combo
-            .len()
-            .saturating_sub(option.taps_for_mana_overrides.len());
+        option.atomic_combination.as_ref()?;
         return Some(crate::types::game_state::ProductionOverride::Combination(
-            combo[..land_end].to_vec(),
+            option.own_mana_types().to_vec(),
         ));
     }
 

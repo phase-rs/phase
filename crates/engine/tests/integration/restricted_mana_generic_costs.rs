@@ -17,7 +17,10 @@ use engine::game::casting::{can_activate_ability_now, can_cast_object_now};
 use engine::game::companion::can_activate_companion;
 use engine::game::deck_loading::DeckEntry;
 use engine::game::derived_views::derive_views;
-use engine::game::mana_sources::activatable_mana_source_selections;
+use engine::game::mana_sources::{
+    activatable_mana_actions_for_player, activatable_mana_source_selections,
+    produced_mana_for_action,
+};
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
@@ -1375,6 +1378,8 @@ fn added_mana_pays_for_x() {
         // CR 106.6a: more of Jegantha's own mana keeps the restriction.
         (&["Mana Reflection"], 0),
         (&["Nyxbloom Ancient"], 0),
+        // CR 106.12a: "Whenever you tap a permanent for {C}", which Jegantha doesn't make.
+        (&["Forsaken Monument"], 0),
     ] {
         let board = || {
             let mut cards = vec![(JEGANTHA, B), ("Blaze", H)];
@@ -1390,6 +1395,102 @@ fn added_mana_pays_for_x() {
         t.resolve_stack();
         assert_eq!(t.r.state().players[1].life, 20 - max as i32, "{others:?}");
     }
+
+    // CR 608.2d: as an Island, Jegantha lets its controller add {U} from Snowfall.
+    // That is a "may", so only Ashaya, which is a land here, is counted.
+    let mut t = table(&[
+        (JEGANTHA, B),
+        ("Ashaya, Soul of the Wild", B),
+        ("Prismatic Omen", B),
+        ("Snowfall", B),
+        ("Blaze", H),
+    ]);
+    assert_eq!(t.max_x("Blaze"), 1);
+}
+
+/// CR 901.7: a face-up plane's triggered abilities work from the command zone, so
+/// the mana one adds to Jegantha's tap (CR 605.4a) pays generic costs there. A
+/// commander's don't (CR 113.6): Kinnan adds nothing until he is on the battlefield.
+#[test]
+fn mana_a_plane_adds_pays_generic_costs() {
+    let board = |other, spell| table(&[(JEGANTHA, B), (other, Zone::Command), (spell, H)]);
+    for plane in ["Eloren Wilds", "Jace's Zendikar"] {
+        let mut t = board(plane, "Sol Ring");
+        assert_eq!(t.zone(plane), Zone::Command);
+        t.cast("Sol Ring", &[]);
+        assert!(t.tapped(JEGANTHA), "{plane}");
+        assert_eq!(board(plane, "Blaze").max_x("Blaze"), 1, "{plane}");
+    }
+
+    const KINNAN: &str = "Kinnan, Bonder Prodigy";
+    let mut t = board(KINNAN, "Sol Ring");
+    assert_eq!(t.zone(KINNAN), Zone::Command);
+    t.assert_cast_refused("Sol Ring");
+    assert_eq!(board(KINNAN, "Blaze").max_x("Blaze"), 0);
+}
+
+/// CR 106.12a: "Whenever you tap a permanent for {C}, add an additional {C}" adds
+/// to a tap that makes {C}, and to no other.
+#[test]
+fn a_bonus_for_colorless_mana_needs_a_tap_that_makes_it() {
+    // What each way to tap the land is said to add, which is what it then adds.
+    let lands: [(&str, &[&[ManaType]]); 3] = [
+        ("Mountain", &[&[Red]]),
+        ("Wastes", &[&[Colorless, Colorless]]),
+        // The bonus goes with the {C} ability and not with the other.
+        (
+            "Adarkar Wastes",
+            &[&[Colorless, Colorless], &[White], &[Blue]],
+        ),
+    ];
+    for (land, outputs) in lands {
+        let board = || table(&[(land, B), ("Forsaken Monument", B)]);
+        let added: Vec<_> = activatable_mana_actions_for_player(board().r.state(), P0)
+            .into_iter()
+            .map(|action| {
+                let mut t = board();
+                let offered: Vec<_> = produced_mana_for_action(t.r.state(), &action)
+                    .expect("a mana preview")
+                    .iter()
+                    .map(|unit| unit.mana_type)
+                    .collect();
+                t.act(action);
+                assert_eq!(t.pool(), (vec![], offered.clone()), "{land}");
+                offered
+            })
+            .collect();
+        assert_eq!(added, outputs, "{land}");
+    }
+
+    // {C}{C}{C} pays {2}{C}, and Jegantha's own mana is no part of {3}{C}.
+    let board = |spell| {
+        table(&[
+            (JEGANTHA, B),
+            ("Sol Ring", B),
+            ("Forsaken Monument", B),
+            (spell, H),
+        ])
+    };
+    board("Matter Reshaper").cast("Matter Reshaper", &[]);
+    board("Thought-Knot Seer").assert_cast_refused("Thought-Knot Seer");
+}
+
+/// CR 106.6 + CR 107.5: as a Forest, Jegantha adds {G} that can pay generic costs,
+/// and each of the three creatures adds one more, so {6} is payable.
+#[test]
+fn automatic_payment_picks_the_ability_that_adds_more_generic_mana() {
+    let board = |spell| {
+        table(&[
+            (JEGANTHA, B),
+            ("Ashaya, Soul of the Wild", B),
+            ("Badgermole Cub", B),
+            (spell, H),
+        ])
+    };
+    let mut t = board("Dreamstone Hedron");
+    t.cast("Dreamstone Hedron", &[]);
+    assert_eq!(t.pool(), (vec![], vec![]));
+    board("Darksteel Gargoyle").assert_cast_refused("Darksteel Gargoyle");
 }
 
 /// CR 106.6a: a replacement effect that makes a source produce more of its mana

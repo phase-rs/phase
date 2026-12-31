@@ -1689,10 +1689,10 @@ fn chalice_of_the_void_is_cast_with_the_mana_a_plane_adds() {
 }
 
 /// Creeping Peeper's {U} can only pay for an enchantment spell, unlocking a door or turning a
-/// permanent face up, so the planner leaves it untapped and falls short. The {U} that Eloren Wilds
-/// adds when P0 taps it by hand has no such restriction, and with the Plains it pays for Chalice.
+/// permanent face up. The {U} that Eloren Wilds adds to the same tap has no such restriction, so
+/// with the Plains it pays for Chalice, and the Peeper's own {U} stays in the pool.
 #[test]
-fn chalice_of_the_void_is_cast_with_a_planes_mana_the_planner_misses() {
+fn chalice_of_the_void_is_cast_with_a_planes_mana_from_a_restricted_source() {
     let sources = [(P0, "Plains"), (P0, "Creeping Peeper")];
     let (runner, chalice) = planechase_board("Tember City", &sources);
     assert!(!offered(&runner, chalice));
@@ -1701,21 +1701,11 @@ fn chalice_of_the_void_is_cast_with_a_planes_mana_the_planner_misses() {
     assert!(offered(&runner, chalice));
     cast(&mut runner, chalice);
     announce_x(&mut runner, 0, 0);
-    assert!(
-        matches!(runner.state().waiting_for, WaitingFor::ManaPayment { .. }),
-        "got {:?}",
-        runner.state().waiting_for
-    );
-    let tap_peeper = legal_actions(runner.state())
-        .into_iter()
-        .find(|action| matches!(action, GameAction::ActivateAbility { .. }))
-        .expect("Creeping Peeper can be tapped for mana");
-    runner.act(tap_peeper).expect("the mana ability resolves");
-    runner
-        .act(GameAction::PassPriority)
-        .expect("the Plains pays the rest");
     assert_eq!(runner.state().objects[&chalice].zone, Zone::Stack);
     assert_eq!(untapped_lands(&runner), 0);
+    let left: Vec<_> = runner.state().players[0].mana_pool.units().collect();
+    assert_eq!(left.len(), 1);
+    assert!(!left[0].restrictions.is_empty());
 }
 
 /// Kinnan, Bonder Prodigy ("Whenever you tap a nonland permanent for mana, add one mana of any
