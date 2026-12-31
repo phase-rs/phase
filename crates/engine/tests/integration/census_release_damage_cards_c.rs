@@ -1,6 +1,6 @@
 //! Printed damage census witnesses, batch C. Manticore's independent targets
 //! and Wall's reflections use live trigger choices.
-//! Moment's Peace and Vine Snare span both strikes and expire at cleanup.
+//! Moment's Peace and Vine Snare span two combats and expire at cleanup.
 //! Spirit en-Kor redirects individual points.
 //!
 //! The fixture supplies every object. A fresh Oracle parse checks the same
@@ -461,7 +461,8 @@ fn spirit_en_kor_orders_two_shields_against_separate_points() {
 }
 
 // CR 614.9 + CR 616.1: two choices redirect separate points from
-// the same hit. A hit elsewhere consumes neither, cleanup removes both.
+// the same hit. A hit elsewhere or the end of combat (CR 511.2) consumes
+// neither, cleanup (CR 514.2) removes both.
 #[test]
 fn spirit_en_kor_redirects_one_point_per_activation_or_expires_unused() {
     for expire in [false, true] {
@@ -489,12 +490,18 @@ fn spirit_en_kor_redirects_one_point_per_activation_or_expires_unused() {
         r.cast(stray).target_object(other).resolve();
         assert_complete(r.state());
         assert_eq!(marked(&r, other), 2);
+        attack(&mut r, &[other], P1);
+        r.declare_blockers(&[]).unwrap();
+        damage_round(&mut r, true, &[(other, TargetRef::Player(P1), 3)]);
+        end_combat(&mut r);
+        round(&mut r);
+        assert_eq!(r.state().phase, Phase::PostCombatMain);
         if expire {
             next_main(&mut r);
-            tap(&mut r, land);
         } else {
             priority(&mut r, P1);
         }
+        tap(&mut r, land);
         r.cast(bolt).target_object(spirit).commit();
         if expire {
             resolve_damage(&mut r, bolt, &[(bolt, TargetRef::Object(spirit), 3)]);
@@ -528,8 +535,9 @@ fn spirit_en_kor_redirects_one_point_per_activation_or_expires_unused() {
 }
 
 // CR 615.1a + CR 510.4 + CR 514.2: prevent both strikes, damage
-// to both creatures and damage to the defender. The same double striker
-// returns to its controller and connects twice on the following turn.
+// to both creatures and damage to the defender, also in a second combat of
+// the same turn (CR 511.2). The same double striker returns to its controller
+// and connects twice on the following turn.
 #[test]
 fn moments_peace_and_vine_snare_cover_both_steps_until_cleanup() {
     for flashback in [false, true] {
@@ -562,6 +570,10 @@ fn moments_peace_and_vine_snare_cover_both_steps_until_cleanup() {
         );
         let blocker = card(&mut s, P1, "Hill Giant", Zone::Battlefield);
         let pinger = card(&mut s, P0, "Prodigal Sorcerer", Zone::Battlefield);
+        let assault = card(&mut s, P0, "Relentless Assault", Zone::Hand);
+        for _ in 0..4 {
+            card(&mut s, P0, "Mountain", Zone::Battlefield);
+        }
         card(&mut s, P0, "Squire", Zone::Battlefield);
         card(&mut s, P1, "Forest", Zone::Library);
         let mut r = s.build();
@@ -590,16 +602,26 @@ fn moments_peace_and_vine_snare_cover_both_steps_until_cleanup() {
         assert_eq!(r.state().players[1].mana_pool.total(), 0);
         priority(&mut r, P0);
         ping(&mut r, pinger, TargetRef::Player(P1));
-        attack(&mut r, &[attacker, blade], P1);
-        r.declare_blockers(&[(blocker, attacker)]).unwrap();
-        damage_round(&mut r, true, &[]);
-        assert!(r.between_combat_damage_steps());
-        damage_round(&mut r, true, &[]);
-        end_combat(&mut r);
-        assert_eq!(r.life(P1), 19);
-        for id in [blocker, attacker] {
-            assert_eq!((zone(&r, id), marked(&r, id)), (Zone::Battlefield, 0));
+        let turn = r.state().turn_number;
+        for again in [false, true] {
+            if again {
+                round(&mut r);
+                assert_eq!(r.state().phase, Phase::PostCombatMain);
+                r.cast(assault).resolve();
+                assert_complete(r.state());
+            }
+            attack(&mut r, &[attacker, blade], P1);
+            r.declare_blockers(&[(blocker, attacker)]).unwrap();
+            damage_round(&mut r, true, &[]);
+            assert!(r.between_combat_damage_steps());
+            damage_round(&mut r, true, &[]);
+            end_combat(&mut r);
+            assert_eq!(r.life(P1), 19);
+            for id in [blocker, attacker] {
+                assert_eq!((zone(&r, id), marked(&r, id)), (Zone::Battlefield, 0));
+            }
         }
+        assert_eq!(r.state().turn_number, turn);
         next_main(&mut r);
         assert_eq!(r.state().objects[&blade].controller, P1);
         attack(&mut r, &[blade], P0);
