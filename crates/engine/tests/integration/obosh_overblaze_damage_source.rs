@@ -4,14 +4,15 @@
 //! Feud's source is not supported; its line must stay a gap and double nothing.
 
 use engine::game::combat::AttackTarget;
-use engine::game::contraptions::perform_contraption_upkeep_turn_based_action;
 use engine::game::object_reads::Reader;
+use engine::game::players::team_life_total;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
 use engine::parser::parse_oracle_text;
 use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
+use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaCost, ManaCostShard, ManaType, ManaUnit};
@@ -36,6 +37,7 @@ const WALKING_BALLISTA: &str = "This creature enters with X +1/+1 counters on it
 const ENDLESS_ONE: &str = "This creature enters with X +1/+1 counters on it.";
 const RAGING_GOBLIN: &str =
     "Haste (This creature can attack and {T} as soon as it comes under your control.)";
+const JUDITH: &str = "Whenever you cast an instant or sorcery spell, choose one \u{2014}\n\u{2022} That spell gains deathtouch and lifelink.\n\u{2022} Create a 2/2 red Imp creature token with \"When this token dies, it deals 2 damage to each opponent.\"";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
 const BLAZE: &str = "Blaze deals X damage to any target.";
 const LAVA_SPIKE: &str = "Lava Spike deals 3 damage to target player or planeswalker.";
@@ -126,7 +128,7 @@ fn fund(runner: &mut GameRunner, player: PlayerId, mana_type: ManaType, amount: 
 }
 
 /// Resolve the stack, applying the first offered replacement whenever CR 616.1 asks for an
-/// order.
+/// order, until a player has priority with nothing left to resolve.
 fn settle(runner: &mut GameRunner) {
     for _ in 0..40 {
         let action = match &runner.state().waiting_for {
@@ -134,7 +136,8 @@ fn settle(runner: &mut GameRunner) {
             WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
                 GameAction::PassPriority
             }
-            _ => return,
+            WaitingFor::Priority { .. } => return,
+            other => panic!("unexpected prompt while resolving: {other:?}"),
         };
         runner.act(action).expect("resolution step accepted");
     }
@@ -458,6 +461,76 @@ fn obosh_does_not_double_a_channeled_card_you_once_controlled() {
     );
 }
 
+/// CR 102.3 + CR 108.4a: in a team game, "sources you don't control" are a teammate's too, and
+/// a channeled card is its owner's although an opponent controlled the permanent it was.
+#[test]
+fn energy_field_prevents_channel_damage_from_everyone_but_its_controller() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let (thief, protected) = (PlayerId(2), P0);
+    for channeler in [P1, thief, P0] {
+        let mut scenario =
+            GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 13190);
+        scenario.at_phase(Phase::PreCombatMain);
+        let field = scenario.add_real_card(protected, "Energy Field", Zone::Battlefield, db);
+        let stolen = channeler == P1;
+        let zone = if stolen {
+            Zone::Battlefield
+        } else {
+            Zone::Hand
+        };
+        let sniper = scenario.add_real_card(channeler, "Twinshot Sniper", zone, db);
+        let ray = scenario
+            .add_spell_to_hand_from_oracle(thief, "Ray of Command", true, RAY_OF_COMMAND)
+            .id();
+        let unsummon = scenario
+            .add_spell_to_hand_from_oracle(thief, "Unsummon", true, UNSUMMON)
+            .id();
+        let mut runner = scenario.build();
+        if stolen {
+            pass_team_to(&mut runner, thief);
+            runner.cast(ray).target_object(sniper).resolve();
+            assert_eq!(runner.state().objects[&sniper].controller, thief);
+            pass_team_to(&mut runner, thief);
+            runner.cast(unsummon).target_object(sniper).resolve();
+            assert_eq!(runner.state().objects[&sniper].zone, Zone::Hand);
+        }
+
+        pass_team_to(&mut runner, channeler);
+        fund(&mut runner, channeler, ManaType::Red, 2);
+        let before = team_life_total(runner.state(), protected);
+        let channel = runner.state().objects[&sniper]
+            .abilities
+            .iter()
+            .position(|ability| ability.activation_zone == Some(Zone::Hand))
+            .expect("the Sniper has a Channel ability");
+        runner
+            .activate(sniper, channel)
+            .target_player(protected)
+            .resolve();
+        settle(&mut runner);
+        assert_eq!(runner.state().objects[&sniper].zone, Zone::Graveyard);
+        // The controller's own card also went to their graveyard, so the Field is gone.
+        let own = channeler == protected;
+        assert_eq!(runner.state().battlefield.contains(&field), !own);
+        assert_eq!(
+            before - team_life_total(runner.state(), protected),
+            if own { 2 } else { 0 },
+            "channeled by {channeler:?}"
+        );
+    }
+}
+
+/// Passes priority, a whole team at a time, until `player` holds it.
+fn pass_team_to(runner: &mut GameRunner, player: PlayerId) {
+    for _ in 0..4 {
+        if runner.state().waiting_for == (WaitingFor::Priority { player }) {
+            return;
+        }
+        runner.pass_holding_team().expect("pass priority");
+    }
+    panic!("{player:?} never received priority");
+}
+
 /// P0 casts P1's Hypothesizzle from the graveyard with Memory Plunder, or P1 casts it from
 /// hand. Its caster discards a Sol Ring and aims the 4 damage at `target`; returns the damage
 /// marked there.
@@ -529,6 +602,51 @@ fn obosh_doubles_the_reflexive_damage_of_a_spell_you_cast_from_an_opponents_grav
             .id();
         assert_eq!(hypothesizzle_damage(scenario, stolen, ancients), damage);
     }
+}
+
+/// CR 603.7d + CR 702.15c: Calibrated Blast had the lifelink Judith gave it as it last existed
+/// on the stack, so its "when you reveal" damage gains life.
+#[test]
+fn reflexive_damage_keeps_the_lifelink_granted_to_its_spell() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = main_phase();
+    scenario.add_creature_from_oracle(P0, "Judith, Carnage Connoisseur", 3, 4, JUDITH);
+    let blast = scenario.add_real_card(P0, "Calibrated Blast", Zone::Hand, db);
+    scenario
+        .add_spell_to_library_top(P0, "Shock", true)
+        .with_mana_cost(cost(vec![ManaCostShard::Red], 0));
+    let mut runner = scenario.build();
+    fund(&mut runner, P0, ManaType::Red, 3);
+    let before = (runner.life(P0), runner.life(P1));
+    drop(runner.cast(blast).commit());
+
+    let (mut chosen, mut targeted) = (0, 0);
+    for _ in 0..40 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::AbilityModeChoice { .. } => {
+                chosen += 1;
+                GameAction::SelectModes { indices: vec![0] }
+            }
+            WaitingFor::TriggerTargetSelection { .. } => {
+                assert_eq!(runner.state().objects[&blast].zone, Zone::Graveyard);
+                targeted += 1;
+                GameAction::ChooseTarget {
+                    target: Some(TargetRef::Player(P1)),
+                }
+            }
+            WaitingFor::Priority { .. } if !runner.state().stack.is_empty() => {
+                GameAction::PassPriority
+            }
+            WaitingFor::Priority { .. } => break,
+            other => panic!("unexpected prompt: {other:?}"),
+        };
+        runner.act(action).expect("step accepted");
+    }
+    assert_eq!((chosen, targeted), (1, 1));
+    assert_eq!(
+        (runner.life(P0), runner.life(P1)),
+        (before.0 + 1, before.1 - 1)
+    );
 }
 
 /// CR 608.2h + CR 702.103f: the Fanatic was enchanted when it was sacrificed, although Boon
@@ -731,8 +849,9 @@ fn add_dual_doomsuits(scenario: &mut GameScenario) -> ObjectId {
         .id()
 }
 
-/// Puts Dual Doomsuits on sprocket 1 and cranks it in P0's upkeep.
-fn crank(runner: &mut GameRunner, doomsuits: ObjectId) {
+/// Puts Dual Doomsuits on sprocket 1, passes priority into P0's next upkeep and answers its
+/// crank prompt.
+fn accept_crank(runner: &mut GameRunner, doomsuits: ObjectId) {
     runner
         .state_mut()
         .objects
@@ -740,26 +859,78 @@ fn crank(runner: &mut GameRunner, doomsuits: ObjectId) {
         .unwrap()
         .contraption_sprocket = Some(1);
 
-    let mut events = Vec::new();
-    let prompt = perform_contraption_upkeep_turn_based_action(runner.state_mut(), &mut events);
-    assert!(matches!(
-        prompt,
-        Some(WaitingFor::ChooseObjectsSelection { .. })
-    ));
-    runner
-        .act(GameAction::SelectTargets {
-            targets: vec![TargetRef::Object(doomsuits)],
-        })
-        .expect("crank the Contraption");
+    for _ in 0..80 {
+        let action = match &runner.state().waiting_for {
+            WaitingFor::Priority { .. } => GameAction::PassPriority,
+            WaitingFor::DeclareAttackers { .. } => GameAction::DeclareAttackers {
+                attacks: vec![],
+                bands: vec![],
+            },
+            WaitingFor::ChooseObjectsSelection {
+                player, eligible, ..
+            } => {
+                assert_eq!(*player, P0);
+                assert_eq!(*eligible, vec![TargetRef::Object(doomsuits)]);
+                assert_eq!(runner.state().phase, Phase::Upkeep);
+                runner
+                    .act(GameAction::SelectTargets {
+                        targets: vec![TargetRef::Object(doomsuits)],
+                    })
+                    .expect("crank the Contraption");
+                return;
+            }
+            other => panic!("unexpected prompt before the upkeep: {other:?}"),
+        };
+        runner.act(action).expect("turn step accepted");
+    }
+    panic!("P0's upkeep never offered the crank");
+}
+
+fn crank(runner: &mut GameRunner, doomsuits: ObjectId) {
+    accept_crank(runner, doomsuits);
     assert_eq!(runner.state().stack.len(), 1, "one crank, one trigger");
     settle(runner);
+}
+
+/// CR 117.5 + CR 603.3b: the crank trigger and the upkeep's own trigger are put on the stack
+/// together, once each.
+#[test]
+fn dual_doomsuits_triggers_once_beside_another_upkeep_trigger() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = main_phase();
+    let doomsuits = add_dual_doomsuits(&mut scenario);
+    let confidant = scenario.add_real_card(P0, "Dark Confidant", Zone::Battlefield, db);
+    let pyromancer = add_pyromancer(&mut scenario, P0);
+    let mut runner = scenario.build();
+    accept_crank(&mut runner, doomsuits);
+
+    let WaitingFor::OrderTriggers { player, triggers } = &runner.state().waiting_for else {
+        panic!(
+            "expected an order for two triggers, got {:?}",
+            runner.state().waiting_for
+        );
+    };
+    assert_eq!(*player, P0);
+    let mut sources: Vec<_> = triggers.iter().map(|trigger| trigger.source_id).collect();
+    sources.sort();
+    let mut expected = vec![doomsuits, confidant];
+    expected.sort();
+    assert_eq!(sources, expected);
+
+    let hand = runner.state().players[0].hand.len();
+    runner
+        .act(GameAction::OrderTriggers { order: vec![1, 0] })
+        .expect("order the triggers");
+    assert_eq!(runner.state().stack.len(), 2);
+    settle(&mut runner);
+    assert_eq!(runner.state().players[0].hand.len(), hand + 1);
+    assert_eq!(use_ability(&mut runner, pyromancer, 0, P1), 2);
 }
 
 /// CR 611.2a: cranking Dual Doomsuits doubles damage from its controller's sources that turn.
 #[test]
 fn dual_doomsuits_doubles_your_sources_for_the_turn() {
     let mut scenario = main_phase();
-    scenario.at_phase(Phase::Upkeep);
     let doomsuits = add_dual_doomsuits(&mut scenario);
     let mine = add_pyromancer(&mut scenario, P0);
     let my_second = add_pyromancer(&mut scenario, P0);
@@ -779,7 +950,6 @@ fn dual_doomsuits_doubles_your_sources_for_the_turn() {
 #[test]
 fn dual_doomsuits_doubles_a_stolen_source_that_returned_to_its_owner() {
     let mut scenario = main_phase();
-    scenario.at_phase(Phase::Upkeep);
     let doomsuits = add_dual_doomsuits(&mut scenario);
     let pyromancer = add_pyromancer(&mut scenario, P1);
     let ray = scenario
@@ -827,7 +997,6 @@ fn dual_doomsuits_reads_the_owner_of_a_source_in_a_graveyard() {
     let db = shared_card_db().expect("the committed integration card fixture is required");
     for (owner, opponent, damage) in [(P0, P1, 6), (P1, P0, 3)] {
         let mut scenario = main_phase();
-        scenario.at_phase(Phase::Upkeep);
         let doomsuits = add_dual_doomsuits(&mut scenario);
         let soul = scenario.add_real_card(owner, "Soul of Shandalar", Zone::Battlefield, db);
         let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
@@ -857,6 +1026,7 @@ fn dual_doomsuits_reads_the_owner_of_a_source_in_a_graveyard() {
             .resolve();
         settle(&mut runner);
         assert_eq!(before - runner.life(opponent), damage);
+        assert_eq!(runner.state().objects[&creature].zone, Zone::Graveyard);
         assert_eq!(runner.state().objects[&soul].zone, Zone::Exile);
     }
 }

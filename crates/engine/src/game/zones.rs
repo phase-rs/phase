@@ -269,7 +269,13 @@ pub(super) fn capture_exit_lki(
         card_types: obj.card_types.core_types.clone(),
         subtypes: obj.card_types.subtypes.clone(),
         supertypes: obj.card_types.supertypes.clone(),
-        keywords: obj.keywords.clone(),
+        // CR 608.2h + CR 702.15c: a spell keeps the keywords it was granted (Firesong and
+        // Sunspeaker, Judith), which its own keyword list does not hold.
+        keywords: if obj.zone == Zone::Stack {
+            super::off_zone_characteristics::effective_off_zone_keywords(state, object_id)
+        } else {
+            obj.keywords.clone()
+        },
         colors: obj.effective_colors(),
         chosen_attributes: obj.chosen_attributes.clone(),
         counters: (obj.counters(Reader::Bookkeeping).clone()).into(),
