@@ -2658,7 +2658,7 @@ fn quantity_ref_uses_unspent_mana(qty: &QuantityRef) -> bool {
         | QuantityRef::CountersOn { .. }
         | QuantityRef::CountersOnObjects { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -3029,7 +3029,7 @@ fn quantity_ref_uses_object_count(qty: &QuantityRef) -> bool {
         | QuantityRef::EventContextPlayerCount { .. }
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -3345,8 +3345,10 @@ fn quantity_ref_characteristic_reads(qty: &QuantityRef, depth: u32) -> Character
         QuantityRef::ObjectNameWordCount { .. } => CharacteristicKinds::NAME_TEXT,
         // CR 205.4a + CR 205.2a + CR 205.3: supertypes + card types + subtypes.
         QuantityRef::ObjectTypelineComponentCount { .. } => CharacteristicKinds::CARD_TYPES,
-        // CR 122.1f + CR 109.4: reads the controller of the parent target.
-        QuantityRef::TargetControllerCounter { .. } => CharacteristicKinds::CONTROLLER,
+        // CR 122.1 + CR 109.4: reads the controller of the object the player
+        // scope names (parent target or recipient); a conservative superset
+        // for the other scopes.
+        QuantityRef::SinglePlayerCounter { .. } => CharacteristicKinds::CONTROLLER,
         // CR 400.7 + CR 613.1b: look-back attachment snapshot, optionally scoped
         // by a `ControllerRef` (payload rule 2).
         QuantityRef::AttachmentsOnLeavingObject { .. } => CharacteristicKinds::CONTROLLER,
@@ -3678,7 +3680,7 @@ fn entered_object_perturbs_quantity_ref(
         | QuantityRef::EventContextPlayerCount { .. }
         | QuantityRef::CountersOn { .. }
         | QuantityRef::PlayerCounter { .. }
-        | QuantityRef::TargetControllerCounter { .. }
+        | QuantityRef::SinglePlayerCounter { .. }
         | QuantityRef::Variable { .. }
         | QuantityRef::Power { .. }
         | QuantityRef::BasePower { .. }
@@ -6015,13 +6017,15 @@ fn resolve_ref_exact(
                 .sum();
             i32::try_from(total).unwrap_or(i32::MAX)
         }
-        // CR 122.1f + CR 109.4 + CR 115.1 + CR 608.2c: the `kind` player-counter
-        // total on the controller of the first object target — "its controller
-        // is poisoned" (Corrupted Resolve). Needs the resolving `ability` to
-        // reach `ability.targets`, so it lives here rather than in the
-        // player-iteration helpers. Missing target / controller reads as 0.
-        QuantityRef::TargetControllerCounter { kind } => ability
-            .and_then(|a| crate::game::ability_utils::parent_target_controller(a, state))
+        // CR 122.1 + CR 109.4: the `kind` player-counter total on one player
+        // reached through a single-player scope — the parent target's
+        // controller ("its controller is poisoned", Corrupted Resolve), the
+        // receiving object's controller, or the defending player. An
+        // unresolvable player reads as 0.
+        QuantityRef::SinglePlayerCounter {
+            kind,
+            player: scope,
+        } => resolve_single_player_scope(state, scope, controller, ctx.clone(), targets, ability)
             .map_or(0, |pid| match kind {
                 // CR 810.10a + CR 810.10d: in Two-Headed Giant a player is
                 // "poisoned" through their team's shared poison total, so poison
@@ -9374,8 +9378,19 @@ fn event_source_referent_present(state: &GameState, ability: Option<&ResolvedAbi
 enum DepartureLookback {
     NotBattlefieldDeparture,
     Present(Box<TriggerSourceContext>),
-    Absent,
+    Absent { object_id: ObjectId },
     Malformed,
+}
+
+/// How a battlefield departure that carries no record-owned context (an older
+/// save) is read.
+#[derive(Clone, Copy)]
+enum LegacyDepartureRead {
+    /// From the `ObjectId`-keyed cache alone: a live object under that id may
+    /// be a new one (CR 400.7).
+    CachedOnly,
+    /// Like any other event: the pinned incarnation, else the unpinned reader.
+    AsOtherEvents,
 }
 
 fn departure_lookback(
@@ -9390,7 +9405,9 @@ fn departure_lookback(
         BattlefieldDepartureCounterContext::Present { context } => {
             DepartureLookback::Present(Box::new(context.clone()))
         }
-        BattlefieldDepartureCounterContext::Absent { .. } => DepartureLookback::Absent,
+        BattlefieldDepartureCounterContext::Absent { object_id } => {
+            DepartureLookback::Absent { object_id }
+        }
         BattlefieldDepartureCounterContext::Malformed => DepartureLookback::Malformed,
         BattlefieldDepartureCounterContext::NotBattlefieldDeparture => {
             DepartureLookback::NotBattlefieldDeparture
@@ -9422,7 +9439,7 @@ fn departure_context_for_scope(
     match departure_lookback(state, ability, None) {
         DepartureLookback::Present(context) => Some(Some(context)),
         DepartureLookback::Malformed => Some(None),
-        DepartureLookback::Absent | DepartureLookback::NotBattlefieldDeparture => None,
+        DepartureLookback::Absent { .. } | DepartureLookback::NotBattlefieldDeparture => None,
     }
 }
 
@@ -9751,32 +9768,18 @@ fn read_counters_on_scope<T>(
     read: impl Fn(&HashMap<CounterType, u32>) -> T,
 ) -> Option<T> {
     match scope {
-        // CR 400.7 + CR 603.10a: On a battlefield departure, EventSource is
-        // the event's prior incarnation, not a same-id object that has since
-        // returned. Other event kinds retain the ordinary scope lookup below.
-        ObjectScope::EventSource => {
-            let event = object_lookback_event(state, ability, ctx.stack_trigger_context);
-            match event
-                .as_ref()
-                .map(battlefield_departure_counter_context)
-                .unwrap_or(BattlefieldDepartureCounterContext::NotBattlefieldDeparture)
-            {
-                BattlefieldDepartureCounterContext::Present { context } => {
-                    Some(read(context.lki.counters.read(Reader::Ability)))
-                }
-                BattlefieldDepartureCounterContext::Absent { object_id } => state
-                    .lki_cache
-                    .get(&object_id)
-                    .map(|lki| read(lki.counters.read(Reader::Ability))),
-                BattlefieldDepartureCounterContext::Malformed => None,
-                BattlefieldDepartureCounterContext::NotBattlefieldDeparture => {
-                    let object_id = event
-                        .as_ref()
-                        .and_then(crate::game::targeting::extract_source_from_event)?;
-                    read_counters_on_live_or_lki_object(state, object_id, read)
-                }
-            }
-        }
+        // CR 400.7 + CR 603.10a: a battlefield departure names the event's prior
+        // incarnation, not a same-id object that has since returned.
+        ObjectScope::EventSource => read_trigger_event_source_characteristic(
+            state,
+            ability,
+            ctx.stack_trigger_context,
+            &|obj| Some(read(obj.counters(Reader::Ability))),
+            &|lki| Some(read(lki.counters.read(Reader::Ability))),
+            None,
+            LegacyDepartureRead::CachedOnly,
+            |object_id| read_counters_on_live_or_lki_object(state, object_id, &read),
+        ),
         ObjectScope::Source | ObjectScope::Anaphoric => {
             // CR 400.7 + CR 608.2h + CR 113.7a + CR 603.10a + CR 122.1: a
             // resolving ability's counter read names the source incarnation the
@@ -10088,7 +10091,7 @@ where
     )
 }
 
-/// CR 400.7 + CR 608.2h: read a characteristic (power, toughness, mana value)
+/// CR 400.7 + CR 608.2h: read a characteristic (power, toughness, mana value, counters)
 /// for one exact incarnation in its expected zone. Leaving and re-entering
 /// can reuse the same `ObjectId`, so the live object must match the pin before
 /// it can take precedence over the original entrant's LKI.
@@ -10202,31 +10205,44 @@ fn trigger_event_source_identity(
     Some((object_id, pin))
 }
 
-/// CR 608.2h + CR 603.10a + CR 400.7: characteristics of the trigger-event
-/// source. A battlefield departure answers from its record-owned last-known
-/// information, which is exact after the step's `lki_cache` is cleared and
-/// after a same-id object has returned. Other zone-change events read their
-/// pinned incarnation. Mana value uses the record's destination zone, while
-/// power and toughness retain their battlefield lookup except when the pinned
-/// event lives on the stack (CR 608.2h: a cast spell's expected zone is
-/// `Zone::Stack`). Unpinned events use the characteristic's usual reader.
-fn read_trigger_event_source_characteristic<F, G>(
+/// CR 608.2h + CR 603.10a + CR 400.7: characteristics (power, toughness, mana
+/// value) and counters of the trigger-event source. A battlefield departure
+/// answers from its record-owned last-known information, which is exact after
+/// the step's `lki_cache` is cleared and after a same-id object has returned.
+/// Other zone-change events read their pinned incarnation. Mana value and
+/// counters use the record's destination zone, while power and toughness retain
+/// their battlefield lookup except when the pinned event lives on the stack
+/// (CR 608.2h: a cast spell's expected zone is `Zone::Stack`). Unpinned events
+/// use the caller's usual reader. `legacy_departure` says how a departure saved
+/// without a record-owned context is read: counters stop at the id-keyed cache,
+/// while the characteristics read it like any other event.
+#[allow(clippy::too_many_arguments)]
+fn read_trigger_event_source_characteristic<T, F, G>(
     state: &GameState,
     ability: Option<&ResolvedAbility>,
     trigger_context: Option<StackTriggerContext<'_>>,
     obj_extract: &F,
     lki_extract: &G,
     live_zone_override: Option<Zone>,
-    read_unpinned: impl FnOnce(ObjectId) -> Option<i32>,
-) -> Option<i32>
+    legacy_departure: LegacyDepartureRead,
+    read_unpinned: impl FnOnce(ObjectId) -> Option<T>,
+) -> Option<T>
 where
-    F: Fn(&crate::game::game_object::GameObject) -> Option<i32>,
-    G: Fn(&crate::types::game_state::LKISnapshot) -> Option<i32>,
+    F: Fn(&crate::game::game_object::GameObject) -> Option<T>,
+    G: Fn(&crate::types::game_state::LKISnapshot) -> Option<T>,
 {
     match departure_lookback(state, ability, trigger_context) {
         DepartureLookback::Present(context) => return lki_extract(&context.lki),
         DepartureLookback::Malformed => return None,
-        DepartureLookback::Absent | DepartureLookback::NotBattlefieldDeparture => {}
+        // CR 400.7: an id-keyed live object may be a new object, so a reader
+        // that cannot tell stops at the cache.
+        DepartureLookback::Absent { object_id } => match legacy_departure {
+            LegacyDepartureRead::CachedOnly => {
+                return state.lki_cache.get(&object_id).and_then(lki_extract);
+            }
+            LegacyDepartureRead::AsOtherEvents => {}
+        },
+        DepartureLookback::NotBattlefieldDeparture => {}
     }
     let (id, pin) = trigger_event_source_identity(state, ability, trigger_context)?;
     if let Some((incarnation, destination)) = pin {
@@ -10269,6 +10285,7 @@ where
         obj_extract,
         lki_extract,
         Some(Zone::Battlefield),
+        LegacyDepartureRead::AsOtherEvents,
         |id| read_object_pt_by_id(state, id, obj_extract, lki_extract),
     )
 }
@@ -10911,7 +10928,7 @@ fn resolve_object_mana_value(
         || match departure_lookback(state, ability, ctx.stack_trigger_context) {
             DepartureLookback::Present(context) => last_known(&context.lki),
             DepartureLookback::Malformed => Some(0),
-            DepartureLookback::Absent | DepartureLookback::NotBattlefieldDeparture => {
+            DepartureLookback::Absent { .. } | DepartureLookback::NotBattlefieldDeparture => {
                 trigger_event_source_identity(state, ability, ctx.stack_trigger_context)
                     .and_then(|(id, _)| live_then_lki(id))
             }
@@ -10963,6 +10980,7 @@ fn resolve_object_mana_value(
                 &live,
                 &last_known,
                 None,
+                LegacyDepartureRead::AsOtherEvents,
                 live_then_lki,
             )
             .unwrap_or(0)
@@ -22265,6 +22283,18 @@ mod tests {
             resolve_quantity_with_targets(&state, &expr, &ability),
             3,
             "only an absent legacy context may use the ObjectId-keyed cache"
+        );
+
+        // CR 400.7: the id-keyed cache answers, not the live same-id object.
+        let returned = state.objects.get_mut(&source).unwrap();
+        returned.zone = Zone::Battlefield;
+        returned
+            .counters_mut(Reader::Outside)
+            .insert(CounterType::Generic("charge".to_string()), 5);
+        assert_eq!(
+            resolve_quantity_with_targets(&state, &expr, &ability),
+            3,
+            "a live same-id object must not replace the cached departure"
         );
     }
 

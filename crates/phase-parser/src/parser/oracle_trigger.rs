@@ -52,7 +52,7 @@ use super::oracle_nom::condition::{
     source_attacked_or_blocked_this_turn_filter,
 };
 use super::oracle_nom::condition::{
-    parse_it_copula, parse_source_counters_exist, parse_source_has_counters,
+    parse_it_copula, parse_it_has_counters, parse_source_counters_exist, parse_source_has_counters,
 };
 use super::oracle_nom::duration::parse_self_reference_subject;
 use super::oracle_nom::error::{oracle_err, OracleResult};
@@ -10636,6 +10636,20 @@ fn extract_if_condition_with_card_name(
         };
     }
 
+    // CR 608.2k: after "a creature you control enters", "it" is the creature that entered.
+    // `~` and a self trigger's "it" fall through to the source reading below.
+    if head_enters_battlefield && subject_binds_it_to_event_object(dying_subject) {
+        if let Ok((rest, condition)) =
+            parse_entering_object_has_counters(&lower[leading_if_start..])
+        {
+            let consumed = lower.len() - leading_if_start - rest.len();
+            return IfExtraction::hoisted(
+                strip_condition_clause(text, leading_if_start, consumed),
+                condition,
+            );
+        }
+    }
+
     // CR 603.4 + CR 122.1: "if <source> has [quantity] [type] counter(s) on it"
     // — present-tense source-scoped counter check. Delegates the grammar to the
     // shared `parse_source_has_counters` authority (any/typed/quantified forms).
@@ -11535,6 +11549,32 @@ fn parse_entering_pt_vs_source_condition(input: &str) -> OracleResult<'_, Trigge
             origin: None,
             destination: Zone::Battlefield,
             filter: TargetFilter::Typed(TypedFilter::creature().properties(vec![prop])),
+        },
+    ))
+}
+
+/// CR 603.4 + CR 603.6a: "if it has N [kind] counters on it, " after an enters head, where
+/// "it" is the permanent that entered (Ichorplate Golem).
+fn parse_entering_object_has_counters(input: &str) -> OracleResult<'_, TriggerCondition> {
+    let (rest, (counters, minimum, maximum)) =
+        delimited(tag("if "), parse_it_has_counters, peek(tag(", "))).parse(input)?;
+    let bound = |comparator, value: u32| FilterProp::Counters {
+        counters: counters.clone(),
+        comparator,
+        count: QuantityExpr::Fixed {
+            value: value as i32,
+        },
+    };
+    let at_least = (minimum > 0).then(|| bound(Comparator::GE, minimum));
+    let at_most = maximum.map(|maximum| bound(Comparator::LE, maximum));
+    Ok((
+        rest,
+        TriggerCondition::ZoneChangeObjectMatchesFilter {
+            origin: None,
+            destination: Zone::Battlefield,
+            filter: TargetFilter::Typed(
+                TypedFilter::default().properties(at_least.into_iter().chain(at_most).collect()),
+            ),
         },
     ))
 }
