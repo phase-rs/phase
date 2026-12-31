@@ -10341,12 +10341,8 @@ pub(crate) fn per_player_target_fanout_population(
 /// CR 601.2c: once the number of targets is determined it doesn't change, even if the
 /// information used to determine it does. A fanout population defined by a
 /// player attribute is fixed at announcement, so the instruction resolves once
-/// over its announced targets. CR 800.4: multiplayer games can continue after
-/// players leave, so an Opponent/All population changes only when a player
-/// leaves the game; while any opponent remains the live count
-/// stays at least 1, so every announced target is still acted on and only the
-/// number of repetitions of the same instruction differs, so the live repeat
-/// count is left in place for those (residual: repeated repetitions).
+/// over its announced targets. Plain Opponent and All fanouts retain their
+/// existing live-population behavior.
 pub(crate) fn per_player_target_fanout_fixes_population(ability: &ResolvedAbility) -> bool {
     matches!(
         per_player_target_fanout_population(ability),
@@ -16772,8 +16768,9 @@ pub(crate) fn declared_position_addresses(
 /// instead reads an earlier object a declaring ancestor holds
 /// ([`retarget_prior_object_referent`]) is widened the same way, with each
 /// referent bound as at announcement (`resolved_ability_with_bound_object_target`).
-/// A per-player fanout position offers the objects of every player in the
-/// population, and [`reseat_changed_fanout_targets`] is the exact check. Pools of
+/// An attribute-gated fanout position offers objects from its announced seat.
+/// Other fanout positions offer objects across the population, and
+/// [`reseat_changed_fanout_targets`] checks the final assignment. Pools of
 /// positions whose filter reads neither, or reads several declared slots, are
 /// left untouched.
 pub(crate) fn widen_dependent_retarget_pools(
