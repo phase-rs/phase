@@ -9810,22 +9810,12 @@ fn scan_continuous_modification(m: &ContinuousModification, mode: ScanMode) -> A
         | ContinuousModification::GrantAllTriggeredAbilitiesOf { source } => Axes::CONSERVATIVE.or(
             scan_target_filter(source, FilterReadContext::SnapshotOrEvent, mode),
         ),
-        // CR 500.5 + CR 502.3 + CR 701.43a: a granted untap prohibition or handling of unspent
-        // mana reads no history.
-        ContinuousModification::AddStaticMode {
-            mode:
-                StaticMode::CantUntap
-                | StaticMode::StepEndUnspentMana {
-                    filter: _,
-                    action: _,
-                },
-        } => Axes {
-            history: HistoryReads::NONE,
-            ..Axes::CONSERVATIVE
+        // CR 611.2: a granted mode reads the history its printed form reads; every other axis stays
+        // fail-closed.
+        ContinuousModification::AddStaticMode { mode: static_mode } => Axes {
+            history: static_rule_axes(static_mode, mode).history,
+            ..Axes::CONSERVATIVE.or(static_mode_axes(static_mode, mode))
         },
-        ContinuousModification::AddStaticMode { mode: static_mode } => {
-            Axes::CONSERVATIVE.or(static_mode_axes(static_mode, mode))
-        }
         // Copiable values carry the copied face's full definition AST; display
         // identity is inert image routing. Keeps the fail-closed blanket axes.
         ContinuousModification::CopyValues {
@@ -9912,9 +9902,10 @@ fn particular_object_ctx(filter: &TargetFilter) -> FilterReadContext {
     }
 }
 
-/// CR 611.2c: a static ability a resolving `GenericEffect` installs. Only a continuous or a
-/// cost-modifying mode is described here; any other mode, and the two fields no card sets, stay unscanned: prover
-/// incomplete here. Destructured with no `..`, so a new field is classified before it compiles.
+/// CR 611.2c + CR 611.3a: a static ability, printed or installed by a resolving `GenericEffect`:
+/// its mode's rule, its subject, its conditions and its modifications. A per-player condition, and
+/// a defended filter on any mode but an attack restriction, are fail-closed. Destructured with no
+/// `..`, so a new field is classified before it compiles.
 fn scan_resolved_continuous_static(
     sd: &crate::types::ability::StaticDefinition,
     mode: ScanMode,
@@ -9950,104 +9941,11 @@ fn scan_resolved_continuous_static(
     );
     let fail_closed =
         per_player_condition.is_some() || (attack_defended.is_some() && !attack_restriction);
-    let mut acc = match static_mode {
-        crate::types::statics::StaticMode::Continuous => Axes::NONE,
+    let mut acc = static_rule_axes(static_mode, mode);
+    if attack_restriction {
         // CR 508.1c: an attack restriction reads history only through its defended filter.
-        crate::types::statics::StaticMode::CantAttack
-        | crate::types::statics::StaticMode::CantAttackOrBlock => Axes {
-            history: attack_defended_history(attack_defended.as_ref()),
-            ..Axes::CONSERVATIVE
-        },
-        // CR 101.2 + CR 401.5 + CR 402.2 + CR 500.5 + CR 601.2f + CR 601.3 + CR 601.3b + CR 602.5
-        // + CR 614.10 + CR 701.21a + CR 704.5j: each of these reads history only through its own
-        // fields; every other axis stays fail-closed.
-        crate::types::statics::StaticMode::CantSacrifice { filter: _, who: _ }
-        | crate::types::statics::StaticMode::MayLookAtTopOfLibrary { library: _ }
-        | crate::types::statics::StaticMode::TopOfLibraryCastPermission {
-            frequency: CastFrequency::Unlimited,
-            ..
-        }
-        | crate::types::statics::StaticMode::RevealTopOfLibrary { all_players: _ }
-        | crate::types::statics::StaticMode::NoMaximumHandSize
-        | crate::types::statics::StaticMode::StepEndUnspentMana {
-            filter: _,
-            action: _,
-        }
-        | crate::types::statics::StaticMode::SkipStep { step: _ }
-        | crate::types::statics::StaticMode::RuleModExemption {
-            action: crate::types::statics::RuleModExemptionAction::LegendRule,
-        }
-        | crate::types::statics::StaticMode::CantBeCountered
-        | crate::types::statics::StaticMode::CastWithFlash
-        | crate::types::statics::StaticMode::CantCastFrom { who: _ }
-        | crate::types::statics::StaticMode::CantBeActivated { .. }
-        | crate::types::statics::StaticMode::ReduceAbilityCost {
-            frequency: None | Some(CastFrequency::Unlimited),
-            ..
-        } => Axes {
-            history: static_mode_axes(static_mode, mode).history,
-            ..Axes::CONSERVATIVE
-        },
-        // CR 305.2a + CR 805.4c: an additional land play is compared with the lands played this turn.
-        crate::types::statics::StaticMode::MayPlayAdditionalLand
-        | crate::types::statics::StaticMode::AdditionalLandDrop { count: _ } => Axes {
-            history: HistoryReads::of(HistoryMember::LandsPlayedThisTurn)
-                .or(HistoryReads::of(HistoryMember::PlayerLandsPlayedThisTurn)),
-            ..Axes::CONSERVATIVE
-        },
-        // CR 603.2d: an additional firing spends the same per-turn limit as the first. One that a
-        // control change can cause also reads its latched observation, which no member names.
-        crate::types::statics::StaticMode::DoubleTriggers { cause }
-            if !super::triggers::trigger_cause_can_match_control_change(cause) =>
-        {
-            Axes {
-                history: static_mode_axes(static_mode, mode)
-                    .history
-                    .or(HistoryReads::of(HistoryMember::TriggerFireCountsThisTurn)),
-                ..Axes::CONSERVATIVE
-            }
-        }
-        // CR 601.2f: a cost modification reads the spells it applies to and its count; a
-        // fixed amount reads nothing.
-        crate::types::statics::StaticMode::ModifyCost {
-            spell_filter,
-            dynamic_count,
-            mode: _,
-            amount: _,
-            reach: _,
-        } => {
-            let mut acc = Axes::NONE;
-            if let Some(filter) = spell_filter {
-                acc = acc.or(scan_target_filter(
-                    filter,
-                    FilterReadContext::SnapshotOrEvent,
-                    mode,
-                ));
-            }
-            if let Some(count) = dynamic_count {
-                acc = acc.or(scan_quantity_ref(count, mode));
-            }
-            acc
-        }
-        // CR 702.11a + CR 702.18a and their sibling keywords: a fixed keyword grant reads no
-        // history; its subject is `affected`, scanned below.
-        crate::types::statics::StaticMode::Shroud
-        | crate::types::statics::StaticMode::Hexproof
-        | crate::types::statics::StaticMode::Vigilance
-        | crate::types::statics::StaticMode::Menace
-        | crate::types::statics::StaticMode::Reach
-        | crate::types::statics::StaticMode::Flying
-        | crate::types::statics::StaticMode::Trample
-        | crate::types::statics::StaticMode::Deathtouch
-        | crate::types::statics::StaticMode::Lifelink
-        | crate::types::statics::StaticMode::Indestructible => Axes::NONE,
-        // CR 502.3 + CR 701.43a: an untap prohibition reads no history.
-        crate::types::statics::StaticMode::CantUntap => Axes {
-            history: HistoryReads::NONE,
-            ..Axes::CONSERVATIVE
-        },
-        _ => Axes::CONSERVATIVE.or(static_mode_axes(static_mode, mode)),
-    };
+        acc.history = attack_defended_history(attack_defended.as_ref());
+    }
     if let Some(affected) = affected {
         let context = if matches!(static_mode, StaticMode::DamagePreventionDisabled { .. }) {
             FilterReadContext::LiveBoardCensus
@@ -10154,6 +10052,295 @@ pub(crate) fn resolved_ability_history(ability: &ResolvedAbility) -> HistoryRead
 /// and restrictions (CR 602.5b).
 pub(crate) fn ability_definition_history(def: &AbilityDefinition) -> HistoryReads {
     ability_definition_axes(def, ScanMode::LoopFirewall).history
+}
+
+/// CR 611.3a + CR 733.2a: what the rule a static mode states reads, its own fields included. The
+/// history is the records that rule consults; every other axis stays fail-closed. Exhaustive, so a
+/// new mode is classified before it compiles.
+fn static_rule_axes(static_mode: &StaticMode, mode: ScanMode) -> Axes<'_> {
+    use crate::types::statics::{ExileCardPool, RuleModExemptionAction};
+    let own_fields = static_mode_axes(static_mode, mode);
+    let own_history = own_fields.history;
+    let reading = |history| Axes {
+        history,
+        ..Axes::CONSERVATIVE.or(own_fields.clone())
+    };
+    match static_mode {
+        StaticMode::Continuous => Axes::NONE,
+        // CR 613.11: each of these rules reads history only through its own fields.
+        StaticMode::DamageNotRemovedDuringCleanup
+        | StaticMode::DamagePreventionDisabled { .. }
+        | StaticMode::LethalDamageDeterminedByPower
+        | StaticMode::DamageAsThoughSourceHad { .. }
+        | StaticMode::CantBecomeSuspected
+        | StaticMode::CantBeTargeted { .. }
+        | StaticMode::CantBeCast { .. }
+        | StaticMode::CantBeActivated { .. }
+        | StaticMode::CantSearchLibrary { .. }
+        | StaticMode::RestrictLibrarySearchToTop { .. }
+        | StaticMode::ControlPlayersDuringOwnLibrarySearch { .. }
+        | StaticMode::CantCauseSacrificeOrExile { .. }
+        | StaticMode::CantCauseForcedAction { .. }
+        | StaticMode::CastWithFlash
+        | StaticMode::GrantsExtraVote
+        | StaticMode::GrantsExtraVillainousChoice
+        | StaticMode::CastWithAlternativeCost {
+            frequency: CastFrequency::Unlimited,
+            ..
+        }
+        | StaticMode::AlternativeKeywordCost {
+            frequency: None | Some(CastFrequency::Unlimited),
+            ..
+        }
+        | StaticMode::ImposeAdditionalCost { .. }
+        | StaticMode::ReduceAbilityCost {
+            frequency: None | Some(CastFrequency::Unlimited),
+            ..
+        }
+        | StaticMode::ReduceActionCost { .. }
+        | StaticMode::ActivateAsInstant { .. }
+        | StaticMode::CantSacrifice { .. }
+        | StaticMode::PlayerProtection(_)
+        | StaticMode::CantDraw { .. }
+        | StaticMode::DrawFromBottom { .. }
+        | StaticMode::IgnoreHexproof
+        | StaticMode::RevealTopOfLibrary { .. }
+        | StaticMode::RevealHand { .. }
+        | StaticMode::TopOfLibraryCastPermission {
+            frequency: CastFrequency::Unlimited,
+            ..
+        }
+        | StaticMode::TopOfLibraryHasPlot
+        | StaticMode::TopOfLibraryPlotPermission
+        | StaticMode::CastFromHandFree {
+            frequency: CastFrequency::Unlimited,
+            ..
+        }
+        | StaticMode::CountersPersistAcrossZones { .. }
+        | StaticMode::CantBeCountered
+        | StaticMode::CantBeCopied
+        | StaticMode::CantEnterBattlefieldFrom
+        | StaticMode::CantCastFrom { .. }
+        | StaticMode::CantCastDuring { .. }
+        | StaticMode::CantActivateDuring { .. }
+        | StaticMode::SuppressTriggers { .. }
+        | StaticMode::AttachmentRestriction { .. }
+        | StaticMode::CantBeRegenerated
+        | StaticMode::CantSetSchemeInMotion
+        | StaticMode::CantTap
+        | StaticMode::CantUntap
+        | StaticMode::CantCrew
+        | StaticMode::CantPhaseIn
+        | StaticMode::CrewContribution { .. }
+        | StaticMode::MayLookAtTopOfLibrary { .. }
+        | StaticMode::MayLookAtFaceDown
+        | StaticMode::CantBeTurnedFaceUp
+        | StaticMode::MayChooseNotToUntap
+        | StaticMode::NoMaximumHandSize
+        | StaticMode::MaximumHandSize { .. }
+        | StaticMode::CantHaveKeyword { .. }
+        | StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::LegendRule | RuleModExemptionAction::ZeroLoyalty,
+        }
+        | StaticMode::SpeedCanIncreaseBeyondFour
+        | StaticMode::DefilerCostReduction { .. }
+        | StaticMode::SkipStep { .. }
+        | StaticMode::SpendManaAsAnyColor { .. }
+        | StaticMode::PayLifeAsColoredMana { .. }
+        | StaticMode::StepEndUnspentMana { .. }
+        | StaticMode::UnspentManaLossCausesLifeLoss
+        | StaticMode::CanActivateAbilitiesAsThoughHaste
+        | StaticMode::UntapsDuringEachOtherPlayersUntapStep
+        | StaticMode::DrawsDuringEachOtherPlayersDrawStep
+        | StaticMode::MaxUntapPerType { .. }
+        | StaticMode::EntersWithAdditionalCounters { .. }
+        | StaticMode::CountersCantBeRemoved { .. }
+        | StaticMode::CountsAsNamed { .. }
+        // A keyword whose own rule counts nothing of the turn.
+        | StaticMode::CastWithKeyword {
+            keyword:
+                Keyword::Flash
+                | Keyword::Convoke
+                | Keyword::Improvise
+                | Keyword::Cascade
+                | Keyword::Conspire
+                | Keyword::Demonstrate
+                | Keyword::Rebound
+                | Keyword::SplitSecond
+                | Keyword::Blitz(_)
+                | Keyword::Casualty(_)
+                | Keyword::Offspring(_)
+                | Keyword::Replicate(_)
+                | Keyword::Ripple(_)
+                | Keyword::Squad(_)
+                | Keyword::Teamwork(_)
+                | Keyword::WebSlinging(_),
+        } => reading(own_history),
+        // CR 305.2a + CR 805.4c: an additional land play is compared with the lands played this turn.
+        StaticMode::MayPlayAdditionalLand | StaticMode::AdditionalLandDrop { count: _ } => reading(
+            HistoryReads::of(HistoryMember::LandsPlayedThisTurn)
+                .or(HistoryReads::of(HistoryMember::PlayerLandsPlayedThisTurn)),
+        ),
+        // CR 121.2b: a cap on draws is compared with the cards drawn this turn.
+        StaticMode::PerTurnDrawLimit { .. } => {
+            reading(HistoryReads::of(HistoryMember::CardsDrawnThisTurn))
+        }
+        // CR 404.1 + CR 601.3: the permission offers the cards a graveyard holds, and a limited one
+        // spends its use for the turn.
+        StaticMode::GraveyardCastPermission { frequency, .. } => reading(
+            own_history
+                .or(HistoryReads::of(HistoryMember::PlayerGraveyards))
+                .or(match frequency {
+                    CastFrequency::Unlimited => HistoryReads::NONE,
+                    CastFrequency::OncePerTurn => {
+                        HistoryReads::of(HistoryMember::GraveyardCastPermissionsUsed)
+                    }
+                    CastFrequency::OncePerTurnPerPermanentType => {
+                        HistoryReads::of(HistoryMember::GraveyardCastPermissionsUsedPerType)
+                    }
+                }),
+        ),
+        // CR 406.6 + CR 601.3: the same, over the pile of cards its own ability exiled this turn or
+        // the cards in exile.
+        StaticMode::ExileCastPermission {
+            frequency, pool, ..
+        } => reading(
+            own_history
+                .or(match pool {
+                    ExileCardPool::ThisTurn => {
+                        HistoryReads::of(HistoryMember::CardsExiledWithSourceThisTurn)
+                    }
+                    ExileCardPool::Persistent | ExileCardPool::CounterLinked { .. } => {
+                        HistoryReads::NONE
+                    }
+                })
+                .or(match frequency {
+                    CastFrequency::Unlimited => HistoryReads::NONE,
+                    CastFrequency::OncePerTurn | CastFrequency::OncePerTurnPerPermanentType => {
+                        HistoryReads::of(HistoryMember::ExileCastPermissionsUsed)
+                    }
+                }),
+        ),
+        // CR 601.3: each of these permissions spends its one use for the turn.
+        StaticMode::LinkedCollectionCounterPlayPermission => {
+            reading(HistoryReads::of(HistoryMember::ExilePlayPermissionsUsed))
+        }
+        StaticMode::CastFromHandFree {
+            frequency: CastFrequency::OncePerTurn | CastFrequency::OncePerTurnPerPermanentType,
+            ..
+        } => reading(HistoryReads::of(HistoryMember::HandCastFreePermissionsUsed)),
+        StaticMode::CastWithAlternativeCost {
+            frequency: CastFrequency::OncePerTurn | CastFrequency::OncePerTurnPerPermanentType,
+            ..
+        } => reading(own_history.or(HistoryReads::of(HistoryMember::AltCostGrantPermissionsUsed))),
+        // CR 603.2d: an additional firing spends the same per-turn limit as the first.
+        StaticMode::DoubleTriggers { cause }
+            if !super::triggers::trigger_cause_can_match_control_change(cause) =>
+        {
+            reading(own_history.or(HistoryReads::of(HistoryMember::TriggerFireCountsThisTurn)))
+        }
+        // CR 601.2f: a cost modification reads the spells it applies to and its count; a
+        // fixed amount reads nothing.
+        StaticMode::ModifyCost {
+            spell_filter,
+            dynamic_count,
+            mode: _,
+            amount: _,
+            reach: _,
+        } => {
+            let mut acc = Axes::NONE;
+            if let Some(filter) = spell_filter {
+                acc = acc.or(scan_target_filter(
+                    filter,
+                    FilterReadContext::SnapshotOrEvent,
+                    mode,
+                ));
+            }
+            if let Some(count) = dynamic_count {
+                acc = acc.or(scan_quantity_ref(count, mode));
+            }
+            acc
+        }
+        // CR 702.11a + CR 702.18a and their sibling keywords: a fixed keyword grant reads no
+        // history; its subject is the static's `affected`.
+        StaticMode::Shroud
+        | StaticMode::Hexproof
+        | StaticMode::Vigilance
+        | StaticMode::Menace
+        | StaticMode::Reach
+        | StaticMode::Flying
+        | StaticMode::Trample
+        | StaticMode::Deathtouch
+        | StaticMode::Lifelink
+        | StaticMode::Indestructible => Axes::NONE,
+        // CR 508.1c + CR 508.1d + CR 509.1b + CR 509.1c: a combat restriction or requirement, or an
+        // exception to one, governs the attacks and blocks a period can grow.
+        StaticMode::CantAttack
+        | StaticMode::CantAttackOrBlock
+        | StaticMode::CantBlock
+        | StaticMode::AttackOnlyNeighbor
+        | StaticMode::CantBeAttacked
+        | StaticMode::MaxAttackersEachCombat { .. }
+        | StaticMode::MaxBlockersEachCombat { .. }
+        | StaticMode::MustAttack
+        | StaticMode::MustAttackDefender { .. }
+        | StaticMode::MustBlock
+        | StaticMode::MustBlockAttacker { .. }
+        | StaticMode::ExtraBlockers { .. }
+        | StaticMode::CantBeBlocked
+        | StaticMode::CantBeBlockedExceptBy { .. }
+        | StaticMode::CantBeBlockedBy { .. }
+        | StaticMode::CantBeBlockedByMoreThan { .. }
+        | StaticMode::CantBeBlockedUnlessAllBlock
+        | StaticMode::MustBeBlocked { .. }
+        | StaticMode::MustBeBlockedByAll { .. }
+        | StaticMode::Goaded
+        | StaticMode::MustAttackAwayFromSource
+        | StaticMode::CombatAlone { .. }
+        | StaticMode::BlockRestriction { .. }
+        | StaticMode::CanAttackWithDefender
+        | StaticMode::IgnoreLandwalkForBlocking { .. }
+        | StaticMode::CanBlockShadow
+        | StaticMode::CanBlockWhileTapped
+        | StaticMode::AssignNoCombatDamage
+        // CR 101.2 + CR 119.7 + CR 119.8 + CR 704.5a + CR 704.5b: a prohibition or exemption on
+        // life, or on winning or losing, governs the totals a period can grow.
+        | StaticMode::CantGainLife
+        | StaticMode::CantLoseLife
+        | StaticMode::CantPayCost { .. }
+        | StaticMode::CantWinTheGame
+        | StaticMode::CantLoseTheGame
+        | StaticMode::RuleModExemption {
+            action: RuleModExemptionAction::ZeroLife | RuleModExemptionAction::EmptyLibraryDraw,
+        }
+        // Each of these reads a tally, a spent use or a latched observation no member names.
+        | StaticMode::PerTurnCastLimit { .. }
+        | StaticMode::ModifyActivationLimit { .. }
+        | StaticMode::WinFirstCoinFlipSetEachTurn
+        | StaticMode::TopOfLibraryCastPermission {
+            frequency: CastFrequency::OncePerTurn | CastFrequency::OncePerTurnPerPermanentType,
+            ..
+        }
+        | StaticMode::ReduceAbilityCost {
+            frequency:
+                Some(CastFrequency::OncePerTurn | CastFrequency::OncePerTurnPerPermanentType),
+            ..
+        }
+        | StaticMode::AlternativeKeywordCost {
+            frequency:
+                Some(CastFrequency::OncePerTurn | CastFrequency::OncePerTurnPerPermanentType),
+            ..
+        }
+        | StaticMode::DoubleTriggers { .. }
+        // A keyword whose rule may count the turn's events, a mode no rule here consults, or text
+        // no scan reads.
+        | StaticMode::CastWithKeyword { .. }
+        | StaticMode::Protection
+        | StaticMode::CantBeDestroyed
+        | StaticMode::FlashBack
+        | StaticMode::EmblemStatic
+        | StaticMode::Other(_) => Axes::CONSERVATIVE.or(own_fields),
+    }
 }
 
 /// CR 611.3a: the filters, players, costs, keywords and quantities a static mode names; a mode
@@ -13340,38 +13527,110 @@ mod tests {
         assert!(scan_resolved_continuous_static(&quark, ScanMode::LoopFirewall).projected);
     }
 
-    /// CR 611.3a + CR 733.2a: a printed static whose rule consults no record of the turn or the game
-    /// reads no history; an additional land play and a trigger doubler read their own records; a
-    /// permission spent each turn, a cast limit, a combat restriction, a life exemption and a
-    /// doubler any cause can start are taken to read every member.
+    fn fixture_face(name: &str) -> &'static CardFace {
+        crate::test_support::shared_card_db()
+            .get_face_by_name(name)
+            .unwrap_or_else(|| panic!("{name} is in the card fixture"))
+    }
+
+    fn printed_static(name: &str, kind: crate::types::statics::StaticModeKind) -> StaticDefinition {
+        let def = fixture_face(name)
+            .static_abilities
+            .iter()
+            .find(|def| def.mode.kind() == kind);
+        def.unwrap_or_else(|| panic!("reach: {name}'s {kind:?}"))
+            .clone()
+    }
+
+    /// CR 611.3a + CR 733.2a: a printed static reads the history its rule consults and no more.
     #[test]
     fn a_static_whose_rule_consults_no_record_reads_no_history() {
         use crate::types::statics::StaticModeKind as Kind;
-        let printed = |name: &str, kind: Kind| {
-            let face = crate::test_support::shared_card_db()
-                .get_face_by_name(name)
-                .unwrap_or_else(|| panic!("{name} is in the card fixture"));
-            let def = face
-                .static_abilities
-                .iter()
-                .find(|def| def.mode.kind() == kind);
-            def.unwrap_or_else(|| panic!("reach: {name}'s {kind:?}"))
-                .clone()
-        };
         for (name, kind) in [
-            ("Bolas's Citadel", Kind::MayLookAtTopOfLibrary),
-            ("Bolas's Citadel", Kind::TopOfLibraryCastPermission),
-            ("Future Sight", Kind::RevealTopOfLibrary),
-            ("Reliquary Tower", Kind::NoMaximumHandSize),
-            ("Upwelling", Kind::StepEndUnspentMana),
-            ("Eon Hub", Kind::SkipStep),
-            ("Mirror Gallery", Kind::RuleModExemption),
-            ("Rhythm of the Wild", Kind::CantBeCountered),
-            ("Vedalken Orrery", Kind::CastWithFlash),
+            ("Ancient Adamantoise", Kind::DamageNotRemovedDuringCleanup),
+            ("Everlasting Torment", Kind::DamagePreventionDisabled),
+            (
+                "Zilortha, Strength Incarnate",
+                Kind::LethalDamageDeterminedByPower,
+            ),
+            ("Everlasting Torment", Kind::DamageAsThoughSourceHad),
+            ("Shielding Plax", Kind::CantBeTargeted),
+            ("Alhammarret, High Arbiter", Kind::CantBeCast),
             ("Pithing Needle", Kind::CantBeActivated),
+            ("Mindlock Orb", Kind::CantSearchLibrary),
+            ("Aven Mindcensor", Kind::RestrictLibrarySearchToTop),
+            (
+                "Opposition Agent",
+                Kind::ControlPlayersDuringOwnLibrarySearch,
+            ),
+            ("The Master, Multiplied", Kind::CantCauseSacrificeOrExile),
+            ("Sigarda, Host of Herons", Kind::CantCauseForcedAction),
+            ("Vedalken Orrery", Kind::CastWithFlash),
+            ("Ballot Broker", Kind::GrantsExtraVote),
+            ("The Valeyard", Kind::GrantsExtraVillainousChoice),
+            ("Chea, Friend to Maybe Too Many", Kind::CastWithKeyword),
+            ("Fist of Suns", Kind::CastWithAlternativeCost),
+            ("New Perspectives", Kind::AlternativeKeywordCost),
+            ("Terror of the Peaks", Kind::ImposeAdditionalCost),
             ("Training Grounds", Kind::ReduceAbilityCost),
+            ("Doc Aurlock, Grizzled Genius", Kind::ReduceActionCost),
+            ("Leonin Shikari", Kind::ActivateAsInstant),
+            ("Serra's Emissary", Kind::PlayerProtection),
+            ("Omen Machine", Kind::CantDraw),
+            ("River Song", Kind::DrawFromBottom),
+            ("Glaring Spotlight", Kind::IgnoreHexproof),
+            ("Future Sight", Kind::RevealTopOfLibrary),
+            ("Telepathy", Kind::RevealHand),
+            ("Bolas's Citadel", Kind::TopOfLibraryCastPermission),
+            ("Fblthp, Lost on the Range", Kind::TopOfLibraryHasPlot),
+            (
+                "Fblthp, Lost on the Range",
+                Kind::TopOfLibraryPlotPermission,
+            ),
+            ("Omniscience", Kind::CastFromHandFree),
+            ("Evendo Brushrazer", Kind::ExileCastPermission),
+            (
+                "Skullbriar, the Walking Grave",
+                Kind::CountersPersistAcrossZones,
+            ),
+            ("Rhythm of the Wild", Kind::CantBeCountered),
+            ("See Double", Kind::CantBeCopied),
+            ("Grand Abolisher", Kind::CantCastDuring),
+            ("Grand Abolisher", Kind::CantActivateDuring),
+            ("Elesh Norn, Mother of Machines", Kind::SuppressTriggers),
+            ("Konda's Banner", Kind::AttachmentRestriction),
+            ("Revoke Privileges", Kind::CantCrew),
+            ("Giant Ox", Kind::CrewContribution),
+            ("Bolas's Citadel", Kind::MayLookAtTopOfLibrary),
+            ("Found Footage", Kind::MayLookAtFaceDown),
+            ("Karlov Watchdog", Kind::CantBeTurnedFaceUp),
+            ("Rubinia Soulsinger", Kind::MayChooseNotToUntap),
+            ("Reliquary Tower", Kind::NoMaximumHandSize),
+            ("Null Profusion", Kind::MaximumHandSize),
+            ("Archetype of Courage", Kind::CantHaveKeyword),
+            ("Mirror Gallery", Kind::RuleModExemption),
+            ("Sanctum Lurker", Kind::RuleModExemption),
+            ("Gomif, Fast Racer", Kind::SpeedCanIncreaseBeyondFour),
+            ("Defiler of Vigor", Kind::DefilerCostReduction),
+            ("Eon Hub", Kind::SkipStep),
+            ("Chromatic Orrery", Kind::SpendManaAsAnyColor),
+            ("K'rrik, Son of Yawgmoth", Kind::PayLifeAsColoredMana),
+            ("Upwelling", Kind::StepEndUnspentMana),
+            (
+                "Yurlok of Scorch Thrash",
+                Kind::UnspentManaLossCausesLifeLoss,
+            ),
+            (
+                "Thousand-Year Elixir",
+                Kind::CanActivateAbilitiesAsThoughHaste,
+            ),
+            ("Seedborn Muse", Kind::UntapsDuringEachOtherPlayersUntapStep),
+            ("Winter Orb", Kind::MaxUntapPerType),
+            ("Thunderous Velocipede", Kind::EntersWithAdditionalCounters),
+            ("Fear of Sleep Paralysis", Kind::CountersCantBeRemoved),
+            ("Diligent Farmhand", Kind::CountsAsNamed),
         ] {
-            let open = printed(name, kind);
+            let open = printed_static(name, kind);
             assert_eq!(
                 static_definition_history(&open),
                 HistoryReads::NONE,
@@ -13380,21 +13639,68 @@ mod tests {
             // Every other axis stays fail-closed.
             assert!(scan_resolved_continuous_static(&open, ScanMode::LoopFirewall).projected);
         }
-        // Drannith Magistrate's own filter names graveyards, and no other member is read.
-        assert_eq!(
-            static_definition_history(&printed("Drannith Magistrate", Kind::CantCastFrom)),
-            HistoryReads::of(HistoryMember::PlayerGraveyards)
-        );
-        // Each of these reads exactly the record it is compared with or spends.
-        let lands = HistoryReads::of(HistoryMember::LandsPlayedThisTurn)
-            .or(HistoryReads::of(HistoryMember::PlayerLandsPlayedThisTurn));
-        let firings = HistoryReads::of(HistoryMember::TriggerFireCountsThisTurn);
+        // Each of these reads exactly the record its rule is compared with, spends or offers from.
+        let of = HistoryReads::of;
+        let lands =
+            of(HistoryMember::LandsPlayedThisTurn).or(of(HistoryMember::PlayerLandsPlayedThisTurn));
+        let graveyards = of(HistoryMember::PlayerGraveyards);
         for (name, kind, reads) in [
             ("Exploration", Kind::MayPlayAdditionalLand, lands),
             ("Azusa, Lost but Seeking", Kind::AdditionalLandDrop, lands),
-            ("Panharmonicon", Kind::DoubleTriggers, firings),
+            (
+                "Panharmonicon",
+                Kind::DoubleTriggers,
+                of(HistoryMember::TriggerFireCountsThisTurn),
+            ),
+            (
+                "Spirit of the Labyrinth",
+                Kind::PerTurnDrawLimit,
+                of(HistoryMember::CardsDrawnThisTurn),
+            ),
+            ("Drannith Magistrate", Kind::CantCastFrom, graveyards),
+            (
+                "Grafdigger's Cage",
+                Kind::CantEnterBattlefieldFrom,
+                graveyards,
+            ),
+            (
+                "Conduit of Worlds",
+                Kind::GraveyardCastPermission,
+                graveyards,
+            ),
+            (
+                "Lurrus of the Dream-Den",
+                Kind::GraveyardCastPermission,
+                graveyards.or(of(HistoryMember::GraveyardCastPermissionsUsed)),
+            ),
+            (
+                "Muldrotha, the Gravetide",
+                Kind::GraveyardCastPermission,
+                graveyards.or(of(HistoryMember::GraveyardCastPermissionsUsedPerType)),
+            ),
+            (
+                "Maralen, Fae Ascendant",
+                Kind::ExileCastPermission,
+                of(HistoryMember::CardsExiledWithSourceThisTurn)
+                    .or(of(HistoryMember::ExileCastPermissionsUsed)),
+            ),
+            (
+                "Evelyn, the Covetous",
+                Kind::LinkedCollectionCounterPlayPermission,
+                of(HistoryMember::ExilePlayPermissionsUsed),
+            ),
+            (
+                "One with the Multiverse",
+                Kind::CastFromHandFree,
+                of(HistoryMember::HandCastFreePermissionsUsed),
+            ),
+            (
+                "As Foretold",
+                Kind::CastWithAlternativeCost,
+                of(HistoryMember::AltCostGrantPermissionsUsed),
+            ),
         ] {
-            let own = printed(name, kind);
+            let own = printed_static(name, kind);
             assert_eq!(static_definition_history(&own), reads, "{own:?}");
             assert!(scan_resolved_continuous_static(&own, ScanMode::LoopFirewall).projected);
         }
@@ -13408,13 +13714,101 @@ mod tests {
             ("Harmonic Prodigy", Kind::DoubleTriggers),
             ("Professor Hojo", Kind::ReduceAbilityCost),
             ("Lich", Kind::RuleModExemption),
+            ("Platinum Angel", Kind::CantLoseTheGame),
+            ("Hunting Velociraptor", Kind::CastWithKeyword),
         ] {
-            let closed = printed(name, kind);
+            let closed = printed_static(name, kind);
             assert_eq!(
                 static_definition_history(&closed),
                 HistoryReads::ALL,
                 "{closed:?}"
             );
+        }
+    }
+
+    /// CR 611.3a: a permanent's statics together read no more than the zones its text names.
+    #[test]
+    fn the_statics_of_a_whole_card_read_only_what_its_text_names() {
+        for (name, statics, reads) in [
+            (
+                "Elesh Norn, Mother of Machines",
+                2,
+                HistoryReads::of(HistoryMember::TriggerFireCountsThisTurn),
+            ),
+            (
+                "Grafdigger's Cage",
+                2,
+                HistoryReads::of(HistoryMember::PlayerGraveyards),
+            ),
+            ("Grand Abolisher", 2, HistoryReads::NONE),
+        ] {
+            let printed = &fixture_face(name).static_abilities;
+            assert_eq!(printed.len(), statics, "{printed:?}");
+            let whole = printed
+                .iter()
+                .map(static_definition_history)
+                .fold(HistoryReads::NONE, HistoryReads::or);
+            assert_eq!(whole, reads, "{name}");
+        }
+    }
+
+    /// CR 611.2: a mode a resolving spell or ability grants reads what its printed form reads.
+    #[test]
+    fn a_granted_static_mode_reads_the_history_of_its_printed_form() {
+        use crate::types::statics::StaticModeKind as Kind;
+        fn granted_modes(value: &serde_json::Value, found: &mut Vec<StaticMode>) {
+            let mode = value.get("mode").cloned().map(serde_json::from_value);
+            found.extend(mode.and_then(Result::ok));
+            match value {
+                serde_json::Value::Array(items) => {
+                    items.iter().for_each(|item| granted_modes(item, found));
+                }
+                serde_json::Value::Object(fields) => {
+                    fields
+                        .values()
+                        .for_each(|field| granted_modes(field, found));
+                }
+                _ => {}
+            }
+        }
+        let lands = HistoryReads::of(HistoryMember::LandsPlayedThisTurn)
+            .or(HistoryReads::of(HistoryMember::PlayerLandsPlayedThisTurn));
+        for (name, kind, reads) in [
+            ("Explore", Kind::MayPlayAdditionalLand, lands),
+            ("Urban Evolution", Kind::MayPlayAdditionalLand, lands),
+            ("Summer Bloom", Kind::AdditionalLandDrop, lands),
+            ("Incinerate", Kind::CantBeRegenerated, HistoryReads::NONE),
+            ("Ood Sphere", Kind::CantTap, HistoryReads::NONE),
+            (
+                "Teferi, Who Slows the Sunset",
+                Kind::DrawsDuringEachOtherPlayersDrawStep,
+                HistoryReads::NONE,
+            ),
+            ("Oubliette", Kind::CantPhaseIn, HistoryReads::NONE),
+            (
+                "Airtight Alibi",
+                Kind::CantBecomeSuspected,
+                HistoryReads::NONE,
+            ),
+            (
+                "All in Good Time",
+                Kind::CantSetSchemeInMotion,
+                HistoryReads::NONE,
+            ),
+            ("Abandon the Post", Kind::CantBlock, HistoryReads::ALL),
+        ] {
+            let mut modes = Vec::new();
+            let face = serde_json::to_value(fixture_face(name)).expect("a card face");
+            granted_modes(&face, &mut modes);
+            let mode = modes
+                .into_iter()
+                .find(|mode| mode.kind() == kind)
+                .unwrap_or_else(|| panic!("reach: {name}'s granted {kind:?}"));
+            let grant = ContinuousModification::AddStaticMode { mode };
+            let axes = scan_continuous_modification(&grant, ScanMode::LoopFirewall);
+            assert_eq!(axes.history, reads, "{grant:?}");
+            // Every other axis stays fail-closed.
+            assert!(axes.projected);
         }
     }
 

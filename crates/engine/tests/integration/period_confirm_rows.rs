@@ -6676,6 +6676,42 @@ fn an_archaeomancer_time_warp_period_with_carpet_of_flowers_is_offered_and_taken
     }
 }
 
+/// CR 402.2 + CR 514.1 + CR 733.2a: with Reliquary Tower ("You have no maximum hand size.") the
+/// Time Warp period keeps every card it draws; without it, each cleanup discards down to seven.
+/// Both are offered to the caster's library, and a take past seven cards is that many turns played
+/// by hand.
+#[test]
+fn an_archaeomancer_time_warp_period_whose_hand_passes_seven_cards_is_offered_and_taken() {
+    let db = shared_card_db().expect("card db");
+    for (others, kept) in [(&["Reliquary Tower"][..], true), (&[], false)] {
+        let mut runner = warp_board(25, others, LoopDetectionMode::Interactive, db);
+        let turn = runner.state().turn_number;
+        warp_until(&mut runner, |state| {
+            is_offer(state) || state.turn_number > turn + 3
+        });
+        let offered = runner.state().clone();
+        let n = fixed(&offer_of(&offered).1);
+        assert_eq!((n, library_term(&offered)), (24, 24), "{others:?}");
+
+        let mut by_hand = warp_board(25, others, LoopDetectionMode::Off, db);
+        warp_until(&mut by_hand, |state| {
+            state.turn_number == offered.turn_number + n
+                && state.phase == Phase::PreCombatMain
+                && state.stack.len() == offered.stack.len()
+                && matches!(state.waiting_for, WaitingFor::Priority { player } if player == P0)
+        });
+
+        take(&mut runner, n);
+        let after = runner.state();
+        assert_eq!(after.players[0].hand.len() > 8, kept, "{others:?}");
+        assert_eq!(
+            turn_position(after),
+            turn_position(by_hand.state()),
+            "{others:?}"
+        );
+    }
+}
+
 /// CR 504.1 + CR 704.5b: when the library binds, the offer stops at the caster's last card, because
 /// a further repetition would lose the game by drawing from an empty library.
 #[test]
@@ -22328,6 +22364,12 @@ struct FlickerDrake {
 
 impl FlickerDrake {
     fn offered(beside: &[&str]) -> Self {
+        Self::offered_after(None, beside)
+    }
+
+    /// [`Self::offered`], once `earlier` is cast this turn with the mana the permanents of `beside`
+    /// make.
+    fn offered_after(earlier: Option<&str>, beside: &[&str]) -> Self {
         let db = shared_card_db().expect("the checked-in fixture holds the board");
         let mut scenario = GameScenario::new();
         scenario.at_phase(Phase::PreCombatMain);
@@ -22336,6 +22378,7 @@ impl FlickerDrake {
             scenario.add_real_card(P0, name, Zone::Battlefield, db);
         }
         let flicker = scenario.add_real_card(P0, "Ghostly Flicker", Zone::Hand, db);
+        let earlier = earlier.map(|name| scenario.add_real_card(P0, name, Zone::Hand, db));
         for _ in 0..90 {
             scenario.add_real_card(P0, "Swamp", Zone::Library, db);
         }
@@ -22347,6 +22390,26 @@ impl FlickerDrake {
             flicker,
             performed: 0,
         };
+        if let Some(spell) = earlier {
+            let state = board.runner.state();
+            let sources: Vec<ObjectId> = state
+                .battlefield
+                .iter()
+                .copied()
+                .filter(|id| beside.contains(&state.objects[id].name.as_str()))
+                .collect();
+            for source in sources {
+                let make = ability(board.runner.state(), source, true);
+                activate(&mut board.runner, source, make);
+            }
+            cast(&mut board.runner, spell, vec![], CastPaymentMode::Auto);
+            board.resolve_flicker();
+            assert_eq!(
+                board.runner.state().objects[&spell].zone,
+                Zone::Graveyard,
+                "reach: the earlier spell resolved"
+            );
+        }
         let before = perf_counters::period_batch_counters();
         for _ in 0..6 {
             board.cycle();
@@ -22441,19 +22504,44 @@ fn a_loop_beside_a_permanent_that_reads_nothing_it_grows_is_offered_without_perf
     }
 }
 
+/// CR 611.2 + CR 305.2a + CR 733.2a: Explore ("You may play an additional land this turn.") cast
+/// earlier in the turn reads only the lands played, so the loop is offered as often as without it,
+/// the offer performs no repetition, and a take leaves what play by hand leaves.
+#[test]
+fn a_loop_after_an_additional_land_play_was_granted_is_offered_without_performing_it() {
+    let elves = &["Llanowar Elves", "Llanowar Elves"];
+    let alone = FlickerDrake::offered(elves);
+    let board = FlickerDrake::offered_after(Some("Explore"), elves);
+    assert!(
+        !board.runner.state().transient_continuous_effects.is_empty(),
+        "reach: the granted land play is live at the offer"
+    );
+    assert_eq!((board.performed, board.count()), (0, alone.count()));
+    assert_eq!(
+        crate::loop_period_remade_token_source::differing_fields(
+            &taken(board.runner.state(), 3),
+            &board.by_hand(3)
+        ),
+        std::collections::BTreeSet::new()
+    );
+}
+
 /// CR 603.2d + CR 733.2a: Panharmonicon ("If an artifact or creature entering causes a triggered
 /// ability of a permanent you control to trigger, that ability triggers an additional time.")
 /// makes Archaeomancer's and Peregrine Drake's abilities trigger twice. The second Archaeomancer
 /// trigger can target only the same Flicker and the second Drake trigger finds the Islands
 /// untapped, so a repetition still floats two more {U}: the count is the undoubled loop's, and a
 /// take leaves what its repetitions played by hand leave. Welcoming Vampire's "This ability
-/// triggers only once each turn." is spent before the offer, so no repetition draws a card.
+/// triggers only once each turn." is spent before the offer, so no repetition draws a card. Elesh
+/// Norn, Mother of Machines doubles the same triggers ("If a permanent entering causes a triggered
+/// ability of a permanent you control to trigger, that ability triggers an additional time.").
 #[test]
 fn a_loop_beside_panharmonicon_is_offered_and_taken_as_its_doubled_triggers_leave_it() {
     let alone = FlickerDrake::offered(&[]).count();
     for beside in [
         &["Panharmonicon"][..],
         &["Panharmonicon", "Welcoming Vampire"],
+        &["Elesh Norn, Mother of Machines"],
     ] {
         let board = FlickerDrake::offered(beside);
         assert_eq!((board.performed, board.count()), (0, alone.clone()));
