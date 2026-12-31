@@ -213,8 +213,9 @@ fn fireball_may_have_more_targets_than_damage() {
     assert_eq!(dealt(&mut board), [0, 1, 1, 0, 0]);
 }
 
-/// CR 614.9: a redirection of the next 1 damage makes the shares one batch with it. The
-/// damage is divided once.
+/// CR 608.2f + CR 608.2h + CR 614.9: Fireball divides the damage once and deals
+/// the shares simultaneously. Carom redirects the first point assigned to its original
+/// recipient.
 #[test]
 fn fireball_is_divided_once_when_damage_is_redirected() {
     let mut board = board("Fireball", false, FIREBALL);
