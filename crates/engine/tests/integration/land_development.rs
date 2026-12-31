@@ -5,12 +5,14 @@ use engine::ai_support::{
     LandAnalysis, LandAnalysisLimits, LandAnalysisWork, LandMana, LandPlayFacts, PaidLand,
 };
 use engine::game::mana_sources::{activatable_mana_actions_for_player, produced_mana_for_action};
+use engine::game::perf_counters::{mana_action_source_scans, reset_mana_action_source_scans};
 use engine::game::scenario::GameRunner;
 use engine::game::scenario::{GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::types::ability::ChosenAttribute;
 use engine::types::actions::GameAction;
-use engine::types::game_state::{ManaChoice, ReplacementChoiceKind, WaitingFor};
-use engine::types::mana::{ManaType, ManaUnit};
+use engine::types::game_state::{ManaChoice, PayCostKind, ReplacementChoiceKind, WaitingFor};
+use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::{
     game_state::GameState, identifiers::ObjectId, player::PlayerId, zones::EtbTapState,
@@ -202,13 +204,14 @@ fn analyze(s: &GameState) -> LandAnalysis {
 fn assert_no_comparisons(a: &LandAnalysis) {
     assert!(a.mana.is_empty() && a.paid.is_empty() && a.outside_sources.is_empty());
 }
-fn comparison_work(a: &LandAnalysis) -> [u32; 4] {
+fn comparison_work(a: &LandAnalysis) -> [u32; 5] {
     let w = a.work;
     [
         w.source_queries,
         w.payment_queries,
         w.mana_scans,
         w.output_reads,
+        w.tap_simulations,
     ]
 }
 fn fact(a: &LandAnalysis, id: ObjectId) -> &LandPlayFacts {
@@ -431,7 +434,16 @@ fn entrant_facts() {
         Coffers,
         Urborg,
         ManaTrigger(&'static str, i32),
-        ManaReplacement(&'static str, PlayerId, &'static [ManaType]),
+        ManaReplacement(&'static str, PlayerId),
+        Ultima,
+        Snowfall,
+        GremlinUntapped,
+        GremlinTapped,
+        Throne,
+        Sun(ManaColor),
+        Tide,
+        Encampment,
+        Grotto,
         Commander,
         Outside(usize),
     }
@@ -481,63 +493,133 @@ fn entrant_facts() {
     let black = vec![vec![B]];
     let green = vec![vec![G]];
     let empty = vec![];
-    for (name, setup, all, free, reads) in [
-        ("Island", Basic, Some(&blue), &blue, 2),
+    let cc = vec![vec![C, C]];
+    let uc = vec![vec![U, C]];
+    let gc = vec![vec![G, C]];
+    let gg = vec![vec![G, G]];
+    let ggg = vec![vec![G, G, G]];
+    let uuu = vec![vec![U, U, U]];
+    let red = vec![vec![R]];
+    let rr = vec![vec![R, R]];
+    let xc = vec![vec![W, C], vec![U, C], vec![B, C], vec![R, C], vec![G, C]];
+    let any = [colorless.clone(), rainbow.clone()].concat();
+    let grotto = [cc.clone(), xc.clone()].concat();
+    let grotto_pool = [cc.clone(), rainbow.clone()].concat();
+    type Rows = Vec<Vec<ManaType>>;
+    #[derive(Clone, Copy)]
+    struct Face<'a> {
+        raw: &'a Rows,
+        all: Option<&'a Rows>,
+        free: &'a Rows,
+        real: &'a Rows,
+    }
+    fn known<'a>(raw: &'a Rows, real: &'a Rows, free: &'a Rows) -> Face<'a> {
+        Face {
+            raw,
+            all: Some(real),
+            free,
+            real,
+        }
+    }
+    fn unknown<'a>(raw: &'a Rows, real: &'a Rows, free: &'a Rows) -> Face<'a> {
+        Face {
+            raw,
+            all: None,
+            free,
+            real,
+        }
+    }
+    fn clean(rows: &Rows) -> Face<'_> {
+        known(rows, rows, rows)
+    }
+    let lab = clean(&blue);
+    let ultima_lab = known(&uc, &blue, &blue);
+    let blocked = known(&blue, &blue, &empty);
+    let flare = clean(&double_blue);
+    let damage = known(&double_blue, &double_blue, &empty);
+    let reflection = unknown(&blue, &double_blue, &empty);
+    let contamination = unknown(&blue, &black, &empty);
+    let no_tap = clean(&empty);
+    let snow = unknown(&double_blue, &double_blue, &empty);
+    let sun_blue = known(&blue, &double_blue, &double_blue);
+    let sun_green = known(&green, &gg, &gg);
+    let ziggurat = known(&xc, &rainbow, &empty);
+    let encampment = unknown(&any, &any, &colorless);
+    let shimmering = unknown(&grotto, &grotto_pool, &cc);
+    let reef = known(&pain, &pain, &colorless);
+    let funded = unknown(&filter, &filter, &colorless);
+    let restricted = known(&rainbow, &rainbow, &empty);
+    let coffers = unknown(&black, &black, &empty);
+    let pools = unknown(&colorless, &colorless, &colorless);
+    // CR 106.12a + CR 106.12b: check the produced type and replacements on both faces.
+    for (name, setup, ordinary_face, back_face, reads) in [
+        ("Island", Basic, lab, lab, 2),
+        ("Island", ManaTrigger("Overabundance", 1), damage, damage, 2),
+        ("Island", ManaTrigger("Mana Flare", 0), flare, flare, 2),
         (
             "Island",
-            ManaTrigger("Overabundance", 39),
-            Some(&double_blue),
-            &empty,
+            ManaReplacement("Mana Reflection", P0),
+            reflection,
+            reflection,
             2,
         ),
         (
             "Island",
-            ManaTrigger("Mana Flare", 40),
-            Some(&double_blue),
-            &double_blue,
+            ManaReplacement("Contamination", P1),
+            contamination,
+            contamination,
             2,
         ),
+        ("Wastes", Ultima, clean(&cc), ultima_lab, 2),
+        ("Forest", Ultima, known(&gc, &green, &green), ultima_lab, 2),
+        ("Island", Snowfall, snow, blocked, 2),
+        // CR 603.4 + CR 603.2d: check the condition before counting extra occurrences.
         (
-            "Island",
-            ManaReplacement("Mana Reflection", P0, &[U, U]),
-            None,
-            &empty,
+            "Forest",
+            GremlinUntapped,
+            known(&gg, &green, &empty),
+            known(&double_blue, &blue, &empty),
             2,
         ),
+        ("Forest", GremlinTapped, known(&gg, &gg, &empty), damage, 2),
         (
-            "Island",
-            ManaReplacement("Contamination", P1, &[B]),
-            None,
-            &empty,
+            "Forest",
+            Throne,
+            known(&gg, &ggg, &empty),
+            known(&double_blue, &uuu, &empty),
             2,
         ),
-        (DUAL, Plain, Some(&dual), &dual, 3),
-        ("Shivan Reef", Plain, Some(&pain), &colorless, 4),
-        ("Cascade Bluffs", Plain, Some(&colorless), &colorless, 2),
-        ("Cascade Bluffs", Funded, Some(&filter), &colorless, 5),
+        ("Forest", Sun(ManaColor::Green), sun_green, lab, 2),
+        ("Forest", Sun(ManaColor::Blue), clean(&green), sun_blue, 2),
+        ("Mountain", Tide, known(&red, &rr, &rr), lab, 2),
+        ("Forest", Tide, clean(&green), lab, 2),
+        ("Ancient Ziggurat", Ultima, ziggurat, ultima_lab, 6),
+        ("Survivors' Encampment", Encampment, encampment, lab, 7),
+        ("Shimmering Grotto", Grotto, shimmering, ultima_lab, 7),
+        (DUAL, Plain, clean(&dual), lab, 3),
+        ("Shivan Reef", Plain, reef, lab, 4),
+        ("Cascade Bluffs", Plain, clean(&colorless), lab, 2),
+        ("Cascade Bluffs", Funded, funded, lab, 5),
         // CR 302.6 + CR 702.10c: only haste permits the new creature to tap.
-        ("Dryad Arbor", Plain, Some(&empty), &empty, 1),
-        ("Dryad Arbor", Haste, Some(&green), &green, 2),
-        ("Ancient Ziggurat", Plain, Some(&rainbow), &empty, 6),
-        ("Cabal Coffers", Coffers, Some(&black), &empty, 2),
-        ("Calciform Pools", Funded, None, &colorless, 3),
+        ("Dryad Arbor", Plain, no_tap, lab, 1),
+        ("Dryad Arbor", Haste, clean(&green), lab, 2),
+        ("Ancient Ziggurat", Plain, restricted, lab, 6),
+        ("Cabal Coffers", Coffers, coffers, clean(&black), 2),
+        ("Calciform Pools", Funded, pools, lab, 3),
         // CR 305.6 + CR 305.7: both lands gain the Swamp ability and keep blue.
-        ("Island", Urborg, Some(&dual), &dual, 4),
-        ("Island", Commander, Some(&blue), &blue, 1),
-        ("Dryad Arbor", Outside(5), Some(&empty), &empty, 0),
-        ("Dryad Arbor", Outside(4), Some(&empty), &empty, 0),
+        ("Island", Urborg, clean(&dual), clean(&dual), 4),
+        ("Island", Commander, lab, no_tap, 1),
+        ("Dryad Arbor", Outside(5), no_tap, no_tap, 0),
+        ("Dryad Arbor", Outside(4), no_tap, no_tap, 0),
     ] {
         for reverse in [false, true] {
             let label = format!("{name} {setup:?} reverse={reverse}");
-            let (front, back, back_all, back_free) = match setup {
-                Commander | Outside(_) => (T, "Burnwillow Clearing", Some(&empty), &empty),
-                Coffers => (F, "Fell Mire", Some(&black), &black),
-                Urborg | ManaTrigger(..) | ManaReplacement(..) => {
-                    (H, "Hydroelectric Laboratory", all, free)
-                }
-                Basic | Plain | Funded | Haste => {
-                    (H, "Hydroelectric Laboratory", Some(&blue), &blue)
-                }
+            let (front, back) = match setup {
+                Commander | Outside(_) => (T, "Burnwillow Clearing"),
+                Coffers => (F, "Fell Mire"),
+                Urborg | ManaTrigger(..) | ManaReplacement(..) | Basic | Plain | Funded | Haste
+                | Ultima | Snowfall | GremlinUntapped | GremlinTapped | Throne | Sun(_) | Tide
+                | Encampment | Grotto => (H, "Hydroelectric Laboratory"),
             };
             let seats = if name == DUAL || setup == Commander {
                 4
@@ -563,8 +645,55 @@ fn entrant_facts() {
             let mut taps = Vec::new();
             let mut commander = None;
             let mut outside = Vec::new();
+            let mut cast = None;
+            let mut helper = None;
+            let mut damage = 0;
+            let fund = |color, n| vec![ManaUnit::new(color, ObjectId(0), false, vec![]); n];
             match setup {
                 Basic | Plain => {}
+                Ultima | Grotto => {
+                    s.add_real_card(P0, "Ultima, Origin of Oblivion", Zone::Battlefield, db);
+                    if setup == Grotto {
+                        helper = Some(s.add_real_card(P0, "Sol Ring", Zone::Battlefield, db));
+                    } else if name == "Forest" {
+                        s.with_mana_pool(P0, fund(W, 1));
+                    }
+                }
+                Snowfall => {
+                    helper = Some(s.add_real_card(P0, "Snowfall", Zone::Battlefield, db));
+                }
+                Encampment => {
+                    helper = Some(s.add_real_card(P0, "Llanowar Elves", Zone::Battlefield, db));
+                }
+                GremlinUntapped | GremlinTapped | Throne => {
+                    let gremlin = s.add_real_card(P0, "Barbflare Gremlin", Zone::Battlefield, db);
+                    if setup != GremlinUntapped {
+                        helper = Some(gremlin);
+                        damage = 1;
+                    }
+                    if setup == Throne {
+                        damage = 2;
+                        s.with_mana_pool(P0, fund(C, 4));
+                        cast = Some((
+                            s.add_real_card(P0, "Roaming Throne", Zone::Hand, db),
+                            Some((
+                                "Gremlin".to_owned(),
+                                ChosenAttribute::CreatureType("Gremlin".into()),
+                            )),
+                        ));
+                    }
+                }
+                Sun(color) => {
+                    s.with_mana_pool(P0, fund(C, 6));
+                    cast = Some((
+                        s.add_real_card(P0, "Caged Sun", Zone::Hand, db),
+                        Some((format!("{color:?}"), ChosenAttribute::Color(color))),
+                    ));
+                }
+                Tide => {
+                    s.with_mana_pool(P0, fund(R, 1));
+                    cast = Some((s.add_real_card(P0, "Molten Tide", Zone::Hand, db), None));
+                }
                 Funded | Coffers => {
                     if setup == Coffers {
                         taps.push((s.add_real_card(P0, "Swamp", Zone::Battlefield, db), B));
@@ -577,10 +706,11 @@ fn entrant_facts() {
                 Urborg => {
                     s.add_real_card(P1, "Urborg, Tomb of Yawgmoth", Zone::Battlefield, db);
                 }
-                ManaTrigger(card, _) => {
+                ManaTrigger(card, loss) => {
+                    damage = loss;
                     s.add_real_card(P1, card, Zone::Battlefield, db);
                 }
-                ManaReplacement(card, controller, _) => {
+                ManaReplacement(card, controller) => {
                     s.add_real_card(controller, card, Zone::Battlefield, db);
                 }
                 Commander => {
@@ -628,6 +758,38 @@ fn entrant_facts() {
             let (real, spell) = (ids[0], ids[1]);
             let preordain = &ids[2..];
             let mut r = s.build();
+            if matches!(setup, GremlinTapped | Throne) {
+                r.state_mut()
+                    .objects
+                    .get_mut(&helper.unwrap())
+                    .unwrap()
+                    .tapped = true;
+            }
+            if setup == Throne {
+                r.state_mut().all_creature_types = db.creature_type_vocabulary().to_vec();
+            }
+            if let Some((source, choice)) = cast {
+                r.cast(source).resolve();
+                if let Some((choice, attribute)) = choice {
+                    // CR 614.12: bind the as-enters choice to this permanent.
+                    assert!(
+                        matches!(&r.state().waiting_for, WaitingFor::NamedChoice { player: P0, options, .. } if options.contains(&choice)),
+                        "{label} {:?}",
+                        r.state().waiting_for
+                    );
+                    r.act(GameAction::ChooseOption { choice }).unwrap();
+                    r.advance_until_stack_empty();
+                    assert_eq!(r.state().objects[&source].chosen_attributes, [attribute]);
+                } else {
+                    // CR 603.7: Tide registers a delayed trigger before the land enters.
+                    assert_eq!(r.state().delayed_triggers.len(), 1);
+                }
+                assert!(r.state().stack.is_empty());
+                assert!(matches!(
+                    r.state().waiting_for,
+                    WaitingFor::Priority { player: P0 }
+                ));
+            }
             for (id, color) in taps {
                 let tap = activatable_mana_actions_for_player(r.state(), P0)
                     .into_iter()
@@ -688,44 +850,102 @@ fn entrant_facts() {
                 }
                 assert_eq!(casts(next), offers, "{label} {face}");
 
-                let (expected_all, expected_free) = if id == spell {
-                    (back_all, back_free)
+                let expected_face = if id == spell {
+                    back_face
                 } else {
-                    (all, free)
+                    ordinary_face
                 };
                 let mut readable = Vec::new();
-                let mut unknown = 0;
+                let mut settled = Vec::new();
+                let mut unreadable = 0;
                 for action in activatable_mana_actions_for_player(next, P0)
                     .into_iter()
                     .filter(|action| action.source_object() == Some(id))
                 {
-                    if let Some(units) = produced_mana_for_action(next, &action) {
-                        assert!(matches!(action, GameAction::TapLandForMana { .. }));
-                        // CR 106.6: Ziggurat restricts spending, Reef's damage does not.
-                        assert!(units
-                            .iter()
-                            .all(|u| u.restrictions.is_empty() == (face != "Ancient Ziggurat")));
-                        readable.push(units.iter().map(|u| u.mana_type).collect());
-                    } else {
+                    let Some(units) = produced_mana_for_action(next, &action) else {
                         assert!(matches!(action, GameAction::ActivateAbility { .. }));
-                        unknown += 1;
+                        unreadable += 1;
+                        continue;
+                    };
+                    assert!(matches!(action, GameAction::TapLandForMana { .. }));
+                    // CR 106.6: only Ziggurat's own unit has a spending restriction.
+                    assert_eq!(
+                        units.iter().filter(|u| !u.restrictions.is_empty()).count(),
+                        usize::from(face == "Ancient Ziggurat")
+                    );
+                    let colored = units[0].mana_type != C;
+                    readable.push(units.iter().map(|u| u.mana_type).collect());
+                    let mut tap = GameRunner::from_state(next.clone());
+                    tap.act(action).unwrap();
+                    if setup == Snowfall && id == real {
+                        // CR 603.5 + CR 605.4a: both answers finish the optional bonus.
+                        assert!(
+                            matches!(tap.state().waiting_for, WaitingFor::OptionalEffectChoice { player: P0, source_id, .. } if Some(source_id) == helper)
+                        );
+                        let mut decline = GameRunner::from_state(tap.state().clone());
+                        decline
+                            .act(GameAction::DecideOptionalEffect { accept: false })
+                            .unwrap();
+                        check_entry(decline.state(), id, face, true, 40);
+                        assert_eq!(
+                            decline.state().players[0]
+                                .mana_pool
+                                .units()
+                                .map(|u| u.color)
+                                .collect::<Vec<_>>(),
+                            [U]
+                        );
+                        tap.act(GameAction::DecideOptionalEffect { accept: true })
+                            .unwrap();
                     }
+                    // CR 602.1a: the colored activation also taps the chosen creature.
+                    if setup == Encampment && id == real && colored {
+                        let elves = helper.unwrap();
+                        assert!(
+                            matches!(&tap.state().waiting_for, WaitingFor::PayCost { player: P0, kind: PayCostKind::TapCreatures { .. }, choices, .. } if choices.contains(&elves))
+                        );
+                        tap.act(GameAction::SelectCards { cards: vec![elves] })
+                            .unwrap();
+                        assert!(tap.state().objects[&elves].tapped);
+                    }
+                    // CR 120.3a: each point of damage costs one life.
+                    let loss = damage + i32::from(face == "Shivan Reef" && colored);
+                    check_entry(tap.state(), id, face, true, next.players[0].life - loss);
+                    let pool = &tap.state().players[0].mana_pool;
+                    let mut added = pool
+                        .units()
+                        .filter(|u| !next.players[0].mana_pool.contains_pip(u.pip_id))
+                        .collect::<Vec<_>>();
+                    if setup == Grotto && id == real && colored {
+                        // CR 601.2g + CR 602.2b: Sol Ring funds the cost and leaves one C.
+                        let ring = helper.unwrap();
+                        assert!(tap.state().objects[&ring].tapped);
+                        let index = added.iter().position(|u| u.source_id == ring).unwrap();
+                        assert_eq!(added.remove(index).color, C);
+                    }
+                    if face == "Ancient Ziggurat" {
+                        assert!(added.iter().all(|u| !u.restrictions.is_empty()));
+                    }
+                    settled.push(added.iter().map(|u| u.color).collect());
                 }
-                // CR 106.12b: the action reader sees blue before replacement at production.
-                let raw = if matches!(setup, ManaReplacement(..)) {
-                    Some(&blue)
-                } else {
-                    expected_all
-                };
-                assert_eq!(unknown, usize::from(raw.is_none()), "{label}");
+                assert_eq!(
+                    unreadable,
+                    usize::from(face == "Calciform Pools"),
+                    "{label}"
+                );
                 assert_eq!(
                     sorted(readable),
-                    sorted(raw.unwrap_or(&colorless).clone()),
+                    sorted(expected_face.raw.clone()),
+                    "{label} {face}"
+                );
+                assert_eq!(
+                    sorted(settled),
+                    sorted(expected_face.real.clone()),
                     "{label} {face}"
                 );
                 let expected = LandMana {
-                    all: expected_all.cloned().map(sorted),
-                    free: sorted(expected_free.clone()),
+                    all: expected_face.all.cloned().map(sorted),
+                    free: sorted(expected_face.free.clone()),
                 };
                 let entry = if tapped {
                     EtbTapState::Tapped
@@ -742,27 +962,6 @@ fn entrant_facts() {
                         mana: Some(expected),
                     });
                 } else {
-                    let tap_result = match setup {
-                        // CR 605.4a + CR 120.3a: bonus mana and damage resolve before priority.
-                        ManaTrigger(_, life) => Some((life, &[U, U][..])),
-                        ManaReplacement(_, _, mana) => Some((40, mana)),
-                        Basic | Plain | Funded | Haste | Coffers | Urborg | Commander
-                        | Outside(_) => None,
-                    };
-                    if let Some((life, mana)) = tap_result {
-                        let tap = activatable_mana_actions_for_player(next, P0)
-                            .into_iter()
-                            .find(|action| action.source_object() == Some(real))
-                            .unwrap();
-                        replay.act(tap).unwrap();
-                        check_entry(replay.state(), real, name, true, life);
-                        let pool = &replay.state().players[0].mana_pool;
-                        assert_eq!(
-                            pool.units().map(|unit| unit.color).collect::<Vec<_>>(),
-                            mana,
-                            "{label}"
-                        );
-                    }
                     let ordinary = a.lands[slot].as_ref().unwrap();
                     assert_eq!((ordinary.land, ordinary.entry), (id, entry));
                     if ordinary.enabled_now.as_ref() != Some(&enabled) {
@@ -810,13 +1009,19 @@ fn entrant_facts() {
                 w.payment_queries,
                 w.mana_scans,
                 w.output_reads,
+                w.tap_simulations,
             ];
             let expected = match setup {
-                Basic => [2, 1, 2, 6, 1, 1, 1, 2, 2],
-                Commander => [2, 0, 2, 6, 2, 1, 0, 2, 1],
-                Outside(_) => [2, 0, 2, 4, 2, 1, 0, 2, 0],
-                Plain | Funded | Haste | Coffers | Urborg | ManaTrigger(..)
-                | ManaReplacement(..) => [2, 1, 2, 4, 1, 1, 1, 2, reads],
+                Basic => [2, 1, 2, 6, 1, 1, 1, 2, 2, 0],
+                Commander => [2, 0, 2, 6, 2, 1, 0, 2, 1, 0],
+                Outside(_) => [2, 0, 2, 4, 2, 1, 0, 2, 0, 0],
+                Plain | Funded | Haste | Coffers | Urborg | Encampment => {
+                    [2, 1, 2, 4, 1, 1, 1, 2, reads, 0]
+                }
+                ManaReplacement(..) => [2, 1, 2, 4, 1, 1, 1, 2, 0, 0],
+                ManaTrigger(..) | Ultima | Snowfall | GremlinUntapped | GremlinTapped | Throne
+                | Sun(_) | Tide => [2, 1, 2, 4, 1, 1, 1, 2, reads, reads],
+                Grotto => [2, 1, 2, 4, 1, 1, 1, 2, reads, 2],
             };
             if work != expected {
                 failures.push(format!("{label} work {work:?}, expected {expected:?}"));
@@ -824,6 +1029,62 @@ fn entrant_facts() {
         }
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+fn measured_entrant_scans(board: &[&str]) -> (LandAnalysis, u64) {
+    let (r, _) = position(board, &["Island", "Fell the Profane"]);
+    let candidates = candidate_actions(r.state());
+    reset_mana_action_source_scans();
+    let a = analyze_land_plays(r.state(), P0, &candidates, LIMITS, Deadline::none()).unwrap();
+    (a, mana_action_source_scans())
+}
+
+#[test]
+fn entrant_scans_exclude_unrelated_sources() {
+    let (baseline, scans) = measured_entrant_scans(&[]);
+    let (busy, busy_scans) = measured_entrant_scans(&[
+        "Island",
+        "Mountain",
+        "Cascade Bluffs",
+        "Sol Ring",
+        "Llanowar Elves",
+    ]);
+    assert_eq!(baseline.mana, busy.mana);
+    assert_eq!(baseline.paid[0].mana, busy.paid[0].mana);
+    for a in [&baseline, &busy] {
+        assert_eq!(a.work.mana_scans, 2);
+        assert!(a
+            .lands
+            .iter()
+            .flatten()
+            .all(|f| f.enabled_now == Some(vec![])));
+        assert_eq!(a.paid[0].enabled_now, Some(vec![]));
+    }
+    assert_eq!((scans, busy_scans), (2, 2));
+}
+
+#[test]
+fn entrant_replacement_skips_enumeration() {
+    let (control, scans) = measured_entrant_scans(&[]);
+    let (veto, veto_scans) = measured_entrant_scans(&["Mana Reflection"]);
+    assert_eq!((scans, control.work.output_reads), (2, 2));
+    assert_eq!(veto.work.mana_scans, 2);
+    let facts: Vec<_> = veto
+        .mana
+        .iter()
+        .flatten()
+        .chain(veto.paid.iter().filter_map(|p| p.mana.as_ref()))
+        .collect();
+    assert_eq!(facts.len(), 2);
+    assert!(facts.iter().all(|m| m.all.is_none() && m.free.is_empty()));
+    assert_eq!(
+        (
+            veto_scans,
+            veto.work.output_reads,
+            veto.work.tap_simulations
+        ),
+        (0, 0, 0)
+    );
 }
 
 #[test]
@@ -1027,7 +1288,7 @@ fn e4_outlook_and_e5_consumed_witness() {
         assert_eq!(fact(&a, ids[1]).tapped_left_behind, None, "{name}");
         assert_eq!(fact(&a, ids[2]).tapped_left_behind, Some(0), "{name}");
         if name == "Bala Ged Recovery" {
-            assert_eq!(comparison_work(&a), [1, 0, 3, 1]);
+            assert_eq!(comparison_work(&a), [1, 0, 3, 1, 0]);
         }
     }
     let (r, ids) = position(&["Root Maze"], &["Swamp", "Forest"]);
@@ -1248,8 +1509,8 @@ fn prohibited_hand(n: usize, card: &str, named: &str) {
             matches!(root.other_root_action, Some(GameAction::CastSpell {object_id, ..}) if object_id == ban)
         );
         if card == "Tangled Florahedron" {
-            assert_eq!(comparison_work(&forecast.unwrap()), [1, 0, 4, 3]);
-            assert_eq!(comparison_work(&root), [1, 0, 4, 3]);
+            assert_eq!(comparison_work(&forecast.unwrap()), [1, 0, 4, 3, 0]);
+            assert_eq!(comparison_work(&root), [1, 0, 4, 3, 0]);
         }
     }
     let outcome = r.cast(ban).resolve();
