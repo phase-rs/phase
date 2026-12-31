@@ -1141,9 +1141,7 @@ mod tests {
     /// let the restriction-only grammar produce a weaker reading of the same words.
     ///
     /// "~ is tapped" is the witness: the shared grammar reads it as `SourceIsTapped`, which
-    /// the conversion refuses. No printed limit has this shape. Krovikan Plague's
-    /// "enchanted creature is untapped" is refused by the same arm, but there the grammar
-    /// takes the Aura for the subject, so it is no witness.
+    /// the conversion refuses. No printed limit has this shape.
     ///
     /// Fail-on-revert: routing `Unsupported` back into `parse_restriction_only_condition`
     /// makes the longer phrase `Some(..)` again: that grammar reads only its zone.

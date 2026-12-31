@@ -16,9 +16,14 @@
 
 use engine::game::combat::AttackTarget;
 use engine::game::game_object::AttachTarget;
+use engine::game::layers::flush_layers;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
-use engine::types::ability::{AbilityDefinition, Effect, TargetChoiceTiming};
+use engine::parser::oracle::has_unimplemented;
+use engine::types::ability::{
+    AbilityDefinition, ActivationRestriction, Comparator, Effect, FilterProp, ParsedCondition,
+    QuantityExpr, QuantityRef, TargetChoiceTiming, TargetFilter, TypedFilter,
+};
 use engine::types::actions::GameAction;
 use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PlayerActionKind};
@@ -3143,5 +3148,279 @@ fn orcish_mine_damages_a_phased_out_lands_controller() {
     assert_eq!(
         s.players[P0.0 as usize].life, 20,
         "not the Mine's controller"
+    );
+}
+
+// --- The tap status of the host (CR 110.5 + CR 301.5f + CR 303.4m) ---
+
+const MARWYN: &str = "Whenever another Elf you control enters, put a +1/+1 counter on Marwyn.\n{T}: Add an amount of {G} equal to Marwyn's power.";
+const NARCOLEPSY: &str =
+    "Enchant creature\nAt the beginning of each upkeep, if enchanted creature is untapped, tap it.";
+const KROVIKAN_PLAGUE: &str = "Enchant non-Wall creature you control\nWhen this Aura enters, draw a card at the beginning of the next turn's upkeep.\nTap enchanted creature: This Aura deals 1 damage to any target. Put a -0/-1 counter on enchanted creature. Activate only if enchanted creature is untapped.";
+const VETERANS_VOICE: &str = "Enchant creature you control\nTap enchanted creature: Target creature other than the creature tapped this way gets +2/+1 until end of turn. Activate only if enchanted creature is untapped.";
+
+fn power_toughness(runner: &GameRunner, id: ObjectId) -> (Option<i32>, Option<i32>) {
+    let object = &runner.state().objects[&id];
+    (
+        object.power(Reader::Outside),
+        object.toughness(Reader::Outside),
+    )
+}
+
+/// CR 301.5f + CR 611.3a (phase-rs/phase#13243): "as long as equipped creature is
+/// tapped/untapped" asks the creature the Sword is attached to at that moment, never
+/// the Sword. Unattached, it has no equipped creature and gives neither bonus.
+#[test]
+fn sword_of_the_paruns_asks_its_equipped_creature() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let bears = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let giant = sc.add_creature(P0, "Hill Giant", 3, 3).id();
+    let tapped_ogre = sc.add_creature(P0, "Gray Ogre", 2, 2).id();
+    let opposing = sc.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let sword = equipment_on_battlefield(&mut sc, "Sword of the Paruns", SWORD_OF_THE_PARUNS);
+    sc.with_mana_pool(P0, pool(0, 3));
+    let mut runner = sc.build();
+    let creatures = |runner: &GameRunner| {
+        [bears, giant, tapped_ogre, opposing].map(|id| power_toughness(runner, id))
+    };
+    let refresh = |runner: &mut GameRunner| {
+        runner.state_mut().layers_dirty.mark_full();
+        flush_layers(runner.state_mut());
+    };
+
+    set_tapped(&mut runner, tapped_ogre, true);
+    refresh(&mut runner);
+    let unattached = creatures(&runner);
+
+    equip_to(&mut runner, sword, bears);
+    let equipped = creatures(&runner);
+
+    set_tapped(&mut runner, sword, true);
+    refresh(&mut runner);
+    let sword_tapped = creatures(&runner);
+
+    // CR 508.1f: attacking taps the Bears. No refresh by hand from here on.
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+        .expect("the equipped creature attacks");
+    assert!(
+        runner.state().objects[&bears].tapped,
+        "reach: attacking tapped the equipped creature"
+    );
+    let attacking = creatures(&runner);
+
+    let pt = |power, toughness| (Some(power), Some(toughness));
+    assert_eq!(
+        [unattached, equipped, sword_tapped, attacking],
+        [
+            [pt(2, 2), pt(3, 3), pt(2, 2), pt(2, 2)],
+            [pt(2, 4), pt(3, 5), pt(2, 2), pt(2, 2)],
+            [pt(2, 4), pt(3, 5), pt(2, 2), pt(2, 2)],
+            [pt(4, 2), pt(3, 3), pt(4, 2), pt(2, 2)],
+        ],
+        "[Bears, Giant, tapped Ogre, opposing Bears] while the Sword is unattached, \
+         on the untapped Bears, tapped itself, on the attacking Bears"
+    );
+}
+
+/// The Sword's ruling: "If equipped creature becomes tapped, untapped creatures you
+/// control will immediately lose the +0/+2 bonus. This may cause nonlethal damage
+/// already dealt to them that turn to become lethal" (CR 704.5g).
+#[test]
+fn sword_of_the_paruns_lost_bonus_makes_damage_lethal() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let bears = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+    let giant = sc.add_creature(P0, "Hill Giant", 3, 3).id();
+    let sword = equipment_on_battlefield(&mut sc, "Sword of the Paruns", SWORD_OF_THE_PARUNS);
+    let bolt = sc.add_bolt_to_hand(P0);
+    sc.with_mana_pool(P0, pool(0, 3));
+    let mut runner = sc.build();
+    equip_to(&mut runner, sword, bears);
+    runner.cast(bolt).target_object(giant).resolve();
+    let s = runner.state();
+    assert_eq!(
+        s.objects[&giant].damage_marked(Reader::Outside),
+        3,
+        "reach: Lightning Bolt dealt its damage"
+    );
+    assert_eq!(
+        s.objects[&giant].zone,
+        Zone::Battlefield,
+        "reach: the untapped 3/5 Giant survives three damage"
+    );
+
+    runner.advance_to_combat();
+    runner
+        .declare_attackers(&[(bears, AttackTarget::Player(P1))])
+        .expect("the equipped creature attacks");
+    assert!(
+        runner.state().objects[&bears].tapped,
+        "reach: attacking tapped the equipped creature"
+    );
+    assert_eq!(
+        runner.state().objects[&giant].zone,
+        Zone::Graveyard,
+        "the Giant is a 3/3 again, so its three damage is lethal"
+    );
+}
+
+/// CR 602.2b + CR 611.3a: Marwyn, wearing the Sword, is tapped for her ability's cost
+/// before the ability counts her power, so the "tapped creatures" bonus is in it.
+#[test]
+fn marwyn_taps_for_nine_under_sword_of_the_paruns() {
+    let mut sc = GameScenario::new();
+    sc.at_phase(Phase::PreCombatMain);
+    let marwyn = sc
+        .add_creature(P0, "Marwyn, the Nurturer", 1, 1)
+        .as_legendary()
+        .with_subtypes(vec!["Elf", "Druid"])
+        .with_plus_counters(6)
+        .from_oracle_text(MARWYN)
+        .id();
+    let sword = equipment_on_battlefield(&mut sc, "Sword of the Paruns", SWORD_OF_THE_PARUNS);
+    sc.with_mana_pool(P0, pool(0, 3));
+    let mut runner = sc.build();
+    equip_to(&mut runner, sword, marwyn);
+    assert_eq!(
+        power_toughness(&runner, marwyn),
+        (Some(7), Some(9)),
+        "reach: untapped, she has six counters and +0/+2"
+    );
+
+    let index = ability_index(&runner, marwyn, |e| matches!(e, Effect::Mana { .. }));
+    runner
+        .act(GameAction::ActivateAbility {
+            source_id: marwyn,
+            ability_index: index,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Marwyn taps for mana");
+    let s = runner.state();
+    assert!(s.objects[&marwyn].tapped, "reach: the cost tapped her");
+    let mana = &s.players[P0.0 as usize].mana_pool;
+    assert_eq!((mana.count_color(ManaType::Green), mana.total()), (9, 9));
+}
+
+/// CR 603.4 + CR 303.4m: "if enchanted creature is untapped" is asked of the creature
+/// as the upkeep begins, so Narcolepsy doesn't trigger at all for a tapped one (its
+/// ruling).
+///
+/// Limit: "tap it" still names the Aura, not the creature. That is a misreading of its
+/// own, so what the trigger does is not asserted here.
+#[test]
+fn narcolepsy_triggers_only_for_an_untapped_creature() {
+    let triggers = [true, false].map(|host_tapped| {
+        let mut sc = GameScenario::new();
+        sc.at_phase(Phase::PreCombatMain);
+        let host = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+        let narcolepsy = aura_on_battlefield(&mut sc, P0, "Narcolepsy", NARCOLEPSY);
+        let mut runner = sc.build();
+        attach(&mut runner, narcolepsy, host);
+        set_tapped(&mut runner, host, host_tapped);
+
+        enter_p1_upkeep(&mut runner);
+        assert_eq!(
+            runner.state().objects[&host].tapped,
+            host_tapped,
+            "reach: P1's untap step leaves P0's creature as it was"
+        );
+        trigger_on_stack(runner.state(), narcolepsy)
+    });
+    assert_eq!(
+        triggers,
+        [false, true],
+        "whether it triggers for a tapped creature, for an untapped one"
+    );
+}
+
+/// CR 602.1b + CR 602.5 + CR 303.4m: "Activate only if enchanted creature is untapped"
+/// is a limit on the activation that asks the Aura's host.
+///
+/// The cost taps the same creature and takes an untapped one only (CR 118.3), so the
+/// limit changes no game result. It decides when a tapped host refuses the activation:
+/// before it begins, not after its target is chosen.
+#[test]
+fn krovikan_plague_and_veterans_voice_limit_asks_the_host() {
+    let pt = |power, toughness| (Some(power), Some(toughness));
+    let mut records = Vec::new();
+    // What the untapped host's activation makes of the host, of the targeted Ogre, and
+    // the damage it deals to the Ogre.
+    for (name, text, after) in [
+        ("Krovikan Plague", KROVIKAN_PLAGUE, (pt(2, 1), pt(2, 2), 1)),
+        ("Veteran's Voice", VETERANS_VOICE, (pt(2, 2), pt(4, 3), 0)),
+    ] {
+        for host_tapped in [false, true] {
+            let mut sc = GameScenario::new();
+            sc.at_phase(Phase::PreCombatMain);
+            let host = sc.add_creature(P0, "Grizzly Bears", 2, 2).id();
+            let ogre = sc.add_creature(P0, "Gray Ogre", 2, 2).id();
+            let aura = aura_on_battlefield(&mut sc, P0, name, text);
+            let mut runner = sc.build();
+            attach(&mut runner, aura, host);
+            set_tapped(&mut runner, host, host_tapped);
+            let index = ability_index(&runner, aura, |e| {
+                matches!(e, Effect::DealDamage { .. } | Effect::Pump { .. })
+            });
+            let ability = &runner.state().objects[&aura].abilities[index];
+            records.push((
+                has_unimplemented(ability),
+                ability.activation_restrictions.clone(),
+            ));
+
+            let expected = if host_tapped {
+                assert!(
+                    runner
+                        .act(GameAction::ActivateAbility {
+                            source_id: aura,
+                            ability_index: index,
+                            payment_mode: CastPaymentMode::Auto,
+                        })
+                        .is_err(),
+                    "({name}) a tapped host refuses the activation"
+                );
+                assert!(runner.state().stack.is_empty(), "({name}) nothing started");
+                (pt(2, 2), pt(2, 2), 0)
+            } else {
+                runner.activate(aura, index).target_object(ogre).resolve();
+                after
+            };
+            let s = runner.state();
+            assert!(
+                s.objects[&host].tapped && !s.objects[&aura].tapped,
+                "({name}) the host is tapped, before or by the cost, never the Aura"
+            );
+            assert_eq!(
+                (
+                    power_toughness(&runner, host),
+                    power_toughness(&runner, ogre),
+                    s.objects[&ogre].damage_marked(Reader::Outside),
+                ),
+                expected,
+                "({name}, host tapped: {host_tapped})"
+            );
+        }
+    }
+
+    let host_is_untapped = ActivationRestriction::RequiresCondition {
+        condition: Some(ParsedCondition::QuantityComparison {
+            lhs: QuantityExpr::Ref {
+                qty: QuantityRef::ObjectCount {
+                    filter: TargetFilter::Typed(
+                        TypedFilter::creature()
+                            .properties(vec![FilterProp::EnchantedBy, FilterProp::Untapped]),
+                    ),
+                },
+            },
+            comparator: Comparator::GE,
+            rhs: QuantityExpr::Fixed { value: 1 },
+        }),
+    };
+    assert_eq!(
+        records,
+        vec![(false, vec![host_is_untapped]); 4],
+        "(an instruction nobody read, the limits) of each activated ability"
     );
 }
