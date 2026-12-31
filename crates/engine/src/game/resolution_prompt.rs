@@ -860,6 +860,7 @@ pub(crate) fn node_names_choice(a: &ResolvedAbility) -> bool {
         controller: _,           // player id
         original_controller: _,  // player id
         scoped_player: _,        // player id (iteration binding)
+        scoped_player_target_slot: _, // CR 608.2b which declared slot named the bound player
         kind: _,                 // AbilityKind tag (no payload)
         context: _,              // SpellContext: cast-time fact snapshot, not a live choice
         description: _,          // display string

@@ -2243,28 +2243,9 @@ pub(crate) fn bind_resolving_ability_referents(
         }
     }
 
-    // CR 109.4 + CR 115.10a/b (issue #6505): "Target opponent exiles a creature
-    // they control and their graveyard" (Strategic Betrayal). The spell targets
-    // ONLY the opponent (CR 115.1a); that opponent then CHOOSES a creature they
-    // control and exiles their graveyard — so a `ScopedPlayer`-scoped move-object
-    // filter must resolve its acting/choosing player against the resolved single
-    // player target, not the caster. Sibling of the DamageDealt/AttackersDeclared
-    // scoped-player stamp above: bind `scoped_player` from the ability's lone
-    // `TargetRef::Player` before the change_zone choosers run at resolution.
-    if ability.scoped_player.is_none() {
-        let single_player_target = ability
-            .targets
-            .iter()
-            .filter(|target| matches!(target, TargetRef::Player(_)))
-            .count()
-            == 1;
-        if single_player_target
-            && crate::game::effects::ability_uses_relative_controller_scoped(ability)
-        {
-            let actor = ability.target_player();
-            ability.set_scoped_player_recursive(actor);
-        }
-    }
+    let slots = mode_player_slots(ability);
+    ability.clear_scoped_player_target_slot_recursive();
+    bind_lone_player_targets(ability, &mut slots.into_iter());
 
     // CR 608.2c: Re-stamp ParentTarget anaphora from the stack entry's trigger
     // event at resolution time (Stationed/VehicleCrewed/Saddled/attack batches).
@@ -2282,6 +2263,79 @@ pub(crate) fn bind_resolving_ability_referents(
             event_ref,
             super::triggers::EventContextSeedTiming::ResolutionFallback,
         );
+    }
+}
+
+/// CR 700.2 + CR 601.2c: the declared slot of the first player each chosen mode
+/// announced, in the order the modes hang below one another. A chain without modes
+/// is one entry.
+fn mode_player_slots(root: &ResolvedAbility) -> Vec<Option<usize>> {
+    std::iter::successors(Some(root), |node| node.sub_ability.as_deref())
+        .enumerate()
+        .filter(|(depth, node)| *depth == 0 || effects::crosses_modal_boundary(node))
+        .map(|(_, node)| crate::game::ability_utils::declared_player_slot_of(root, node))
+        .collect()
+}
+
+/// The last `sub_ability` node before the next chosen mode, or of the chain.
+fn last_node_of_mode(ability: &mut ResolvedAbility) -> &mut ResolvedAbility {
+    let mut node = ability;
+    while node
+        .sub_ability
+        .as_ref()
+        .is_some_and(|sub| !crate::game::effects::crosses_modal_boundary(sub))
+    {
+        node = node
+            .sub_ability
+            .as_deref_mut()
+            .expect("the loop condition found it");
+    }
+    node
+}
+
+/// CR 109.4 + CR 115.10a + CR 608.2d (issue #6505): "Target opponent exiles a creature
+/// they control and their graveyard" (Strategic Betrayal). The spell targets
+/// ONLY the opponent (CR 115.1a); that opponent then CHOOSES a creature they
+/// control and exiles their graveyard — so a `ScopedPlayer`-scoped move-object
+/// filter must resolve its acting/choosing player against the resolved single
+/// player target, not the caster. Sibling of the DamageDealt/AttackersDeclared
+/// scoped-player stamp in [`bind_resolving_ability_referents`]: bind
+/// `scoped_player` from the lone `TargetRef::Player` before the change_zone
+/// choosers run at resolution.
+///
+/// CR 700.2: each chosen mode is its own instruction with its own targets, so
+/// "their" in one mode never names another mode's player (Donnie & April,
+/// Adorkable Duo). `build_chained_resolved` hangs a mode below the previous one;
+/// it is detached here while the previous one is bound.
+///
+/// `slots` holds each mode's [`mode_player_slots`] entry, this mode's first; the
+/// bound nodes keep it, so a player who became an illegal target is recognized by
+/// that slot's own verdict (CR 608.2b).
+fn bind_lone_player_targets(
+    ability: &mut ResolvedAbility,
+    slots: &mut impl Iterator<Item = Option<usize>>,
+) {
+    let slot = slots.next().flatten();
+    let next_mode = last_node_of_mode(ability).sub_ability.take();
+
+    if ability.scoped_player.is_none() {
+        let single_player_target = ability
+            .targets
+            .iter()
+            .filter(|target| matches!(target, TargetRef::Player(_)))
+            .count()
+            == 1;
+        if single_player_target
+            && crate::game::effects::ability_uses_relative_controller_scoped(ability)
+        {
+            let actor = ability.target_player();
+            ability.set_target_bound_player_recursive(actor, slot);
+        }
+    }
+
+    if let Some(mut next_mode) = next_mode {
+        bind_lone_player_targets(&mut next_mode, slots);
+        last_node_of_mode(ability).sub_ability = Some(next_mode);
     }
 }
 
@@ -6054,6 +6108,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         controller: _,
         original_controller,
         scoped_player,
+        scoped_player_target_slot,
         kind,
         sub_ability,
         else_ability,
@@ -6138,6 +6193,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         && trigger_definition_ref.is_none()
         && original_controller.is_none()
         && scoped_player.is_none()
+        && scoped_player_target_slot.is_none()
         && matches!(kind, AbilityKind::Spell | AbilityKind::Database)
         && sub_ability.is_none()
         && else_ability.is_none()
@@ -6331,6 +6387,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         controller: _,
         original_controller: _,
         scoped_player,
+        scoped_player_target_slot,
         kind,
         sub_ability,
         else_ability,
@@ -6409,6 +6466,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && scoped_player.is_none()
+        && scoped_player_target_slot.is_none()
         && matches!(kind, AbilityKind::Spell | AbilityKind::Database)
         && sub_ability.is_none()
         && else_ability.is_none()
@@ -6587,6 +6645,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         controller: _,
         original_controller: _,
         scoped_player,
+        scoped_player_target_slot,
         kind,
         sub_ability,
         else_ability,
@@ -6670,6 +6729,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         && reads_return_result.is_none()
         && cast_occurrence.is_none()
         && scoped_player.is_none()
+        && scoped_player_target_slot.is_none()
         && matches!(kind, AbilityKind::Spell | AbilityKind::Database)
         && sub_ability.is_none()
         && else_ability.is_none()
@@ -7067,6 +7127,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         controller: a_controller,
         original_controller: _,
         scoped_player: a_scoped_player,
+        scoped_player_target_slot: a_scoped_player_target_slot,
         kind: a_kind,
         sub_ability: a_sub_ability,
         else_ability: a_else_ability,
@@ -7172,6 +7233,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         controller: b_controller,
         original_controller: _,
         scoped_player: b_scoped_player,
+        scoped_player_target_slot: b_scoped_player_target_slot,
         kind: b_kind,
         sub_ability: b_sub_ability,
         else_ability: b_else_ability,
@@ -7307,6 +7369,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_declared_player_target_slots == b_declared_player_target_slots
         && a_controller == b_controller
         && a_scoped_player == b_scoped_player
+        && a_scoped_player_target_slot == b_scoped_player_target_slot
         && a_kind == b_kind
         && match (a_sub_ability, b_sub_ability) {
             (None, None) => true,

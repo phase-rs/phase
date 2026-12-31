@@ -4141,6 +4141,7 @@ mod choice_source;
 mod conspire;
 mod graveyard_return;
 mod kicker;
+mod library_search;
 mod offspring;
 mod repeatable;
 mod resolution_payment;
