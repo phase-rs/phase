@@ -58,6 +58,11 @@ export function blockerAssignmentPairs(
   ).flat();
 }
 
+/** Whether `offer`'s declaration is on its way to the engine. */
+export function blockOfferIsSubmitting(offer: BlockOffer | null): boolean {
+  return offer !== null && useUiStore.getState().blockSubmissionOffer === offer;
+}
+
 /**
  * A dice-roll / coin-flip moment to animate, surfaced from engine-authored
  * `DieRolled` / `CoinFlipped` events. `context` is supplied by the delivering

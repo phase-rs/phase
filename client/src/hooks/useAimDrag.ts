@@ -38,7 +38,6 @@ export function useAimDrag(options: AimOptions) {
     initialPointer: AimPoint,
     scroll: HTMLElement | null,
     alreadyPast: boolean,
-    cancelExisting: boolean,
   ): boolean => {
     const identity = latest.current.identity;
     const { gameSessionGeneration, waitingFor, viewerInteraction } = useGameStore.getState();
@@ -60,10 +59,8 @@ export function useAimDrag(options: AimOptions) {
         && (latest.current.live?.() ?? true);
     };
     if (!fresh()) return false;
-    if (cancelExisting) {
-      cancelRef.current?.();
-      if (!fresh()) return false;
-    }
+    cancelRef.current?.();
+    if (!fresh()) return false;
 
     let claimed: string | null = null;
     const release = () => {
@@ -192,14 +189,14 @@ export function useAimDrag(options: AimOptions) {
     cancelRef.current?.();
     const from = { x: event.clientX, y: event.clientY };
     const scroll = event.currentTarget.closest<HTMLElement>("[data-aim-scroll]");
-    startGesture(from, event.pointerId, from, scroll, false, false);
+    startGesture(from, event.pointerId, from, scroll, false);
   }, [startGesture]);
 
   /** Start an arrow already past its threshold: the line is drawn at once and
    *  the card gesture hold is taken now, without stopping propagation. */
   const begin = useCallback((origin: AimPoint, event: PointerEvent, card: Element | null): boolean => {
     const pointer = { x: event.clientX, y: event.clientY };
-    return startGesture(origin, event.pointerId, pointer, card?.closest<HTMLElement>("[data-aim-scroll]") ?? null, true, true);
+    return startGesture(origin, event.pointerId, pointer, card?.closest<HTMLElement>("[data-aim-scroll]") ?? null, true);
   }, [startGesture]);
 
   useEffect(() => {

@@ -9,8 +9,8 @@ import { useMultiplayerStore } from "../../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../../stores/preferencesStore.ts";
 import { useUiStore } from "../../../stores/uiStore.ts";
 import { buildObjectMap, gameObjectFactory } from "../../../test/factories/gameObjectFactory.ts";
-import { buildGameState, buildPlayers } from "../../../test/factories/gameStateFactory.ts";
-import { seedBlockRooms } from "../../../test/helpers/gameStoreHelpers.ts";
+import { buildGameState, buildPlayers, declareBlockersWaitingForFactory } from "../../../test/factories/gameStateFactory.ts";
+import { seedBlockRooms, setGameStoreForTest } from "../../../test/helpers/gameStoreHelpers.ts";
 import { ActionButton } from "../ActionButton.tsx";
 import { PermanentCard } from "../PermanentCard.tsx";
 import { markSeatReplay } from "../seatActivation.ts";
@@ -65,8 +65,7 @@ function blockObjects(): GameObject[] {
 function blockerPrompt(
   overrides: Partial<Extract<WaitingFor, { type: "DeclareBlockers" }>["data"]> = {},
 ): WaitingFor {
-  return {
-    type: "DeclareBlockers",
+  return declareBlockersWaitingForFactory.build({
     data: {
       player: 0,
       valid_blocker_ids: [BLOCKER],
@@ -75,7 +74,7 @@ function blockerPrompt(
       block_draft_rooms: { [BLOCKER]: [2, 1] },
       ...overrides,
     },
-  };
+  });
 }
 
 function setupBoard(options: {
@@ -95,7 +94,7 @@ function setupBoard(options: {
     battlefield: objects.map((object) => object.id),
     waiting_for: prompt,
   });
-  useGameStore.setState({
+  setGameStoreForTest({
     gameState,
     waitingFor: prompt,
     legalActions: [],

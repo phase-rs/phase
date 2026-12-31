@@ -23,7 +23,7 @@ import { useAnimationStore } from "../../stores/animationStore.ts";
 import { useGameStore } from "../../stores/gameStore.ts";
 import { useMultiplayerStore } from "../../stores/multiplayerStore.ts";
 import { usePreferencesStore } from "../../stores/preferencesStore.ts";
-import { blockerAssignmentPairs, useUiStore } from "../../stores/uiStore.ts";
+import { blockerAssignmentPairs, blockOfferIsSubmitting, useUiStore } from "../../stores/uiStore.ts";
 import { buildAttacks, hasMultipleAttackTargets, getValidAttackTargets, getValidAttackTargetsByAttacker } from "../../utils/combat.ts";
 import { useCornerLabelFit } from "./useCornerLabelFit.ts";
 import { useCornerMotion } from "./useCornerMotion.ts";
@@ -43,7 +43,7 @@ const canPressMain = (button: HTMLElement) =>
  * second send are refused, and a failed send can be retried.
  */
 async function dispatchBlockers(offer: BlockOffer | null, assignments: [ObjectId, ObjectId][]): Promise<void> {
-  if (offer !== null && useUiStore.getState().blockSubmissionOffer === offer) return;
+  if (blockOfferIsSubmitting(offer)) return;
   useUiStore.setState({ blockSubmissionOffer: offer });
   try {
     await dispatchAction({ type: "DeclareBlockers", data: { assignments } });

@@ -3,7 +3,7 @@ import { forwardRef, useCallback, useImperativeHandle, type PointerEvent as Reac
 import type { ObjectId } from "../../adapter/types.ts";
 import { canToggleBlock, isLiveBlockOffer, toggleBlock } from "../../game/choiceDraft.ts";
 import { useAimDrag, type AimPoint } from "../../hooks/useAimDrag.ts";
-import { useUiStore } from "../../stores/uiStore.ts";
+import { blockOfferIsSubmitting, useUiStore } from "../../stores/uiStore.ts";
 import { AimDragArrow, BLOCK_AIM_PAINT } from "../targeting/AimDragArrow.tsx";
 import { seatReplayOf } from "./seatActivation.ts";
 
@@ -14,12 +14,6 @@ export interface BlockDragHandle {
 const PERMANENT_CARD = "[data-permanent-card]";
 const EXILE_GHOST = "[data-exile-ghost]";
 const GROUPED_IDS_ATTRIBUTE = "data-grouped-ids";
-
-/** Whether the live offer's declaration is on its way to the engine. */
-function isSubmitting(): boolean {
-  const { blockOffer, blockSubmissionOffer } = useUiStore.getState();
-  return blockOffer !== null && blockSubmissionOffer === blockOffer;
-}
 
 /**
  * The offered attacker under `point` that `blocker` may be newly assigned to,
@@ -63,7 +57,7 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
     endsOnLostCapture: true,
     live: () => {
       const ui = useUiStore.getState();
-      return ui.pendingBlocker === objectId && !isSubmitting();
+      return ui.pendingBlocker === objectId && !blockOfferIsSubmitting(ui.blockOffer);
     },
     onEnd: () => {
       const ui = useUiStore.getState();
@@ -73,7 +67,7 @@ export const BlockDrag = forwardRef<BlockDragHandle, BlockDragProps>(function Bl
 
   const begin = useCallback((event: ReactPointerEvent): boolean => {
     const ui = useUiStore.getState();
-    if (isSubmitting()) return false;
+    if (blockOfferIsSubmitting(ui.blockOffer)) return false;
     if (seatReplayOf(event.nativeEvent)) return false;
     const target = event.target instanceof Element ? event.target : null;
     const card = event.currentTarget;
