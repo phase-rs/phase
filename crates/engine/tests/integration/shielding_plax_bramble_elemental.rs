@@ -9,6 +9,7 @@
 //! Enchanted creature can't be the target of spells or abilities your opponents control."
 
 use engine::game::combat::AttackTarget;
+use engine::game::dungeon::DungeonId;
 use engine::game::engine::EngineError;
 use engine::game::game_object::AttachTarget;
 use engine::game::keywords::has_keyword;
@@ -18,6 +19,7 @@ use engine::game::scenario_db::GameScenarioDbExt;
 use engine::types::ability::{FilterProp, KeywordAction, StaticDefinition, TargetFilter};
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, StackResolutionOutcome};
 use engine::types::game_state::{
     CastPaymentMode, PersistedGameState, PersistedRestoreFinalization, StackEntryKind, WaitingFor,
@@ -3107,4 +3109,257 @@ fn enlist_can_choose_a_creature_that_cant_be_targeted() {
         })
         .expect("Deadly Insect can be enlisted");
     assert!(runner.state().objects[&insect].tapped);
+}
+
+const PAINTERS_SERVANT: &str = "As this creature enters, choose a color.\nAll cards that aren't on the battlefield, spells, and permanents are the chosen color in addition to their other colors.";
+const SHATTER: &str = "Destroy target artifact.";
+const PLUMES_OF_PEACE: &str = "Enchant creature\nEnchanted creature doesn't untap during its controller's untap step.\nForecast — {W}{U}, Reveal this card from your hand: Tap target creature. (Activate only during your upkeep and only once each turn.)";
+const FUNERAL_CHARM: &str = "Choose one —\n• Target player discards a card.\n• Target creature gets +2/-1 until end of turn.\n• Target creature gains swampwalk until end of turn. (It can't be blocked as long as defending player controls a Swamp.)";
+const ACERERAK: &str = "When Acererak enters, if you haven't completed Tomb of Annihilation, return Acererak to its owner's hand and venture into the dungeon.\nWhenever Acererak attacks, for each opponent, you create a 2/2 black Zombie creature token unless that player sacrifices a creature of their choice.";
+
+fn is_green(runner: &GameRunner, id: ObjectId) -> bool {
+    runner.state().objects[&id]
+        .effective_colors()
+        .contains(&ManaColor::Green)
+}
+
+fn painters_servant(scenario: &mut GameScenario, player: PlayerId) -> ObjectId {
+    scenario
+        .add_creature_to_hand_from_oracle(player, "Painter's Servant", 1, 3, PAINTERS_SERVANT)
+        .as_artifact_creature()
+        .with_mana_cost(ManaCost::generic(0))
+        .id()
+}
+
+/// `player` casts Painter's Servant on their own turn and names green.
+fn cast_painter_naming_green(runner: &mut GameRunner, player: PlayerId, painter: ObjectId) {
+    runner.state_mut().active_player = player;
+    runner.state_mut().priority_player = player;
+    runner.state_mut().waiting_for = WaitingFor::Priority { player };
+    runner.cast(painter).commit();
+    runner.resolve_top();
+    let WaitingFor::NamedChoice {
+        player: chooser,
+        options,
+        ..
+    } = &runner.state().waiting_for
+    else {
+        panic!("expected a color, got {:?}", runner.state().waiting_for)
+    };
+    assert_eq!(*chooser, player);
+    let choice = options
+        .iter()
+        .find(|option| option.eq_ignore_ascii_case("green"))
+        .expect("green is offered")
+        .clone();
+    runner.act(GameAction::ChooseOption { choice }).unwrap();
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Battlefield);
+}
+
+/// CR 608.2b + CR 113.7a: P1 discards Locutus while Painter's Servant makes it green, so
+/// it can target P0's Thrun. The source is still that green card after Shatter destroys
+/// Painter's Servant, though the card now in the graveyard is only white and black.
+#[test]
+fn thrun_reads_a_discarded_source_as_it_last_existed_in_hand() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    fund(&mut scenario, P1, &[ManaType::White, ManaType::Black]);
+    let thrun = scenario
+        .add_creature_from_oracle(P0, "Thrun, Breaker of Silence", 5, 5, THRUN_BREAKER)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let decoys = [
+        scenario.add_creature(P0, "Decoy", 2, 2).id(),
+        scenario.add_creature(P0, "Decoy", 2, 2).id(),
+    ];
+    let locutus = add_locutus(&mut scenario);
+    let painter = painters_servant(&mut scenario, P1);
+    let shatter = free_instant(&mut scenario, P0, "Shatter", ManaColor::Red, SHATTER);
+    let mut runner = scenario.build();
+
+    // Without Painter's Servant the source isn't green, so Thrun can't be announced.
+    let legal = announced_legal_targets(&mut runner, P1, activate_action(locutus, 0));
+    assert!(decoys.iter().all(|d| legal.contains(d)), "{legal:?}");
+    assert!(!legal.contains(&thrun), "{legal:?}");
+
+    cast_painter_naming_green(&mut runner, P1, painter);
+    assert!(is_green(&runner, locutus));
+    let life = runner.state().players[P1.0 as usize].life;
+    activate_and_pass(&mut runner, P1, locutus, thrun);
+    assert_eq!(runner.state().objects[&locutus].zone, Zone::Graveyard);
+
+    runner.cast(shatter).target_object(painter).commit();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Graveyard);
+    assert!(!is_green(&runner, locutus));
+
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    assert_eq!(
+        runner.state().objects[&thrun].damage_marked(Reader::Outside),
+        2
+    );
+    assert_eq!(runner.state().players[P1.0 as usize].life, life + 2);
+}
+
+/// P1 activates Plumes of Peace's forecast targeting P0's Thrun while Painter's Servant
+/// makes Plumes green. P0 then makes P1 discard Plumes and destroys Painter's Servant,
+/// in the order given. Returns whether the forecast taps Thrun.
+fn forecast_taps_thrun(discard_first: bool) -> bool {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::Upkeep);
+    fund(&mut scenario, P1, &[ManaType::White, ManaType::Blue]);
+    scenario
+        .add_creature(P1, "Leyline of Anticipation", 0, 0)
+        .as_enchantment()
+        .from_oracle_text(LEYLINE_OF_ANTICIPATION);
+    let thrun = scenario
+        .add_creature_from_oracle(P0, "Thrun, Breaker of Silence", 5, 5, THRUN_BREAKER)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let plumes = scenario
+        .add_spell_to_hand(P1, "Plumes of Peace", false)
+        .as_enchantment()
+        .with_subtypes(vec!["Aura"])
+        .from_oracle_text_with_keywords(&["Enchant", "Forecast"], PLUMES_OF_PEACE)
+        .with_color(vec![ManaColor::White, ManaColor::Blue])
+        .id();
+    let painter = painters_servant(&mut scenario, P1);
+    let shatter = free_instant(&mut scenario, P0, "Shatter", ManaColor::Red, SHATTER);
+    let charm = free_instant(
+        &mut scenario,
+        P0,
+        "Funeral Charm",
+        ManaColor::Black,
+        FUNERAL_CHARM,
+    );
+    let mut runner = scenario.build();
+
+    cast_painter_naming_green(&mut runner, P1, painter);
+    activate_and_pass(&mut runner, P1, plumes, thrun);
+    assert_eq!(runner.state().objects[&plumes].zone, Zone::Hand);
+
+    // The last spell cast resolves first.
+    for is_charm in [!discard_first, discard_first] {
+        if is_charm {
+            runner.cast(charm).modes(&[0]).target_player(P1).commit();
+        } else {
+            runner.cast(shatter).target_object(painter).commit();
+        }
+    }
+    assert_eq!(runner.state().stack.len(), 3);
+    runner.resolve_top();
+    runner.resolve_top();
+    assert_eq!(runner.state().objects[&plumes].zone, Zone::Graveyard);
+    assert_eq!(runner.state().objects[&painter].zone, Zone::Graveyard);
+    assert!(!is_green(&runner, plumes));
+
+    runner.resolve_top();
+    assert!(runner.state().stack.is_empty());
+    runner.state().objects[&thrun].tapped
+}
+
+/// CR 608.2b + CR 702.57a: a forecast card discarded in response is read as it last
+/// existed in the hand: green if Painter's Servant was still there, and not otherwise.
+#[test]
+fn thrun_reads_a_forecast_source_as_it_last_existed_in_hand() {
+    assert!(forecast_taps_thrun(true));
+    assert!(!forecast_taps_thrun(false));
+}
+
+/// CR 309.4c + CR 202.2b: the source of a room ability is the colorless dungeon card, so
+/// Storeroom can't target Gaea's Revenge.
+#[test]
+fn gaeas_revenge_cant_be_the_target_of_a_dungeon_room() {
+    let mut scenario = GameScenario::new();
+    scenario.at_phase(Phase::PreCombatMain);
+    let revenge = scenario
+        .add_creature_from_oracle(P1, "Gaea's Revenge", 8, 5, GAEAS_REVENGE)
+        .with_color(vec![ManaColor::Green])
+        .id();
+    let bears = scenario.add_creature(P1, "Grizzly Bears", 2, 2).id();
+    let acererak = scenario
+        .add_creature_to_hand_from_oracle(P0, "Acererak the Archlich", 5, 5, ACERERAK)
+        .with_mana_cost(ManaCost::generic(0))
+        .id();
+    let mut runner = scenario.build();
+
+    // Cave Entrance, then Goblin Lair, then Storeroom.
+    for (visit, room) in [None, Some(1), Some(3)].into_iter().enumerate() {
+        runner.cast(acererak).commit();
+        runner.resolve_top();
+        runner.resolve_top();
+        assert_eq!(runner.state().objects[&acererak].zone, Zone::Hand);
+        let choice = match room {
+            None => {
+                assert!(
+                    matches!(runner.state().waiting_for, WaitingFor::ChooseDungeon { .. }),
+                    "{:?}",
+                    runner.state().waiting_for
+                );
+                GameAction::ChooseDungeon {
+                    dungeon: DungeonId::LostMineOfPhandelver,
+                }
+            }
+            Some(room_index) => {
+                assert!(
+                    matches!(
+                        runner.state().waiting_for,
+                        WaitingFor::ChooseDungeonRoom { .. }
+                    ),
+                    "{:?}",
+                    runner.state().waiting_for
+                );
+                GameAction::ChooseDungeonRoom { room_index }
+            }
+        };
+        runner.act(choice).unwrap();
+        if visit < 2 {
+            assert_eq!(runner.state().stack.len(), 1);
+            runner.resolve_top();
+            assert!(runner.state().stack.is_empty());
+        }
+    }
+    let goblin = runner
+        .state()
+        .battlefield
+        .iter()
+        .copied()
+        .find(|id| {
+            runner.state().objects[id]
+                .card_types
+                .subtypes
+                .iter()
+                .any(|subtype| subtype == "Goblin")
+        })
+        .expect("Goblin Lair made a Goblin");
+
+    let WaitingFor::TriggerTargetSelection { target_slots, .. } = &runner.state().waiting_for
+    else {
+        panic!(
+            "expected Storeroom's target, got {:?}",
+            runner.state().waiting_for
+        )
+    };
+    let offered = objects_in(&target_slots[0].legal_targets);
+    assert!(offered.contains(&goblin), "{offered:?}");
+    assert!(offered.contains(&bears), "{offered:?}");
+    assert!(!offered.contains(&revenge), "{offered:?}");
+    assert!(runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(revenge)),
+        })
+        .is_err());
+    runner
+        .act(GameAction::ChooseTarget {
+            target: Some(TargetRef::Object(goblin)),
+        })
+        .unwrap();
+    runner.resolve_top();
+    assert_eq!(
+        runner.state().objects[&goblin]
+            .counters(Reader::Outside)
+            .get(&CounterType::Plus1Plus1),
+        Some(&1)
+    );
 }
