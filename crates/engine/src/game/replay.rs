@@ -701,14 +701,19 @@ fn open_vote(state: &GameState) -> Option<ObjectId> {
     Some(resolving.map_or(source_id, |entry| entry.id))
 }
 
+/// CR 608.2h: earlier formats read each count as that player drew. The counts are
+/// now settled first, so stop as soon as such draws are parked: a player who
+/// leaves before the prompt can make it unnecessary.
 fn reject_incompatible_draw_order(
     version: Option<u32>,
     state: &GameState,
     index: u32,
 ) -> Result<(), ReplayError> {
     if version.is_some_and(|v| v < PLAYER_VOTE_FORMAT_VERSION)
-        && super::effects::choose::pending_scoped_team_order(state)
-            .is_some_and(|leg| matches!(leg.effect, Effect::Draw { .. }))
+        && state
+            .resolution_stack
+            .ability_continuations()
+            .any(|pending| has_unordered_team_draws(&pending.chain))
     {
         return Err(ReplayError::Desync {
             index,
@@ -716,6 +721,13 @@ fn reject_incompatible_draw_order(
         });
     }
     Ok(())
+}
+
+fn has_unordered_team_draws(leg: &ResolvedAbility) -> bool {
+    (matches!(leg.effect, Effect::Draw { .. }) && !leg.context.pending_team_seats.is_empty())
+        || leg
+            .child_links()
+            .any(|(_, next)| has_unordered_team_draws(next))
 }
 
 /// Earlier formats lacked player votes and started secret votes with the
@@ -5151,6 +5163,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    // CR 121.6 + CR 608.2h: the archenemy's replacement comes before the heroes' prompt.
+    #[test]
+    fn legacy_draw_order_replay_stops_while_the_team_draws_are_parked() {
+        const IMP: &str = "Flying\nWhenever this creature deals combat damage to a creature, destroy that creature.\nDredge 5 (If you would draw a card, you may mill five cards instead. If you do, return this card from your graveyard to your hand.)";
+        let p = PlayerId(0);
+        let mut s = GameScenario::new_with_format(FormatConfig::archenemy(), 3, 5);
+        s.at_phase(Phase::PreCombatMain);
+        for seat in (0..3).map(PlayerId) {
+            for _ in 0..6 {
+                s.add_land_to_library_top(seat, "Island");
+            }
+        }
+        s.add_creature_to_graveyard(p, "Stinkweed Imp", 1, 2)
+            .from_oracle_text_with_keywords(&["Flying", "Dredge"], IMP);
+        let skeins = s
+            .add_spell_to_hand_from_oracle(p, "Vision Skeins", true, "Each player draws two cards.")
+            .id();
+        let mut r = s.build();
+        r.cast(skeins).commit();
+        let (live, log) = last_team_pass(&mut r);
+        assert!(matches!(
+            live.waiting_for,
+            WaitingFor::ReplacementChoice { player, .. } if player == p
+        ));
+        let replay = |version| replay_at(r.state(), &log, version);
+        assert_eq!(
+            replay(PLAYER_VOTE_FORMAT_VERSION).unwrap().waiting_for,
+            live.waiting_for
+        );
+        assert!(matches!(
+            replay(PLAYER_VOTE_FORMAT_VERSION - 1),
+            Err(ReplayError::Desync { index: 0, message }) if message.contains("draw order")
+        ));
     }
 
     #[test]
