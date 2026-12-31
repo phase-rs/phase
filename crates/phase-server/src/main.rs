@@ -47533,8 +47533,15 @@ mod issue_4548_full_create_tests {
                 "reach: a later draft taker waits behind the rules read"
             );
             drop(first);
-            tick.await;
+            // One more poll runs the rules read and the decision. A sweep that
+            // then settles a game needs the draft guard, so hand it back before
+            // waiting for the sweep to finish.
+            let done =
+                std::future::poll_fn(|cx| Poll::Ready(Future::poll(tick.as_mut(), cx))).await;
             drop(second.await);
+            if done.is_pending() {
+                tick.await;
+            }
         }
 
         #[tokio::test]
