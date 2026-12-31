@@ -3853,7 +3853,7 @@ function DamageSourceModal({ data }: { data: DamageSourceChoice["data"] }) {
         {data.options.map((id, index) => {
           const choose = () => dispatch({ type: "ChooseDamageSource", data: { source: id } });
           const obj = objects[id];
-          // The source of an ability on the stack, when no card can stand for it.
+          // The departed source of an ability on the stack: no card is that object any more.
           if (!obj) return <StackEntryButton key={id} id={id} onChoose={choose} />;
           return (
             <motion.button

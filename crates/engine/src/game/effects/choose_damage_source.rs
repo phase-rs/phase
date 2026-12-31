@@ -88,11 +88,10 @@ pub(crate) fn chosen_damage_source_reference(state: &GameState) -> Option<Object
 }
 
 /// CR 609.7a: every object that may be chosen as a damage source, once each, with the id
-/// that stands for it in the choice. A card in one of the zones offered goes by its own id.
-/// So does the source of an ability on the stack ("even if that object is no longer in the
-/// zone it used to be in") while its card can be shown. CR 400.7: where that card came back as
-/// a new object, went to a hidden zone, or was a token that has ceased to exist, the
-/// departed source goes by the id of its ability on the stack.
+/// that stands for it in the choice. A card or token players can see goes by its own id. The
+/// source of an ability on the stack may be chosen "even if that object is no longer in the
+/// zone it used to be in": a departed source goes by the id of its ability, since any card
+/// it became is a new object (CR 400.7) that may even have another name, like a dead Clone's.
 fn damage_source_choices(state: &GameState) -> Vec<(ObjectId, ObjectIncarnationRef)> {
     let present = [Zone::Battlefield, Zone::Stack]
         .into_iter()
@@ -100,28 +99,18 @@ fn damage_source_choices(state: &GameState) -> Vec<(ObjectId, ObjectIncarnationR
         .chain(state.command_zone.iter().copied())
         .filter_map(|id| state.objects.get(&id))
         .map(|object| (object.id, ObjectIncarnationRef::from_object(object)));
-    let referred_to = state
-        .stack
-        .iter()
-        .rev()
-        .filter_map(|entry| Some((entry.id, ability_source(state, entry)?)));
+    let referred_to = state.stack.iter().rev().filter_map(|entry| {
+        let source = ability_source(state, entry)?;
+        let is_shown = state.objects.get(&source.object_id).is_some_and(|object| {
+            object.zone.is_public() && ObjectIncarnationRef::from_object(object) == source
+        });
+        let option = if is_shown { source.object_id } else { entry.id };
+        Some((option, source))
+    });
     let mut listed = HashSet::new();
-    let mut taken = HashSet::new();
     present
         .chain(referred_to)
         .filter(|(_, source)| listed.insert(*source))
-        .map(|(option, source)| {
-            let card = source.object_id;
-            let is_shown = state
-                .objects
-                .get(&card)
-                .is_some_and(|object| object.zone.is_public());
-            if is_shown && taken.insert(card) {
-                (card, source)
-            } else {
-                (option, source)
-            }
-        })
         .collect()
 }
 

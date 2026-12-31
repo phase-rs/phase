@@ -15,6 +15,7 @@ use engine::game::derived_views::derive_views;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::visibility::filter_state_for_viewer;
 use engine::game::{rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization};
 use engine::types::ability::{
     ChoiceType, ChosenAttribute, Effect, EffectScope, PreventionAmount, RedirectionLifetime,
@@ -1788,11 +1789,16 @@ fn a_sacrificed_source_with_its_ability_on_the_stack_can_be_chosen() {
 
         sacrifice_fanatic(&mut runner, fanatic, TargetRef::Player(P0));
         assert_eq!(zone_of(&runner, fanatic), Zone::Graveyard);
+        let pending = runner.state().stack.back().expect("the ability").id;
         give_priority(&mut runner, P0);
         runner.cast(spell).commit();
         resolve_top(&mut runner);
-        assert!(offered_sources(&runner).contains(&fanatic), "{name}");
-        choose_source(&mut runner, fanatic);
+        let offered = offered_sources(&runner);
+        assert!(
+            offered.contains(&pending) && !offered.contains(&fanatic),
+            "{name}"
+        );
+        choose_source(&mut runner, pending);
         assert_eq!(runner.state().stack.len(), 1, "{name}");
 
         let events = resolve_top(&mut runner);
@@ -1881,67 +1887,81 @@ fn a_blinked_source_and_the_one_whose_ability_is_pending_are_chosen_apart() {
     }
 }
 
-/// CR 400.7 + CR 608.2h + CR 707.2: a Clone that shot as Prodigal Pyromancer and came back
-/// as a copy of Hill Giant. The ability on the stack is still named after the Pyromancer.
+/// CR 400.7 + CR 608.2h + CR 707.2: a Clone that shot as Prodigal Pyromancer and then came
+/// back as a copy of Hill Giant, or died and is Clone again in the graveyard. The choice
+/// offers its ability on the stack, still named after the Pyromancer.
 #[test]
 fn a_departed_source_keeps_the_name_it_had() {
     let db = shared_card_db().expect("the committed card fixture");
-    let mut scenario = board();
-    let pyromancer = scenario
-        .add_creature_from_oracle(P1, "Prodigal Pyromancer", 1, 1, PRODIGAL_PYROMANCER)
-        .id();
-    let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
-    scenario.add_enchantment_from_oracle(P1, "Fervor", FERVOR);
-    let clone = scenario.add_real_card(P1, "Clone", Zone::Hand, db);
-    let cloudshift = scenario
-        .add_spell_to_hand_from_oracle(P1, "Cloudshift", true, CLOUDSHIFT)
-        .id();
-    let spell = scenario
-        .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
-        .id();
-    let mut runner = scenario.build();
-    start_main_of(&mut runner, P1);
-    let enter_as = |runner: &mut GameRunner, copied: ObjectId| {
-        assert!(matches!(
-            runner.state().waiting_for,
-            WaitingFor::ReplacementChoice { player: P1, .. }
-        ));
-        act(runner, GameAction::ChooseReplacement { index: 0 });
-        assert!(matches!(
-            &runner.state().waiting_for,
-            WaitingFor::CopyTargetChoice { player: P1, valid_targets, .. }
-                if valid_targets.contains(&copied)
-        ));
-        let target = Some(TargetRef::Object(copied));
-        act(runner, GameAction::ChooseTarget { target });
-    };
+    for (name, text) in [
+        ("Cloudshift", CLOUDSHIFT),
+        ("Lightning Bolt", LIGHTNING_BOLT),
+    ] {
+        let mut scenario = board();
+        let pyromancer = scenario
+            .add_creature_from_oracle(P1, "Prodigal Pyromancer", 1, 1, PRODIGAL_PYROMANCER)
+            .id();
+        let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+        scenario.add_enchantment_from_oracle(P1, "Fervor", FERVOR);
+        let clone = scenario.add_real_card(P1, "Clone", Zone::Hand, db);
+        let removal = scenario
+            .add_spell_to_hand_from_oracle(P1, name, true, text)
+            .id();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
+            .id();
+        let mut runner = scenario.build();
+        start_main_of(&mut runner, P1);
+        let enter_as = |runner: &mut GameRunner, copied: ObjectId| {
+            assert!(matches!(
+                runner.state().waiting_for,
+                WaitingFor::ReplacementChoice { player: P1, .. }
+            ));
+            act(runner, GameAction::ChooseReplacement { index: 0 });
+            assert!(matches!(
+                &runner.state().waiting_for,
+                WaitingFor::CopyTargetChoice { player: P1, valid_targets, .. }
+                    if valid_targets.contains(&copied)
+            ));
+            let target = Some(TargetRef::Object(copied));
+            act(runner, GameAction::ChooseTarget { target });
+        };
 
-    add_mana(&mut runner, P1, ManaType::Blue, 4);
-    runner.cast(clone).commit();
-    resolve_top(&mut runner);
-    enter_as(&mut runner, pyromancer);
-    announce(&mut runner, P1, clone);
-    let target = Some(TargetRef::Player(P0));
-    act(&mut runner, GameAction::ChooseTarget { target });
-    let pending = runner.state().stack.back().expect("the ability").id;
-    runner.cast(cloudshift).target_object(clone).commit();
-    resolve_top(&mut runner);
-    enter_as(&mut runner, giant);
-    assert_eq!(runner.state().objects[&clone].name, "Hill Giant");
+        add_mana(&mut runner, P1, ManaType::Blue, 4);
+        runner.cast(clone).commit();
+        resolve_top(&mut runner);
+        enter_as(&mut runner, pyromancer);
+        announce(&mut runner, P1, clone);
+        let target = Some(TargetRef::Player(P0));
+        act(&mut runner, GameAction::ChooseTarget { target });
+        let pending = runner.state().stack.back().expect("the ability").id;
+        runner.cast(removal).target_object(clone).commit();
+        resolve_top(&mut runner);
+        let returned = name == "Cloudshift";
+        if returned {
+            enter_as(&mut runner, giant);
+        } else {
+            assert_eq!(zone_of(&runner, clone), Zone::Graveyard);
+        }
+        let now = if returned { "Hill Giant" } else { "Clone" };
+        assert_eq!(runner.state().objects[&clone].name, now);
 
-    give_priority(&mut runner, P0);
-    runner.cast(spell).commit();
-    resolve_top(&mut runner);
-    let offered = offered_sources(&runner);
-    assert!(offered.contains(&clone) && offered.contains(&pending));
-    for viewer in [P0, P1] {
-        let row = &derive_views(runner.state(), Some(viewer)).stack_entry_details[&pending];
-        assert_eq!(row.source_name, "Prodigal Pyromancer");
+        give_priority(&mut runner, P0);
+        runner.cast(spell).commit();
+        resolve_top(&mut runner);
+        let offered = offered_sources(&runner);
+        assert!(offered.contains(&pending));
+        assert_eq!(offered.contains(&clone), returned);
+        for viewer in [P0, P1] {
+            let seen = filter_state_for_viewer(runner.state(), viewer);
+            let row = &derive_views(&seen, Some(viewer)).stack_entry_details[&pending];
+            assert_eq!(row.source_name, "Prodigal Pyromancer");
+        }
+        choose_source(&mut runner, pending);
+        let events = resolve_top(&mut runner);
+        assert_eq!(prevented(&events), 1);
+        assert_eq!(runner.life(P0), 20);
     }
-    choose_source(&mut runner, pending);
-    let events = resolve_top(&mut runner);
-    assert_eq!(prevented(&events), 1);
-    assert_eq!(runner.life(P0), 20);
 }
 
 /// CR 400.2 + CR 609.7a: a source whose card went back to a hand can still be chosen. Its
@@ -2002,7 +2022,8 @@ fn a_ceased_token_is_chosen_through_its_ability() {
     runner.cast(spell).commit();
     resolve_top(&mut runner);
     assert!(!offered_sources(&runner).contains(&token));
-    let shown = derive_views(runner.state(), Some(P0)).stack_entry_details;
+    let seen = filter_state_for_viewer(runner.state(), P0);
+    let shown = derive_views(&seen, Some(P0)).stack_entry_details;
     assert_eq!(shown[&pending].source_name, "Mogg Fanatic");
     choose_source(&mut runner, pending);
 
@@ -2072,6 +2093,7 @@ fn a_sacrificed_source_is_offered_by_its_last_known_color() {
         }
 
         sacrifice_fanatic(&mut runner, fanatic, TargetRef::Player(P0));
+        let pending = runner.state().stack.back().expect("the ability").id;
         announce(&mut runner, P0, tender);
         resolve_top(&mut runner);
         if colorless {
@@ -2081,8 +2103,8 @@ fn a_sacrificed_source_is_offered_by_its_last_known_color() {
                 runner.state().waiting_for
             );
         } else {
-            assert_eq!(offered_sources(&runner), HashSet::from([fanatic]));
-            choose_source(&mut runner, fanatic);
+            assert_eq!(offered_sources(&runner), HashSet::from([pending]));
+            choose_source(&mut runner, pending);
         }
         resolve_top(&mut runner);
         assert_eq!(runner.life(P0), 20 - i32::from(colorless));
