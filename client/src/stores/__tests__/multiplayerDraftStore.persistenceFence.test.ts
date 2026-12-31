@@ -2951,6 +2951,211 @@ describe("multiplayerDraftStore recovered-host persistence fence", () => {
       await store().leave(true);
     });
 
+    describe("a start that overtook a pod's Leave and gives up while it waits for a recovery's installation", () => {
+      const LEFT = "phase-draft-host:pod-a";
+      const store = () => useMultiplayerDraftStore.getState();
+      const pod = (persistenceId: string, signal?: AbortSignal) => ({
+        poolInput: { type: "Set" as const, data: { pools: [{ code: "TST" }], sequence: ["TST"] } }, kind: "Premier" as const,
+        podSize: 8, hostDisplayName: "Host", tournamentFormat: "Swiss" as const, podPolicy: "Competitive" as const, persistenceId, signal,
+      });
+      const STARTS = [
+        ["hostDraft", (signal: AbortSignal) => store().hostDraft(pod("pod-c", signal))],
+        ["joinDraft", (signal: AbortSignal) => store().joinDraft({ kind: "new", roomCode: "OTHER", displayName: "Guest", signal })],
+        ["joinNativeDraft", (signal: AbortSignal) => store().joinNativeDraft({
+          endpoint: "ws://127.0.0.1:9374/ws", draftCode: "OTHER", displayName: "Guest", signal,
+        })],
+      ] as const;
+      const GIVES_UP = [
+        ["is cancelled", (start: AbortController) => start.abort(), { status: "superseded" }, null],
+        ["goes offline", () => useConnectivityStore.getState().setForcedOffline(true), { status: "failed" }, DRAFT_OFFLINE_ERROR],
+      ] as const;
+      const flush = () => new Promise<void>((resolve) => { setTimeout(resolve, 0); });
+      /** The left pod has ended. */
+      const podEnded = () => vi.waitFor(() => expect(store()).toMatchObject(idleState));
+
+      /** Holds a recovery at its second read of its record, which is before its decision to install. */
+      function holdBeforeDecision() {
+        let reached!: () => void;
+        let release!: () => void;
+        let reads = 0;
+        const entered = new Promise<void>((resolve) => { reached = resolve; });
+        const gate = new Promise<void>((resolve) => { release = registerHold(() => resolve()); });
+        idbState.getHook = async (key, fallback) => {
+          if (key === hostKey && ++reads === 2) {
+            reached();
+            await gate;
+          }
+          return fallback();
+        };
+        return { entered, release };
+      }
+
+      /** Pod A is installed, and recovery B holds its installation, by default after its decision to install. */
+      async function recoveryBesidePod(hold: () => ReturnType<typeof holdPromotionWrite> = holdPromotionWrite) {
+        await expect(store().hostDraft(pod("pod-a"))).resolves.toEqual({ status: "opened" });
+        const held = hold();
+        const { outcome } = recoverWith({ isCurrent: () => true });
+        await held.entered;
+        return { outcome, release: held.release };
+      }
+
+      afterEach(() => useConnectivityStore.getState().setForcedOffline(false));
+
+      it.each(STARTS.flatMap(([entry, start]) => GIVES_UP.map(([moment, giveUp, settled, error]) => (
+        { entry, start, moment, giveUp, settled, error }
+      ))))("finishes the Leave when a $entry $moment", async ({ start, giveUp, settled, error }) => {
+        const { outcome, release } = await recoveryBesidePod();
+        const leaving = store().leave(false);
+        const controller = new AbortController();
+        const replacement = start(controller.signal);
+        await leaving;
+        await store().startDraft();
+        // Reach: the left pod is installed and refused as closing while the start still waits.
+        expect(store()).toMatchObject({ hostPersistenceId: "pod-a", error: DRAFT_ENDING_ERROR });
+
+        giveUp(controller);
+        release();
+        await outcome;
+        await expect(replacement).resolves.toMatchObject(settled);
+        await podEnded();
+        expect(store().error).toBe(error);
+        expect(currentOwnerResumeOutcome()).toBe("resumed");
+        expect((await roomResult(0)).destroy).toHaveBeenCalledOnce();
+
+        // The recovery had landed, so the saved draft is its own, and opens. It
+        // had also retired the left pod's host, which can then delete nothing.
+        useConnectivityStore.getState().setForcedOffline(false);
+        expect(loadActiveDraftPod()?.id).toBe(recoveredHost.persistenceId);
+        expect(idbState.store.has(LEFT)).toBe(true);
+        const saved = structuredClone(idbState.store.get(hostKey)) as PersistedDraftHostSession;
+        await expect(store().resumeHostedDraft({
+          config: { ...pod(saved.persistenceId), kind: saved.kind, podSize: saved.podSize, preferredRoomCode: saved.roomCode, recovery: { session: saved } },
+          isCurrent: () => true,
+        })).resolves.toBe("resumed");
+        expect(store()).toMatchObject({ role: "host", hostPersistenceId: saved.persistenceId });
+      });
+
+      it("deletes the left pod's record when the recovery had not landed", async () => {
+        const { outcome, release } = await recoveryBesidePod(holdBeforeDecision);
+        const leaving = store().leave(false);
+        const controller = new AbortController();
+        const replacement = store().hostDraft(pod("pod-c", controller.signal));
+        await leaving;
+        controller.abort();
+        expect(currentOwnerResumeOutcome()).toBe("ending");
+        release();
+        await expect(outcome).resolves.toBe("superseded");
+        await expect(replacement).resolves.toEqual({ status: "superseded" });
+        await podEnded();
+        expect(idbState.store.has(LEFT)).toBe(false);
+        expect(idbState.store.has("phase-draft-host:pod-c")).toBe(false);
+        expect(idbState.store.has(hostKey)).toBe(true);
+      });
+
+      it("keeps the record when the overtaken Leave only set the pod down", async () => {
+        const { outcome, release } = await recoveryBesidePod(holdBeforeDecision);
+        const leaving = store().leave(true);
+        const controller = new AbortController();
+        const replacement = store().hostDraft(pod("pod-c", controller.signal));
+        await leaving;
+        controller.abort();
+        release();
+        await outcome;
+        await replacement;
+        await podEnded();
+        expect(idbState.store.has(LEFT)).toBe(true);
+      });
+
+      it("waits for the later of two starts", async () => {
+        const { outcome, release } = await recoveryBesidePod(holdBeforeDecision);
+        const leaving = store().leave(false);
+        const first = new AbortController();
+        const superseded = store().hostDraft(pod("pod-c", first.signal));
+        const replacement = store().hostDraft(pod("pod-d"));
+        await leaving;
+        first.abort();
+        release();
+        await outcome;
+        await expect(superseded).resolves.toEqual({ status: "superseded" });
+        await expect(replacement).resolves.toEqual({ status: "opened" });
+        await flush();
+        expect(store()).toMatchObject({ role: "host", hostPersistenceId: "pod-d" });
+        // The start that took the pod over ended it as its Leave asked.
+        expect(idbState.store.has(LEFT)).toBe(false);
+      });
+
+      it.each([
+        ["lets that recovery land", true],
+        ["finishes the Leave once that recovery gives up too", false],
+      ] as const)("leaves the pod to a recovery that ended the start, and %s", async (_end, lands) => {
+        const { outcome, release } = await recoveryBesidePod(holdBeforeDecision);
+        const leaving = store().leave(false);
+        const replacement = store().hostDraft(pod("pod-c"));
+        await leaving;
+        let openRoom!: () => void;
+        const gate = new Promise<void>((resolve) => { openRoom = registerHold(() => resolve()); });
+        const rooms = hostRoom.getMockImplementation()!;
+        hostRoom.mockImplementationOnce(async (...args: unknown[]) => { await gate; return rooms(...args); });
+        // It has no saved session to check, so it does not queue behind the held installation.
+        const attempt = new AbortController();
+        const later = store().resumeHostedDraft({ config: pod("recovered-d", attempt.signal), isCurrent: () => true });
+        await vi.waitFor(() => expect(hostRoom).toHaveBeenCalledTimes(3));
+        release();
+        await outcome;
+        await expect(replacement).resolves.toEqual({ status: "superseded" });
+        await flush();
+        // The start has given up, but the recovery that ended it is still to replace the pod.
+        expect(store().hostPersistenceId).toBe("pod-a");
+        expect(currentOwnerResumeOutcome()).toBe("ending");
+        if (!lands) attempt.abort();
+        openRoom();
+        await expect(later).resolves.toBe(lands ? "resumed" : "aborted");
+        await flush();
+        expect(store()).toMatchObject(lands ? { role: "host", hostPersistenceId: "recovered-d" } : idleState);
+        expect(currentOwnerResumeOutcome()).toBe("resumed");
+      });
+
+      it("finishes the Leave when the start gave up before the Leave itself settled", async () => {
+        const { outcome, release } = await recoveryBesidePod(holdBeforeDecision);
+        let endGame!: () => void;
+        const ended = new Promise<void>((resolve) => { endGame = registerHold(() => resolve()); });
+        useMultiplayerDraftStore.setState({
+          matchAdapter: { terminateGame: () => ended, dispose: vi.fn() } as never,
+          matchPairing: { type: "HumanHost", roomAdmission: { binding: {} } } as never,
+        });
+        const leaving = store().leave(false);
+        const controller = new AbortController();
+        const replacement = store().hostDraft(pod("pod-c", controller.signal));
+        controller.abort();
+        release();
+        await outcome;
+        await expect(replacement).resolves.toEqual({ status: "superseded" });
+        await flush();
+        // The Leave still waits for the game, so the pod is still closing.
+        expect(store().hostPersistenceId).toBe("pod-a");
+        expect(currentOwnerResumeOutcome()).toBe("ending");
+
+        endGame();
+        await leaving;
+        await podEnded();
+        expect(store().matchAdapter).toBeNull();
+        expect(idbState.store.has(LEFT)).toBe(false);
+      });
+
+      it("finishes a Leave that a reset cut off", async () => {
+        const { outcome, release } = await recoveryBesidePod(holdBeforeDecision);
+        const leaving = store().leave(false);
+        store().reset();
+        release();
+        await outcome;
+        await leaving;
+        await vi.waitFor(() => expect(idbState.store.has(LEFT)).toBe(false));
+        await flush();
+        expect(currentOwnerResumeOutcome()).toBe("resumed");
+        expect(store()).toMatchObject(idleState);
+      });
+    });
+
     it("leaves a committed recovered host running when its attempt aborts after the handover", async () => {
       const attempt = new AbortController();
       const route = new AbortController();

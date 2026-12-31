@@ -555,7 +555,9 @@ export class DraftPodGuestAdapter {
     onDisconnected = "dispose",
   }: { preserveRecovery?: boolean; onDisconnected?: "dispose" | "retain" } = {}): Promise<DraftPodGuestDisposeOutcome> {
     const guest = this.guest;
-    if (!preserveRecovery && onDisconnected === "retain"
+    // A seat that has already ended has no leave left to send or to keep.
+    const ended = this.disposed && !guest;
+    if (!preserveRecovery && onDisconnected === "retain" && !ended
         && (!guest || (!guest.isRecoveryRevoked && guest.hasNoLeaveSession))) {
       return "disconnected";
     }

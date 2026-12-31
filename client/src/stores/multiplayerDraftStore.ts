@@ -1151,6 +1151,8 @@ function isCurrentProvisional(provisional: ProvisionalDraftOwner): boolean {
 
 function settleProvisional(provisional: ProvisionalDraftOwner): void {
   provisionalDraftOwners.delete(provisional);
+  // It may have given up beside a pod whose Leave a start overtook.
+  if (installedDraftOwner) settleClosingOwner(installedDraftOwner);
 }
 
 /**
@@ -1318,31 +1320,71 @@ function isCurrentOwnerBlocked(): boolean {
     && (installedDraftOwner?.lifetime.generation ?? null) === blockedHostInstallation.ownerGeneration;
 }
 
-/**
- * The owners that are closing, each with the number of its Leaves, set-downs
- * included, that are under way. An entry alone means closing (`whileOwnerCloses`).
- */
-const closingOwners = new Map<InstalledDraftOwner, number>();
+interface ClosingOwner {
+  /** Its Leaves, set-downs included, that are under way. */
+  leaves: number;
+  /** Runs the last Leave again, when a start or a reset overtook it and its owner is still installed. */
+  overtaken: (() => Promise<void>) | null;
+}
+
+/** The owners that are closing. An entry alone means closing (`whileOwnerCloses`). */
+const closingOwners = new Map<InstalledDraftOwner, ClosingOwner>();
 
 /**
  * Runs a Leave with the installed owner marked as closing, from before the
- * Leave's first await until it settles. An owner that is still installed then
- * was not ended by it: what its host says of itself stands again, and the
- * message of a refused start goes. A host whose Leave was overtaken before its
- * teardown began stays marked until it is replaced or left again.
+ * Leave's first await until it settles. After a Leave that failed, what the
+ * owner's host says of itself stands again, and the message of a refused start
+ * goes. An owner that is still installed after a Leave that did not fail was
+ * overtaken: it stays marked until it is replaced or its Leave is finished.
  */
-async function whileOwnerCloses(leave: () => Promise<void>): Promise<void> {
+async function whileOwnerCloses(leave: () => Promise<void>, again: () => Promise<void>): Promise<void> {
   const owner = installedDraftOwner;
   if (!owner) return leave();
-  closingOwners.set(owner, (closingOwners.get(owner) ?? 0) + 1);
+  const closing = closingOwners.get(owner) ?? { leaves: 0, overtaken: null };
+  closingOwners.set(owner, closing);
+  closing.leaves += 1;
   try {
     await leave();
+    closing.overtaken = again;
+  } catch (error) {
+    closing.overtaken = null;
+    throw error;
   } finally {
-    const others = (closingOwners.get(owner) ?? 1) - 1;
-    const overtaken = installedDraftOwner === owner && owner.role === "host" && leftHostAdapters.has(owner.adapter);
-    if (others > 0 || overtaken) closingOwners.set(owner, others);
-    else closingOwners.delete(owner);
-    clearSettledClosingError();
+    closing.leaves -= 1;
+    settleClosingOwner(owner);
+  }
+}
+
+/** Takes the mark off an owner that no Leave is closing any more, or sees to it that an overtaken Leave is finished. */
+function settleClosingOwner(owner: InstalledDraftOwner): void {
+  const closing = closingOwners.get(owner);
+  if (!closing || closing.leaves > 0) return;
+  if (installedDraftOwner === owner && closing.overtaken) {
+    void finishOvertakenLeave(owner);
+    return;
+  }
+  closingOwners.delete(owner);
+  clearSettledClosingError();
+}
+
+/**
+ * Finishes an overtaken Leave whose owner nothing replaced. While an attempt
+ * that may still replace the owner is pending it does nothing: that attempt
+ * comes back here as it settles (`settleProvisional`).
+ */
+async function finishOvertakenLeave(owner: InstalledDraftOwner): Promise<void> {
+  // The attempt that settled may hand over in this same turn, and an
+  // installation under way still reads the owner it found.
+  do await hostInstallationSettlement; while (activeHostInstallations > 0);
+  const closing = closingOwners.get(owner);
+  if (installedDraftOwner !== owner || !closing?.overtaken || closing.leaves > 0 || provisionalDraftOwners.size > 0) return;
+  const leave = closing.overtaken;
+  closing.overtaken = null;
+  const { error } = useMultiplayerDraftStore.getState();
+  await leave().catch(console.warn);
+  // A start that went offline has said so; the end of the pod does not take that back.
+  if (error === DRAFT_OFFLINE_ERROR && installedDraftOwner === null && useMultiplayerDraftStore.getState().phase === "idle") {
+    useMultiplayerDraftStore.setState({ error });
   }
 }
 
@@ -1949,7 +1991,7 @@ function detachInstalledDraftOwner(
     route?.signal.removeEventListener("abort", route.listener);
     unsubscribe();
     // An overtaken Leave kept the mark only while its pod was installed.
-    if (closingOwners.get(detached) === 0) closingOwners.delete(detached);
+    if (closingOwners.get(detached)?.leaves === 0) closingOwners.delete(detached);
   }
   if (options?.releaseMode !== "deferred") {
     releaseDetachedOwnerEffects(detached, scope);
@@ -6576,7 +6618,7 @@ export const useMultiplayerDraftStore = create<
     if (owner && installedDraftOwner === owner) detachInstalledDraftOwner();
     if (installedDraftOwner === null) blockedHostInstallation = null;
     replaceDraftSession(set, { interactionGeneration: nextInteractionGeneration() });
-  }),
+  }, () => get().leave(preserveRecovery, cleanup)),
 
   reset: () => {
     if (installedDraftOwner?.role === "guest") pendingGuestLeaves.delete(installedDraftOwner);

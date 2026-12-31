@@ -141,7 +141,7 @@ vi.mock("../../services/draftPersistence", async (importOriginal) => ({
   clearActiveDraftPod: persist.clearActiveDraftPod,
 }));
 
-import { useMultiplayerDraftStore } from "../multiplayerDraftStore";
+import { currentOwnerResumeOutcome, useMultiplayerDraftStore } from "../multiplayerDraftStore";
 import { DraftPodGuestAdapter } from "../../adapter/draftPodGuestAdapter";
 import { useConnectivityStore } from "../connectivityStore";
 import {
@@ -746,6 +746,107 @@ describe("session-open outcome of a superseded attempt", () => {
       expect(leave.state()).toBe("rejected");
       expect(String(leave.error())).toContain(LEAVE_UNACKNOWLEDGED);
     });
+  });
+
+  it.each([
+    ["host", "is over"],
+    ["guest", "is acknowledged"],
+    ["guest", "is not acknowledged"],
+  ] as const)("settles a %s's leave that a start overtook while it waited for its end, once that start gave up and the end %s", async (seat, end) => {
+    const store = () => useMultiplayerDraftStore.getState();
+    const ending = held();
+    if (seat === "host") hosts.nextDispose.push(() => ending.promise);
+    else guests.nextLeave.push(() => ending.promise);
+    await expect(seat === "host"
+      ? store().hostDraft({ ...hostConfig, persistenceId: "A-POD" })
+      : store().joinDraft({ kind: "new", roomCode: "OWN", displayName: "A" })).resolves.toEqual({ status: "opened" });
+    const leave = track(store().leave(false));
+    await vi.waitFor(() => expect(seat === "host" ? hosts.instances[0]!.dispose : guests.instances[0]!.leave).toHaveBeenCalledTimes(1));
+
+    // A recovery takes its installation turn beside the owner that is ending.
+    const turn = held();
+    let entered = false;
+    hosts.nextInitialize.push(async (_config, installation) => {
+      const release = await installation.enter();
+      entered = true;
+      await turn.promise;
+      release();
+      throw new Error("Draft host installation superseded");
+    });
+    const recovering = store().resumeHostedDraft(recoveryOf("R-POD"));
+    await vi.waitFor(() => expect(entered).toBe(true));
+    const controller = new AbortController();
+    const starting = store().hostDraft({ ...hostConfig, persistenceId: "C-POD", signal: controller.signal });
+    await flush();
+    expect(leave.state()).toBe("resolved");
+    controller.abort();
+    turn.resolve();
+    await expect(recovering).resolves.toBe("superseded");
+    await expect(starting).resolves.toEqual({ status: "superseded" });
+    await flush();
+    // Reach: the start has given up, and the owner is installed until its end is over.
+    expect(store().role).toBe(seat);
+    expect(currentOwnerResumeOutcome()).toBe("ending");
+
+    if (end === "is not acknowledged") {
+      ending.reject(new Error(LEAVE_UNACKNOWLEDGED));
+      await flush();
+      // The seat is kept, as after any leave its host did not acknowledge.
+      expect(store().role).toBe("guest");
+      expect(currentOwnerResumeOutcome()).toBe("resumed");
+      return;
+    }
+    ending.resolve();
+    await flush();
+    expect(store()).toMatchObject({ role: null, phase: "idle" });
+    expect(currentOwnerResumeOutcome()).toBe("resumed");
+    if (seat === "host") expect(hosts.instances[0]!.dispose).toHaveBeenCalledTimes(1);
+    else expect(guests.instances[0]!.leave).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["a start that gives up", false],
+    ["a reset", true],
+  ] as const)("ends a guest whose leave, with a room to clean up, was acknowledged after it was overtaken by %s", async (_overtaken, resets) => {
+    const store = () => useMultiplayerDraftStore.getState();
+    const room = { capabilityId: "capability", gameId: "draft-match-1", lifetime: "lifetime" };
+    const ending = held();
+    guests.nextLeave.push(() => ending.promise);
+    await expect(store().joinDraft({ kind: "new", roomCode: "OWN", displayName: "A" })).resolves.toEqual({ status: "opened" });
+    const leave = track(store().leave(false, room));
+    await vi.waitFor(() => expect(guests.instances[0]!.leave).toHaveBeenCalledTimes(1));
+    if (resets) {
+      store().reset();
+      ending.resolve();
+      await flush();
+    } else {
+      const turn = held();
+      hosts.nextInitialize.push(async (_config, installation) => {
+        const release = await installation.enter();
+        await turn.promise;
+        release();
+        throw new Error("Draft host installation superseded");
+      });
+      const recovering = store().resumeHostedDraft(recoveryOf("R-POD"));
+      await flush();
+      const controller = new AbortController();
+      const starting = store().hostDraft({ ...hostConfig, persistenceId: "C-POD", signal: controller.signal });
+      ending.resolve();
+      await flush();
+      // Reach: the seat has ended, and stays installed while the start waits.
+      expect(store().role).toBe("guest");
+      expect(currentOwnerResumeOutcome()).toBe("ending");
+      controller.abort();
+      turn.resolve();
+      await recovering;
+      await expect(starting).resolves.toEqual({ status: "superseded" });
+      await flush();
+    }
+    expect(leave.state()).toBe("resolved");
+    expect(store()).toMatchObject({ role: null, phase: "idle" });
+    // No owner is left that a further leave would find ended.
+    await expect(store().leave(false, room)).resolves.toBeUndefined();
+    expect(guests.instances[0]!.leave).toHaveBeenCalledTimes(1);
   });
 
   it("a host leave waiting for its teardown keeps waiting after a concurrent recovery's restore fails", async () => {
