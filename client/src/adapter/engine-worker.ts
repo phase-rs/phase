@@ -61,6 +61,7 @@ import init, {
   project_seat_view,
   export_game_state_json,
   clear_game_state,
+  is_multiplayer_mode,
   set_multiplayer_mode,
   estimate_bracket_for_deck,
   deck_signals_for_deck,
@@ -910,7 +911,7 @@ self.onmessage = async (e: MessageEvent<EngineRequest>) => {
           (position) => readLocalSnapshot(msg.viewerId, position),
           () => eligible_local_checkpoints(msg.checkpoints) as number[],
           (position) => capture_local_checkpoint(position) as LocalCaptureWire,
-          () => clear_game_state(),
+          () => { if (!is_multiplayer_mode()) clear_game_state(); },
           msg.recovery && {
             intent: msg.recovery, hasTrustedState: msg.stateJson !== null,
             position: () => local_game_position() as LocalGamePosition | null,

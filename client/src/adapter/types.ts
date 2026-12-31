@@ -6335,10 +6335,12 @@ function installLocalResumePreferences(
 /**
  * Run a queued local resume without yielding between install, readback and capture.
  *
- * A synchronous `restore()` that returns has installed the game, so any later
- * throw must clear it before propagating: otherwise an ownerless game stays in
- * the engine and blocks a P2P host that shares the worker until reload. A
- * refused `restore()` installs nothing and leaves the old game intact.
+ * A resume that fails must leave no ownerless game in the engine: one would
+ * block a P2P host that shares the worker until reload. A `restore()` that
+ * returned has installed the game, so any later throw clears it. A refused
+ * `restore()` installs nothing, but without `recovery` this is a new
+ * installation that has already retired any older local game, so that one is
+ * cleared too. `clear` must leave a hosted game alone.
  */
 export function resumeLocalGameInline(
   restore: () => void,
@@ -6371,7 +6373,19 @@ export function resumeLocalGameInline(
     if (live) return { kind: "current", snapshot: snapshotAfterResume(live) };
     if (!recovery.hasTrustedState) return { kind: "failed" };
   }
-  restore();
+  const discard = () => {
+    try {
+      clear();
+    } catch {
+      // The failure being reported owns the throw; a failed clear must not mask it.
+    }
+  };
+  try {
+    restore();
+  } catch (error) {
+    if (!recovery) discard();
+    throw error;
+  }
   try {
     const restored = recovery?.position();
     const preferencesUnchanged = !gameplay || installLocalResumePreferences(
@@ -6401,11 +6415,7 @@ export function resumeLocalGameInline(
       };
     }
   } catch (error) {
-    try {
-      clear();
-    } catch {
-      // The failure being reported owns the throw; a failed clear must not mask it.
-    }
+    discard();
     throw error;
   }
 }

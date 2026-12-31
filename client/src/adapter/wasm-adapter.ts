@@ -2448,7 +2448,7 @@ async function createMainThreadFallback(): Promise<MainThreadFallback> {
           (position) => readLocalSnapshot(viewerId, position),
           () => wasm.eligible_local_checkpoints(checkpoints) as number[],
           (position) => wasm.capture_local_checkpoint(position) as LocalCaptureWire,
-          () => wasm.clear_game_state(),
+          () => { if (!wasm.is_multiplayer_mode()) wasm.clear_game_state(); },
           recovery && {
             intent: recovery, hasTrustedState: stateJson !== null,
             position: () => wasm.local_game_position() as LocalGamePosition | null,

@@ -26,6 +26,7 @@ const wasm = vi.hoisted(() => ({
   resume_multiplayer_host_state: vi.fn(),
   restore_game_state: vi.fn(),
   clear_game_state: vi.fn(),
+  is_multiplayer_mode: vi.fn(),
   load_card_database: vi.fn(),
   initialize_draft_match_game: vi.fn(),
   initialize_draft_match_host_game: vi.fn(),
@@ -142,6 +143,21 @@ describe("engine worker — requests", () => {
         type: "error", id: id + 1000, message,
         ...(type === "resumeLocalGame" && { restoreRefused: true }),
       });
+      // Only a local resume clears, once per refused send: see resumeLocalGameInline.
+      expect(wasm.clear_game_state).toHaveBeenCalledTimes(type === "resumeLocalGame" ? 2 : 0);
+    });
+
+    it("keeps a hosted game when the engine refuses a local resume", async () => {
+      wasm.is_multiplayer_mode.mockReturnValue(true);
+      wasm.restore_game_state.mockImplementationOnce(() => {
+        throw "restore_game_state refused: undo is disabled in multiplayer sessions";
+      });
+
+      await (fakeSelf.onmessage as (e: unknown) => unknown)({
+        data: { type: "resumeLocalGame", id: 945, stateJson: "{}", checkpoints: [], viewerId: 0 },
+      });
+
+      expect(fakeSelf.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ type: "error", id: 945 }));
       expect(wasm.clear_game_state).not.toHaveBeenCalled();
     });
 

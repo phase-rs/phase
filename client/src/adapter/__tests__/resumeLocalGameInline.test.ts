@@ -156,10 +156,26 @@ describe("resumeLocalGameInline", () => {
     expect(outcome.error).toBe(failure);
   });
 
-  it("does not clear when restore itself refuses", () => {
+  it("clears when a resume without recovery is refused at restore", () => {
     const refusal = new Error("restore_game_state refused: undo is disabled in multiplayer sessions");
 
     const outcome = run({ restore: () => { throw refusal; } });
+
+    expect(outcome.error).toBe(refusal);
+    expect(outcome.clear).toHaveBeenCalledOnce();
+  });
+
+  it("does not clear when a recovery is refused at restore", () => {
+    const refusal = new Error("Failed to restore GameState: refused");
+
+    const outcome = run({
+      restore: () => { throw refusal; },
+      recovery: {
+        intent: { installation: position.installation },
+        hasTrustedState: true,
+        position: () => { throw new Error("NOT_INITIALIZED: no game state"); },
+      },
+    });
 
     expect(outcome.error).toBe(refusal);
     expect(outcome.clear).not.toHaveBeenCalled();
