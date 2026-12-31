@@ -12856,6 +12856,7 @@ fn record_player_count_attr_support(
         | PlayerFilter::ControlsCount { .. }
         | PlayerFilter::ChosenPlayer { .. }
         | PlayerFilter::ParentObjectTargetOwner
+        | PlayerFilter::SourceOwner
         | PlayerFilter::GrantingObjectCaster
         | PlayerFilter::TargetPlayer
         | PlayerFilter::DeclaredPlayers { .. }
