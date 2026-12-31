@@ -400,7 +400,10 @@ export function TargetingOverlay({
           ? waitingFor.data.source_id
         : undefined
   );
-  const sourceName = sourceId != null ? objects?.[sourceId]?.name : undefined;
+  const askingName = useGameStore((s) => s.gameState?.derived?.choice_source?.name);
+  const sourceName = waitingFor?.type === "EffectZoneChoice"
+    ? askingName
+    : sourceId != null ? objects?.[sourceId]?.name : undefined;
   // CR 509.4: the blocking token is the prompt's subject. Only a visible,
   // face-up object's public name is shown; a hidden or absent name keeps the
   // unnamed wording rather than inventing one.
@@ -655,7 +658,7 @@ export function TargetingOverlay({
   if (sourceName) {
     promptMeta.push({
       key: "source",
-      node: <span className="font-medium text-amber-300">{sourceName}</span>,
+      node: <span className="font-medium text-amber-300"><bdi>{sourceName}</bdi></span>,
     });
   }
   if (triggerDamageAmount != null) {
