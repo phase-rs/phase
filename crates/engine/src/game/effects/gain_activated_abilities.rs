@@ -705,7 +705,7 @@ mod tests {
             state.objects[&quicksilver]
                 .abilities
                 .iter()
-                .any(|a| *a == draw_ability()),
+                .any(|a| a.clone().without_acquisition() == draw_ability()),
             "no controller restriction on the donor target (per the card's ruling)"
         );
     }

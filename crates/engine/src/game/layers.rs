@@ -20326,10 +20326,16 @@ mod tests {
             },
         );
         relayer(&mut state);
+        let abilities = &state.objects[&ooze].abilities;
         assert_eq!(
-            state.objects[&ooze].abilities.as_slice(),
-            &[draw_ability(5)],
+            abilities.len(),
+            1,
             "reach: the grant is the object's only ability"
+        );
+        assert_eq!(
+            abilities[0].clone().without_acquisition(),
+            draw_ability(5),
+            "the installed ability is the granted definition"
         );
         install_until_end_of_turn(&mut state, ooze, removal_of(draw_ability(5)));
         relayer(&mut state);
