@@ -2797,6 +2797,7 @@
     "unitCounter": "{{counter}}カウンター",
     "unitDamage": "ダメージ",
     "unitLife": "ライフ",
+    "unitPrevention": "点のダメージ軽減",
     "title": "{{total}}{{unit}}を分配",
     "subtitle": "各対象に少なくとも1{{unit}}を割り当ててください。残り：{{remaining}}",
     "subtitleAnyNumber": "任意の数を選び、選んだそれぞれに少なくとも1{{unit}}を割り当ててください。残り：{{remaining}}"

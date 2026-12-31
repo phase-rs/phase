@@ -6102,6 +6102,7 @@ fn self_counter_ability_is_batch_candidate(ability: &ResolvedAbility) -> bool {
         forward_result,
         unless_pay,
         distribution,
+        distribution_order: _,
         distribute,
         player_scope,
         starting_with,
@@ -6378,6 +6379,7 @@ fn fixed_controller_gain_life_ability_is_batch_candidate(ability: &ResolvedAbili
         forward_result,
         unless_pay,
         distribution,
+        distribution_order: _,
         distribute,
         player_scope,
         starting_with,
@@ -6633,6 +6635,7 @@ fn fixed_opponent_effect_ability_is_batch_candidate(ability: &ResolvedAbility) -
         forward_result,
         unless_pay,
         distribution,
+        distribution_order: _,
         distribute,
         player_scope,
         starting_with,
@@ -7130,6 +7133,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         forward_result: a_forward_result,
         unless_pay: a_unless_pay,
         distribution: a_distribution,
+        distribution_order: a_distribution_order,
         distribute: a_distribute,
         player_scope: a_player_scope,
         starting_with: a_starting_with,
@@ -7234,6 +7238,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         forward_result: b_forward_result,
         unless_pay: b_unless_pay,
         distribution: b_distribution,
+        distribution_order: b_distribution_order,
         distribute: b_distribute,
         player_scope: b_player_scope,
         starting_with: b_starting_with,
@@ -7363,6 +7368,7 @@ fn inert_trigger_abilities_eq_ignoring_provenance(
         && a_forward_result == b_forward_result
         && a_unless_pay == b_unless_pay
         && a_distribution == b_distribution
+        && a_distribution_order == b_distribution_order
         && a_distribute == b_distribute
         && a_player_scope == b_player_scope
         && a_starting_with == b_starting_with

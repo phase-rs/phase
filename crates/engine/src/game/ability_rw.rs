@@ -4974,6 +4974,7 @@ fn walk_ability(
         copy_count_status: _,
         forward_result: _,
         distribution: _,
+        distribution_order: _,
         distribute: _, // announcement unit, no state read/write axis
         chosen_x: _,
         cost_paid_object: _,

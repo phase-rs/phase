@@ -38627,9 +38627,9 @@ fn layers_read_current_step_unknown() -> bool {
 /// the graveyard) is INTENTIONALLY NOT indexed. A source's arrival in or
 /// departure from a zone its own `active_zones` declares NOW marks `layers_dirty`
 /// (#10400, via `zones::move_to_zone` and `zones::move_to_library_at_index` →
-/// `static_layer_dependency_for_zone_transition`), but indexing the arm remains a
-/// separate optimization with no measured need, so it keeps its live
-/// `state.objects` scan in `for_each_static_effect_source`.
+/// `static_layer_dependency_for_zone_transition`), but the arm is not part of this
+/// index: `for_each_static_effect_source` finds its sources among
+/// `ObjectMap::walk_candidates`.
 ///
 /// Backed by `im::Vector` so `GameState::clone()` stays O(1) structural share
 /// (and `GameState: Send` is preserved — no `Rc`). Rebuilt at the TOP of
