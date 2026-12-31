@@ -1281,6 +1281,40 @@ fn cannibalize_pick_drops_the_targets_that_left_with_their_owner() {
     }
 }
 
+/// CR 800.4a + CR 608.2d + CR 609.3 (V1-hostile): both of Cannibalize's targets
+/// leave the game with their departed owner while the pick is open. The
+/// complement is empty and binds to nothing — the spell is put into its owner's
+/// graveyard and no counters are put anywhere. Standalone so the all-departed
+/// base-RED is observable: in the test above, the same iteration is shadowed by
+/// the first iteration's failure.
+#[test]
+fn cannibalize_pick_with_no_targets_left_settles_empty() {
+    let mut scenario = three_players();
+    let targets = [P2, P2].map(|owner| {
+        scenario
+            .add_creature(owner, "Bear", 2, 2)
+            .controlled_by(P1)
+            .id()
+    });
+    let bystander = scenario.add_creature(P0, "Bystander", 2, 2).id();
+    let spell = instant(&mut scenario, P0, "Cannibalize", CANNIBALIZE);
+    let mut runner = scenario.build();
+    runner.cast(spell).target_objects(&targets).commit();
+    pass_until_prompt(&mut runner);
+    assert_eq!(open_pool(&runner), sorted(targets), "reach");
+    concede(&mut runner, P2);
+    assert_complete(runner.state());
+    assert_eq!(zone(&runner, spell), Zone::Graveyard);
+    assert_eq!(zone(&runner, bystander), Zone::Battlefield);
+    for id in targets.into_iter().chain([bystander]) {
+        let counters = runner.state().objects[&id]
+            .counters(Reader::Outside)
+            .values()
+            .sum::<u32>();
+        assert_eq!(counters, 0, "no other creature gets the counters");
+    }
+}
+
 /// CR 800.4a + CR 608.2d + CR 609.3: the same for a card chosen from the zones of
 /// a player who leaves. No card is left to exile, to put into a graveyard or on
 /// top of a library, or to cast.

@@ -1932,7 +1932,15 @@ fn zone_choice_departure_refresh(
 ///   bolster does nothing.
 ///
 /// An open `ChangeZone` `EffectZoneChoice` is refreshed by
-/// [`settle_zone_pick_candidates_after_departure`].
+/// [`settle_zone_pick_candidates_after_departure`]; an open cross-zone
+/// post-reveal card choice (`RevealChoice`) is refreshed by
+/// [`settle_reveal_choice_candidates_after_departure`]. Stored-`cards` siblings
+/// keep their own departure handling and are untouched here: `SearchChoice`
+/// resumes through [`settle_search_after_zone_owner_elimination`] (the departed
+/// seat's zone is gone, so the search is reconciled or retired rather than
+/// pruned), and `ChooseObjectsSelection` plus untargeted `TargetOnly` object
+/// choices through [`settle_resolution_object_choice_after_departure`], which
+/// rebinds their controller or re-derives their candidates.
 ///
 /// Every other `ChooseFromZoneChoice` is left alone. A per-player iteration and an untargeted
 /// `TargetOnly` object choice have their own departure handling (see
@@ -1960,6 +1968,14 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
             departure_triggers,
         );
     }
+    if matches!(state.waiting_for, WaitingFor::RevealChoice { .. }) {
+        return settle_reveal_choice_candidates_after_departure(
+            state,
+            events,
+            departure_sweep,
+            departure_triggers,
+        );
+    }
     let WaitingFor::ChooseFromZoneChoice {
         player,
         cards,
@@ -1970,6 +1986,9 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
         return Ok(DepartureSettlement::NotSettled);
     };
     let player = *player;
+    // Owned: the departure prune below needs `&mut state` while the offer is
+    // still compared against later.
+    let cards = cards.clone();
     if !super::players::is_alive(state, player)
         || state.active_per_player_zone_choice().is_some()
         || state.active_per_category_zone_choice().is_some()
@@ -1985,6 +2004,37 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
     let live: Vec<ObjectId> = match refresh {
         ZoneChoiceDepartureRefresh::StoredCandidates => {
             let departed = moved_by_departure(&events[departure_sweep]);
+            // CR 800.4a + CR 608.2d: the departure takes the departed ids out
+            // of the parked continuation's targets as well as out of the
+            // offer, so the answer-time partition (and the complement
+            // forward) reads the live population. Targets and pins are
+            // projected together through the occurrence-write authority
+            // (`replace_target_occurrences`, the writer
+            // `inherit_target_occurrences_where` delegates to: per-occurrence
+            // pin preservation + compaction) — never by manual index surgery.
+            // Player refs are kept: a departed player is not a departed
+            // object id. Runs before the cards-based early return below so
+            // the prune persists even when the offer itself is unchanged.
+            if let Some(frame) = state.active_ability_continuation_frame_mut() {
+                let chain = &mut frame.pending.chain;
+                let kept: Vec<_> = chain
+                    .target_occurrences()
+                    .into_iter()
+                    .filter(|(target, _)| match target {
+                        TargetRef::Object(id) => !departed.contains(id),
+                        TargetRef::Player(_) => true,
+                    })
+                    .collect();
+                chain.replace_target_occurrences(kept);
+                // Keyed delayed-referent pins are a keyed store with no
+                // positional alignment to preserve: drop the departed ids'
+                // entries by id. Empty on the cast-spell path (populated
+                // solely by delayed-trigger/phase-out/event-binding paths),
+                // so this is shape-generality, not behavior.
+                chain
+                    .target_incarnations
+                    .retain(|pin| !departed.contains(&pin.object_id));
+            }
             cards
                 .iter()
                 .copied()
@@ -1996,7 +2046,7 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
             effects::bolster::least_toughness_creatures(state, player)
         }
     };
-    if live == *cards {
+    if live == cards {
         return Ok(DepartureSettlement::NotSettled);
     }
     // A Bolster with one creature left gets it without a prompt, as an untied
@@ -2035,6 +2085,112 @@ pub(crate) fn settle_zone_choice_candidates_after_departure(
         state,
         waiting_for,
         GameAction::SelectCards { cards: answer },
+        events,
+    )?;
+    if departure_triggers == DepartureTriggers::CollectedByDeparture
+        && matches!(
+            &outcome,
+            ResolutionChoiceOutcome::WaitingFor(WaitingFor::Priority { .. })
+        )
+    {
+        super::triggers::collect_unclaimed_triggers_into_deferred(state, events, event_start, None);
+    }
+    adopt_departure_choice_outcome(state, events, outcome, event_start);
+    Ok(DepartureSettlement::Settled)
+}
+
+/// CR 104.3a + CR 800.4a + CR 608.2d + CR 609.3: after a player leaves, bring
+/// an open cross-zone post-reveal card choice (Agonizing Remorse) back in line
+/// with the objects still in the game, reusing StoredCandidates prune-and-settle
+/// semantics with no new refresh variant: drop the departed ids from the stored
+/// pool, recompute the achievable cardinality, re-offer survivors in place, or
+/// settle empty through the prompt's own answer path (the exile leg hard-no-ops
+/// via `ParentTargetMissingReason::RevealHandChoice` while later instructions
+/// still resolve).
+///
+/// Scope gate: only authoritatively-stored cross-zone pools — the chooser is
+/// alive, a choice-consumer continuation is parked (the prompt's consumer head,
+/// e.g. the exile leg), and the prompt's filter spans hand + graveyard. Every
+/// other `RevealChoice` keeps its existing dead-actor settle path: whole-hand
+/// reveals park no card choice at all, `AnyNumber` selection-is-reveal and
+/// optional reveal-lands prompts are not cross-zone choice pools, and
+/// `pending_mana_ability` immediate-resolution reveals (Metalworker) complete
+/// their mana activation and never park a choice-consumer continuation, so the
+/// continuation conjunct excludes them. The per-player/per-category iteration
+/// guards do not apply: that machinery coexists only with `ChooseFromZoneChoice`
+/// prompts and is unreachable with a `RevealChoice` open.
+fn settle_reveal_choice_candidates_after_departure(
+    state: &mut GameState,
+    events: &mut Vec<GameEvent>,
+    departure_sweep: std::ops::Range<usize>,
+    departure_triggers: DepartureTriggers,
+) -> Result<DepartureSettlement, EngineError> {
+    let WaitingFor::RevealChoice {
+        player,
+        cards,
+        filter,
+        cardinality,
+        ..
+    } = &state.waiting_for
+    else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    let player = *player;
+    let cards = cards.clone();
+    let filter = filter.clone();
+    let cardinality = *cardinality;
+    if !super::players::is_alive(state, player) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let Some(continuation) = state.active_ability_continuation() else {
+        return Ok(DepartureSettlement::NotSettled);
+    };
+    if !effects::choose_from_zone::moves_the_pick(&continuation.chain.effect) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let zones = filter.extract_zones();
+    if !(zones.contains(&Zone::Hand) && zones.contains(&Zone::Graveyard)) {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    let departed = moved_by_departure(&events[departure_sweep]);
+    let live: Vec<ObjectId> = cards
+        .iter()
+        .copied()
+        .filter(|id| !departed.contains(id))
+        .collect();
+    // CR 609.3: the re-offered choice asks for no more than remains to choose.
+    let live_cardinality = effects::reveal_hand::achievable_cardinality(cardinality, live.len());
+    if live == cards && live_cardinality == cardinality {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    state.edit_waiting_for(|waiting| {
+        if let WaitingFor::RevealChoice {
+            cards, cardinality, ..
+        } = waiting
+        {
+            *cards = live.clone();
+            *cardinality = live_cardinality;
+        }
+    });
+    if !live.is_empty() {
+        return Ok(DepartureSettlement::NotSettled);
+    }
+    // CR 608.2c + CR 609.3: a move of a pick nobody could make names no object,
+    // not the trigger's event or the ability's source.
+    if let Some(frame) = state.active_ability_continuation_frame_mut() {
+        let chain = &mut frame.pending.chain;
+        if effects::choose_from_zone::moves_the_pick(&chain.effect) {
+            chain.parent_target_missing_reason = Some(ParentTargetMissingReason::RevealHandChoice);
+        }
+    }
+    // CR 608.2d + CR 609.3: the choice is settled with what is left to choose
+    // (nothing); the answer continues the resolution.
+    let waiting_for = state.waiting_for.clone();
+    let event_start = events.len();
+    let outcome = handle_resolution_choice(
+        state,
+        waiting_for,
+        GameAction::SelectCards { cards: Vec::new() },
         events,
     )?;
     if departure_triggers == DepartureTriggers::CollectedByDeparture
@@ -8592,8 +8748,27 @@ pub(super) fn handle_resolution_choice(
                             .targets
                             .iter()
                             .filter_map(|t| match t {
-                                TargetRef::Object(id) => Some(*id),
-                                TargetRef::Player(_) => None,
+                                // CR 800.4a + CR 608.2d + CR 609.3: the partition
+                                // reads the live population — an object that left
+                                // the game is not "the other". Membership-only, by
+                                // construction zone-generic (no zone test exists to
+                                // misfire on a graveyard complement): the zone axis
+                                // is redundant — pre-pick zone-changers are pruned
+                                // at resolution start by the 608.2b prune, and
+                                // mid-pick the open prompt suspends resolution, so
+                                // departure (pruned at settlement + membership here)
+                                // is the sole interleaving zone-mover. No pin call
+                                // either: it would be vacuous on the parked mover
+                                // (positional branch skipped for the non-declaring
+                                // rider, keyed store empty so fail-open) —
+                                // incarnation currency is enforced upstream at its
+                                // rules-correct seat. Live filter-excluded targets
+                                // stay: withholding is presentation-only, the
+                                // complement is population-truth.
+                                TargetRef::Object(id) if state.objects.contains_key(id) => {
+                                    Some(*id)
+                                }
+                                TargetRef::Object(_) | TargetRef::Player(_) => None,
                             })
                             .collect()
                     })

@@ -12,9 +12,12 @@ use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaCost, ManaCostShard, ManaType, ManaUnit};
 use engine::types::phase::Phase;
+use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
 
 const AGONIZING_REMORSE: &str = "Target opponent reveals their hand. You choose a nonland card from it or a card from their graveyard. Exile that card. You lose 1 life.";
+
+const P2: PlayerId = PlayerId(2);
 
 struct AgonizingBoard {
     hand_nonland: ObjectId,
@@ -310,5 +313,152 @@ fn agonizing_remorse_dandan_shared_graveyard_offers_card_for_non_storing_seat() 
         reveal_offered(&runner),
         vec![grave_card],
         "shared graveyard card is offered when targeting the non-storing seat"
+    );
+}
+
+/// Three-player board with P0 casting at P1: P1's hand holds `hand_names` and
+/// their graveyard holds `grave_names`; P2 is a bystander with one creature.
+struct ThreePlayerBoard {
+    hand: Vec<ObjectId>,
+    graves: Vec<ObjectId>,
+    bystander: ObjectId,
+    spell: ObjectId,
+}
+
+fn setup_three_player(hand_names: &[&str], grave_names: &[&str]) -> (GameRunner, ThreePlayerBoard) {
+    let mut scenario = GameScenario::new_n_player(3, 7);
+    scenario.at_phase(Phase::PreCombatMain);
+    // A stocked library, so that no draw step ends the game.
+    for player in [P0, P1, P2] {
+        scenario.with_library_top(player, &["Filler A", "Filler B", "Filler C", "Filler D"]);
+    }
+    let mut hand = Vec::with_capacity(hand_names.len());
+    for name in hand_names {
+        let mut card = scenario.add_creature_to_hand(P1, name, 1, 1);
+        card.with_mana_cost(ManaCost::Cost {
+            shards: vec![],
+            generic: 2,
+        });
+        hand.push(card.id());
+    }
+    let mut graves = Vec::with_capacity(grave_names.len());
+    for name in grave_names {
+        graves.push(scenario.add_creature_to_graveyard(P1, name, 2, 2).id());
+    }
+    let bystander = scenario.add_creature(P2, "Bystander", 2, 2).id();
+    let mut spell_builder =
+        scenario.add_spell_to_hand_from_oracle(P0, "Agonizing Remorse", false, AGONIZING_REMORSE);
+    spell_builder.with_mana_cost(ManaCost::Cost {
+        shards: vec![ManaCostShard::Black],
+        generic: 1,
+    });
+    let spell = spell_builder.id();
+    let mut runner = scenario.build();
+    flood_mana(&mut runner);
+    (
+        runner,
+        ThreePlayerBoard {
+            hand,
+            graves,
+            bystander,
+            spell,
+        },
+    )
+}
+
+/// CR 104.3a + CR 800.4a + CR 608.2d + CR 609.3: the target opponent leaves
+/// while Agonizing Remorse's post-reveal choice is open. Their graveyard card
+/// leaves the game with them, so the authoritative choice is empty: the spell
+/// exiles nothing and its caster still loses exactly 1 life.
+#[test]
+fn agonizing_remorse_departed_opponent_graveyard_card_is_cleared() {
+    let (mut runner, board) = setup_three_player(&[], &["Grizzly Bears"]);
+    let life_before = life_of(&runner, P0);
+    cast_to_reveal_choice(&mut runner, board.spell);
+    assert_eq!(
+        reveal_offered(&runner),
+        board.graves,
+        "reach: the graveyard card is offered before the departure"
+    );
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a player may concede at any time");
+    // The emptied choice settles through the prompt's own answer path: the
+    // exile leg finds nothing to exile while the life loss still resolves.
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && runner.state().stack.is_empty(),
+        "the emptied choice settles and the spell finishes, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().objects[&board.spell].zone,
+        Zone::Graveyard,
+        "the spell finishes resolving"
+    );
+    assert_eq!(
+        runner.state().objects[&board.graves[0]].zone,
+        Zone::Exile,
+        "the departed opponent's card left the game with them; the spell exiled nothing"
+    );
+    assert_eq!(
+        runner.state().objects[&board.bystander].zone,
+        Zone::Battlefield,
+        "nothing else moved"
+    );
+    assert_eq!(
+        life_of(&runner, P0),
+        life_before - 1,
+        "caster loses exactly 1 life"
+    );
+}
+
+/// CR 104.3a + CR 800.4a + CR 608.2d + CR 609.3 (hostile): the same empty
+/// settle when the departed opponent had a non-empty hand — the cleared pool
+/// is the cross-zone whole (hand + graveyard), not a graveyard-only path.
+#[test]
+fn agonizing_remorse_departed_opponent_hand_and_graveyard_cards_are_cleared() {
+    let (mut runner, board) = setup_three_player(&["Hand Nonland"], &["Grave Card"]);
+    let life_before = life_of(&runner, P0);
+    cast_to_reveal_choice(&mut runner, board.spell);
+    let mut offered = reveal_offered(&runner);
+    offered.sort();
+    let mut expected = board.hand.clone();
+    expected.extend(board.graves.iter().copied());
+    expected.sort();
+    assert_eq!(
+        offered, expected,
+        "reach: hand and graveyard cards are offered before the departure"
+    );
+    runner
+        .act(GameAction::Concede { player_id: P1 })
+        .expect("a player may concede at any time");
+    assert!(
+        matches!(runner.state().waiting_for, WaitingFor::Priority { .. })
+            && runner.state().stack.is_empty(),
+        "the emptied choice settles and the spell finishes, got {:?}",
+        runner.state().waiting_for
+    );
+    assert_eq!(
+        runner.state().objects[&board.spell].zone,
+        Zone::Graveyard,
+        "the spell finishes resolving"
+    );
+    for id in board.hand.iter().chain(board.graves.iter()) {
+        assert_eq!(
+            runner.state().objects[id].zone,
+            Zone::Exile,
+            "the departed opponent's cards left the game with them; the spell exiled nothing"
+        );
+    }
+    assert_eq!(
+        runner.state().objects[&board.bystander].zone,
+        Zone::Battlefield,
+        "nothing else moved"
+    );
+    assert_eq!(
+        life_of(&runner, P0),
+        life_before - 1,
+        "caster loses exactly 1 life"
     );
 }
