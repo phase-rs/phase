@@ -553,11 +553,10 @@ pub(crate) fn room_ability_source(
 /// card is in the command zone, and as it last existed there afterwards. So whenever
 /// continuous effects are applied again, the record is taken again until the card is gone.
 pub(crate) fn refresh_room_ability_sources(state: &mut GameState) {
-    let waiting: Vec<(usize, PlayerId, DungeonId)> = state
+    let waiting: Vec<(ObjectId, PlayerId, DungeonId)> = state
         .stack
         .iter()
-        .enumerate()
-        .filter_map(|(index, entry)| room_of(entry).map(|(owner, dungeon)| (index, owner, dungeon)))
+        .filter_map(|entry| room_of(entry).map(|(owner, dungeon)| (entry.id, owner, dungeon)))
         .filter(|(_, owner, dungeon)| {
             state
                 .dungeon_progress
@@ -565,15 +564,13 @@ pub(crate) fn refresh_room_ability_sources(state: &mut GameState) {
                 .is_some_and(|progress| progress.current_dungeon == Some(*dungeon))
         })
         .collect();
-    for (index, owner, dungeon) in waiting {
+    for (id, owner, dungeon) in waiting {
         let source = room_ability_source(state, dungeon, owner);
-        if let Some(ability) = state
-            .stack
-            .get_mut(index)
-            .and_then(|entry| entry.ability_mut())
-        {
-            relatch_source(ability, &source);
-        }
+        crate::game::stack::edit_stack_entry(state, id, |entry| {
+            if let Some(ability) = entry.ability_mut() {
+                relatch_source(ability, &source);
+            }
+        });
     }
 }
 

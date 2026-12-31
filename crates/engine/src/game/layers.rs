@@ -6693,10 +6693,7 @@ fn flush_layers_with_retirement_owner(
     retirement_owner: StateDurationRetirementOwner,
 ) {
     match std::mem::replace(&mut state.layers_dirty, LayersDirty::Clean) {
-        LayersDirty::Clean => {
-            flush_lapsed_durations(state, retirement_owner);
-            return;
-        }
+        LayersDirty::Clean => flush_lapsed_durations(state, retirement_owner),
         LayersDirty::Full => {
             super::perf_counters::record_layers_full_eval();
             evaluate_layers_with_retirement_owner(state, retirement_owner);
@@ -6722,12 +6719,13 @@ fn flush_layers_with_retirement_owner(
             record_settle_point(state, retirement_owner);
         }
     }
-    super::dungeon::refresh_room_ability_sources(state);
 }
 
 /// CR 613.1: journals where derived characteristics were settled between commands, after the
-/// settle, so every retirement it journaled precedes the point.
+/// settle, so every retirement it journaled precedes the point. So does a waiting room
+/// ability's new reading of its dungeon card, which the settle may have changed.
 fn record_settle_point(state: &mut GameState, retirement_owner: StateDurationRetirementOwner) {
+    super::dungeon::refresh_room_ability_sources(state);
     match retirement_owner {
         StateDurationRetirementOwner::LayerSettlement => {
             state.resolved_rules_journal.record_settle();
@@ -11306,7 +11304,6 @@ fn flush_lapsed_durations(state: &mut GameState, retirement_owner: StateDuration
         super::perf_counters::record_layers_full_eval();
         evaluate_layers_with_retirement_owner(state, retirement_owner);
         super::public_state::mark_public_state_all_dirty(state);
-        super::dungeon::refresh_room_ability_sources(state);
         record_settle_point(state, retirement_owner);
     }
 }
