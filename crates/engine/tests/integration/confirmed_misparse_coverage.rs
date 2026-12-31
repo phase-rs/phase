@@ -1716,6 +1716,12 @@ fn die_young_census_row_is_retired() {
     assert_released_census_row_retired("die young", MisparseClass::TargetWrong);
 }
 
+/// Runtime witnesses live in `xu_ifit_with_entry_ability_removal.rs` (R25, R25c, R25d, R25e).
+#[test]
+fn valkyries_call_census_row_is_retired() {
+    assert_released_census_row_retired("valkyrie's call", MisparseClass::MissingEffect);
+}
+
 /// The one `[−X]` cost of the fixture face `key`.
 fn fixture_minus_x_cost(key: &str) -> AbilityCost {
     let raw: Map<String, Value> = [(key.to_string(), fixture()[key].clone())]
