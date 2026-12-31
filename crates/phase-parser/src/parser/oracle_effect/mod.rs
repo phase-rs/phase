@@ -47001,7 +47001,7 @@ fn parse_imperative_effect_inner(tp: TextPair, ctx: &mut ParseContext) -> Parsed
     }
 
     // CR 400.11 + CR 400.11a + CR 701.23j: "play/cast a … card you own from
-    // outside the game [this turn]" (Wish, M19) draws from the sideboard /
+    // outside the game [this turn]" (Wish, AFR) draws from the sideboard /
     // wishboard pool, not from an in-game zone. Probe it before the generic
     // cast parser so it lowers to `Effect::SearchOutsideGame` instead of a
     // `CastFromZone` that would target an in-game permanent (issue #1976).

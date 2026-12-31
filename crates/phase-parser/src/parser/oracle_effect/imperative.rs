@@ -5227,8 +5227,10 @@ fn parse_search_outside_game_ast(
     // sideboard / wishboard) is selected by any of four surface verbs:
     //   - "reveal a … card you own from outside the game …" — Burning Wish,
     //     Cunning Wish, Living Wish (reveal to hand).
-    //   - "play a … card you own from outside the game this turn" — Wish (M19),
-    //     which grants the controller permission to play the chosen card.
+    //   - "play a … card you own from outside the game this turn" — Wish (AFR).
+    //     By its ruling the card is chosen as it is played. This is an
+    //     approximation: the card is chosen on resolution and put into the hand,
+    //     where it stays even if it is not played this turn.
     //   - "cast a … card you own from outside the game …" — same play class for
     //     spells specifically.
     //   - "put a card you own from outside the game into your hand" — Death
@@ -5236,8 +5238,8 @@ fn parse_search_outside_game_ast(
     //     reveal instruction, and the hand is a hidden zone (CR 400.2), so the
     //     card is not shown.
     // All four pull from the same pool (CR 400.11b brings the chosen card into
-    // the game); the verb only changes whether the card is revealed, how the
-    // destination is worded, and whether a "this turn" play window is attached.
+    // the game); the verb only changes whether the card is revealed and how the
+    // destination is worded.
     // Routing the play/cast forms here — rather than letting them fall to
     // `try_parse_cast_effect` — is what keeps Wish from misparsing into a
     // `CastFromZone` that targets an in-game permanent the controller already
@@ -5361,10 +5363,9 @@ fn parse_search_outside_game_ast(
             value(Zone::Hand, tag(" into your hand")),
         )))
         .parse(rest)?;
-        // CR 611.2a: The play/cast forms carry a trailing "this turn" window.
-        // The card is brought to hand (CR 400.11b) where it can be played; the
-        // window is consumed here so the clause parses to EOF cleanly rather
-        // than leaving an unparsed tail that would re-route the whole line.
+        // CR 611.2a: the play/cast forms last "this turn". That duration is read
+        // but not kept: the card is put into the hand instead (see above), so
+        // nothing ends with the turn.
         let (rest, _) = opt(tag(" this turn")).parse(rest)?;
         let (rest, _) = opt(tag(".")).parse(rest)?;
         let (rest, _) = eof.parse(rest)?;
@@ -5424,7 +5425,7 @@ fn parse_search_outside_game_ast(
 }
 
 /// CR 400.11 + CR 400.11a + CR 701.23j: Route "play/cast a … card you own from
-/// outside the game …" (Wish, M19) to the outside-game pool selector, lowering
+/// outside the game …" (Wish, AFR) to the outside-game pool selector, lowering
 /// the AST to `Effect::SearchOutsideGame`. The verb-keyed imperative dispatcher
 /// only sends "reveal"/"search" lines through `parse_search_and_creation_ast`,
 /// so the "play"/"cast" surface forms must be probed explicitly before the
@@ -25237,7 +25238,8 @@ mod tests {
         ));
     }
 
-    /// CR 603.4 + CR 603.5: the trigger keeps its cast condition and its option.
+    /// CR 109.5 + CR 603.4 + CR 603.5: the trigger keeps its cast condition, with
+    /// "you" as the caster, and its option.
     #[test]
     fn north_wind_avatar_puts_a_card_from_outside_the_game_when_cast() {
         let parsed = crate::parser::oracle::parse_oracle_text(
@@ -25253,10 +25255,14 @@ mod tests {
             parsed.parse_warnings
         );
         let trigger = &parsed.triggers[0];
-        assert!(matches!(
+        assert_eq!(
             trigger.condition,
-            Some(TriggerCondition::WasCast { .. })
-        ));
+            Some(TriggerCondition::WasCast {
+                zone: None,
+                controller: Some(ControllerRef::You),
+                owner: None,
+            })
+        );
         assert!(trigger.optional);
         let put = trigger.execute.as_deref().expect("trigger effect");
         assert!(put.optional);
@@ -25436,13 +25442,14 @@ mod tests {
         }
     }
 
-    /// Regression (issue #1976): Wish (M19) — "You may play a card you own from
+    /// Regression (issue #1976): Wish (AFR) — "You may play a card you own from
     /// outside the game this turn." must parse to `SearchOutsideGame` (the
     /// sideboard / wishboard pool, CR 400.11 + CR 400.11a + CR 701.23j), NOT a
     /// `CastFromZone` that targets an in-game permanent the controller already
     /// owns. The bare "a card" filter (no type adjective) must widen to
-    /// `TargetFilter::Any`, the destination defaults to Hand (CR 400.11b), the
-    /// play verb suppresses the reveal, and the choice is optional ("up to").
+    /// `TargetFilter::Any`, the play verb suppresses the reveal, and the choice is
+    /// optional ("up to"). The Hand destination is the approximation described at
+    /// `parse_search_outside_game_ast`.
     #[test]
     fn parse_outside_game_wish_play_from_sideboard() {
         let ability = super::super::parse_effect_chain(

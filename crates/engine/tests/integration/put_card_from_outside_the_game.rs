@@ -26,6 +26,7 @@ use engine::types::zones::Zone;
 const DEATH_WISH: &str = "You may put a card you own from outside the game into your hand. You lose half your life, rounded up. Exile Death Wish.";
 const MASTERMINDS_ACQUISITION: &str = "Choose one —\n• Search your library for a card, put it into your hand, then shuffle.\n• Put a card you own from outside the game into your hand.";
 const NORTH_WIND_AVATAR: &str = "Flying\nWhen this creature enters, if you cast it, you may put a card you own from outside the game into your hand.";
+const AETHERSNATCH: &str = "Gain control of target spell. You may choose new targets for it. (If that spell becomes a permanent, it enters under your control.)";
 const BURNING_WISH: &str = "You may reveal a sorcery card you own from outside the game and put it into your hand. Exile Burning Wish.";
 
 const TENDRILS: &str = "Tendrils of Agony";
@@ -291,24 +292,29 @@ fn masterminds_acquisition_second_mode_must_take_a_card() {
     assert_settled(runner.state());
 }
 
-/// Casts North Wind Avatar and resolves its trigger up to the first prompt.
-fn cast_north_wind_avatar(outside: &[&str]) -> GameRunner {
-    let mut scenario = GameScenario::new();
-    let avatar = scenario
+const AVATAR_MANA: [ManaType; 5] = [
+    ManaType::Blue,
+    ManaType::Blue,
+    ManaType::Red,
+    ManaType::Red,
+    ManaType::Red,
+];
+
+fn add_north_wind_avatar(scenario: &mut GameScenario) -> ObjectId {
+    scenario
         .add_creature_to_hand_from_oracle(P0, "North Wind Avatar", 5, 5, NORTH_WIND_AVATAR)
         .with_mana_cost(cost(
             &[ManaCostShard::Blue, ManaCostShard::Blue, ManaCostShard::Red],
             2,
         ))
-        .id();
-    let mana = [
-        ManaType::Blue,
-        ManaType::Blue,
-        ManaType::Red,
-        ManaType::Red,
-        ManaType::Red,
-    ];
-    let mut runner = start(scenario, &mana, outside);
+        .id()
+}
+
+/// Casts North Wind Avatar and resolves its trigger up to the first prompt.
+fn cast_north_wind_avatar(outside: &[&str]) -> GameRunner {
+    let mut scenario = GameScenario::new();
+    let avatar = add_north_wind_avatar(&mut scenario);
+    let mut runner = start(scenario, &AVATAR_MANA, outside);
     runner.cast(avatar).commit().stop_at_optional().resolve();
     assert_eq!(runner.state().objects[&avatar].zone, Zone::Battlefield);
     runner
@@ -343,4 +349,49 @@ fn north_wind_avatar_cast_puts_a_card_into_hand() {
     let runner = cast_north_wind_avatar(&[]);
     assert!(hand_names(runner.state()).is_empty());
     assert_settled(runner.state());
+}
+
+/// CR 109.5 + CR 603.4 + CR 110.2b: P0 casts North Wind Avatar and P1 takes the
+/// spell with Aethersnatch. It enters under P1's control, but P1 did not cast it, so
+/// nothing triggers although both players own a card outside the game.
+/// `north_wind_avatar_cast_puts_a_card_into_hand` is the case that does trigger.
+#[test]
+fn north_wind_avatar_taken_on_the_stack_brings_in_no_card() {
+    let mut scenario = GameScenario::new();
+    let avatar = add_north_wind_avatar(&mut scenario);
+    let snatch = scenario
+        .add_spell_to_hand_from_oracle(P1, "Aethersnatch", true, AETHERSNATCH)
+        .with_mana_cost(cost(&[ManaCostShard::Blue, ManaCostShard::Blue], 4))
+        .id();
+    scenario.with_mana_pool(
+        P1,
+        vec![ManaUnit::new(ManaType::Blue, ObjectId(0), false, vec![]); 6],
+    );
+    let mut runner = start(scenario, &AVATAR_MANA, &[TENDRILS]);
+
+    runner.cast(avatar).commit();
+    runner.act(GameAction::PassPriority).unwrap();
+    runner.cast(snatch).target_object(avatar).commit();
+    runner.resolve_top();
+    assert!(
+        matches!(
+            runner.state().waiting_for,
+            WaitingFor::OptionalEffectChoice { player: P1, .. }
+        ),
+        "Aethersnatch offers new targets, got {:?}",
+        runner.state().waiting_for
+    );
+    runner
+        .act(GameAction::DecideOptionalEffect { accept: false })
+        .unwrap();
+    assert_eq!(runner.state().objects[&avatar].zone, Zone::Stack);
+    assert_eq!(runner.state().objects[&avatar].controller, P1);
+
+    runner.resolve_top();
+    let state = runner.state();
+    assert_eq!(state.objects[&avatar].zone, Zone::Battlefield);
+    assert_eq!(state.objects[&avatar].controller, P1);
+    assert_settled(state);
+    assert!(state.players[1].hand.is_empty());
+    assert!(state.outside_game_cards_brought_in.is_empty());
 }
