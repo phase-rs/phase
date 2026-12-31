@@ -103,20 +103,19 @@ pub(super) fn handle_resolution_optional_payment_choice(
         .find(|option| option.index == index && option.cost == advertised_cost.cost)
         .ok_or_else(|| EngineError::InvalidAction("payment branch is no longer payable".into()))?;
 
-    let sacrifice = match &live_cost.cost {
-        AbilityCost::Sacrifice(cost) => {
-            let count = cost.requirement.fixed_count().ok_or_else(|| {
-                EngineError::InvalidAction("resolution sacrifice cost is not fixed".into())
-            })? as usize;
-            let choices = effects::sacrifice::resolution_cost_sacrifice_candidates(
-                state,
-                &frame.ability,
-                live_player,
-                &cost.target,
-            );
-            Some((choices, count))
-        }
-        _ => None,
+    let sacrifice = if let AbilityCost::Sacrifice(cost) = &live_cost.cost {
+        let count = cost.requirement.fixed_count().ok_or_else(|| {
+            EngineError::InvalidAction("resolution sacrifice cost is not fixed".into())
+        })? as usize;
+        let choices = effects::sacrifice::resolution_cost_sacrifice_candidates(
+            state,
+            &frame.ability,
+            live_player,
+            &cost.target,
+        );
+        Some((choices, count))
+    } else {
+        None
     };
     let Effect::PayCost { cost, .. } = &mut frame.ability.effect else {
         return Err(EngineError::InvalidAction(

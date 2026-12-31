@@ -3530,8 +3530,11 @@ mod tests {
     use crate::parser::oracle_static::parse_static_line;
     use crate::types::ability::StaticCondition;
     use crate::types::ability::{ControllerRef, StaticDefinition, TargetFilter, TypedFilter};
+    use crate::types::ability::{Effect, FilterProp, ResolvedAbility};
     use crate::types::card_type::CoreType;
+    use crate::types::game_state::{CastingVariant, StackEntry, StackEntryKind};
     use crate::types::identifiers::CardId;
+    use crate::types::resolved_commands::{RulesExecutionNodeRef, SettlementNodeOrdinal};
     use crate::types::statics::StaticMode;
     use crate::types::zones::Zone;
 
@@ -5581,10 +5584,6 @@ mod tests {
     /// control" while the cause's stack entry is installed, and once it is gone.
     #[test]
     fn triggered_muzzle_reads_the_cause_not_a_stale_stamp_or_a_bound_seat() {
-        use crate::types::ability::{Effect, FilterProp, ResolvedAbility};
-        use crate::types::game_state::{CastingVariant, StackEntry, StackEntryKind};
-        use crate::types::resolved_commands::{RulesExecutionNodeRef, SettlementNodeOrdinal};
-
         #[derive(Debug, Clone, Copy)]
         enum Entry {
             Trigger,
