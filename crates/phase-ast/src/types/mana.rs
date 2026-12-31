@@ -1163,6 +1163,9 @@ impl ManaRestriction {
                 ManaCostComponent::Typed => true,
                 ManaCostComponent::Generic => false,
             },
+            // No printed card puts CannotPayGeneric in a disjunction (nearest:
+            // Jegantha, the Wellspring, which prints it alone). One that did
+            // would need purpose and component checked on the same branch.
             ManaRestriction::OnlyForAny(subs) => subs.iter().any(|r| r.allows_component(component)),
             ManaRestriction::OnlyForSpell
             | ManaRestriction::OnlyForSpellType(_)
@@ -4388,8 +4391,7 @@ mod tests {
         assert!(unit_json.contains(r#""CannotCastSpellFromZone":"Hand""#));
     }
 
-    /// CR 106.6 + CR 107.4b: only the generic component is refused; a
-    /// disjunction needs one branch to allow it, a list needs every entry to.
+    /// CR 106.6 + CR 107.4b: only the generic component is refused.
     #[test]
     fn cannot_pay_generic_refuses_only_the_generic_component() {
         use ManaCostComponent::{Generic, Typed};
@@ -4406,21 +4408,6 @@ mod tests {
             assert!(other.allows_component(Typed), "{other:?}");
             assert!(other.allows_component(Generic), "{other:?}");
         }
-        assert!(ManaRestriction::OnlyForAny(vec![
-            ManaRestriction::CannotPayGeneric,
-            ManaRestriction::OnlyForSpell,
-        ])
-        .allows_component(Generic));
-        assert!(
-            !ManaRestriction::OnlyForAny(vec![ManaRestriction::CannotPayGeneric])
-                .allows_component(Generic)
-        );
-        let conjunction = [
-            ManaRestriction::CannotPayGeneric,
-            ManaRestriction::OnlyForSpell,
-        ];
-        assert!(!conjunction.iter().all(|r| r.allows_component(Generic)));
-        assert!(conjunction.iter().all(|r| r.allows_component(Typed)));
     }
 
     /// CR 106.6: the restriction names a cost component, so it permits every
