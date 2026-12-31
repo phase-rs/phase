@@ -5043,13 +5043,39 @@ fn auction_cap(
     // The played-out bid shows whether the side survives it: it can lose more than its life total
     // when the prize gives life back before state-based actions (CR 704.4).
     let most = value.min(life.saturating_sub(1).max(0) as u32);
-    (next_bid..=most.max(next_bid))
-        .rev()
-        .find(|&amount| {
-            (life_lost(amount) <= value || (decides_who_loses && amount == next_bid))
-                && raise(amount) > declining
-        })
-        .unwrap_or(0)
+    largest_bid(next_bid, most, |amount| {
+        (life_lost(amount) <= value || (decides_who_loses && amount == next_bid))
+            && raise(amount) > declining
+    })
+    .unwrap_or(0)
+}
+
+/// How many amounts an auction plays out one by one before it halves what is left.
+const BIDS_PLAYED_OUT: u32 = 64;
+
+/// The largest bid from `lowest` to `most` worth making, or `lowest` alone when `most` is below it.
+/// A higher bid can be worth making when a lower one isn't (at 5 life, Gavony Ironwright gives the
+/// prize toughness), so the top amounts are all tried. Below them the range is halved, which keeps
+/// a huge life total from taking longer but can miss a larger bid above such a gap.
+fn largest_bid(lowest: u32, most: u32, worth_making: impl Fn(u32) -> bool) -> Option<u32> {
+    let most = most.max(lowest);
+    let tried = most.saturating_sub(BIDS_PLAYED_OUT - 1).max(lowest);
+    if let Some(bid) = (tried..=most).rev().find(|&bid| worth_making(bid)) {
+        return Some(bid);
+    }
+    if tried == lowest || !worth_making(lowest) {
+        return None;
+    }
+    let (mut best, mut most) = (lowest, tried - 1);
+    while best < most {
+        let middle = most - (most - best) / 2;
+        if worth_making(middle) {
+            best = middle;
+        } else {
+            most = middle - 1;
+        }
+    }
+    Some(best)
 }
 
 #[cfg(test)]
@@ -8359,6 +8385,31 @@ mod tests {
         assert_eq!(wins.len(), MAX_COIN_KEEP_VARIANTS);
         assert_eq!((wins[0], wins[15]), (31, 0));
         assert!(wins.windows(2).all(|pair| pair[0] > pair[1]));
+    }
+
+    #[test]
+    fn the_largest_bid_is_found_within_a_fixed_number_of_tries() {
+        let search = |lowest, most, worth_making: &dyn Fn(u32) -> bool| {
+            let tries = std::cell::Cell::new(0);
+            let bid = super::largest_bid(lowest, most, |bid| {
+                tries.set(tries.get() + 1);
+                assert!(tries.get() <= super::BIDS_PLAYED_OUT + 33);
+                worth_making(bid)
+            });
+            (bid, tries.get())
+        };
+        for limit in [1, 2, 499_999, u32::MAX - 64, u32::MAX - 1, u32::MAX] {
+            let (bid, _) = search(1, u32::MAX, &|bid| bid <= limit);
+            assert_eq!(bid, Some(limit));
+        }
+        assert_eq!(search(1, u32::MAX, &|_| false).0, None);
+        // In an ordinary range a gap doesn't hide the higher bids.
+        assert_eq!(
+            search(1, 13, &|bid| bid <= 6 || (9..=10).contains(&bid)).0,
+            Some(10)
+        );
+        assert_eq!(search(5, 3, &|_| true), (Some(5), 1));
+        assert_eq!(search(5, 3, &|_| false), (None, 1));
     }
 
     #[test]

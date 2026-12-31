@@ -981,6 +981,66 @@ fn ai_counts_the_life_a_bid_costs_its_bidder() {
     }
 }
 
+const AVATAR: &str = "Serra Avatar's power and toughness are each equal to your life total.\n\
+    When Serra Avatar is put into a graveyard from anywhere, shuffle it into its owner's library.";
+
+// Serra Avatar is worth a million life to P1, who loses twice what it bids. Playing out every
+// amount from the top would take half a million copies of the game.
+#[test]
+fn ai_finds_its_bid_without_playing_out_every_amount() {
+    let mut s = table(2);
+    s.with_life(P0, 1_000_000);
+    s.with_life(P1, 1_000_000);
+    s.add_creature_from_oracle(P0, "Bloodletter of Aclazotz", 2, 4, BLOODLETTER);
+    let (mut r, avatar) = auctioned_avatar(s, 0);
+    assert_eq!(ai_bids(&r), [None, Some(499_999)]);
+    bid(&mut r, P1, Some(499_999));
+    bid(&mut r, P0, None);
+    assert_eq!(r.life(P1), 2);
+    assert_eq!(r.state().objects[&avatar].controller, P1);
+}
+
+// Serra Avatar has 7 damage marked on it. A bid of 7 leaves P1 at 7 life and the Avatar dead, but
+// after a bid of 9 P1 has 5 life, and Gavony Ironwright gives the Avatar 4 more toughness.
+#[test]
+fn ai_finds_a_bid_worth_making_above_one_that_is_not() {
+    const IRONWRIGHT: &str = "Fateful hour — As long as you have 5 or less life, other creatures \
+        you control get +1/+4.";
+    for (paid, ends_in) in [
+        (6, Zone::Battlefield),
+        (7, Zone::Graveyard),
+        (8, Zone::Graveyard),
+        (9, Zone::Battlefield),
+        (10, Zone::Battlefield),
+        (11, Zone::Graveyard),
+    ] {
+        let mut s = table(2);
+        s.with_life(P1, 14);
+        s.add_creature_from_oracle(P1, "Gavony Ironwright", 1, 4, IRONWRIGHT);
+        let (mut r, avatar) = auctioned_avatar(s, 7);
+        assert_eq!(ai_bids(&r), [None, Some(10)]);
+        bid(&mut r, P1, Some(paid));
+        bid(&mut r, P0, None);
+        assert_eq!(r.life(P1), 14 - paid as i32);
+        assert_eq!(r.state().objects[&avatar].zone, ends_in, "bid of {paid}");
+    }
+}
+
+/// P0 has cast Illicit Auction for its own Serra Avatar, and P1 is the next to bid.
+fn auctioned_avatar(mut s: GameScenario, damage: u32) -> (GameRunner, ObjectId) {
+    let avatar = s
+        .add_creature_from_oracle(P0, "Serra Avatar", 0, 0, AVATAR)
+        .with_damage_marked(damage)
+        .id();
+    let spell = s
+        .add_spell_to_hand_from_oracle(P0, "Illicit Auction", false, AUCTION)
+        .id();
+    let mut r = s.build();
+    r.cast(spell).target_object(avatar).commit();
+    r.resolve_top();
+    (r, avatar)
+}
+
 // Words of Worship gives P1 5 life instead of its first draw, after it has paid for the bid. The
 // other three cards are worth 6 life to it.
 #[test]
