@@ -1775,6 +1775,10 @@
       "subtitleReveal": "Wybierz kartę do ujawnienia lub odmów",
       "subtitleChoose": "Wybierz kartę",
       "subtitleRevealAnyNumber": "Wybierz dowolną liczbę kart do ujawnienia",
+      "subtitleRevealCount_one": "Wybierz {{count}} kartę do ujawnienia",
+      "subtitleRevealCount_few": "Wybierz {{count}} karty do ujawnienia",
+      "subtitleRevealCount_many": "Wybierz {{count}} kart do ujawnienia",
+      "subtitleRevealCount_other": "Wybierz {{count}} karty do ujawnienia",
       "subtitleChooseCount": "Wybierz {{count}} kart"
     },
     "search": {
@@ -2749,6 +2753,7 @@
     "unitCounter": "znacznik {{counter}}",
     "unitDamage": "obrażeń",
     "unitLife": "życia",
+    "unitPrevention": "obrażeń do zapobieżenia",
     "title": "Rozdziel {{total}} {{unit}}",
     "subtitle": "Przydziel co najmniej 1 {{unit}} każdemu celowi. Pozostało: {{remaining}}",
     "subtitleAnyNumber": "Przydziel co najmniej 1 {{unit}} każdemu wybranemu, spośród dowolnej ich liczby. Pozostało: {{remaining}}"
@@ -2975,6 +2980,13 @@
       "lookAtTopPlayer_many": "Spójrz na {{count}} wierzchnich kart z biblioteki gracza {{player}}",
       "lookAtTopPlayer_other": "Spójrz na {{count}} wierzchnie karty z biblioteki gracza {{player}}"
     },
+    "searchQuestion": "Przeszukać twoją bibliotekę?",
+    "searchPlayerQuestion": "Przeszukać bibliotekę gracza {{player}}?",
+    "searchBasicQuestion": "Poszukać lądu podstawowego w twojej bibliotece?",
+    "searchBasicPlayerQuestion": "Poszukać lądu podstawowego w bibliotece gracza {{player}}?",
+    "search": "Przeszukaj twoją bibliotekę",
+    "searchPlayer": "Przeszukaj bibliotekę gracza {{player}}",
+    "dontSearch": "Nie szukaj",
     "shuffleQuestion": "Potasować twoją bibliotekę?",
     "shufflePlayerQuestion": "Potasować bibliotekę gracza {{player}}?",
     "keepOrder": "Zachowaj tę kolejność",
