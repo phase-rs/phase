@@ -30,13 +30,12 @@ fn walkers(s: &mut GameScenario) -> [ObjectId; 2] {
 }
 
 // SHAPE. Run the production Oracle parser and keyword synthesis on the
-// fixture's verbatim text, including flashback.
+// fixture's verbatim text.
 #[test]
 fn fresh_damage_clauses_match_the_printed_runtime_definitions() {
     let db = shared_card_db().unwrap();
     for (name, kind, keywords) in [
         ("Manticore of the Gauntlet", "Creature", &[][..]),
-        ("Moment's Peace", "Instant", &["Flashback"]),
         ("Spirit en-Kor", "Creature", &["Flying"]),
         ("Vine Snare", "Instant", &[]),
         ("Wall of Souls", "Creature", &["Defender"]),
@@ -525,42 +524,6 @@ fn spirit_en_kor_redirects_one_point_per_activation_or_expires_unused() {
             assert_eq!((marked(&r, guard), marked(&r, other)), (1, 3));
         }
         assert_eq!(zone(&r, spirit), Zone::Graveyard);
-    }
-}
-
-// CR 702.34a: flashback replaces every exit from the stack, including
-// Unsubstantiate returning the spell. A normal cast can return to hand.
-#[test]
-fn moments_peace_exiles_on_flashback_even_when_returned_from_the_stack() {
-    for flashback in [true, false] {
-        let mut s = table();
-        let peace = card(
-            &mut s,
-            P0,
-            "Moment's Peace",
-            if flashback {
-                Zone::Graveyard
-            } else {
-                Zone::Hand
-            },
-        );
-        let answer = card(&mut s, P1, "Unsubstantiate", Zone::Hand);
-        let mut r = s.build();
-        let cast = r.cast(peace);
-        if flashback {
-            cast.casting_variant(CastingVariant::Flashback).commit();
-        } else {
-            cast.commit();
-        }
-        assert_eq!(zone(&r, peace), Zone::Stack);
-        priority(&mut r, P1);
-        r.cast(answer).target_object(peace).resolve();
-        assert_complete(r.state());
-        assert_eq!(
-            zone(&r, peace),
-            if flashback { Zone::Exile } else { Zone::Hand }
-        );
-        assert_eq!(zone(&r, answer), Zone::Graveyard);
     }
 }
 

@@ -1089,6 +1089,7 @@ face = [
   { key = "molten disaster", class = "condition_wrong", clauses = ["If this spell was kicked, it has split second."] },
   { key = "moment of reckoning", class = "wrong_count", clauses = ["Choose up to four."] },
   { key = "moment of truth", class = "missing_effect", clauses = ["Put one of those cards into your hand, one into your graveyard, and one on the bottom of your library."] },
+  { key = "moment's peace", class = "wrong_object", clauses = ["Prevent all combat damage that would be dealt this turn."] },
   { key = "monk class", class = "condition_wrong", clauses = ["For as long as it remains exiled, it has \"You may cast this card from exile as long as you've cast another spell this turn.\""] },
   { key = "monsoon", class = "wrong_player", clauses = ["and this enchantment deals X damage to the player, where X is the number of Islands tapped this way."] },
   { key = "moonlight bargain", class = "wrong_object", clauses = ["For each card, put that card into your graveyard unless you pay 2 life.", "Then put the rest into your hand."] },

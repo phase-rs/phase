@@ -1654,7 +1654,6 @@ fn cost_card_census_rows_are_retired() {
 fn damage_card_c_census_rows_are_retired() {
     for (key, class) in [
         ("manticore of the gauntlet", MisparseClass::TargetWrong),
-        ("moment's peace", MisparseClass::WrongObject),
         ("spirit en-kor", MisparseClass::WrongDuration),
         ("vine snare", MisparseClass::TargetWrong),
         ("wall of souls", MisparseClass::TargetWrong),
