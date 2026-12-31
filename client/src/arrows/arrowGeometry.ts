@@ -46,11 +46,10 @@ const LONGEST_BOW = 80;
  *  0 on the other side. The last two go past the full bend: a later choice wins only where it
  *  leaves less in the way than every earlier one. */
 const BOW_CHOICES = [0, 0.3, -0.3, 0.6, -0.6, 1, -1, 1.2, -1.2];
-/** A curve is cut into this many straight stretches to test what it meets. A stretch of a
- *  quadratic lies at most |B''| h^2 / 8 from it, with |B''| = 4 times the control point's
- *  distance from the chord's middle; that distance is at most 1.2 * LONGEST_BOW = 96 px, so
- *  with 16 stretches a stretch stays within 4 * 96 / (8 * 16^2) = 0.19 px of the curve. */
-const BOW_STRETCHES = 16;
+/** The screen's edge is looked for in at least this many points of a curve, and on a long one
+ *  every few pixels. */
+const BOW_SAMPLES = 60;
+const BOW_SAMPLE_GAP = 8;
 const CROSSING_SAMPLES = 10;
 /** What a bow costs, next to crossing one name: leaving the screen and crossing another arrow. */
 const COST = { edge: 100, arrow: 1.5 };
@@ -374,15 +373,37 @@ function cross(one: readonly Point[], other: readonly Point[]): boolean {
   return false;
 }
 
-/** Whether the straight stretch from `(ax, ay)` to `(bx, by)` meets the box that lies from
- *  `-hw` to `hw` across and `-hh` to `hh` down, both in the box's own frame: no gap along
- *  either of its axes, and none along the stretch's own normal. */
-function stretchMeetsBox(ax: number, ay: number, bx: number, by: number, hw: number, hh: number): boolean {
-  if (Math.max(ax, bx) < -hw || Math.min(ax, bx) > hw) return false;
-  if (Math.max(ay, by) < -hh || Math.min(ay, by) > hh) return false;
-  const dx = bx - ax;
-  const dy = by - ay;
-  return Math.abs(dx * ay - dy * ax) <= hw * Math.abs(dy) + hh * Math.abs(dx);
+/** Whether a quadratic curve reaches one of the two sides `a = ±half` of a box where its other
+ *  coordinate `b` is within `otherHalf`. */
+function reachesSide(
+  a0: number, a1: number, a2: number, half: number,
+  b0: number, b1: number, b2: number, otherHalf: number,
+): boolean {
+  const square = a0 - 2 * a1 + a2;
+  const linear = 2 * (a1 - a0);
+  for (const side of [-half, half]) {
+    const constant = a0 - side;
+    const discriminant = linear * linear - 4 * square * constant;
+    if (discriminant < 0) continue;
+    // The form of the roots that stays exact when `square` is nearly zero; a root that does
+    // not exist comes out infinite or NaN, and neither is within 0 to 1.
+    const q = -(linear + (linear < 0 ? -1 : 1) * Math.sqrt(discriminant)) / 2;
+    for (const t of [q / square, constant / q]) {
+      if (t >= 0 && t <= 1
+        && Math.abs((1 - t) * (1 - t) * b0 + 2 * (1 - t) * t * b1 + t * t * b2) <= otherHalf) return true;
+    }
+  }
+  return false;
+}
+
+/** Whether a curve meets the box from `-hw` to `hw` across and `-hh` to `hh` down, its three
+ *  points given in the box's own frame: it starts inside, or reaches one of the sides. */
+function curveMeetsBox(
+  x0: number, y0: number, x1: number, y1: number, x2: number, y2: number, hw: number, hh: number,
+): boolean {
+  return (Math.abs(x0) <= hw && Math.abs(y0) <= hh)
+    || reachesSide(x0, x1, x2, hw, y0, y1, y2, hh)
+    || reachesSide(y0, y1, y2, hh, x0, x1, x2, hw);
 }
 
 /** How a new arrow bends: the choice in BOW_CHOICES with the least cost for the names, the
@@ -411,40 +432,31 @@ export function chooseBow(
       x, y, halfWidth: width / 2, halfHeight: height / 2, cos: Math.cos(turn), sin: Math.sin(turn),
     }));
   const side = tip.x >= from.x ? 1 : -1;
+  const samples = Math.max(BOW_SAMPLES, Math.ceil(length / BOW_SAMPLE_GAP));
   let best = { bow: 0, cost: Infinity };
   for (const choice of BOW_CHOICES) {
     const bow = choice * full * side;
     const curve = curveOf(from, tip, bow);
-    const { bend } = curve;
-    const start = curve.from;
-    const end = curve.tip;
     const crossed = new Set<unknown>();
     let leaves = false;
-    let ax = start.x;
-    let ay = start.y;
-    for (let i = 1; i <= BOW_STRETCHES; i++) {
-      const share = i / BOW_STRETCHES;
-      const rest = 1 - share;
-      const bx = rest * rest * start.x + 2 * rest * share * bend.x + share * share * end.x;
-      const by = rest * rest * start.y + 2 * rest * share * bend.y + share * share * end.y;
-      if (i < BOW_STRETCHES && (bx < SCREEN_MARGIN || by < SCREEN_MARGIN
-        || bx > window.innerWidth - SCREEN_MARGIN || by > window.innerHeight - SCREEN_MARGIN)) {
+    for (let i = 1; i < samples; i++) {
+      const point = pointOn(curve, i / samples);
+      if (point.x < SCREEN_MARGIN || point.y < SCREEN_MARGIN
+        || point.x > window.innerWidth - SCREEN_MARGIN || point.y > window.innerHeight - SCREEN_MARGIN) {
         leaves = true;
       }
-      for (const label of others) {
-        if (crossed.has(label)) continue;
-        const dx0 = ax - label.x;
-        const dy0 = ay - label.y;
-        const dx1 = bx - label.x;
-        const dy1 = by - label.y;
-        if (stretchMeetsBox(
-          dx0 * label.cos + dy0 * label.sin, dy0 * label.cos - dx0 * label.sin,
-          dx1 * label.cos + dy1 * label.sin, dy1 * label.cos - dx1 * label.sin,
-          label.halfWidth, label.halfHeight,
-        )) crossed.add(label);
-      }
-      ax = bx;
-      ay = by;
+    }
+    for (const label of others) {
+      const { cos, sin } = label;
+      const [x0, y0] = [curve.from.x - label.x, curve.from.y - label.y];
+      const [x1, y1] = [curve.bend.x - label.x, curve.bend.y - label.y];
+      const [x2, y2] = [curve.tip.x - label.x, curve.tip.y - label.y];
+      if (curveMeetsBox(
+        x0 * cos + y0 * sin, y0 * cos - x0 * sin,
+        x1 * cos + y1 * sin, y1 * cos - x1 * sin,
+        x2 * cos + y2 * sin, y2 * cos - x2 * sin,
+        label.halfWidth, label.halfHeight,
+      )) crossed.add(label);
     }
     const middle = middleOf(curve);
     const cost = crossed.size

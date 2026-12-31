@@ -244,13 +244,23 @@ describe("chooseBow", () => {
 
   it("finds a thin name between the points of a long arrow", () => {
     const [longFrom, longTip] = [{ x: 200, y: 30 }, { x: 200, y: 730 }];
-    // Six pixels tall, between the curve's points at y = 380 and y = 423.75 (the old
-    // sampling's 380 and 387.95 too): a check of points alone would let the straight arrow by.
+    // Six pixels tall, between points of the curve taken every 8 px (y = 380 and 387.95):
+    // a check of points alone would let the straight arrow by.
     const label: Label = { x: 200, y: 384, width: 50, height: 6, turn: 0, ids: ["7"] };
     expect(crossed(0, [label], longFrom, longTip)).not.toHaveLength(0);
     const chosen = chooseBow(longFrom, longTip, [label], [], []);
     expect(chosen).toBeCloseTo(fullBow(700));
     expect(crossed(chosen, [label], longFrom, longTip)).toHaveLength(0);
+  });
+
+  it("takes a bend that only just clears a name", () => {
+    const narrow: Label = { x: 200, y: 400, width: 10, height: 10, turn: 0, ids: ["7"] };
+    // The 30% bend passes 0.02 px left of this one, on the side the straight line is on:
+    // straight stretches between points of that curve would cut into it.
+    const beside: Label = { x: 190.067, y: 418.75, width: 4, height: 1, turn: 0, ids: ["8"] };
+    const chosen = chooseBow(from, tip, [narrow, beside], [], []);
+    expect(chosen).toBeCloseTo(0.3 * fullBow(600));
+    expect(crossed(chosen, [narrow, beside])).toHaveLength(0);
   });
 
   it("needs the deeper step when the first one still crosses the name", () => {
