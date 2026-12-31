@@ -6,6 +6,7 @@ use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, HighBid, WaitingFor};
 use engine::types::identifiers::ObjectId;
+use engine::types::mana::{ManaType, ManaUnit};
 use engine::types::phase::{Phase, TurnDirection};
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
@@ -27,6 +28,8 @@ const ANGEL: &str = "Flying\nYou can't lose the game and your opponents can't wi
 const MANIAC: &str =
     "If you would draw a card while your library has no cards in it, you win the game instead.";
 const BLOODLETTER: &str = "Flying\nIf an opponent would lose life during your turn, they lose twice that much life instead. (Damage causes loss of life.)";
+const WORDS: &str = "{1}: The next time you would draw a card this turn, you gain 5 life instead.";
+const WIND: &str = "Target player's life total becomes 20.";
 const REVITALIZE: &str = "You gain 3 life.\nDraw a card.";
 
 fn table(n: u8) -> GameScenario {
@@ -956,8 +959,10 @@ fn ai_counts_the_life_a_bid_costs_its_bidder() {
         (vec![angel], [1, 20], vec![None, Some(8)]),
         (vec![], [2, 20], vec![None, Some(8)]),
         (vec![], [20, 5], vec![None, Some(4)]),
-        // P1 loses twice what it bids, so a bid of 5 would kill it.
-        (vec![bloodletter], [20, 10], vec![None, Some(4)]),
+        // P1 loses twice what it bids, and the cards are worth 8 life to it.
+        (vec![bloodletter], [20, 20], vec![None, Some(4)]),
+        // Here a bid of 4 would cost P1 its last 8 life.
+        (vec![bloodletter], [20, 8], vec![None, Some(3)]),
         (vec![bloodletter], [20, 4], vec![None]),
     ] {
         let mut r = opened_reward(&creatures, [8, 8], life);
@@ -965,12 +970,110 @@ fn ai_counts_the_life_a_bid_costs_its_bidder() {
         if life[0] == 1 && creatures.is_empty() {
             bid(&mut r, P1, None);
             assert!(won_by(&r, P1));
-        } else if creatures == [bloodletter] && life[1] == 10 {
-            bid(&mut r, P1, Some(4));
+        } else if let ([(P0, "Bloodletter of Aclazotz", _)], Some(&most @ Some(paid))) =
+            (creatures.as_slice(), bids.last())
+        {
+            bid(&mut r, P1, most);
             bid(&mut r, P0, None);
-            assert_eq!(r.life(P1), 2);
+            assert_eq!(r.life(P1), life[1] - 2 * paid as i32);
+            assert_eq!(r.state().players[1].hand.len(), 4);
         }
     }
+}
+
+// Words of Worship gives P1 5 life instead of its first draw, after it has paid for the bid. The
+// other three cards are worth 6 life to it.
+#[test]
+fn ai_does_not_pay_more_for_a_prize_that_gives_life_back() {
+    for (doubled, opening, bids) in [
+        (true, 1, vec![None, Some(3)]),
+        (false, 1, vec![None, Some(6)]),
+        (false, 6, vec![None]),
+    ] {
+        let mut s = table(2);
+        if doubled {
+            s.add_creature_from_oracle(P0, "Bloodletter of Aclazotz", 2, 4, BLOODLETTER);
+        }
+        let words = s
+            .add_enchantment_from_oracle(P1, "Words of Worship", WORDS)
+            .id();
+        let mana = ManaUnit::new(ManaType::Colorless, ObjectId(0), false, vec![]);
+        s.with_mana_pool(P1, vec![mana]);
+        let spell = s
+            .add_spell_to_hand_from_oracle(P0, "Pain's Reward", false, REWARD)
+            .id();
+        let mut r = s.build();
+        r.cast(spell).commit();
+        r.act(GameAction::PassPriority).unwrap();
+        r.act(GameAction::ActivateAbility {
+            source_id: words,
+            ability_index: 0,
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .unwrap();
+        r.resolve_top();
+        r.resolve_top();
+        bid(&mut r, P0, Some(opening));
+        assert_eq!(ai_bids(&r), bids, "{doubled} {opening}");
+        if let Some(&most @ Some(paid)) = bids.last() {
+            bid(&mut r, P1, most);
+            bid(&mut r, P0, None);
+            let lost = if doubled { 2 * paid } else { paid };
+            assert_eq!(r.state().players[1].life_lost_this_turn, lost);
+            assert_eq!(r.life(P1), 20 - lost as i32 + 5);
+            assert_eq!(r.state().players[1].hand.len(), 3);
+        }
+    }
+}
+
+// The largest bid fills P1's count of life lost this turn. After Blessed Wind it has life to lose
+// again, and the next bid is no freer for it.
+#[test]
+fn ai_counts_a_bid_after_the_largest_life_loss() {
+    let mut s = table(2);
+    s.add_creature_from_oracle(P1, "Platinum Angel", 4, 4, ANGEL);
+    let rewards = [(); 2].map(|_| {
+        s.add_spell_to_hand_from_oracle(P0, "Pain's Reward", false, REWARD)
+            .id()
+    });
+    let wind = s
+        .add_spell_to_hand_from_oracle(P0, "Blessed Wind", false, WIND)
+        .id();
+    let mut r = s.build();
+    r.cast(rewards[0]).commit();
+    r.resolve_top();
+    bid(&mut r, P0, Some(1));
+    bid(&mut r, P1, Some(u32::MAX));
+    bid(&mut r, P0, None);
+    r.cast(wind).target_player(P1).resolve();
+    assert_eq!(r.life(P1), 20);
+    assert_eq!(r.state().players[1].life_lost_this_turn, u32::MAX);
+    r.cast(rewards[1]).commit();
+    r.resolve_top();
+    bid(&mut r, P0, Some(1));
+    assert_eq!(ai_bids(&r), [None, Some(8)]);
+}
+
+// P0 would win the game by drawing, and P1 loses twice what it bids. P1 pays what the cards are
+// worth to it while it can, and then the least that keeps it in the game.
+#[test]
+fn ai_pays_more_than_the_cards_are_worth_only_to_stay_in_the_game() {
+    let creatures = [
+        (P0, "Laboratory Maniac", MANIAC),
+        (P0, "Bloodletter of Aclazotz", BLOODLETTER),
+    ];
+    let mut r = opened_reward(&creatures, [3, 8], [20, 20]);
+    assert_eq!(ai_bids(&r), [None, Some(4)]);
+    bid(&mut r, P1, Some(4));
+    bid(&mut r, P0, Some(5));
+    assert_eq!(ai_bids(&r), [None, Some(6)]);
+    let mut declined = GameRunner::from_state(r.state().clone());
+    bid(&mut declined, P1, None);
+    assert!(won_by(&declined, P0));
+    bid(&mut r, P1, Some(6));
+    bid(&mut r, P0, None);
+    assert_eq!(r.life(P1), 8);
+    assert_eq!(r.state().players[1].hand.len(), 4);
 }
 
 #[test]

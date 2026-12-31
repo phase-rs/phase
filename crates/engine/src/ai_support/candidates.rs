@@ -5013,28 +5013,41 @@ fn auction_cap(
     let life = team_life_total(state, player);
     let affordable = |worth: u32| worth.min(life.saturating_sub(1).max(0) as u32);
     let declining = high.map_or_else(|| AuctionResult::Worth(worth(state)), result);
+    // What the bid really costs: a replacement can raise it (CR 614.6), and life the prize gives
+    // back later (CR 608.2c) doesn't lower it. The count starts at 0, since it can't pass the
+    // largest `u32`.
+    let mut uncounted = state.clone();
+    for p in &mut uncounted.players {
+        p.life_lost_this_turn = 0;
+    }
+    let life_lost = |amount| {
+        preview_winning_bid(&uncounted, own_bid(amount)).map_or(u32::MAX, |after| {
+            let ours = after.players.iter().filter(|p| ours(p.id));
+            ours.map(|p| p.life_lost_this_turn)
+                .fold(0, u32::saturating_add)
+        })
+    };
     // Nobody can top this bid. It costs nothing when the life total can't change (CR 101.2).
     let highest = raise(u32::MAX);
-    let highest_is_free = || {
-        preview_winning_bid(state, own_bid(u32::MAX))
-            .is_some_and(|after| team_life_total(&after, player) >= life)
-    };
-    let most = match (raise(next_bid), declining) {
+    let (value, decides_who_loses) = match (raise(next_bid), declining) {
         (winning, declining) if winning <= declining => return 0,
         // The game ends before the bidder's life total matters.
         _ if highest == AuctionResult::Win => return u32::MAX,
-        _ if highest > declining && highest_is_free() => return u32::MAX,
-        (AuctionResult::Worth(won), AuctionResult::Worth(left)) => affordable(won - left),
+        _ if highest > declining && life_lost(u32::MAX) == 0 => return u32::MAX,
+        (AuctionResult::Worth(won), AuctionResult::Worth(left)) => (won - left, false),
         // Staying in the game is worth any life the bidder can do without.
         (_, AuctionResult::Loss) if highest > declining => return u32::MAX,
-        (AuctionResult::Worth(won), _) => affordable(won).max(next_bid),
+        (AuctionResult::Worth(won), _) => (won, true),
         // An opponent loses the game over this bid.
-        _ => next_bid,
+        _ => (0, true),
     };
-    // A replacement can make the bidder lose more life than the bid (CR 614.6).
-    (next_bid..=most)
+    let most = affordable(value);
+    (next_bid..=most.max(next_bid))
         .rev()
-        .find(|amount| raise(*amount) > declining)
+        .find(|&amount| {
+            (life_lost(amount) <= most || (decides_who_loses && amount == next_bid))
+                && raise(amount) > declining
+        })
         .unwrap_or(0)
 }
 
