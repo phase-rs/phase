@@ -584,6 +584,37 @@ fn a_shatterskull_smashing_v0_153_0_divided_by_x_deals_twice_x_or_is_refused() {
     assert_shares_refused(v0_153_0_save(board.runner.state(), &halves));
 }
 
+/// A save whose shares add up past `u32::MAX` is refused, also where they wrap to the
+/// divided amount. The same saves restore with the shares they were made with.
+#[test]
+fn a_save_whose_shares_overflow_is_refused() {
+    let mut smashing = shatterskull_smashing(6);
+    divide(&mut smashing.runner, 2, &shares(&smashing.walls, &[9, 3]));
+    let mut lightning = board("Arc Lightning", ARC_LIGHTNING, ManaCost::generic(3), 3);
+    announce(&mut lightning.runner, lightning.spell);
+    divide(&mut lightning.runner, 3, &shares(&lightning.walls, &[2, 1]));
+
+    for (board, wrapping, dealt) in [
+        (smashing, [u32::MAX, 13], [9, 3, 0]),
+        (lightning, [u32::MAX, 4], [2, 1, 0]),
+    ] {
+        let state = board.runner.state();
+        let wrapping = shares(&board.walls, &wrapping);
+        assert_shares_refused(v0_153_0_save(state, &wrapping));
+
+        let current = serde_json::to_value(PersistedGameState::capture(state.clone()))
+            .expect("the game serializes");
+        let mut overflowing = current.clone();
+        overflowing["state"]["stack"][0]["kind"]["data"]["ability"]["distribution"] =
+            serde_json::to_value(&wrapping).expect("the shares serialize");
+        assert_shares_refused(overflowing);
+
+        let mut runner = GameRunner::from_state(restore(current).expect("the save restores"));
+        runner.advance_until_stack_empty();
+        assert_eq!(marked(&runner, &board.walls), dealt);
+    }
+}
+
 /// v0.153.0 dealt the whole amount to each of several targets. A save it made while that
 /// damage waits for the order of two replacement effects is refused. A single target's
 /// damage is already right.
