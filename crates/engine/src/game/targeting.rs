@@ -17,6 +17,7 @@ use crate::types::identifiers::{
     ObjectId, ObjectIncarnationRef, TrackedSetId, TriggeringObjectRef,
 };
 use crate::types::keywords::{Keyword, ProtectionTarget};
+use crate::types::object_map::ObjectMap;
 use crate::types::player::PlayerId;
 use crate::types::resolution::CapturedDeclarationPayload;
 use crate::types::statics::{targeting_source_quality, ProhibitedTargeter};
@@ -933,11 +934,16 @@ pub fn check_fizzle(original_targets: &[TargetRef], legal_targets: &[TargetRef])
 /// The card at its old id may now be a legal target or a different spell.
 fn departed_spell_view(state: &GameState, record: &DepartedStackSpell) -> Box<GameState> {
     let mut view = Box::new(state.clone());
+    install_departed_spell(&mut view, record.clone());
+    view
+}
+
+fn install_departed_spell(view: &mut GameState, record: DepartedStackSpell) {
     let id = ObjectId(view.next_object_id);
     view.next_object_id += 1;
-    let mut object = (*record.object).clone();
+    let mut object = *record.object;
     object.id = id;
-    let mut entry = record.entry.clone();
+    let mut entry = record.entry;
     if entry.source_id == entry.id {
         entry.source_id = id;
     }
@@ -958,7 +964,6 @@ fn departed_spell_view(state: &GameState, record: &DepartedStackSpell) -> Box<Ga
     }
     view.objects.insert(id, object);
     view.stack.push_back(entry);
-    view
 }
 
 /// CR 608.2h + CR 707.10d: One view of a departed original for a whole population scan.
@@ -989,6 +994,62 @@ pub(crate) fn with_triggering_spell_entry<T>(
         }
         TriggeringSpell::Gone => None,
     }
+}
+
+/// Puts back everything `install_departed_spell` changes when it goes out of
+/// scope, on every exit. The saved collections are the persistent originals,
+/// so their sharing and order come back too.
+struct SpellViewGuard<'a> {
+    state: &'a mut GameState,
+    /// `Some` until `drop` hands the saved values back by assignment.
+    saved: Option<SavedSpellView>,
+}
+
+/// What `install_departed_spell` replaces on the state.
+struct SavedSpellView {
+    objects: ObjectMap,
+    stack: im::Vector<StackEntry>,
+    event: Option<GameEvent>,
+    next_object_id: u64,
+}
+
+impl Drop for SpellViewGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(saved) = self.saved.take() {
+            self.state.objects = saved.objects;
+            self.state.stack = saved.stack;
+            self.state.current_trigger_event = saved.event;
+            self.state.next_object_id = saved.next_object_id;
+        }
+    }
+}
+
+/// CR 608.2h + CR 707.10d: Borrow the state for one assignment without
+/// cloning the whole game for each copy.
+pub(crate) fn with_triggering_spell_entry_in_place<T>(
+    state: &mut GameState,
+    read: impl FnOnce(&GameState, &StackEntry) -> T,
+) -> Option<T> {
+    let record = match triggering_spell(state)? {
+        TriggeringSpell::OnStack(entry) => return Some(read(state, entry)),
+        TriggeringSpell::Gone => return None,
+        TriggeringSpell::Departed(record) => record.clone(),
+    };
+    let guard = SpellViewGuard {
+        saved: Some(SavedSpellView {
+            objects: state.objects.clone(),
+            stack: state.stack.clone(),
+            event: state.current_trigger_event.clone(),
+            next_object_id: state.next_object_id,
+        }),
+        state,
+    };
+    install_departed_spell(guard.state, record);
+    guard
+        .state
+        .stack
+        .back()
+        .map(|entry| read(guard.state, entry))
 }
 
 /// CR 707.10d: True when the triggering spell could take `candidate_id` at
