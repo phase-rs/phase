@@ -3490,6 +3490,15 @@ mod tests {
                 takes(1, &[], &["Sacred Foundry", "Venerable Lammasu"]),
                 // 1 pays for the Lammasu, but the land may be shown a Plains, a choice not made here.
                 takes(18, &[], &["Port Town", "Plains", "Venerable Lammasu"]),
+                // 6 pay for all, but the land comes in untapped only at 13 life, and what it pays for
+                // then is not tried.
+                takes(18, &["Plains"], &["Abandoned Campground", "Serra Angel"]),
+                takes(
+                    13,
+                    &[],
+                    &["Abandoned Campground", "Venerable Lammasu", COLOSSUS],
+                )
+                .life(15),
             ]);
         }
 
@@ -3736,7 +3745,10 @@ mod tests {
                 takes(7, &["Plains", "Mountain"], &["Blaze", COLOSSUS]).against(WALL),
                 takes(1, &["Mountain"], &["Torch Breath"]).against(&["Ugin, the Spirit Dragon"]),
                 takes(4, TWO, &["Rolling Thunder"]).against(WALL),
+                // An even division needs 7, but the engine offers a free one (#13076).
                 takes(4, TWO, &["Fireball"]).against(WALL),
+                // 4 kill the Shaman, but P1 can take them all.
+                takes(7, &["Mountain"], &["Blaze"]).life(9),
             ]);
         }
 
@@ -3766,7 +3778,7 @@ mod tests {
             ]);
         }
 
-        /// Each X is asked for at sixteen Mountains, with no loop to pay for it.
+        /// Each X is asked for at sixteen lands, with no loop to pay for it.
         #[test]
         fn x_outside_a_loop_stops_where_a_greater_one_does_no_more() {
             let db = shared_integration_card_db();
@@ -3775,11 +3787,13 @@ mod tests {
                 ("Blaze", WALL, 15, 9),
                 ("Torch Breath", &["Ugin, the Spirit Dragon"], 15, 7),
                 ("Goblin Negotiation", WALL, 14, 14),
+                // Its target is chosen after X, and may be P1.
+                ("Worldsoul's Rage", &["Llanowar Elves"], 14, 14),
             ] {
                 let mut scenario = GameScenario::new();
                 scenario.at_phase(Phase::PreCombatMain);
-                for _ in 0..16 {
-                    scenario.add_real_card(P0, "Mountain", Zone::Battlefield, db);
+                for land in ["Mountain"; 15].iter().chain(&["Forest"]) {
+                    scenario.add_real_card(P0, land, Zone::Battlefield, db);
                 }
                 for card in theirs {
                     scenario.add_real_card(P1, card, Zone::Battlefield, db);

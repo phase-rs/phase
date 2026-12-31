@@ -59,7 +59,7 @@ use crate::policies::strategy_helpers::{cmp_sacrifice, sacrifice_key};
 
 use crate::policies::tutor::score_search_choice_selection;
 use crate::policies::{x_payment, PolicyId, PolicyRegistry, PolicyVerdict, XPayment};
-use crate::reach::loop_price::{self, Work};
+use crate::reach::loop_price::{self, Work, MOST_WORK_BESIDE_SEARCH};
 use crate::session::{AiSession, OwedSteps};
 use crate::tactical_gate::{gate_candidates_in_sweep, gate_prepared_candidates};
 use crate::threat_profile::{
@@ -827,7 +827,8 @@ fn choose_action_with_session_inner(
     // Mana past the X that takes out all it can buys nothing; life is weighed by the score.
     if ranks_x(&chosen) {
         if let GameAction::ChooseX { value } = &mut chosen {
-            *value = loop_price::x_end(state, ai_player, *value, &Work::new()).unwrap_or(*value);
+            let work = Work::new(MOST_WORK_BESIDE_SEARCH);
+            *value = loop_price::x_end(state, ai_player, *value, &work).unwrap_or(*value);
         }
     }
     arm_certified_fetch_prompt(&chosen, ai_player, session);

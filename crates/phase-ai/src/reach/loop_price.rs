@@ -56,6 +56,9 @@ const MOST_MATCHED: u32 = 20;
 /// The work one offer may cost. An action on a copy of a small game costs twenty.
 const MOST_WORK: u32 = 76_000;
 
+/// The work an X outside a loop may cost: a quarter, as it comes on top of the search's own time.
+pub(crate) const MOST_WORK_BESIDE_SEARCH: u32 = 19_000;
+
 /// How many frames before the last one walked are kept.
 const KEPT: usize = 8;
 
@@ -69,12 +72,12 @@ const FIRST_MADE: u64 = 1 << 32;
 /// An offer has something that can't be tried in full; [`priced_count`] says what it gets.
 struct NotInFull;
 
-/// What is left of the work one offer may cost; `None` once something cost more than was left.
+/// What is left of the work allowed; `None` once something cost more than was left.
 pub(crate) struct Work(Cell<Option<u32>>);
 
 impl Work {
-    pub(crate) fn new() -> Self {
-        Work(Cell::new(Some(MOST_WORK)))
+    pub(crate) fn new(most: u32) -> Self {
+        Work(Cell::new(Some(most)))
     }
 
     fn is_out(&self) -> bool {
@@ -109,7 +112,7 @@ impl Work {
 /// The count at which `player` declares its offer of `most` repetitions, or `None` when it has no
 /// use for one.
 pub(crate) fn priced_count(offer: &GameState, player: PlayerId, most: u32) -> Option<u32> {
-    let work = Work::new();
+    let work = Work::new(MOST_WORK);
     let mut goals = Goals::default();
     let table = Table::of(offer, player, most as usize, &work, &mut goals);
     let count = match table.and_then(|table| table.count()) {
@@ -532,7 +535,12 @@ impl<'a> Table<'a> {
             match finish(state, self.player, play.clone(), &mut answers, self.work) {
                 Err(Stop::Unknown) if !pays_for_nothing(state, play) => return Err(NotInFull),
                 Err(_) => {}
-                Ok(made) if shows_hidden_cards(state, &made.state) => return Err(NotInFull),
+                Ok(made)
+                    if shows_hidden_cards(state, &made.state)
+                        || comes_in_ready_at_less_life(&made.state, play) =>
+                {
+                    return Err(NotInFull)
+                }
                 Ok(mut made) => {
                     made.left = made.state.players[self.player.0 as usize].mana_pool.total();
                     made.state = self.renewed(made.state);
@@ -650,6 +658,16 @@ fn pays_for_nothing(state: &GameState, play: &GameAction) -> bool {
     acting.all(|source| source == *object_id)
         && (after.objects.get(object_id))
             .is_some_and(|land| land.zone == Zone::Battlefield && land.tapped)
+}
+
+/// CR 614.1d: whether `play` left at `after` a tapped land that comes in untapped at less life, where
+/// it may pay for what no line begun here has.
+fn comes_in_ready_at_less_life(after: &GameState, play: &GameAction) -> bool {
+    let GameAction::PlayLand { object_id, .. } = play else {
+        return false;
+    };
+    (after.objects.get(object_id))
+        .is_some_and(|land| land.tapped && reads_life(&land.replacement_definitions))
 }
 
 /// CR 608.2c: whether `play` is an ability that does something else at one of its later uses.
@@ -1141,7 +1159,12 @@ pub(crate) fn x_end(
         return Err(Stop::Unknown);
     }
     let least = best.iter().map(|(left, _)| *left).min();
-    best.retain(|(left, _)| Some(*left) == least);
+    // A target chosen after X may be an opponent who survives it with less life the greater X is.
+    let hurts = |end: &GameState| {
+        (zip(&state.players, &end.players))
+            .any(|(was, is)| is_opponent(state, player, is.id) && is.life > 0 && is.life < was.life)
+    };
+    best.retain(|(left, end)| Some(*left) == least || hurts(end));
     // Which of two equally good targets the spell will take is chosen later.
     let keeps_all = |x: u32, same_rest: fn(&GameState, &GameState, PlayerId) -> bool| {
         let ends = ends(x).unwrap_or_default();

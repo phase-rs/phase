@@ -130,7 +130,7 @@ pub fn trigger_reads_players(object: &GameObject, trigger: &TriggerDefinition) -
 /// does, its condition, its cost, or when it may be used.
 pub fn reads_life(what: &impl Serialize) -> bool {
     /// How the ability types that read or exchange one are stored.
-    const NAMES: [&str; 8] = [
+    const NAMES: [&str; 9] = [
         "LifeTotal",
         "LifeTotalGE",
         "LifeAboveStarting",
@@ -139,6 +139,7 @@ pub fn reads_life(what: &impl Serialize) -> bool {
         "ExchangeLifeTotals",
         "ExchangeLifeWithStat",
         "RedistributeLifeTotals",
+        "UnlessPlayerLifeAtMost",
     ];
     fn is_named(value: &Value) -> bool {
         match value {
@@ -345,11 +346,12 @@ mod tests {
             "Cecil, Dark Knight",
             "Avatar of Hope",
             "Death's Shadow",
+            "Abandoned Campground",
         ];
         let others = ["Lotus Cobra", "Serra Angel", "Murasa Ranger"];
         let run = board(&[], &[], &[&readers[..], &others].concat());
         let reads = |name: &&str| reads_life(&run.state().objects[&id_of(&run, name)]);
-        assert_eq!(readers.each_ref().map(reads), [true; 5]);
+        assert_eq!(readers.each_ref().map(reads), [true; 6]);
         assert_eq!(others.each_ref().map(reads), [false; 3]);
     }
 
