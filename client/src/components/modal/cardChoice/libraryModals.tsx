@@ -1091,6 +1091,8 @@ export function RevealModal({ data }: { data: RevealChoice["data"] }) {
   const exactCount =
     data.cardinality === "AnyNumber" ? null : (data.cardinality?.Exactly.count ?? 1);
   const isAnyNumber = exactCount === null;
+  // CR 701.20a: the hand's owner picks which cards to reveal; nothing is shown yet.
+  const selectsCardsToReveal = data.purpose === "SelectCardsToReveal";
   const canConfirm = exactCount === null || selected.length === exactCount;
 
   const handleConfirm = useCallback(() => {
@@ -1124,18 +1126,20 @@ export function RevealModal({ data }: { data: RevealChoice["data"] }) {
   return (
     <ChoiceOverlay
       title={
-        isOptional || isAnyNumber
+        isOptional || isAnyNumber || selectsCardsToReveal
           ? t("cardChoice.reveal.titleReveal")
           : t("cardChoice.reveal.titleOpponentHand")
       }
       subtitle={
         isAnyNumber
           ? t("cardChoice.reveal.subtitleRevealAnyNumber")
-          : isOptional
-            ? t("cardChoice.reveal.subtitleReveal")
-            : exactCount === 1
-              ? t("cardChoice.reveal.subtitleChoose")
-              : t("cardChoice.reveal.subtitleChooseCount", { count: exactCount })
+          : selectsCardsToReveal
+            ? t("cardChoice.reveal.subtitleRevealCount", { count: exactCount })
+            : isOptional
+              ? t("cardChoice.reveal.subtitleReveal")
+              : exactCount === 1
+                ? t("cardChoice.reveal.subtitleChoose")
+                : t("cardChoice.reveal.subtitleChooseCount", { count: exactCount })
       }
       footer={
         // Two 320px buttons are wider than the 576px a short screen's footer keeps clear of the
