@@ -1208,7 +1208,10 @@ pub(crate) struct DeliveryCtx {
 /// Establishment is exclusive to the cast pathway (`finalize_cast_to_stack`),
 /// so the gate makes effect-driven puts (Reanimate class) structurally unable
 /// to resurrect stale cast provenance.
-struct CastLinkSnapshot {
+///
+/// The CR 614.12 projection of the entrant
+/// (`filter::BattlefieldEntrantProjection::for_battlefield_entry`) restores it the same way.
+pub(crate) struct CastLinkSnapshot {
     cast_from_zone: Option<Zone>,
     cast_controller: Option<PlayerId>,
     cast_timing_permission: Option<CastTimingPermission>,
@@ -1222,6 +1225,47 @@ struct CastLinkSnapshot {
     // emerge-sacrificed creature) is part of the cast-link family cleared on
     // entry; snapshot and restore it like the other members.
     cast_cost_paid_object: Option<CostPaidObjectSnapshot>,
+}
+
+impl CastLinkSnapshot {
+    /// Reads the cast link of the permanent spell `object_id` before it moves.
+    pub(crate) fn capture(state: &GameState, object_id: ObjectId) -> Option<Self> {
+        state.objects.get(&object_id).map(|obj| Self {
+            cast_from_zone: obj.cast_from_zone,
+            cast_controller: obj.cast_controller,
+            cast_timing_permission: obj.cast_timing_permission.map(|(p, _)| p),
+            kickers_paid: obj.kickers_paid.clone(),
+            gift_recipient: obj.gift_recipient,
+            additional_cost_payment_count: obj.additional_cost_payment_count,
+            additional_cost_payments: obj.additional_cost_payments.clone(),
+            convoked_creatures: obj.convoked_creatures.clone(),
+            cast_cost_paid_object: obj.cast_cost_paid_object.clone(),
+        })
+    }
+
+    /// Restores the link on the permanent the spell became.
+    pub(crate) fn restore(self, state: &mut GameState, object_id: ObjectId) {
+        let turn = state.turn_number;
+        zones::stamp_cast(state, object_id, |stamp| {
+            stamp.cast_from_zone = self.cast_from_zone;
+            stamp.cast_controller = self.cast_controller;
+            // CR 603.4: trigger conditions compare the stamp against the
+            // CURRENT turn (`triggers.rs` reads `(permission, turn)`), so
+            // re-stamp with the resolution turn — mirroring the
+            // `apply_pending_spell_resolution` restore. Cast turn and
+            // resolution turn are always equal (the stack empties before a
+            // turn ends), so this also preserves the captured value.
+            if let Some(permission) = self.cast_timing_permission {
+                stamp.cast_timing_permission = Some((permission, turn));
+            }
+            stamp.kickers_paid = self.kickers_paid;
+            stamp.gift_recipient = self.gift_recipient;
+            stamp.additional_cost_payment_count = self.additional_cost_payment_count;
+            stamp.additional_cost_payments = self.additional_cost_payments;
+            stamp.convoked_creatures = self.convoked_creatures;
+            stamp.cast_cost_paid_object = self.cast_cost_paid_object;
+        });
+    }
 }
 
 /// Result of a single zone-move attempt through the replacement pipeline.
@@ -13386,19 +13430,7 @@ fn deliver_replaced_batch_member(
         // resurrect stale cast provenance — its entry is a new object with no
         // cast linkage (CR 400.7, no exception applies).
         let cast_link = (from == Zone::Stack && to == Zone::Battlefield)
-            .then(|| {
-                state.objects.get(&object_id).map(|obj| CastLinkSnapshot {
-                    cast_from_zone: obj.cast_from_zone,
-                    cast_controller: obj.cast_controller,
-                    cast_timing_permission: obj.cast_timing_permission.map(|(p, _)| p),
-                    kickers_paid: obj.kickers_paid.clone(),
-                    gift_recipient: obj.gift_recipient,
-                    additional_cost_payment_count: obj.additional_cost_payment_count,
-                    additional_cost_payments: obj.additional_cost_payments.clone(),
-                    convoked_creatures: obj.convoked_creatures.clone(),
-                    cast_cost_paid_object: obj.cast_cost_paid_object.clone(),
-                })
-            })
+            .then(|| CastLinkSnapshot::capture(state, object_id))
             .flatten();
 
         // CR 731.3e (second clause): if a TOKEN merged permanent leaves the
@@ -13624,26 +13656,7 @@ fn deliver_replaced_batch_member(
         // convoke / cast-timing memory (the pre-pipeline stack.rs epilogue ran
         // after the counter blocks and was skipped by their early returns).
         if let Some(link) = cast_link {
-            let turn = state.turn_number;
-            zones::stamp_cast(state, object_id, |stamp| {
-                stamp.cast_from_zone = link.cast_from_zone;
-                stamp.cast_controller = link.cast_controller;
-                // CR 603.4: trigger conditions compare the stamp against the
-                // CURRENT turn (`triggers.rs` reads `(permission, turn)`), so
-                // re-stamp with the resolution turn — mirroring the
-                // `apply_pending_spell_resolution` restore. Cast turn and
-                // resolution turn are always equal (the stack empties before a
-                // turn ends), so this also preserves the captured value.
-                if let Some(permission) = link.cast_timing_permission {
-                    stamp.cast_timing_permission = Some((permission, turn));
-                }
-                stamp.kickers_paid = link.kickers_paid;
-                stamp.gift_recipient = link.gift_recipient;
-                stamp.additional_cost_payment_count = link.additional_cost_payment_count;
-                stamp.additional_cost_payments = link.additional_cost_payments;
-                stamp.convoked_creatures = link.convoked_creatures;
-                stamp.cast_cost_paid_object = link.cast_cost_paid_object;
-            });
+            link.restore(state, object_id);
         }
         // CR 707.10f + CR 608.3f: The is_copy→is_token flip for a resolving
         // permanent-spell copy now happens UPSTREAM in `stack.rs::resolve_top`,

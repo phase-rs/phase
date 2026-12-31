@@ -81,6 +81,8 @@ PARSER_BACKED_FIXTURE_CARDS = {
     "colfenor's urn",
     "danitha, sword of hope",
     "dawnhand dissident",
+    "de-evolve",
+    "demonic embrace",
     "doran, the siege tower",
     "drana, kalastria bloodchief",
     "efreet flamepainter",
