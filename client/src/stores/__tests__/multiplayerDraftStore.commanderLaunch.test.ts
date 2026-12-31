@@ -969,6 +969,7 @@ describe("multiplayerDraftStore Commander launch", () => {
     // stashed where the game route reads it.
     expect(podCommanderDeckPayload).toHaveBeenCalledTimes(1);
     const gameId = target.slice("/game/".length, target.indexOf("?"));
+    expect(vi.mocked(navigate).mock.calls[0]?.[1]).toStrictEqual({ state: { freshAiGameId: gameId } });
     expect(sessionStorage.getItem(`phase:draft-deck:${gameId}`)).toContain("Commander 0");
     const payload = JSON.parse(sessionStorage.getItem(`phase:draft-deck:${gameId}`)!);
     expect(payload.booster_pack_pool).toEqual(pool);

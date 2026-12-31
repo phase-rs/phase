@@ -18,6 +18,7 @@ import { useGameStore } from "../../stores/gameStore";
 import { FORMAT_DEFAULTS, useMultiplayerStore } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
 import { useUiStore } from "../../stores/uiStore";
+import { markPendingAutoUpdate } from "../../pwa/updateMarker";
 import { mockLocalPosition } from "../../test/factories/engineAdapterFactory";
 import { buildGameState, buildLegalActionsResult, buildManaPaymentWaitingFor } from "../../test/factories/gameStateFactory";
 import { GameProvider } from "../GameProvider";
@@ -515,6 +516,7 @@ describe("local GameProvider resume with usable installed state", () => {
     const onNoDeck = vi.fn();
     const refusal = "Player-resource change is not representable for player PlayerId(0)";
     io.nativeEnabled = route === "native fallback";
+    markPendingAutoUpdate();
     render(<GameProvider
       gameId={gameId}
       mode={io.nativeEnabled ? "ai" : "local"}

@@ -4972,6 +4972,7 @@ export const useMultiplayerDraftStore = create<
       navigate(
         `/game/${localGameId}?mode=ai&difficulty=${DRAFT_BOT_AI_SEAT.difficulty}` +
           `&format=CommanderDraft&players=${view.seats.length}&match=bo1&source=multiplayer`,
+        { state: { freshAiGameId: localGameId } },
       );
       return;
     }

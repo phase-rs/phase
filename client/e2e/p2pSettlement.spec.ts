@@ -80,7 +80,6 @@ for (const { failure, result } of [
     await expect(page.getByText(expected, { exact: true })).toBeVisible();
     await expect(page.getByRole("alertdialog")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Retry" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Home" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Game menu", includeHidden: true })).toHaveCount(0);
 
     expect(await page.evaluate(() => Reflect.get(globalThis, "retainedLocalResumeProof")())).toMatchObject({
@@ -99,6 +98,33 @@ for (const { failure, result } of [
     await expect(page.getByRole("button", { name: "Game menu" })).toBeVisible();
   });
 }
+
+test("a repeated resume refusal lets the second Back leave the game", async ({ page }) => {
+  await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));
+  await page.goto(proofUrl);
+  await page.waitForFunction(() => Reflect.has(globalThis, "openLocalResumeProof"));
+  const invalidAbilityKey = "unrecognized ability record ".repeat(16).trim();
+  await page.evaluate(async (key) => {
+    await Reflect.get(globalThis, "openLocalResumeProof")("engine", key, { precedingHistoryEntry: true });
+  }, invalidAbilityKey);
+
+  const expected = `Could not restore saved game: Failed to deserialize GameState: invalid ability usage key: ${invalidAbilityKey}`;
+  const refusal = page.getByText(expected, { exact: true });
+  await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
+  await expect(refusal).toBeVisible();
+  expect(await page.evaluate(() => Reflect.get(globalThis, "retainedLocalResumeProof")())).toMatchObject({
+    save: true, checkpoints: true, otherSave: true, newGames: 0, gameId: null,
+    boardPublished: false, historyLength: 0, turnCheckpoints: 0,
+  });
+
+  await page.goBack();
+  await expect(page).toHaveURL("http://127.0.0.1:4174/setup");
+  await expect(refusal).toBeVisible();
+
+  await page.goBack();
+  await expect(page).toHaveURL("http://127.0.0.1:4174/");
+  await expect(page.getByRole("heading", { name: "Home" })).toBeVisible();
+});
 
 test("local continuation refusal shows on setup, keeps the save, and the same deck starts a normal launch", async ({ page }) => {
   await page.route("**/card-data.json", (route) => route.fulfill({ json: cardDatabase }));

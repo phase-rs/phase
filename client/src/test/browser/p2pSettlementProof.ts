@@ -21,6 +21,7 @@ import { getPlayerId } from "../../hooks/usePlayerId";
 import { dispatchActionWithOutcome } from "../../game/dispatch";
 import { PlayerHand } from "../../components/hand/PlayerHand";
 import { CardFoilClockProvider } from "../../components/animation/cardVfx/CardFoilOverlay";
+import { AppShell } from "../../components/chrome/AppShell";
 import {
   ACTIVE_DECK_KEY, GAME_CHECKPOINTS_PREFIX, GAME_KEY_PREFIX, STORAGE_KEY_PREFIX,
   loadActiveDeck, loadSavedDeckFormat,
@@ -272,9 +273,11 @@ function mountLocalResumeProof(wasm: WasmAdapter) {
   root.render(createElement(BrowserRouter, { useTransitions: false },
     createElement(CardFoilClockProvider, null,
       createElement(Routes, null,
+        createElement(Route, { element: createElement(AppShell) },
+          createElement(Route, { path: "/setup", element: createElement(GameSetupPage) }),
+          createElement(Route, { path: "/", element: createElement("h1", null, "Home") }),
+        ),
         createElement(Route, { path: "/game/:id", element: createElement(GamePage) }),
-        createElement(Route, { path: "/setup", element: createElement(GameSetupPage) }),
-        createElement(Route, { path: "/", element: createElement("h1", null, "Home") }),
       ),
     ),
   ));
@@ -297,6 +300,7 @@ function mountLocalResumeProof(wasm: WasmAdapter) {
 Reflect.set(globalThis, "openLocalResumeProof", async (
   failure: "engine" | "storage" | "card-data" | "continuation",
   invalidAbilityKey: string,
+  options: { precedingHistoryEntry?: boolean } = {},
 ) => {
   let wasm = getSharedAdapter();
   const gameId = localSaveGameId;
@@ -329,9 +333,15 @@ Reflect.set(globalThis, "openLocalResumeProof", async (
     };
   }
 
-  history.replaceState(null, "", failure === "continuation"
+  const gameUrl = failure === "continuation"
     ? `/game/${gameId}?mode=local&format=${localResumeProofFormat}`
-    : `/game/${gameId}?mode=local`);
+    : `/game/${gameId}?mode=local`;
+  if (options.precedingHistoryEntry) {
+    history.replaceState(null, "", "/");
+    history.pushState(null, "", gameUrl);
+  } else {
+    history.replaceState(null, "", gameUrl);
+  }
   const inspect = mountLocalResumeProof(wasm);
   Reflect.set(globalThis, "retainedLocalResumeProof", async () => {
     const failedRead = IDBObjectStore.prototype.get;
