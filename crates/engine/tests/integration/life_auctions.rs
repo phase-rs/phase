@@ -985,12 +985,18 @@ fn ai_counts_the_life_a_bid_costs_its_bidder() {
 // other three cards are worth 6 life to it.
 #[test]
 fn ai_does_not_pay_more_for_a_prize_that_gives_life_back() {
-    for (doubled, opening, bids) in [
-        (true, 1, vec![None, Some(3)]),
-        (false, 1, vec![None, Some(6)]),
-        (false, 6, vec![None]),
+    for (doubled, life, opening, bids) in [
+        (true, 20, 1, vec![None, Some(3)]),
+        (false, 20, 1, vec![None, Some(6)]),
+        (false, 20, 6, vec![None]),
+        // P1 loses more than it has, and is back above 0 before anything checks.
+        (true, 4, 1, vec![None, Some(3)]),
+        (true, 2, 1, vec![None, Some(2)]),
+        // A bid of 3 would cost 6 life and leave P1 at 0.
+        (true, 1, 2, vec![None]),
     ] {
         let mut s = table(2);
+        s.with_life(P1, life);
         if doubled {
             s.add_creature_from_oracle(P0, "Bloodletter of Aclazotz", 2, 4, BLOODLETTER);
         }
@@ -1014,13 +1020,13 @@ fn ai_does_not_pay_more_for_a_prize_that_gives_life_back() {
         r.resolve_top();
         r.resolve_top();
         bid(&mut r, P0, Some(opening));
-        assert_eq!(ai_bids(&r), bids, "{doubled} {opening}");
+        assert_eq!(ai_bids(&r), bids, "{doubled} {life} {opening}");
         if let Some(&most @ Some(paid)) = bids.last() {
             bid(&mut r, P1, most);
             bid(&mut r, P0, None);
             let lost = if doubled { 2 * paid } else { paid };
             assert_eq!(r.state().players[1].life_lost_this_turn, lost);
-            assert_eq!(r.life(P1), 20 - lost as i32 + 5);
+            assert_eq!(r.life(P1), life - lost as i32 + 5);
             assert_eq!(r.state().players[1].hand.len(), 3);
         }
     }

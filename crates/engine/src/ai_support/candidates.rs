@@ -4927,7 +4927,7 @@ fn auction_cap(
     use crate::game::players::{is_alive, is_opponent, team_life_total};
     use crate::game::sba;
     use crate::types::ability::Effect;
-    // CR 800.4i: a substitute opens for the controller who left, so a high opening
+    // CR 800.4g: a substitute opens for the controller who left, so a high opening
     // wins it nothing and only raises the price of its own later bid.
     if high.is_none() && player != controller {
         return 0;
@@ -5011,7 +5011,6 @@ fn auction_cap(
     let raise = |amount| result(own_bid(amount));
     let next_bid = high.map_or(1, |h| h.amount.saturating_add(1));
     let life = team_life_total(state, player);
-    let affordable = |worth: u32| worth.min(life.saturating_sub(1).max(0) as u32);
     let declining = high.map_or_else(|| AuctionResult::Worth(worth(state)), result);
     // What the bid really costs: a replacement can raise it (CR 614.6), and life the prize gives
     // back later (CR 608.2c) doesn't lower it. The count starts at 0, since it can't pass the
@@ -5041,11 +5040,13 @@ fn auction_cap(
         // An opponent loses the game over this bid.
         _ => (0, true),
     };
-    let most = affordable(value);
+    // The played-out bid shows whether the side survives it: it can lose more than its life total
+    // when the prize gives life back before state-based actions (CR 704.4).
+    let most = value.min(life.saturating_sub(1).max(0) as u32);
     (next_bid..=most.max(next_bid))
         .rev()
         .find(|&amount| {
-            (life_lost(amount) <= most || (decides_who_loses && amount == next_bid))
+            (life_lost(amount) <= value || (decides_who_loses && amount == next_bid))
                 && raise(amount) > declining
         })
         .unwrap_or(0)
