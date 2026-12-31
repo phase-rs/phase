@@ -512,6 +512,29 @@ fn aven_shrine_triggers_each_read_their_own_spell() {
     assert_settled(&runner);
 }
 
+/// P0 casts `card` face down with exactly the {3} it costs.
+fn cast_face_down(runner: &mut GameRunner, card: ObjectId) {
+    let card_id = runner.state().objects[&card].card_id;
+    runner
+        .act(GameAction::CastSpell {
+            object_id: card,
+            card_id,
+            targets: vec![],
+            payment_mode: CastPaymentMode::Auto,
+        })
+        .expect("Willbender can be cast face down");
+    if let WaitingFor::AlternativeCastChoice { .. } = runner.state().waiting_for {
+        runner
+            .act(GameAction::ChooseAlternativeCast {
+                choice: AlternativeCastDecision::Alternative,
+            })
+            .expect("choose face down");
+    }
+    assert_eq!(floating(runner, P0), 0, "the face-down cast costs {{3}}");
+    assert_eq!(zone_of(runner, card), Zone::Stack);
+    assert!(runner.state().objects[&card].face_down);
+}
+
 /// CR 201.2a + CR 708.4: a spell cast face down has no name, so it shares none
 /// with the same card in a graveyard. Cast face up, it does.
 #[test]
@@ -526,25 +549,7 @@ fn aven_shrine_ignores_the_hidden_name_of_a_face_down_spell() {
     let mut runner = sc.build();
     let before = runner.life(P0);
 
-    let card_id = runner.state().objects[&hidden].card_id;
-    runner
-        .act(GameAction::CastSpell {
-            object_id: hidden,
-            card_id,
-            targets: vec![],
-            payment_mode: CastPaymentMode::Auto,
-        })
-        .expect("Willbender can be cast face down");
-    if let WaitingFor::AlternativeCastChoice { .. } = runner.state().waiting_for {
-        runner
-            .act(GameAction::ChooseAlternativeCast {
-                choice: AlternativeCastDecision::Alternative,
-            })
-            .expect("choose face down");
-    }
-    assert_eq!(floating(&runner, P0), 0, "the face-down cast costs {{3}}");
-    assert_eq!(zone_of(&runner, hidden), Zone::Stack);
-    assert!(runner.state().objects[&hidden].face_down);
+    cast_face_down(&mut runner, hidden);
 
     resolve_shrine_trigger(&mut runner, shrine);
     assert_eq!(zone_of(&runner, hidden), Zone::Stack);
@@ -568,4 +573,56 @@ fn aven_shrine_ignores_the_hidden_name_of_a_face_down_spell() {
     resolve_top_entry(&mut runner);
     assert_eq!(zone_of(&runner, open), Zone::Battlefield);
     assert_settled(&runner);
+}
+
+/// CR 608.2h + CR 708.4: Aven Shrine asks for the name the spell had when it
+/// left the stack. A countered face-down Willbender had none, although the card
+/// is a face-up Willbender in the graveyard by then (CR 708.9).
+#[test]
+fn aven_shrine_uses_the_name_a_countered_spell_had_on_the_stack() {
+    let life_gained = |face_down: bool| {
+        let mut sc = scenario();
+        let shrine = add_shrine(&mut sc, P1, AVEN_SHRINE);
+        let willbender = add_card(&mut sc, P0, "Willbender", Zone::Hand);
+        let counterspell = add_card(&mut sc, P1, "Counterspell", Zone::Hand);
+        let mana = if face_down {
+            pool(&[(3, ManaType::Colorless)])
+        } else {
+            pool(&[(1, ManaType::Colorless), (1, ManaType::Blue)])
+        };
+        sc.with_mana_pool(P0, mana);
+        sc.with_mana_pool(P1, pool(&[(2, ManaType::Blue)]));
+        let mut runner = sc.build();
+        let before = (runner.life(P0), runner.life(P1));
+
+        if face_down {
+            cast_face_down(&mut runner, willbender);
+        } else {
+            runner.cast(willbender).commit();
+            assert_eq!(floating(&runner, P0), 0, "cast for {{1}}{{U}}");
+        }
+        assert_eq!(runner.state().objects[&willbender].face_down, face_down);
+        pass_to(&mut runner, P1);
+        runner.cast(counterspell).target_object(willbender).commit();
+        resolve_shrine_trigger(&mut runner, shrine);
+        resolve_top_entry(&mut runner);
+        let object = &runner.state().objects[&willbender];
+        assert_eq!(object.zone, Zone::Graveyard);
+        assert_eq!(
+            (object.face_down, object.name.as_str()),
+            (false, "Willbender")
+        );
+        assert_eq!((runner.life(P0), runner.life(P1)), before);
+
+        resolve_shrine_trigger(&mut runner, shrine);
+        assert_settled(&runner);
+        assert_eq!(runner.life(P1), before.1);
+        runner.life(P0) - before.0
+    };
+    assert_eq!(life_gained(true), 0, "the face-down spell had no name");
+    assert_eq!(
+        life_gained(false),
+        1,
+        "the countered card is the only match"
+    );
 }
