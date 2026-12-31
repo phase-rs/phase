@@ -12,6 +12,7 @@ use engine::parser::parse_oracle_text;
 use engine::types::ability::{Effect, TargetRef};
 use engine::types::actions::{AlternativeCastDecision, GameAction};
 use engine::types::card_type::CoreType;
+use engine::types::counter::CounterType;
 use engine::types::format::FormatConfig;
 use engine::types::game_state::{CastPaymentMode, WaitingFor};
 use engine::types::identifiers::ObjectId;
@@ -42,6 +43,7 @@ const SHOCK: &str = "Shock deals 2 damage to any target.";
 const BLAZE: &str = "Blaze deals X damage to any target.";
 const LAVA_SPIKE: &str = "Lava Spike deals 3 damage to target player or planeswalker.";
 const GLACIAL_RAY: &str = "Glacial Ray deals 2 damage to any target.\nSplice onto Arcane {1}{R} (As you cast an Arcane spell, you may reveal this card from your hand and pay its splice cost. If you do, add this card's effects to that spell.)";
+const QUEST_FOR_PURE_FLAME: &str = "Whenever a source you control deals damage to an opponent, you may put a quest counter on this enchantment.\nRemove four quest counters from this enchantment and sacrifice it: If any source you control would deal damage to a permanent or player this turn, it deals double that damage to that permanent or player instead.";
 const UNSUMMON: &str = "Return target creature to its owner's hand.";
 const MOMENTARY_BLINK: &str = "Exile target creature you control, then return it to the battlefield under its owner's control.\nFlashback {3}{U} (You may cast this card from your graveyard for its flashback cost. Then exile it.)";
 const CARRION_FEEDER: &str =
@@ -472,6 +474,7 @@ fn energy_field_prevents_channel_damage_from_everyone_but_its_controller() {
             GameScenario::new_with_format(FormatConfig::two_headed_giant(), 4, 13190);
         scenario.at_phase(Phase::PreCombatMain);
         let field = scenario.add_real_card(protected, "Energy Field", Zone::Battlefield, db);
+        let pyromancer = add_pyromancer(&mut scenario, protected);
         let stolen = channeler == P1;
         let zone = if stolen {
             Zone::Battlefield
@@ -498,11 +501,7 @@ fn energy_field_prevents_channel_damage_from_everyone_but_its_controller() {
         pass_team_to(&mut runner, channeler);
         fund(&mut runner, channeler, ManaType::Red, 2);
         let before = team_life_total(runner.state(), protected);
-        let channel = runner.state().objects[&sniper]
-            .abilities
-            .iter()
-            .position(|ability| ability.activation_zone == Some(Zone::Hand))
-            .expect("the Sniper has a Channel ability");
+        let channel = channel_ability(&runner, sniper);
         runner
             .activate(sniper, channel)
             .target_player(protected)
@@ -517,7 +516,70 @@ fn energy_field_prevents_channel_damage_from_everyone_but_its_controller() {
             if own { 2 } else { 0 },
             "channeled by {channeler:?}"
         );
+
+        if !own {
+            // The controller's own source is not prevented while the Field is in play.
+            pass_team_to(&mut runner, protected);
+            runner
+                .activate(pyromancer, 0)
+                .target_player(protected)
+                .resolve();
+            assert!(runner.state().battlefield.contains(&field));
+            assert_eq!(before - team_life_total(runner.state(), protected), 1);
+        }
     }
+}
+
+/// CR 108.4a: the source of the damage is the card in P0's graveyard, which is P0's although
+/// P1 controlled the permanent it last was.
+#[test]
+fn quest_for_pure_flame_counts_channel_damage_from_a_card_an_opponent_once_controlled() {
+    let db = shared_card_db().expect("the committed integration card fixture is required");
+    let mut scenario = main_phase();
+    let quest = scenario
+        .add_enchantment_from_oracle(P0, "Quest for Pure Flame", QUEST_FOR_PURE_FLAME)
+        .id();
+    let sniper = scenario.add_real_card(P0, "Twinshot Sniper", Zone::Battlefield, db);
+    let ray = scenario
+        .add_spell_to_hand_from_oracle(P1, "Ray of Command", true, RAY_OF_COMMAND)
+        .id();
+    let unsummon = scenario
+        .add_spell_to_hand_from_oracle(P1, "Unsummon", true, UNSUMMON)
+        .id();
+    let mut runner = scenario.build();
+    pass_to(&mut runner, P1);
+    runner.cast(ray).target_object(sniper).resolve();
+    assert_eq!(runner.state().objects[&sniper].controller, P1);
+    pass_to(&mut runner, P1);
+    runner.cast(unsummon).target_object(sniper).resolve();
+    assert_eq!(runner.state().objects[&sniper].zone, Zone::Hand);
+
+    pass_to(&mut runner, P0);
+    fund(&mut runner, P0, ManaType::Red, 2);
+    let before = runner.life(P1);
+    let channel = channel_ability(&runner, sniper);
+    runner
+        .activate(sniper, channel)
+        .target_player(P1)
+        .accept_optional()
+        .resolve();
+    settle(&mut runner);
+    assert_eq!(before - runner.life(P1), 2);
+    assert_eq!(
+        runner.state().objects[&quest]
+            .counters(Reader::Outside)
+            .get(&CounterType::Generic("quest".to_string())),
+        Some(&1)
+    );
+}
+
+/// The Channel ability of a card in hand.
+fn channel_ability(runner: &GameRunner, card: ObjectId) -> usize {
+    runner.state().objects[&card]
+        .abilities
+        .iter()
+        .position(|ability| ability.activation_zone == Some(Zone::Hand))
+        .expect("the card has a Channel ability")
 }
 
 /// Passes priority, a whole team at a time, until `player` holds it.
