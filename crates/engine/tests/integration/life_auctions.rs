@@ -1014,10 +1014,16 @@ fn ai_finds_a_bid_worth_making_above_one_that_is_not() {
         (10, Zone::Battlefield),
         (11, Zone::Graveyard),
     ] {
-        let mut s = table(2);
-        s.with_life(P1, 14);
-        s.add_creature_from_oracle(P1, "Gavony Ironwright", 1, 4, IRONWRIGHT);
-        let (mut r, avatar) = auctioned_avatar(s, 7);
+        let auctioned = |owners_life| {
+            let mut s = table(2);
+            s.with_life(P0, owners_life);
+            s.with_life(P1, 14);
+            s.add_creature_from_oracle(P1, "Gavony Ironwright", 1, 4, IRONWRIGHT);
+            auctioned_avatar(s, 7)
+        };
+        // Also when the Avatar is worth so much that not every amount is tried.
+        assert_eq!(ai_bids(&auctioned(1_000_000).0), [None, Some(10)]);
+        let (mut r, avatar) = auctioned(20);
         assert_eq!(ai_bids(&r), [None, Some(10)]);
         bid(&mut r, P1, Some(paid));
         bid(&mut r, P0, None);
@@ -1050,9 +1056,12 @@ fn ai_does_not_pay_more_for_a_prize_that_gives_life_back() {
         (false, 20, 1, vec![None, Some(6)]),
         (false, 20, 6, vec![None]),
         // P1 loses more than it has, and is back above 0 before anything checks.
+        (false, 3, 1, vec![None, Some(6)]),
         (true, 4, 1, vec![None, Some(3)]),
-        (true, 2, 1, vec![None, Some(2)]),
-        // A bid of 3 would cost 6 life and leave P1 at 0.
+        (true, 2, 1, vec![None, Some(3)]),
+        // One more would leave P1 at 0.
+        (false, 1, 1, vec![None, Some(5)]),
+        (true, 1, 1, vec![None, Some(2)]),
         (true, 1, 2, vec![None]),
     ] {
         let mut s = table(2);
@@ -1083,6 +1092,10 @@ fn ai_does_not_pay_more_for_a_prize_that_gives_life_back() {
         assert_eq!(ai_bids(&r), bids, "{doubled} {life} {opening}");
         if let Some(&most @ Some(paid)) = bids.last() {
             bid(&mut r, P1, most);
+            // What P1 has and would win stays the same, so it raises only once.
+            let mut topped = GameRunner::from_state(r.state().clone());
+            bid(&mut topped, P0, Some(paid + 1));
+            assert_eq!(ai_bids(&topped), [None], "{doubled} {life} {paid}");
             bid(&mut r, P0, None);
             let lost = if doubled { 2 * paid } else { paid };
             assert_eq!(r.state().players[1].life_lost_this_turn, lost);

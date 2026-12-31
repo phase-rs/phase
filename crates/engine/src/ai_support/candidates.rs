@@ -4924,7 +4924,7 @@ fn auction_cap(
 ) -> u32 {
     use crate::game::effects::{first_object_target, gain_control};
     use crate::game::engine_resolution_choices::preview_winning_bid;
-    use crate::game::players::{is_alive, is_opponent, team_life_total};
+    use crate::game::players::{is_alive, is_opponent};
     use crate::game::sba;
     use crate::types::ability::Effect;
     // CR 800.4g: a substitute opens for the controller who left, so a high opening
@@ -5010,7 +5010,6 @@ fn auction_cap(
     };
     let raise = |amount| result(own_bid(amount));
     let next_bid = high.map_or(1, |h| h.amount.saturating_add(1));
-    let life = team_life_total(state, player);
     let declining = high.map_or_else(|| AuctionResult::Worth(worth(state)), result);
     // What the bid really costs: a replacement can raise it (CR 614.6), and life the prize gives
     // back later (CR 608.2c) doesn't lower it. The count starts at 0, since it can't pass the
@@ -5040,42 +5039,46 @@ fn auction_cap(
         // An opponent loses the game over this bid.
         _ => (0, true),
     };
-    // The played-out bid shows whether the side survives it: it can lose more than its life total
-    // when the prize gives life back before state-based actions (CR 704.4).
-    let most = value.min(life.saturating_sub(1).max(0) as u32);
-    largest_bid(next_bid, most, |amount| {
+    // The played-out bid, not the life total, shows whether the side survives it: the prize can
+    // give life back before state-based actions look (CR 704.4).
+    largest_bid(next_bid, value, |amount| {
         (life_lost(amount) <= value || (decides_who_loses && amount == next_bid))
             && raise(amount) > declining
     })
     .unwrap_or(0)
 }
 
-/// How many amounts an auction plays out one by one before it halves what is left.
+/// How many amounts in a row an auction plays out one by one.
 const BIDS_PLAYED_OUT: u32 = 64;
 
 /// The largest bid from `lowest` to `most` worth making, or `lowest` alone when `most` is below it.
 /// A higher bid can be worth making when a lower one isn't (at 5 life, Gavony Ironwright gives the
-/// prize toughness), so the top amounts are all tried. Below them the range is halved, which keeps
-/// a huge life total from taking longer but can miss a larger bid above such a gap.
+/// prize toughness), so a short range is tried from the top. A longer one is halved first, which
+/// keeps a huge life total from taking longer but misses a larger bid above a wide gap.
 fn largest_bid(lowest: u32, most: u32, worth_making: impl Fn(u32) -> bool) -> Option<u32> {
     let most = most.max(lowest);
-    let tried = most.saturating_sub(BIDS_PLAYED_OUT - 1).max(lowest);
-    if let Some(bid) = (tried..=most).rev().find(|&bid| worth_making(bid)) {
-        return Some(bid);
-    }
-    if tried == lowest || !worth_making(lowest) {
-        return None;
-    }
-    let (mut best, mut most) = (lowest, tried - 1);
-    while best < most {
-        let middle = most - (most - best) / 2;
-        if worth_making(middle) {
-            best = middle;
-        } else {
-            most = middle - 1;
+    let mut found = None;
+    if most - lowest >= BIDS_PLAYED_OUT {
+        if !worth_making(lowest) {
+            return None;
         }
+        let (mut best, mut limit) = (lowest, most);
+        while best < limit {
+            let middle = limit - (limit - best) / 2;
+            if worth_making(middle) {
+                best = middle;
+            } else {
+                limit = middle - 1;
+            }
+        }
+        found = Some(best);
     }
-    Some(best)
+    let first = found.map_or(lowest, |best| best.saturating_add(1));
+    let last = most.min(first.saturating_add(BIDS_PLAYED_OUT - 1));
+    (first..=last)
+        .rev()
+        .find(|&bid| worth_making(bid))
+        .or(found)
 }
 
 #[cfg(test)]
@@ -8403,11 +8406,13 @@ mod tests {
             assert_eq!(bid, Some(limit));
         }
         assert_eq!(search(1, u32::MAX, &|_| false).0, None);
-        // In an ordinary range a gap doesn't hide the higher bids.
-        assert_eq!(
-            search(1, 13, &|bid| bid <= 6 || (9..=10).contains(&bid)).0,
-            Some(10)
-        );
+        // A short gap doesn't hide the higher bids.
+        for most in [13, u32::MAX] {
+            assert_eq!(
+                search(1, most, &|bid| bid <= 6 || (9..=10).contains(&bid)).0,
+                Some(10)
+            );
+        }
         assert_eq!(search(5, 3, &|_| true), (Some(5), 1));
         assert_eq!(search(5, 3, &|_| false), (None, 1));
     }
