@@ -26,7 +26,9 @@ use engine::game::mana_abilities::{can_activate_mana_ability_now_gated, ManaActi
 use engine::game::mana_sources::auto_tap_never_activates;
 use engine::game::players::{is_alive, is_opponent, next_player_in_turn_order};
 use engine::game::quantity::resolve_quantity;
+use engine::game::sba::player_has_cant_lose;
 use engine::game::stack::settle_play;
+use engine::game::static_abilities::player_has_cant_win;
 use engine::game::targeting::find_legal_targets;
 use engine::types::ability::{
     is_mana_ability, AbilityCondition, AbilityCost, AbilityDefinition, AbilityKind,
@@ -36,7 +38,7 @@ use engine::types::ability::{
 use engine::types::actions::GameAction;
 use engine::types::card_type::{CoreType, Supertype};
 use engine::types::game_state::{
-    GameState, LoopDetectionMode, TargetSelectionProgress, WaitingFor,
+    DistributionUnit, GameState, LoopDetectionMode, TargetSelectionProgress, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::phase::Phase;
@@ -53,7 +55,7 @@ const MOST_WALKED: usize = 64;
 /// The greatest X tried for an exact match, such as with a mana value.
 const MOST_MATCHED: u32 = 20;
 
-/// The work one offer may cost. An action on a copy of a small game costs twenty.
+/// The work one offer may cost. An action on a copy of a small game costs about twenty.
 const MOST_WORK: u32 = 76_000;
 
 /// How many frames before the last one walked are kept.
@@ -458,6 +460,22 @@ impl<'a> Table<'a> {
             .or_else(|| self.kept.iter().take(self.walked - n).find_map(at))
             .or_else(|| (self.frames().skip(*n)).filter_map(|one| at(&one)).last())
             .ok_or(NotInFull)?;
+        // CR 601.2c: less life may give a card its first target.
+        let offered = |state: &GameState| -> HashSet<_> {
+            let kind = |play: GameAction| {
+                let source = play.source_object().and_then(|id| state.objects.get(&id));
+                let index = match play {
+                    GameAction::ActivateAbility { ability_index, .. } => Some(ability_index),
+                    _ => None,
+                };
+                let name = source.map(|source| source.name.clone());
+                (name, index, std::mem::discriminant(&play))
+            };
+            plays_at(state, self.work).into_iter().map(kind).collect()
+        };
+        if !offered(&self.renewed(later.clone())).is_subset(&offered(end(line))) {
+            return Err(NotInFull);
+        }
         let does_as_later = |frame: &GameState| {
             self.work.look_over(frame);
             at(frame).is_some_and(|now| {
@@ -735,6 +753,8 @@ struct Answers {
     picks: Vec<(usize, usize)>,
     /// How many of these prompts the play has asked.
     asked: usize,
+    /// Whether to leave a tax unpaid that there is too little mana for.
+    refuses: bool,
 }
 
 impl Answers {
@@ -855,10 +875,11 @@ fn answer(
         } if is_opponent(state, player, pending_effect.controller) => {
             if !can_pay_what_is_asked(state) {
                 // CR 118.12a: only a counter keeps the play from happening.
-                return Err(match pending_effect.effect {
-                    Effect::Counter { .. } => Stop::Short,
-                    _ => Stop::Unpaid,
-                });
+                return match pending_effect.effect {
+                    Effect::Counter { .. } => Err(Stop::Short),
+                    _ if answers.refuses => Ok(Some(GameAction::PayUnlessCost { pay: false })),
+                    _ => Err(Stop::Unpaid),
+                };
             }
             Some(GameAction::PayUnlessCost { pay: true })
         }
@@ -866,6 +887,12 @@ fn answer(
         WaitingFor::SearchChoice { cards, .. } if !cards.iter().all(|id| is_basic(state, id)) => {
             None
         }
+        // The engine lets an even split be divided freely (#13076).
+        WaitingFor::DistributeAmong {
+            unit: DistributionUnit::EvenSplitDamage,
+            targets,
+            ..
+        } if targets.len() > 1 => None,
         // How a division is made only changes whether an X is enough.
         WaitingFor::DistributeAmong { .. } | WaitingFor::SearchChoice { .. }
             if !matches!(made.actions[0], GameAction::ChooseX { .. }) =>
@@ -1012,7 +1039,9 @@ fn life_goals(frame: &GameState, player: PlayerId) -> Vec<LifeGoal> {
     triggers_of(frame, player)
         .filter_map(|(object, trigger)| {
             let ability = trigger.execute.as_deref()?;
-            let wins = (chain(ability).filter_map(|step| earns(&step.effect))).max()?;
+            let earned = (chain(ability).filter_map(|step| earns(&step.effect))).max()?;
+            // CR 101.2: "can't win" takes precedence.
+            let wins = earned && !player_has_cant_win(frame, player);
             let holds = due_life_total(frame, object, trigger)?;
             Some(LifeGoal { wins, holds })
         })
@@ -1159,7 +1188,7 @@ fn x_end(state: &GameState, player: PlayerId, most: u32, work: &Work) -> Result<
     let WaitingFor::ChooseXValue { min, .. } = state.waiting_for else {
         return Err(Stop::Unknown);
     };
-    let ends = |x: u32| ends_of(x, state, player, work);
+    let ends = |x: u32| ends_of(x, state, player, Answers::default(), work);
     // CR 601.2f + CR 118.12a: a target chosen after X may cost more, or be taxed, which the
     // greatest X leaves no mana for.
     let payable = (min..=most).rev().map(|x| Ok((x, ends(x)?)));
@@ -1171,6 +1200,17 @@ fn x_end(state: &GameState, player: PlayerId, most: u32, work: &Work) -> Result<
         return Err(Stop::Unknown);
     }
     let least = best.iter().map(|(left, _)| *left).min();
+    // CR 118.12a: the greatest X may take out more, with the tax it can't pay refused.
+    let refusing = Answers {
+        refuses: true,
+        ..Answers::default()
+    };
+    if greatest < most
+        && !ends_of(most, state, player, refusing, work)
+            .is_ok_and(|ends| ends.iter().all(|(left, _)| Some(*left) >= least))
+    {
+        return Err(Stop::Unknown);
+    }
     // A target chosen after X may be an opponent who survives it with less life the greater X is.
     let hurts = |end: &GameState| {
         (zip(&state.players, &end.players))
@@ -1233,9 +1273,9 @@ fn ends_of(
     x: u32,
     state: &GameState,
     player: PlayerId,
+    mut answers: Answers,
     work: &Work,
 ) -> Result<Vec<(usize, GameState)>, Stop> {
-    let mut answers = Answers::default();
     let (mut ends, mut is_known) = (Vec::new(), false);
     loop {
         let choose = GameAction::ChooseX { value: x };
@@ -1272,6 +1312,9 @@ fn leaves_one_of_several(made: &Played) -> bool {
 fn standing(state: &GameState, player: PlayerId) -> usize {
     let opposes = |seat: PlayerId| is_opponent(state, player, seat);
     let permanents = permanents(state).filter(|object| opposes(object.controller));
-    let players = (state.players.iter()).filter(|other| opposes(other.id) && other.life > 0);
+    // CR 101.2: a player who can't lose stays at 0 life.
+    let players = (state.players.iter()).filter(|other| {
+        opposes(other.id) && (other.life > 0 || player_has_cant_lose(state, other.id))
+    });
     permanents.count() + players.count()
 }

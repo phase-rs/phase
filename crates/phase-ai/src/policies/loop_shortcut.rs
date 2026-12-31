@@ -3224,8 +3224,25 @@ mod tests {
             assert_counts(&[
                 takes(4, &["Plains"], &[COLOSSUS, "Lightning Greaves"]),
                 takes(3, &["Plains"], &["Ornithopter", COLOSSUS]),
+                takes(3, &["Plains"], &["Blazing Hope", COLOSSUS])
+                    .against(&["Eldrazi Devastator"])
+                    .life(8),
                 takes(6, &["Plains", "Scrap Compactor"], &[COLOSSUS]),
                 takes(5, &["Mountain"], &["Ghost-Lit Raider", COLOSSUS]),
+                takes(
+                    5,
+                    &["Mountain", "Mountain"],
+                    &["Volcanic Villain", COLOSSUS],
+                ),
+                takes(4, &["Swamp"], &["Battlefield Butcher", COLOSSUS]),
+                takes(7, &["Swamp", "Fervor"], &["Battlefield Butcher", COLOSSUS]),
+                takes(18, &["Plains", "Staff of Domination"], &[COLOSSUS]),
+            ]);
+        }
+
+        #[test]
+        fn a_use_that_many_targets_share_is_paid_once() {
+            assert_counts(&[
                 takes(
                     8,
                     &["Mountain", "Mountain", "Mountain"],
@@ -3237,13 +3254,6 @@ mod tests {
                     ],
                 )
                 .against(&["Grizzly Bears", "Grizzly Bears"]),
-                takes(
-                    5,
-                    &["Mountain", "Mountain"],
-                    &["Volcanic Villain", COLOSSUS],
-                ),
-                takes(4, &["Swamp"], &["Battlefield Butcher", COLOSSUS]),
-                takes(7, &["Swamp", "Fervor"], &["Battlefield Butcher", COLOSSUS]),
                 takes(6, &["Plains", "Predator, Flagship"], &[]).against(&[
                     "Grizzly Bears",
                     "Grizzly Bears",
@@ -3251,7 +3261,6 @@ mod tests {
                     "Grizzly Bears",
                     "Grizzly Bears",
                 ]),
-                takes(18, &["Plains", "Staff of Domination"], &[COLOSSUS]),
             ]);
         }
 
@@ -3394,6 +3403,11 @@ mod tests {
                 takes(18, &["Island", "Near-Death Experience"], &["Opt"]).at(Moment::OpposingEnd),
                 takes(8, &["Mountain"], &["Blaze", COLOSSUS]),
                 takes(7, &["Plains"], &["Mountain", "Blaze", COLOSSUS]),
+                // The Sovereign can't win until the Angel is gone.
+                takes(1, &["Plains", "Felidar Sovereign"], &[SCOUR])
+                    .against(&["Platinum Angel"])
+                    .life(60)
+                    .at(Moment::OpposingEnd),
                 // The Sovereign wins without a repetition.
                 declines(&["Plains", "Felidar Sovereign"], &[SCOUR])
                     .life(60)
@@ -3688,6 +3702,8 @@ mod tests {
                 // 4 pay for both, but the parser reads no effect in the Horn.
                 takes(18, &["Plains", "Horn of Deafening"], &[COLOSSUS]),
                 takes(18, &["Mishra's Workshop"], &[COLOSSUS]).prepare(tap_workshop),
+                // It has a target from 8 life on.
+                takes(18, &["Plains"], &["Blazing Hope"]).against(&["Eldrazi Devastator"]),
                 // 8 pay for all, but trying them takes more than the work one offer may cost.
                 takes(
                     18,
@@ -3807,12 +3823,12 @@ mod tests {
                 takes(7, &["Plains", "Mountain"], &["Blaze", COLOSSUS]).against(WALL),
                 takes(1, &["Mountain"], &["Torch Breath"]).against(&["Ugin, the Spirit Dragon"]),
                 takes(4, TWO, &["Rolling Thunder"]).against(WALL),
-                // An even division needs 7, but the engine offers a free one (#13076).
-                takes(4, TWO, &["Fireball"]).against(WALL),
                 // 4 kill the Shaman, but P1 can take them all.
                 takes(7, &["Mountain"], &["Blaze"]).life(9),
                 // The same, where the target is chosen after X.
                 takes(7, &["Mountain", "Forest"], &["Worldsoul's Rage"]).life(9),
+                // 8 would win but for the Angel.
+                takes(18, &["Mountain"], &["Blaze"]).against(&["Platinum Angel"]),
                 // 18 kill P1, which leaves its permanents as they were.
                 takes(18, &["Mountain"], &["Fall of the Titans"]).life(40),
                 // 5 kill the Shaman, but 9 the Devastator.
@@ -3821,6 +3837,14 @@ mod tests {
                 takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])
                     .against(&["Llanowar Elves", "Llanowar Elves", "Eldrazi Devastator"])
                     .life(4),
+                // X = 9 takes the Devastator too, but leaves nothing for the Study.
+                takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])
+                    .against(&["Rhystic Study", "Eldrazi Devastator"])
+                    .life(4),
+                // The Titan would counter an X that leaves nothing for it.
+                takes(2, &["Swamp", "Swamp"], &["Finale of Eternity"])
+                    .against(&["Frost Titan"])
+                    .life(5),
                 // Its trigger takes the Shaman, for which the mana of one round is enough.
                 declines(&["Island", "Island"], &["Extraordinary Journey"]),
             ]);
@@ -4292,6 +4316,78 @@ mod tests {
             run_monolith_to_offer(&mut game);
             assert_eq!(game.ask(&no, &[]), Some("take"));
             assert_eq!(held(&game), (14, 13));
+        }
+
+        /// P0's Monolith loop with `cards` beside it and `theirs` opposite, taken once.
+        fn monolith_taken(cards: Cards, theirs: Cards) -> Game {
+            let own = [
+                &[
+                    ("Basalt Monolith", Battlefield, 1),
+                    ("Power Artifact", Battlefield, 1),
+                ][..],
+                cards,
+            ];
+            let foes = [&[("Burning-Tree Shaman", Battlefield, 1)][..], theirs];
+            let mut game = Game::new(&[&own.concat(), &foes.concat()]);
+            game.count = None;
+            game.attach(game.id("Power Artifact"), game.id("Basalt Monolith"));
+            run_monolith_to_offer(&mut game);
+            assert_eq!(game.ask(&no, &[]), Some("take"));
+            game
+        }
+
+        /// CR 118.12a: P1 draws unless P0 pays, and the count leaves the mana to pay.
+        #[test]
+        fn a_tax_that_the_count_pays_for_is_paid() {
+            let mut game = monolith_taken(
+                &[("Darksteel Colossus", Hand, 1)],
+                &[("Rhystic Study", Battlefield, 1)],
+            );
+            let config = create_config(AiDifficulty::Hard, Platform::Native).into_measurement(0);
+            let mut rng = SmallRng::seed_from_u64(0);
+            while game.named("Darksteel Colossus").is_empty() {
+                if game.state().waiting_for.acting_player() == Some(P0) {
+                    let action =
+                        choose_action_with_session(game.state(), P0, &config, &mut rng, &game.ai);
+                    game.act(action.expect("an action"));
+                } else {
+                    game.answer(&yes(&[]));
+                }
+            }
+            assert!(game.state().players[1].hand.is_empty());
+        }
+
+        /// {18}{R} and {1} for the second target give each 9 damage.
+        #[test]
+        fn an_even_split_is_paid_for_in_full() {
+            let mut game = monolith_taken(
+                &[("Mountain", Battlefield, 2), ("Fireball", Hand, 1)],
+                &[
+                    ("Leyline of Sanctity", Battlefield, 1),
+                    ("Eldrazi Devastator", Battlefield, 1),
+                ],
+            );
+            game.cast(game.id("Fireball"));
+            let ours = WaitingFor::Priority { player: P0 };
+            while game.state().waiting_for != ours || !game.state().stack.is_empty() {
+                let action = match &game.state().waiting_for {
+                    WaitingFor::ChooseXValue { .. } => GameAction::ChooseX { value: 18 },
+                    WaitingFor::DistributeAmong { targets, .. } => GameAction::DistributeAmong {
+                        distribution: targets.iter().map(|one| (one.clone(), 9)).collect(),
+                    },
+                    WaitingFor::Priority { .. } => GameAction::PassPriority,
+                    _ => {
+                        game.answer(&|_, action| match action {
+                            GameAction::ChooseTarget { target: None } => 1,
+                            action => 2 * i32::from(aims_at(action).is_some()),
+                        });
+                        continue;
+                    }
+                };
+                game.act(action);
+            }
+            assert!(game.named("Burning-Tree Shaman").is_empty());
+            assert!(game.named("Eldrazi Devastator").is_empty());
         }
 
         /// Activates `steps` in turn until the loop is offered.

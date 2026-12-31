@@ -2137,7 +2137,7 @@ pub fn mana_offer_frames(offer: &GameState) -> Option<impl Iterator<Item = GameS
     };
     let signature = (certificate.per_cycle.as_ref()).and_then(PeriodSignature::bounding)?;
     let axes = signature.period.delta.unbounded_axes_for(*proposer);
-    // CR 106.4: another player's mana is a gain only when losing it costs that player life.
+    // The AI weighs another player's mana only for the life that losing it (CR 106.4) may cost.
     let is_worthless = |owner| {
         !mana_burn::applies(offer) && !player_unspent_mana_loss_causes_life_loss(offer, owner)
     };
@@ -2146,7 +2146,7 @@ pub fn mana_offer_frames(offer: &GameState) -> Option<impl Iterator<Item = GameS
             matches!(axis, ResourceAxis::Mana(owner, _)
                 if owner == proposer || is_worthless(*owner))
         });
-    // CR 605.3a: mana a period of mana abilities alone makes is made while paying.
+    // The AI leaves out mana it can as well make while it pays, as mana abilities can (CR 605.3a).
     let made_while_paying = period.performance() == Some(PeriodPerformance::ManaAbilitiesOnly);
     if !gains_only_mana
         || made_while_paying

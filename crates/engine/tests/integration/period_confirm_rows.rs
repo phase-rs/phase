@@ -15236,6 +15236,7 @@ fn a_mana_offers_frame_is_the_game_its_take_leads_to() {
             .skip(1)
             .take(2)
             .collect();
+        assert_eq!(frames.len(), taken.len());
         for (frame, taken) in std::iter::zip(&frames, &taken) {
             assert_eq!(apart(frame, taken), []);
         }
