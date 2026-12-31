@@ -87,8 +87,8 @@
 //! reason. A cast from hand / exile / command costs one `Option` field read plus an
 //! enum match — genuinely trivial. A cast from the **graveyard** additionally
 //! resolves `keywords::effective_flashback_cost`, which off the battlefield is a
-//! full **uncached** CR 613 Layer-6 walk: a state-wide continuous-effect collection
-//! that sweeps every object in every zone, plus `O(n²)` dependency ordering. It is
+//! full **uncached** CR 613 Layer-6 walk: a state-wide continuous-effect
+//! collection, plus `O(n²)` dependency ordering. It is
 //! affordable only because candidate generation has *already made that same call*
 //! to produce the candidate at all — `prepare_spell_cast` resolves it zone-guarded
 //! (so it fires for every graveyard object) and `can_cast_prepared_now_with_probe`

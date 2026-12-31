@@ -9,8 +9,9 @@ export const LONG_PRESS_DELAY_MS = 500;
 
 /**
  * Marks an element that handles its own taps, such as a tooltip trigger that
- * opens on a tap (`GameplayTooltip`'s `touch="toggle"`). A long press that
- * starts inside one leaves the pointer uncaptured (see `onPointerDown`).
+ * opens on a tap (`GameplayTooltip`'s `touch="toggle"`). An ancestor's long
+ * press leaves capture alone for that tap. The value `"mouse"` limits this to
+ * mouse presses; an empty value applies to all pointer types.
  */
 export const OWNS_TAP_ATTRIBUTE = "data-owns-tap";
 
@@ -80,7 +81,11 @@ export function useLongPress(
       // it. A touch pointer is captured to the element under the finger
       // anyway, and its move, up and cancel events bubble here, so the long
       // press and its cancellation work the same.
-      const tapOwner = e.target instanceof Element ? e.target.closest(`[${OWNS_TAP_ATTRIBUTE}]`) : null;
+      const tapOwner = e.target instanceof Element
+        ? e.target.closest(e.pointerType === "mouse"
+          ? `[${OWNS_TAP_ATTRIBUTE}]`
+          : `[${OWNS_TAP_ATTRIBUTE}]:not([${OWNS_TAP_ATTRIBUTE}="mouse"])`)
+        : null;
       const descendantOwnsTap =
         tapOwner !== null && tapOwner !== e.currentTarget && e.currentTarget.contains(tapOwner);
       if (!descendantOwnsTap) {

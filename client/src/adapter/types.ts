@@ -2821,7 +2821,10 @@ export interface VisibleCard { object_id: ObjectId; name: string }
 export type MoveOrigin = { type: "Graveyard"; player: PlayerRef };
 export type MoveDestination = { type: "Hand"; player: PlayerRef } | { type: "Battlefield"; controller: PlayerRef };
 
+export type SearchedCard = { type: "BasicLand" };
+
 export type ChoiceQuestion =
+  | { type: "SearchLibrary"; library: PlayerRef; find: SearchedCard | null }
   | { type: "MoveCard"; card: VisibleCard; from: MoveOrigin; to: MoveDestination }
   | { type: "ChooseCastingCost"; caster: PlayerRef; alternative: CastingCostOperand | null; otherwise: OtherwiseCost }
   | { type: "PayResolutionMana"; payer: PlayerRef; cost: ManaCost; description: string; consequence: PaymentConsequence | null }
@@ -2838,6 +2841,8 @@ export type ChoiceQuestion =
   | { type: "Generic"; description: string | null };
 
 export type ChoiceOutcomeLabel =
+  | { type: "SearchLibrary"; library: PlayerRef }
+  | { type: "DontSearch" }
   | { type: "MoveCard"; answer: AutoMayChoice }
   | { type: "ResolutionPayment"; answer: AutoMayChoice }
   | { type: "Kick" | "DeclineKicker"; family: KickerFamily; damage_instruction?: { amount: number } }
@@ -3204,6 +3209,13 @@ export type ResolutionOptionalPaymentChoice =
   | { type: "Pay"; data: { index: number } };
 
 // ── Modal Choice metadata ─────────────────────────────────────────────
+
+export type ModeUnavailableReason = "AlreadyChosen" | "NoLegalTarget" | "Unavailable";
+
+export interface UnavailableMode {
+  index: number;
+  reason: ModeUnavailableReason;
+}
 
 export interface ModalChoice {
   min_choices: number;
@@ -3618,7 +3630,7 @@ export type WaitingFor =
   | { type: "DigChoice"; data: { mode: "Select" | "ReorderAllToLibraryTop"; player: PlayerId; source_id?: ObjectId | null; cards: ObjectId[]; keep_count: number; up_to?: boolean; selectable_cards?: ObjectId[]; kept_destination?: Zone | null; rest_destination?: Zone | null; constraint?: ChooseFromZoneConstraint | null } }
   | { type: "DigRestSplitChoice"; data: { player: PlayerId; library_owner: PlayerId; cards: ObjectId[]; top_count: number; bottom_count: number; scope: DigRestSplitScope; source_id?: ObjectId | null } }
   | { type: "SurveilChoice"; data: { player: PlayerId; cards: ObjectId[] } }
-  | { type: "RevealChoice"; data: { player: PlayerId; cards: ObjectId[]; filter: unknown; optional?: boolean; decline_runs_continuation?: boolean; cardinality?: ObjectSelectionCardinality; pending_mana_ability?: unknown } }
+  | { type: "RevealChoice"; data: { player: PlayerId; cards: ObjectId[]; filter: unknown; optional?: boolean; decline_runs_continuation?: boolean; cardinality?: ObjectSelectionCardinality; purpose?: "PickFromRevealed" | "SelectCardsToReveal"; pending_mana_ability?: unknown } }
   | { type: "SearchChoice"; data: { player: PlayerId; cards: ObjectId[]; count: number; reveal?: boolean; up_to?: boolean; allows_partial_find?: boolean; constraint?: SearchSelectionConstraint; ordering_hint?: SearchOrderingHint; split?: SearchDestinationSplit | null } }
   | { type: "SearchPartitionChoice"; data: { player: PlayerId; cards: ObjectId[]; primary_destination: Zone; primary_count: number; primary_enter_tapped: boolean; rest_destination: Zone; source_id: ObjectId } }
   | { type: "OutsideGameChoice"; data: { player: PlayerId; source_id: ObjectId; choices: OutsideGameChoiceEntry[]; count: number; reveal?: boolean; up_to?: boolean; destination: Zone; constraint?: SearchSelectionConstraint; stage?: OutsideGameChoiceStage; selection_mode?: OutsideGameSelectionMode } }
@@ -3632,8 +3644,8 @@ export type WaitingFor =
   | { type: "OpponentGuess"; data: { player: PlayerId; options: string[]; choice_type: string | Record<string, unknown>; source: { prompt: { identity: unknown; controller: PlayerId; display_name: string } }; proposition_truth?: boolean } }
   | { type: "SpellbookDraft"; data: { player: PlayerId; source_id: ObjectId; options: string[]; destination: Zone; tapped?: boolean } }
   | { type: "DamageSourceChoice"; data: { player: PlayerId; source_filter: TargetFilter; options: ObjectId[] } }
-  | { type: "ModeChoice"; data: { player: PlayerId; modal: ModalChoice; pending_cast: PendingCast; unavailable_modes?: number[] } }
-  | { type: "AbilityModeChoice"; data: { player: PlayerId; modal: ModalChoice; source_id: ObjectId; mode_abilities: unknown[]; is_activated: boolean; ability_index?: number; ability_cost?: unknown; activation_cost_snapshot?: ActivationCostSnapshot; activation_payment_mode?: CastPaymentMode; unavailable_modes?: number[] } }
+  | { type: "ModeChoice"; data: { player: PlayerId; modal: ModalChoice; pending_cast: PendingCast; unavailable_modes?: UnavailableMode[] } }
+  | { type: "AbilityModeChoice"; data: { player: PlayerId; modal: ModalChoice; source_id: ObjectId; mode_abilities: unknown[]; is_activated: boolean; ability_index?: number; ability_cost?: unknown; activation_cost_snapshot?: ActivationCostSnapshot; activation_payment_mode?: CastPaymentMode; unavailable_modes?: UnavailableMode[] } }
   | { type: "DiscardToHandSize"; data: { player: PlayerId; count: number; cards: ObjectId[] } }
   | { type: "OptionalCostChoice"; data: { player: PlayerId; cost: AdditionalCost; times_kicked: number; origin?: string; gift_kind?: { type: string }; pending_cast: PendingCast } }
   | { type: "CostTypeChoice"; data: { player: PlayerId; choice_type: string | Record<string, unknown>; options: string[]; pending_cast: PendingCast } }
@@ -3985,6 +3997,7 @@ export type DistributionScope =
 export type DistributionUnit =
   | { type: "Damage" }
   | { type: "EvenSplitDamage" }
+  | { type: "Prevention" }
   | { type: "Counters"; data: string }
   | { type: "Life" };
 
@@ -5378,6 +5391,7 @@ export interface DerivedViews {
    *  games already completed leaves it in place. */
   shown_result?: number;
   choice_presentation?: ChoicePresentation;
+  choice_source?: ChoiceSourceView;
   /** Where the viewer's next pass leads. `null` is the engine withholding it
    *  (an explicit null on the wire); absent means a writer that predates it. */
   pass_destination?: PassDestination | null;

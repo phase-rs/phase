@@ -15,7 +15,7 @@ import {
   TURN_BANNER_DURATION_MS,
 } from "../animation/types";
 import { usePreferencesStore } from "./preferencesStore";
-import { calloutPassesStillMouse, pointerOverCardHover } from "../utils/cardHoverProbe";
+import { calloutPassesStillMouse, focusInspects, pointerOverCardHover } from "../utils/cardHoverProbe";
 import type { FilterKey } from "../components/modal/cardChoice/gridSelection";
 
 /**
@@ -953,6 +953,8 @@ export const useUiStore = create<UiStore>()((set, get) => ({
           return;
         }
         cancelPendingShow();
+        // Focus keeps only the shown object, never a delayed hover on another surface.
+        if (focusInspects(inspectedObjectId)) return;
         // A request closed by its pointer leaving is not kept for a later refusal to restore.
         set({
           ...CLEARED_PREVIEW,
