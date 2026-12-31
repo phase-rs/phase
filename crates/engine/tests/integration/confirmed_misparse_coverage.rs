@@ -1681,6 +1681,12 @@ fn damage_card_a_census_rows_are_retired() {
     }
 }
 
+/// Runtime witnesses live in `census_release_massacre_girl.rs`.
+#[test]
+fn massacre_girl_census_row_is_retired() {
+    assert_released_census_row_retired("massacre girl", MisparseClass::WrongDuration);
+}
+
 /// Runtime witnesses live in `census_release_energy_damage.rs`.
 #[test]
 fn energy_damage_card_census_rows_are_retired() {
@@ -1689,6 +1695,18 @@ fn energy_damage_card_census_rows_are_retired() {
         ("harnessed lightning", MisparseClass::TargetWrong),
     ] {
         assert_released_census_row_retired(key, class);
+    }
+}
+
+/// Runtime witnesses live in `bramblewood_paragon_entry_types.rs`.
+#[test]
+fn enters_with_counter_lord_census_rows_are_retired() {
+    for key in [
+        "bloodspore thrinax",
+        "bramblewood paragon",
+        "oona's blackguard",
+    ] {
+        assert_released_census_row_retired(key, MisparseClass::WrongObject);
     }
 }
 

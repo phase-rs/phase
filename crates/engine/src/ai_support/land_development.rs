@@ -63,10 +63,12 @@ pub struct LandPlayFacts {
 /// Engine-projected mana bundles, one per currently activatable entrant action.
 #[derive(Debug, PartialEq)]
 pub struct LandMana {
-    /// Unknown if even one action's output cannot be read.
+    /// Unknown if a replacement of produced mana is active or even one
+    /// action's output cannot be read.
     pub all: Option<Vec<Vec<ManaType>>>,
     /// Readable bundles without an activation drawback or spending restriction.
-    /// None qualify if a triggered mana ability on the battlefield does more than add mana.
+    /// An active replacement of produced mana makes every output unknown.
+    /// None qualify then or if a triggered mana ability does more than add mana.
     pub free: Vec<Vec<ManaType>>,
 }
 
@@ -445,13 +447,19 @@ impl Forecast<'_> {
         // CR 605.4a: triggered mana abilities resolve immediately after the
         // activating ability. Use the payment planner's battlefield-wide check.
         let every_tap_has_effects = taps_for_mana_trigger_has_non_mana_effect(state);
-        let mut all = Some(Vec::new());
+        // CR 614.1a + CR 106.12b: a replacement can change the mana produced
+        // as the ability resolves. Use the payment planner's same conservative check.
+        let may_replace = replacement::produced_mana_may_be_replaced(state);
+        let mut all = (!may_replace).then(Vec::new);
         let mut free = Vec::new();
         for action in activatable_mana_actions_for_player(state, self.actor)
             .into_iter()
             .filter(|action| action.source_object() == Some(land))
         {
             count(self.deadline, &mut self.work.output_reads)?;
+            if may_replace {
+                continue;
+            }
             let Some((option, units)) = resolved_mana_for_action(state, &action) else {
                 all = None;
                 continue;
