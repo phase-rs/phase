@@ -1,0 +1,7 @@
+{
+  "surfaces": [
+    "full",
+    "wire"
+  ],
+  "reason": "The chosen damage source records which object of its id was chosen, and an ability on the stack can stand for its departed source in the choice."
+}

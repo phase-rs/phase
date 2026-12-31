@@ -12005,16 +12005,21 @@ pub(super) fn handle_resolution_choice(
                 source_filter,
                 options,
             },
-            GameAction::ChooseDamageSource { source },
+            GameAction::ChooseDamageSource { source: option },
         ) => {
-            if !options.contains(&source) {
-                return Err(EngineError::InvalidAction(
-                    "Invalid damage source choice".to_string(),
-                ));
-            }
+            let source = options
+                .contains(&option)
+                .then(|| {
+                    super::effects::choose_damage_source::damage_source_reference(state, option)
+                })
+                .flatten()
+                .ok_or_else(|| {
+                    EngineError::InvalidAction("Invalid damage source choice".to_string())
+                })?;
 
             state.last_chosen_damage_source = Some(ChosenDamageSource {
-                source_id: source,
+                source_id: source.object_id,
+                source_incarnation: Some(source.incarnation),
                 source_filter,
             });
             set_priority(state, player);

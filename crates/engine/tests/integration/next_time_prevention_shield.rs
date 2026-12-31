@@ -14,8 +14,10 @@ use engine::game::combat::AttackTarget;
 use engine::game::object_reads::Reader;
 use engine::game::scenario::{GameRunner, GameScenario, P0, P1};
 use engine::game::scenario_db::GameScenarioDbExt;
+use engine::game::{rehydrate_game_from_card_db_with_finalization, CardDbRehydrationFinalization};
 use engine::types::ability::{
-    ChoiceType, ChosenAttribute, Effect, PreventionAmount, ShieldKind, TargetRef,
+    ChoiceType, ChosenAttribute, Effect, EffectScope, PreventionAmount, RedirectionLifetime,
+    ShieldKind, TargetRef,
 };
 use engine::types::actions::GameAction;
 use engine::types::card_type::CoreType;
@@ -23,13 +25,14 @@ use engine::types::counter::CounterType;
 use engine::types::events::{GameEvent, PreventedHit};
 use engine::types::game_state::{
     CastPaymentMode, CombatDamageAssignmentMode, DamageKind, GameRng, GameState, PayCostKind,
-    WaitingFor,
+    PersistedGameState, PersistedRestoreFinalization, RandomDraw, WaitingFor,
 };
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{ManaColor, ManaType, ManaUnit};
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
 use engine::types::zones::Zone;
+use rand::Rng;
 
 use crate::support::shared_card_db;
 
@@ -72,8 +75,8 @@ const PRISMATIC_CIRCLE: &str = "Cumulative upkeep {1} (At the beginning of your 
 
 const LIGHTNING_RUNNER: &str = "Double strike, haste\nWhenever this creature attacks, you get {E}{E} (two energy counters), then you may pay eight {E}. If you pay, untap all creatures you control, and after this phase, there is an additional combat phase.";
 const FRONTLINE_STRATEGIST: &str = "Morph {W} (You may cast this card face down as a 2/2 creature for {3}. Turn it face up any time for its morph cost.)\nWhen this creature is turned face up, prevent all combat damage non-Soldier creatures would deal this turn.";
-const KITHKIN_ARMOR: &str = "Enchant creature\nEnchanted creature can't be blocked by creatures with power 3 or greater.\nSacrifice this Aura: The next time a source of your choice would deal damage to enchanted creature this turn, prevent that damage.";
 
+const URZAS_SCIENCE_FAIR_PROJECT: &str = "{2}: Roll a six-sided die. This creature gets the indicated result.\n1 — It gets -2/-2 until end of turn.\n2 — Prevent all combat damage it would deal this turn.\n3 — It gains vigilance until end of turn.\n4 — It gains first strike until end of turn.\n5 — It gains flying until end of turn.\n6 — It gets +2/+2 until end of turn.";
 const MOGG_FANATIC: &str = "Sacrifice this creature: It deals 1 damage to any target.";
 const MOONLACE: &str = "Target spell or permanent becomes colorless.";
 const MAZE_OF_ITH: &str = "{T}: Untap target attacking creature. Prevent all combat damage that would be dealt to and dealt by that creature this turn.";
@@ -1723,6 +1726,20 @@ fn sacrifice_fanatic(runner: &mut GameRunner, fanatic: ObjectId, target: TargetR
     assert!(!runner.state().battlefield.contains(&fanatic));
 }
 
+/// P1 copies `creature` with the Heat Shimmer in hand.
+fn heat_shimmer_token(runner: &mut GameRunner, shimmer: ObjectId, creature: ObjectId) -> ObjectId {
+    add_mana(runner, P1, ManaType::Red, 3);
+    runner.cast(shimmer).target_object(creature).commit();
+    resolve_top(runner);
+    let state = runner.state();
+    let is_token = |id: &&ObjectId| state.objects[*id].is_token;
+    *state
+        .battlefield
+        .iter()
+        .find(is_token)
+        .expect("Heat Shimmer makes a token")
+}
+
 /// P1 makes `permanent` colorless with a Moonlace from hand.
 fn moonlace(runner: &mut GameRunner, spell: ObjectId, permanent: ObjectId) {
     give_priority(runner, P1);
@@ -1763,6 +1780,132 @@ fn a_sacrificed_source_with_its_ability_on_the_stack_can_be_chosen() {
     }
 }
 
+/// CR 400.7 + CR 609.7a: a creature that left with its ability on the stack and came back
+/// is two sources. Each can be chosen, and only the damage of that one is prevented.
+#[test]
+fn a_blinked_source_and_the_one_whose_ability_is_pending_are_chosen_apart() {
+    let shoot = |runner: &mut GameRunner, pyromancer, player| {
+        announce(runner, P1, pyromancer);
+        let target = Some(TargetRef::Player(player));
+        act(runner, GameAction::ChooseTarget { target });
+    };
+    for choose_departed in [false, true] {
+        let mut scenario = board();
+        let pyromancer = scenario
+            .add_creature_from_oracle(P1, "Prodigal Pyromancer", 1, 1, PRODIGAL_PYROMANCER)
+            .id();
+        scenario.add_enchantment_from_oracle(P1, "Fervor", FERVOR);
+        let cloudshift = scenario
+            .add_spell_to_hand_from_oracle(P1, "Cloudshift", true, CLOUDSHIFT)
+            .id();
+        let spell = scenario
+            .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
+            .id();
+        let mut runner = scenario.build();
+        start_main_of(&mut runner, P1);
+
+        shoot(&mut runner, pyromancer, P0);
+        let pending = runner.state().stack.back().expect("the ability").id;
+        runner.cast(cloudshift).target_object(pyromancer).commit();
+        resolve_top(&mut runner);
+        assert_eq!(zone_of(&runner, pyromancer), Zone::Battlefield);
+
+        give_priority(&mut runner, P0);
+        runner.cast(spell).commit();
+        resolve_top(&mut runner);
+        let offered = offered_sources(&runner);
+        assert!(offered.contains(&pyromancer) && offered.contains(&pending));
+        choose_source(
+            &mut runner,
+            [pyromancer, pending][usize::from(choose_departed)],
+        );
+
+        let events = resolve_top(&mut runner);
+        assert_eq!(prevented(&events), u32::from(choose_departed));
+        assert_eq!(runner.life(P0), 20 - i32::from(!choose_departed));
+
+        shoot(&mut runner, pyromancer, P2);
+        let events = resolve_top(&mut runner);
+        assert_eq!(prevented(&events), u32::from(!choose_departed));
+        assert_eq!(runner.life(P2), 20 - i32::from(choose_departed));
+    }
+}
+
+/// CR 111.7 + CR 609.7a: a token that has ceased to exist is not listed, since there is no
+/// object to show. The ability that names it stands for it all the same: given that id, the
+/// choice covers the token's damage.
+#[test]
+fn a_ceased_token_is_chosen_through_its_ability() {
+    let db = shared_card_db().expect("the committed card fixture");
+    let mut scenario = board();
+    let fanatic = mogg_fanatic(&mut scenario);
+    let shimmer = scenario.add_real_card(P1, "Heat Shimmer", Zone::Hand, db);
+    let spell = scenario
+        .add_spell_to_hand_from_oracle(P0, "Pay No Heed", true, PAY_NO_HEED)
+        .id();
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+    let token = heat_shimmer_token(&mut runner, shimmer, fanatic);
+    sacrifice_fanatic(&mut runner, token, TargetRef::Player(P0));
+    assert!(!runner.state().objects.contains_key(&token));
+    let pending = runner.state().stack.back().expect("the ability").id;
+
+    give_priority(&mut runner, P0);
+    runner.cast(spell).commit();
+    resolve_top(&mut runner);
+    let offered = offered_sources(&runner);
+    assert!(!offered.contains(&token) && !offered.contains(&pending));
+    let WaitingFor::DamageSourceChoice { options, .. } = &mut runner.state_mut().waiting_for else {
+        unreachable!("offered_sources read this prompt");
+    };
+    options.push(pending);
+    choose_source(&mut runner, pending);
+
+    let events = resolve_top(&mut runner);
+    assert_eq!(prevented(&events), 1);
+    assert_eq!(runner.life(P0), 20);
+}
+
+/// CR 706.3a + CR 615.1a: a 2 on Urza's Science Fair Project prevents the combat damage the
+/// Project itself would deal, not that of another attacker.
+#[test]
+fn urzas_science_fair_project_prevents_its_own_combat_damage_on_a_two() {
+    let mut scenario = board();
+    let project = scenario
+        .add_creature_from_oracle(
+            P1,
+            "Urza's Science Fair Project",
+            4,
+            4,
+            URZAS_SCIENCE_FAIR_PROJECT,
+        )
+        .id();
+    let giant = scenario.add_creature(P1, "Hill Giant", 3, 3).id();
+    let mut runner = scenario.build();
+    start_main_of(&mut runner, P1);
+    add_mana(&mut runner, P1, ManaType::Colorless, 2);
+    announce(&mut runner, P1, project);
+    let rolls_two = |seed: &u64| {
+        let mut rng = GameRng::seed_from_u64(*seed);
+        rng.draw(RandomDraw::Outcome).random_range(1..=6u8) == 2
+    };
+    let seed = (0..10_000).find(rolls_two).expect("some seed rolls a 2");
+    runner.state_mut().rng_seed = seed;
+    runner.state_mut().rng = GameRng::seed_from_u64(seed);
+    let events = resolve_top(&mut runner);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        GameEvent::DieRolled {
+            result: Some(2),
+            ..
+        }
+    )));
+
+    let events = attack_p0(&mut runner, &[project, giant], &[]);
+    assert_eq!(prevented(&events), 4);
+    assert_eq!(lives(&runner), [17, 20, 20]);
+}
+
 /// CR 609.7a + CR 609.7b: a departed source is offered by the color it last had.
 #[test]
 fn a_sacrificed_source_is_offered_by_its_last_known_color() {
@@ -1801,49 +1944,61 @@ fn a_sacrificed_source_is_offered_by_its_last_known_color() {
     }
 }
 
-/// CR 115.10a: up to v0.153.0 Kithkin Armor's ability was written with a `Single` recipient
+/// Kithkin Armor on Hill Giant, saved by v0.153.0 (see
+/// `legacy_saves/v0_153_0_kithkin_armor.provenance`).
+/// Frozen: never regenerate with a newer engine.
+const RELEASED_KITHKIN_ARMOR: &[u8] =
+    include_bytes!("../fixtures/legacy_saves/v0_153_0/kithkin_armor_attached.json.gz");
+
+/// CR 115.10a: up to v0.154.0 Kithkin Armor's ability was written with a `Single` recipient
 /// and no lifetime. A game saved then goes on without asking for a target the card does not
-/// print, and its shield still answers to the chosen source.
+/// print, and its shield still answers to the chosen source. The card database does not hold
+/// the Armor, so it plays on with the ability the release wrote.
 #[test]
 fn a_released_kithkin_armor_save_declares_no_target() {
-    fn as_released(value: &mut serde_json::Value) -> usize {
-        match value {
-            serde_json::Value::Object(map) => {
-                let mut rewritten = 0;
-                if map.get("type").and_then(|kind| kind.as_str()) == Some("PreventDamage") {
-                    assert!(map.get("lifetime").is_none());
-                    assert!(map.get("prevention_duration").is_none());
-                    assert_eq!(map["damage_source_filter"]["type"], "ChosenDamageSource");
-                    assert_eq!(map["recipient_scope"]["type"], "All");
-                    map["recipient_scope"]["type"] = "Single".into();
-                    rewritten = 1;
-                }
-                rewritten + map.values_mut().map(as_released).sum::<usize>()
-            }
-            serde_json::Value::Array(items) => items.iter_mut().map(as_released).sum(),
-            _ => 0,
-        }
-    }
-
-    let mut scenario = board();
-    let giant = scenario.add_creature(P0, "Hill Giant", 3, 3).id();
-    let armor = scenario
-        .add_spell_to_hand(P0, "Kithkin Armor", false)
-        .as_enchantment()
-        .with_subtypes(vec!["Aura"])
-        .from_oracle_text_with_keywords(&["Enchant"], KITHKIN_ARMOR)
-        .id();
-    let source = pyrohemia(&mut scenario, P1);
-    let other = pestilence(&mut scenario);
-    let mut runner = scenario.build();
-    runner.cast(armor).target_object(giant).commit();
-    resolve_top(&mut runner);
-    assert_eq!(zone_of(&runner, armor), Zone::Battlefield);
-    let mut json = serde_json::to_value(runner.state()).expect("save");
-    assert!(as_released(&mut json) > 0, "the Armor writes its shield");
-    let mut runner = GameRunner::from_state(
-        serde_json::from_str::<GameState>(&json.to_string()).expect("load the released save"),
+    let db = shared_card_db().expect("the committed card fixture");
+    let saved: serde_json::Value =
+        serde_json::from_reader(flate2::read::GzDecoder::new(RELEASED_KITHKIN_ARMOR))
+            .expect("decode the released save");
+    let restored = serde_json::from_value::<PersistedGameState>(saved)
+        .expect("read the released save")
+        .prepare_for_restore(PersistedRestoreFinalization::DeferUntilRehydrated)
+        .expect("the save is compatible")
+        .finalize_after_rehydration(|state| {
+            rehydrate_game_from_card_db_with_finalization(
+                state,
+                db,
+                CardDbRehydrationFinalization::Defer,
+            );
+            Ok(())
+        })
+        .expect("restore the save");
+    let named = |name: &str| {
+        *restored
+            .battlefield
+            .iter()
+            .find(|id| restored.objects[id].name == name)
+            .expect("saved on the battlefield")
+    };
+    let [armor, giant, source, other] =
+        ["Kithkin Armor", "Hill Giant", "Pyrohemia", "Pestilence"].map(named);
+    let released = restored.objects[&armor]
+        .abilities
+        .iter()
+        .find_map(|ability| match &*ability.effect {
+            Effect::PreventDamage {
+                recipient_scope,
+                lifetime,
+                ..
+            } => Some((*recipient_scope, *lifetime)),
+            _ => None,
+        });
+    assert_eq!(
+        released,
+        Some((EffectScope::Single, RedirectionLifetime::Continuous)),
+        "reach: the released shape"
     );
+    let mut runner = GameRunner::from_state(restored);
 
     announce(&mut runner, P0, armor);
     assert!(announced_targets(&runner).is_empty());
@@ -2105,15 +2260,7 @@ fn avacyn_reads_the_last_color_of_a_sacrificed_token() {
             .id();
         let mut runner = scenario.build();
         start_main_of(&mut runner, P1);
-        add_mana(&mut runner, P1, ManaType::Red, 3);
-        runner.cast(shimmer).target_object(fanatic).commit();
-        resolve_top(&mut runner);
-        let token = *runner
-            .state()
-            .battlefield
-            .iter()
-            .find(|id| runner.state().objects[id].is_token)
-            .expect("Heat Shimmer makes a token");
+        let token = heat_shimmer_token(&mut runner, shimmer, fanatic);
         assert_eq!(runner.state().objects[&token].color, [ManaColor::Red]);
 
         let target = [TargetRef::Object(giant), TargetRef::Player(P0)][ability].clone();

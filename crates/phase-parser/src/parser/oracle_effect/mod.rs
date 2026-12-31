@@ -52432,7 +52432,7 @@ pub(crate) struct PrintedColorCarrier {
 ///     *damage-source* seam ("damage that sources of the color of your choice
 ///     would deal", "by sources of the color of your choice"). The clause's
 ///     `PreventDamage.damage_source_filter` carries `FilterProp::IsChosenColor`
-///     (`imperative.rs::bind_printed_color_source`). Each ability is a
+///     (`imperative.rs::bind_context_source`). Each ability is a
 ///     single-clause chain.
 ///
 /// CENSUS PROVENANCE — a measurement carrying a DATE, not an invariant. No

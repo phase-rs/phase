@@ -537,7 +537,8 @@ pub enum GameAction {
     SubmitLifeRedistribution {
         option_index: usize,
     },
-    /// CR 609.7a: Choose a source of damage for a prevention or replacement effect.
+    /// CR 609.7a: Choose a source of damage for a prevention or replacement effect: one of
+    /// the ids in `WaitingFor::DamageSourceChoice::options`.
     ChooseDamageSource {
         source: ObjectId,
     },

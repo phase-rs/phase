@@ -400,6 +400,7 @@ fn chosen_source_one_shot_damage_replacement_doubles_every_trample_recipient() {
     let mut runner = scenario.build();
     runner.state_mut().last_chosen_damage_source = Some(ChosenDamageSource {
         source_id: attacker,
+        source_incarnation: None,
         source_filter: TargetFilter::Typed(TypedFilter::default().controller(ControllerRef::You)),
     });
     let ability = ResolvedAbility::new(

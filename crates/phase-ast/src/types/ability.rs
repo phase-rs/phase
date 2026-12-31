@@ -30962,7 +30962,7 @@ pub fn phase_out_filter_is_context_union(filter: &TargetFilter) -> bool {
 /// (Martyr's Cause) or "that would be dealt to any target this turn by a source of your
 /// choice" (Healing Grace). A broadcast recipient is `EffectScope::All` (Pay No Heed).
 ///
-/// Up to v0.153.0 the parser also wrote a recipient it could not read (Kithkin Armor's
+/// Up to v0.154.0 the parser also wrote a recipient it could not read (Kithkin Armor's
 /// "enchanted creature") as `Single`, with neither a one-opportunity lifetime nor a printed
 /// duration. A saved game can still hold that shape, and it declares no target (CR 115.10a).
 pub fn is_chosen_source_any_target_prevention(effect: &Effect) -> bool {

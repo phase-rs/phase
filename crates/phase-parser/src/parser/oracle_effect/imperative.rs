@@ -9797,7 +9797,7 @@ pub(super) fn parse_utility_imperative_ast(
                 // CR 608.2k + CR 120.1: preserve a condition-derived object
                 // referent for bare `it` in passive damage triggers.
                 object_pronoun_ref: ctx.object_pronoun_ref.clone(),
-                printed_color_source: bind_printed_color_source(TextPair::new(text, lower), ctx),
+                context_source: bind_context_source(TextPair::new(text, lower), ctx),
             }),
             // allow-noncombinator: existing arm on the verb the combinator above returned
             "regenerate" => parse_regenerate_operand(&rest.to_lowercase(), ctx)
@@ -10829,12 +10829,12 @@ pub(super) fn lower_utility_imperative_ast(ast: UtilityImperativeAst) -> Effect 
             text,
             parent_target_available,
             object_pronoun_ref,
-            printed_color_source,
+            context_source,
         } => parse_prevent_effect_with_context(
             &text,
             parent_target_available,
             object_pronoun_ref,
-            printed_color_source,
+            context_source,
         ),
         UtilityImperativeAst::Regenerate { target, scope } => Effect::Regenerate { target, scope },
         UtilityImperativeAst::Copy {
@@ -11116,7 +11116,7 @@ fn parse_prevent_effect_with_context(
     text: &str,
     parent_target_available: bool,
     object_pronoun_ref: Option<TargetFilter>,
-    printed_color_source: Option<TargetFilter>,
+    context_source: Option<TargetFilter>,
 ) -> Effect {
     let lower = text.to_lowercase();
     let rest = tag::<_, _, OracleError<'_>>("prevent ")
@@ -11245,7 +11245,7 @@ fn parse_prevent_effect_with_context(
     // can constrain both sides of the same damage event.
     let clause = TextPair::new(text, &lower);
     let printed_source = printed_prevent_source(clause);
-    let damage_source_filter = printed_color_source.or_else(|| {
+    let damage_source_filter = context_source.or_else(|| {
         printed_source
             .as_ref()
             .and_then(PrintedPreventSource::filter)
@@ -11535,19 +11535,29 @@ fn parse_prevent_source_descriptor(descriptor: &str) -> Option<TargetFilter> {
     }
 }
 
-/// CR 608.2d + CR 609.7: "sources of the color of your choice", in either voice
-/// (Avacyn, Guardian Angel; Prismatic Strands). The clause prints its own color
-/// choice, so it is read only where the chain can supply one
-/// ([`ChosenColorQualifierScope`]); elsewhere the source stays unread and the
-/// clause is refused.
-fn bind_printed_color_source(clause: TextPair<'_>, ctx: &mut ParseContext) -> Option<TargetFilter> {
+/// CR 609.7: a printed damage source that only the clause's context can name.
+///
+/// CR 608.2c: "it would deal" with no earlier target is the ability's own source, or the
+/// object its trigger names (Urza's Science Fair Project).
+///
+/// CR 608.2d: "sources of the color of your choice", in either voice (Avacyn, Guardian
+/// Angel; Prismatic Strands). The clause prints its own color choice, so it is read only
+/// where the chain can supply one ([`ChosenColorQualifierScope`]); elsewhere the source
+/// stays unread and the clause is refused.
+fn bind_context_source(clause: TextPair<'_>, ctx: &mut ParseContext) -> Option<TargetFilter> {
+    let source = printed_prevent_source(clause)?;
+    if matches!(source.voice, PreventSourceVoice::Active)
+        && source.lower() == "it"
+        && !ctx.parent_target_available
+    {
+        return Some(resolve_it_pronoun(ctx));
+    }
     if !matches!(
         ctx.chosen_color_qualifier,
         ChosenColorQualifierScope::ChainBound
     ) {
         return None;
     }
-    let source = printed_prevent_source(clause)?;
     let (_, color) = all_consuming(preceded(
         tag("sources "),
         nom_filter::parse_printed_color_choice_qualifier,
@@ -21602,7 +21612,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 ref text,
                 parent_target_available,
                 ref object_pronoun_ref,
-                ref printed_color_source,
+                ref context_source,
             },
         )) => {
             // CR 615 + CR 608.2c (issue #1094): a bidirectional "dealt to and
@@ -21611,9 +21621,9 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
             // (mutually exclusive markers: no card combines "distributed among"
             // with "dealt to and dealt by").
             //
-            // Neither path carries a printed color source, so both leave such a
+            // Neither path carries a source the context named, so both leave such a
             // clause to the standard one.
-            if printed_color_source.is_none() {
+            if context_source.is_none() {
                 if let Some(clause) =
                     super::lower::try_parse_bidirectional_prevent(text, parent_target_available)
                 {
@@ -21630,7 +21640,7 @@ fn lower_imperative_family_clause(ast: ImperativeFamilyAst) -> ParsedEffectClaus
                 text: text.clone(),
                 parent_target_available,
                 object_pronoun_ref: object_pronoun_ref.clone(),
-                printed_color_source: printed_color_source.clone(),
+                context_source: context_source.clone(),
             });
             // CR 601.2c + CR 115.6: only a declared recipient carries an announced
             // count ("up to two target creatures" — Redeem).

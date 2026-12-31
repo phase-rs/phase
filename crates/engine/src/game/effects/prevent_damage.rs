@@ -162,7 +162,7 @@ fn named_damage_source(
     match resolved_filter {
         TargetFilter::SpecificObject { id } => match &state.last_chosen_damage_source {
             Some(chosen) if chosen.source_id == *id => {
-                choose_damage_source::damage_source_reference(state, *id)
+                choose_damage_source::chosen_damage_source_reference(state)
             }
             _ => state.objects.get(id).map(ObjectIncarnationRef::from_object),
         },
@@ -1309,6 +1309,7 @@ mod tests {
             );
         state.last_chosen_damage_source = Some(ChosenDamageSource {
             source_id: chosen,
+            source_incarnation: None,
             source_filter: source_filter.clone(),
         });
 
@@ -1362,6 +1363,7 @@ mod tests {
         let source_filter = color_qualifier(ManaColor::Red);
         state.last_chosen_damage_source = Some(ChosenDamageSource {
             source_id: chosen,
+            source_incarnation: None,
             source_filter: source_filter.clone(),
         });
 

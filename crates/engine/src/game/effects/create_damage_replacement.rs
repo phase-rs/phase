@@ -387,10 +387,7 @@ pub fn resolve(
                 // CR 609.7a + CR 609.7b + CR 400.7: bind the actual source
                 // choice alongside its qualifier when the shield requires one.
                 if matches!(source_filter, Some(TargetFilter::ChosenDamageSource { .. })) {
-                    let Some(source) =
-                        state.last_chosen_damage_source.as_ref().and_then(|choice| {
-                            choose_damage_source::damage_source_reference(state, choice.source_id)
-                        })
+                    let Some(source) = choose_damage_source::chosen_damage_source_reference(state)
                     else {
                         events.push(GameEvent::EffectResolved {
                             kind: EffectKind::CreateDamageReplacement,
@@ -1778,6 +1775,7 @@ mod tests {
         // resolver) while the choice is live, then clears it.
         state.last_chosen_damage_source = Some(ChosenDamageSource {
             source_id: chosen_source,
+            source_incarnation: None,
             source_filter: TargetFilter::ChosenDamageSource { filter: None },
         });
         let frame = state
@@ -1838,6 +1836,7 @@ mod tests {
         );
         state.last_chosen_damage_source = Some(ChosenDamageSource {
             source_id: source,
+            source_incarnation: None,
             source_filter: you_control.clone(),
         });
 
@@ -1883,6 +1882,7 @@ mod tests {
         // Drive directly to the captured state (choice already made).
         state.last_chosen_damage_source = Some(ChosenDamageSource {
             source_id: chosen_source,
+            source_incarnation: None,
             source_filter: TargetFilter::ChosenDamageSource { filter: None },
         });
         let ability = chosen_source_redirect_ability(host, PlayerId(0));
@@ -2130,6 +2130,7 @@ mod tests {
         // Source already chosen (covered separately by the source-choice tests).
         state.last_chosen_damage_source = Some(ChosenDamageSource {
             source_id: chosen_source,
+            source_incarnation: None,
             source_filter: TargetFilter::ChosenDamageSource { filter: None },
         });
         let ability = ResolvedAbility::new(
