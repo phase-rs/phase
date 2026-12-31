@@ -1893,6 +1893,30 @@ fn cast_ability_exile_reader_supplier(
             }
             .into(),
         )),
+        // CR 607.1a: an ability printed on an object inside an ability that
+        // grants it to that same object counts as printed on the object, so an
+        // un-stamped self-grant pairs with its own characteristic set. A grant
+        // stamped from another object (Agatha's Soul Cauldron donating a
+        // creature card's ability) is foreign to the pair.
+        AbilityProvenance::Granted
+            if ability
+                .context
+                .granting_object
+                .is_none_or(|granter| granter.object_id == ability.source_id) =>
+        {
+            let characteristic_set = state
+                .objects
+                .get(&ability.source_id)
+                .map(|object| object.characteristic_set())
+                .unwrap_or(crate::types::ability::CharacteristicSetRef::Own);
+            Some(ExileSupplier::Paired(
+                LinkedAbilitySource {
+                    creator,
+                    characteristic_set,
+                }
+                .into(),
+            ))
+        }
         AbilityProvenance::Granted => Some(ExileSupplier::Granted),
     }
 }
