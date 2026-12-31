@@ -680,7 +680,17 @@ for (const { width, height } of PHONES) {
         const sheet = page.getByRole("dialog", { name: "Turn phases" });
         await expect(chip).toHaveCSS("visibility", "hidden");
 
-        await row.getByRole("button", { name: action, exact: true }).tap();
+        const button = row.getByRole("button", { name: action, exact: true });
+        if (width === 568 && action === "Cancel") {
+          // Here Cancel lies over part of the hidden phase button: a tap on that part is Cancel's.
+          await settled(page);
+          const [over, under] = [(await button.boundingBox())!, (await chip.boundingBox())!];
+          const [left, right] = [Math.max(over.x, under.x), Math.min(over.x + over.width, under.x + under.width)];
+          const [top, bottom] = [Math.max(over.y, under.y), Math.min(over.y + over.height, under.y + under.height)];
+          expect(right - left).toBeGreaterThan(0);
+          expect(bottom - top).toBeGreaterThan(0);
+          await page.touchscreen.tap((left + right) / 2, (top + bottom) / 2);
+        } else await button.tap();
         await expect(choices).toHaveCount(0);
         await expect.poll(async () => (await savedGame(page)).stack.map((entry) =>
           entry.kind.type === "Spell" ? entry.kind.data.ability?.targets : undefined)).toEqual(targets);
@@ -742,6 +752,11 @@ test.describe("phone 812x375: board choices", () => {
     await expect(chip).toHaveCSS("visibility", "hidden");
     await confirm.tap();
 
+    // Both creatures paid, and Ghastly Discovery (object 3) is still being cast.
+    await expect.poll(async () => {
+      const game = await savedGame(page);
+      return [game.objects[4].tapped, game.objects[5].tapped, game.stack.some((entry) => entry.source_id === 3)];
+    }).toEqual([true, true, true]);
     await expect(choices.locator(":scope > button")).toHaveCount(0);
     await expect(chip).toBeVisible();
   });
@@ -1014,6 +1029,16 @@ test.describe("not a phone: mouse 1024x600", () => {
     // The overflow is seen, but the cue stays hidden without a coarse pointer.
     await expect(page.locator('[data-card-row-edge="right"]')).toHaveCount(1);
     await expect(page.locator("[data-card-row-edge]:visible")).toHaveCount(0);
+  });
+});
+
+test.describe("not a phone: 960x720 touch window", () => {
+  test.use({ viewport: { width: 960, height: 720 }, hasTouch: true, isMobile: true, deviceScaleFactor: 1 });
+
+  test("the phase button stays visible during target choice on a larger touch screen held sideways", async ({ page }) => {
+    await openSave(page, BOLT_SAVE);
+    await expect(page.locator("[data-board-choice-actions] > button")).toHaveCount(5);
+    await expect(page.getByRole("button", { name: /^Current phase:/ })).toBeVisible();
   });
 });
 
