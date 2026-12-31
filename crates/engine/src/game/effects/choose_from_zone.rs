@@ -756,6 +756,7 @@ fn filter_candidates_to_chooser_range(
         .collect()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn present_zone_choice(
     state: &mut GameState,
     ability: &ResolvedAbility,
