@@ -345,7 +345,8 @@ test("desktop 1920x1080: a drag from the attached card's edge does not drag its 
 });
 
 // A button pressed or lifted while another is held reaches the page as a move, so the browser itself decides what
-// the drag sees in each order. `aim` is whether a drag is under way, read from the pick prompt it brings up.
+// the drag sees in each order. `aim` is whether a drag is under way, read from its arrow: a left lift on the spot
+// is also an ordinary click, which picks the blocker without any drag.
 async function chordStart(page: Page) {
   await page.setViewportSize(VIEWPORT);
   await loadPrompt(page, 2);
@@ -355,7 +356,7 @@ async function chordStart(page: Page) {
   await page.mouse.down();
   return { from, to, mid: { x: (from.x + to.x) / 2, y: (from.y + to.y) / 2 } };
 }
-const aim = (page: Page, held: boolean) => expect(pickPrompt(page)).toHaveCount(held ? 1 : 0);
+const aim = (page: Page, held: boolean) => expect(page.locator("body > svg line[stroke-width='3.5']")).toHaveCount(held ? 1 : 0);
 
 test("desktop 1920x1080: the right button pressed during the drag, then the left lifted, stages nothing", async ({ page }) => {
   const { to, mid } = await chordStart(page);
@@ -392,13 +393,16 @@ test("desktop 1920x1080: the left button pressed again under the right one does 
   await noBlockStaged(page);
 });
 
-test("desktop 1920x1080: the right button released first leaves the drag to the left one", async ({ page }) => {
+// Chromium takes the pointer capture back when any button lifts, and a drag that loses its capture ends.
+test("desktop 1920x1080: the right button released first ends the drag with nothing staged", async ({ page }) => {
   const { to, mid } = await chordStart(page);
   await page.mouse.move(mid.x, mid.y, { steps: 6 });
+  await aim(page, true);
   await page.mouse.down({ button: "right" });
   await page.mouse.up({ button: "right" });
-  await aim(page, true);
   await page.mouse.move(to.x, to.y, { steps: 6 });
+  await aim(page, false);
   await page.mouse.up();
-  await expect(confirm(page, 1)).toBeVisible();
+  await noBlockStaged(page);
+  await expect(pickPrompt(page)).toHaveCount(0);
 });
