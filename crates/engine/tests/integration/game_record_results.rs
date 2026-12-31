@@ -2063,7 +2063,10 @@ fn a_card_discarded_for_its_own_ability_counts() {
     assert_eq!(runner.life(P1), 18);
     assert_eq!(state.objects[&sniper].zone, Zone::Graveyard);
     assert_eq!(hits_from(state, sniper), [2]);
-    assert_eq!(state.damage_dealt_this_turn[0].source_name, "");
+    assert_eq!(
+        state.damage_dealt_this_turn[0].source_name,
+        "Twinshot Sniper"
+    );
     assert_eq!(counted(state), [(P0, "Twinshot Sniper", 2)]);
 }
 
@@ -2133,7 +2136,10 @@ fn a_channel_hit_is_left_out_when_the_graveyard_is_emptied_first() {
     assert_eq!(runner.life(P1), 18);
     assert_eq!(state.objects[&sniper].zone, Zone::Exile);
     assert_eq!(hits_from(state, sniper), [2]);
-    assert_eq!(state.damage_dealt_this_turn[0].source_name, "");
+    assert_eq!(
+        state.damage_dealt_this_turn[0].source_name,
+        "Twinshot Sniper"
+    );
     assert!(counted(state).is_empty(), "{:?}", counted(state));
 }
 

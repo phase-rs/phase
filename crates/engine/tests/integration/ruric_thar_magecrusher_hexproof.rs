@@ -5943,11 +5943,9 @@ fn b12_5_self_sacrificed_source_deals_with_its_last_known_lifelink() {
 /// Verbatim Oracle text of Ghost-Lit Raider.
 const GHOST_LIT_RAIDER_ORACLE_TEXT: &str = "{2}{R}, {T}: This creature deals 2 damage to target creature.\nChannel — {3}{R}, Discard this card: It deals 4 damage to target creature.";
 
-/// B12-6 - CR 113.7a + CR 608.2h: a source moved by its own cost into a
-/// hidden-to-public move that records no exit LKI (Channel: discarded from
-/// hand). The activation's source incarnation has no surviving record, so the
-/// context fails closed: the damage is still dealt, from the announced
-/// incarnation, by the activator (no keyword riders).
+/// B12-6 - CR 113.7a + CR 608.2h: a source moved from hand to graveyard by its
+/// own cost (Channel). The damage is still dealt, from the announced
+/// incarnation as it last existed in the hand, by the activator.
 #[test]
 fn b12_6_channel_discarded_source_still_deals_its_damage() {
     let mut scenario = base_scenario();
