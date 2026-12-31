@@ -49338,10 +49338,22 @@ mod issue_4548_full_create_tests {
                     |message| matches!(message, ServerMessage::RequestRejected { .. }),
                 )
                 .await;
-                assert_eq!(frames_a.len(), 2, "{frames_a:?}");
-                assert_reconnect_receipt(&frames_a[..1], request_a, false);
+                // The reader has refused every frame not named above; what is
+                // left after the lobby traffic is the receipt and the refusal.
+                let command: Vec<ServerMessage> = frames_a
+                    .into_iter()
+                    .filter(|message| {
+                        matches!(
+                            message,
+                            ServerMessage::DraftCommandAccepted { .. }
+                                | ServerMessage::RequestRejected { .. }
+                        )
+                    })
+                    .collect();
+                assert_eq!(command.len(), 2, "{command:?}");
+                assert_reconnect_receipt(&command[..1], request_a, false);
                 assert_eq!(
-                    match_refusal(frames_a[1].clone()),
+                    match_refusal(command[1].clone()),
                     "Reconnect grace period expired"
                 );
 
