@@ -576,7 +576,8 @@ describe("local GameProvider resume with usable installed state", () => {
     const [post] = worker.commands("resumeLocalGame");
     app.unmount();
     await act(async () => { worker.refuseContinuation(post, refusal); });
-    await expect(invocation.mock.results[0]?.value).resolves.toEqual({ kind: "superseded" });
+    const outcome: unknown = await (invocation.mock.results[0]?.value as Promise<unknown>).catch((error: unknown) => error);
+    expect(outcome).toEqual({ kind: "superseded" });
     await nextTimerTurn();
 
     expect(onNoDeck).not.toHaveBeenCalled();
