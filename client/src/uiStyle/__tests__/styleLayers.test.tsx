@@ -3,6 +3,7 @@ import { MemoryRouter, useNavigate } from "react-router";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { UiStylePicker } from "../../components/settings/UiStylePicker";
+import { usePreferencesStore } from "../../stores/preferencesStore";
 import ArcadeHomeMenu from "../ArcadeHomeMenu";
 import { RouteTransition } from "../RouteTransition";
 import { SelectFx } from "../SelectFx";
@@ -35,6 +36,25 @@ describe("RouteTransition", () => {
     fireEvent.click(screen.getByText("go /draft"));
     expect(screen.getByTestId("route-transition").textContent).toBe("Draft");
     await waitForElementToBeRemoved(() => screen.queryByTestId("route-transition"), { timeout: 5000 });
+  });
+
+  it("opens at the player's animation speed", async () => {
+    vi.useRealTimers();
+    const lasts = async (animationSpeedMultiplier: number) => {
+      usePreferencesStore.setState({ animationSpeedMultiplier });
+      render(<MemoryRouter><RouteTransition style="versus" /><Go to="/draft" /></MemoryRouter>);
+      const start = performance.now();
+      fireEvent.click(screen.getByText("go /draft"));
+      await waitForElementToBeRemoved(() => screen.queryByTestId("route-transition"), { timeout: 5000 });
+      cleanup();
+      return performance.now() - start;
+    };
+    const quick = await lasts(0.4);
+    const slow = await lasts(2);
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1 });
+    // 0.7 s at normal speed.
+    expect(slow).toBeGreaterThan(1200);
+    expect(quick).toBeLessThan(slow / 2);
   });
 
   it("leaves a match to its own splash, and ignores a change of query alone", () => {

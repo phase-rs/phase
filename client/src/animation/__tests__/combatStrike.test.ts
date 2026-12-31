@@ -97,7 +97,7 @@ describe("combat strike bands", () => {
       .toEqual(COMBAT_STRIKE_BANDS.medium);
     expect(
       combatStrikeBandForEvent(
-        { type: "GroupedDamageFlurry", data: { player_id: PLAYER, source_ids: [ATTACKER], total_damage: 2, hit_count: 1 } },
+        { type: "GroupedDamageFlurry", data: { player_id: PLAYER, source_ids: [ATTACKER], total_damage: 2, hit_count: 1, damaging_hit_count: 1 } },
         state,
       ),
     ).toBeNull();

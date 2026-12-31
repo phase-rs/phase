@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 
+import { usePreferencesStore } from "../stores/preferencesStore";
 import { spawnFx } from "./spawnFx";
 
 const PRESSABLE = 'button, a[href], [role="button"], [role="tab"], [role="radio"], [role="option"], select, summary';
@@ -12,7 +13,8 @@ export function SelectFx() {
     const burst = (x: number, y: number) => {
       const layer = layerRef.current;
       if (!layer) return;
-      spawnFx(layer, "select", { pieces: 8, vars: { "--x": `${x}px`, "--y": `${y}px` }, lifeMs: 420 });
+      const pace = usePreferencesStore.getState().animationSpeedMultiplier;
+      spawnFx(layer, "select", { pieces: 8, vars: { "--x": `${x}px`, "--y": `${y}px` }, lifeMs: 420 * pace });
     };
     const pressable = (target: EventTarget | null) => {
       const control = target instanceof Element ? target.closest<HTMLElement>(PRESSABLE) : null;

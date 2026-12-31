@@ -1,6 +1,7 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { installChunkReloadHandler } from "../chunkReloadHandler";
+import { installChunkReloadHandler, loadOptional } from "../chunkReloadHandler";
+import { OPTIONAL_ASSETS_DIR } from "../optionalAssets";
 
 const mocks = vi.hoisted(() => ({
   isMultiplayerGameLive: vi.fn<() => boolean>(() => false),
@@ -310,5 +311,67 @@ describe("chunkReloadHandler loop breaker", () => {
 
     getItem.mockRestore();
     setItem.mockRestore();
+  });
+
+  describe("an optional part of the app", () => {
+    const optionalFile = (name: string) => `https://phase-rs.dev/${OPTIONAL_ASSETS_DIR}/${name}`;
+    /** What Safari reports: no file. */
+    const NAMELESS = "Importing a module script failed.";
+    /** What Vite's import does when its script fails and the event was handled. */
+    const failedImport = (message: string) => async () => {
+      firePreloadError(message);
+      return undefined;
+    };
+    const settle = () => new Promise((resolve) => setTimeout(resolve));
+    const expectNoReload = () => {
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(mocks.deferUntilMultiplayerSessionEnds).not.toHaveBeenCalled();
+      expect(mocks.setUpdateStatus).not.toHaveBeenCalled();
+      expect(mocks.setUpdateError).not.toHaveBeenCalled();
+      expect(window.sessionStorage.length).toBe(0);
+    };
+
+    it.each([
+      ["a script", `Failed to fetch dynamically imported module: ${optionalFile("UiStyleLayer-abc.js")}`],
+      ["a script, naming no file", NAMELESS],
+    ])("rejects and never reloads for %s, alone or in a multiplayer game", async (_, message) => {
+      for (const live of [false, true]) {
+        mocks.isMultiplayerGameLive.mockReturnValue(live);
+        await expect(loadOptional(failedImport(message))).rejects.toThrow();
+        await settle();
+      }
+      expectNoReload();
+      expect(gameEndCallbacks).toHaveLength(0);
+    });
+
+    it("never reloads for a stylesheet, which Vite carries on past", async () => {
+      const module = { default: 1 };
+      await expect(loadOptional(async () => {
+        firePreloadError(`Unable to preload CSS for /${OPTIONAL_ASSETS_DIR}/versus-abc.css`);
+        return module;
+      })).resolves.toBe(module);
+      await settle();
+      expectNoReload();
+    });
+
+    it("leaves a required file its recovery while an optional one loads", async () => {
+      let finish: (module: object) => void = () => {};
+      const optional = loadOptional(() => new Promise<object>((resolve) => { finish = resolve; }));
+      firePreloadError(`Failed to fetch dynamically imported module: ${CHUNK_URL}`);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+      firePreloadError(NAMELESS);
+      await settle();
+      expect(reloadSpy).toHaveBeenCalledTimes(2);
+      finish({});
+      await optional;
+    });
+
+    it("claims only its own when two failures name no file", async () => {
+      const optional = loadOptional(failedImport(NAMELESS));
+      firePreloadError(NAMELESS);
+      await expect(optional).rejects.toThrow();
+      await settle();
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    });
   });
 });

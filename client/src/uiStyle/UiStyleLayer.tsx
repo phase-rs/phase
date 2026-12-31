@@ -1,6 +1,9 @@
+import { useEffect } from "react";
+
 import { useActiveUiStyle } from "./applyUiStyle";
 import { EncounterSplash } from "./EncounterSplash";
 import { MatchFx } from "./MatchFx";
+import { trackMatchIntro } from "./matchIntro";
 import { RouteTransition } from "./RouteTransition";
 import { SelectFx } from "./SelectFx";
 import type { ArcadeStyle } from "./uiStyle";
@@ -13,6 +16,8 @@ import type { ArcadeStyle } from "./uiStyle";
  */
 export default function UiStyleLayer({ style }: { style: ArcadeStyle }) {
   const moves = useActiveUiStyle((state) => state.moves);
+  // While the style may not move, too: a match that opens then has had its opening.
+  useEffect(trackMatchIntro, []);
   if (!moves) return null;
   return (
     <>

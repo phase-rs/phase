@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePreferencesStore } from "../../stores/preferencesStore";
-import { installUiStyle, styleMotionAllowed, UI_MOTION_ATTRIBUTE, UI_STYLE_ATTRIBUTE, useActiveUiStyle } from "../applyUiStyle";
+import { installUiStyle, styleMotionAllowed, UI_MOTION_ATTRIBUTE, UI_PACE_PROPERTY, UI_STYLE_ATTRIBUTE, useActiveUiStyle } from "../applyUiStyle";
 import { normalizeUiStyle, UI_STYLES } from "../uiStyle";
 
 const initial = usePreferencesStore.getState();
@@ -180,6 +180,16 @@ describe("installUiStyle", () => {
     query.matches = false;
     query.dispatchEvent(new Event("change"));
     expect(useActiveUiStyle.getState().moves).toBe(true);
+  });
+
+  it("gives the stylesheets the player's animation speed, for as long as the style moves", async () => {
+    usePreferencesStore.setState({ uiStyle: "versus", animationSpeedMultiplier: 0.5 });
+    dispose = await installUiStyle(root, stylesheets());
+    expect(root.style.getPropertyValue(UI_PACE_PROPERTY)).toBe("0.5");
+    usePreferencesStore.setState({ animationSpeedMultiplier: 1.5 });
+    expect(root.style.getPropertyValue(UI_PACE_PROPERTY)).toBe("1.5");
+    usePreferencesStore.setState({ uiStyle: "classic" });
+    expect(root.style.getPropertyValue(UI_PACE_PROPERTY)).toBe("");
   });
 
   it("stops the style's motion when the player turns effects down", async () => {

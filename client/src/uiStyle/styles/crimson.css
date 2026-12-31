@@ -107,7 +107,7 @@ html[data-ui-style="crimson"] :is(.ui-tone-neutral, .ui-tone-slate) { --b-bg: #4
 .home-menu--crimson .home-menu__stage { display: block; position: absolute; inset: 0; background: url("../assets/map.png") center / 100% 100%; image-rendering: pixelated; }
 .home-menu--crimson svg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .home-menu--crimson line { stroke: #fff6d8; stroke-width: 6; stroke-dasharray: 14 10; }
-html[data-ui-motion] .home-menu--crimson line { animation: cr-route 0.7s linear infinite; }
+html[data-ui-motion] .home-menu--crimson line { animation: cr-route calc(0.7s * var(--st-pace)) linear infinite; }
 @keyframes cr-route { to { stroke-dashoffset: -48; } }
 .home-menu--crimson li { position: absolute; translate: -50% -50%; }
 .home-menu--crimson li[data-selected="true"] { z-index: 2; }
@@ -116,13 +116,13 @@ html[data-ui-motion] .home-menu--crimson line { animation: cr-route 0.7s linear 
 .home-menu--crimson li[data-selected="true"] button { color: #ffd24a; }
 .home-menu--crimson li[data-selected="true"] button i { background: #ffd24a; border-color: #fff; }
 .home-menu--crimson li[data-selected="true"]::before { content: ""; position: absolute; left: 50%; top: 24px; width: 70px; height: 70px; margin: -35px; border: 5px solid #ffd24a; border-radius: 50%; pointer-events: none; }
-html[data-ui-motion] .home-menu--crimson li[data-selected="true"]::before { animation: cr-ring 1s ease-out infinite; }
+html[data-ui-motion] .home-menu--crimson li[data-selected="true"]::before { animation: cr-ring calc(1s * var(--st-pace)) ease-out infinite; }
 @keyframes cr-ring { from { transform: scale(0.4); } to { transform: scale(1.7); opacity: 0; } }
 .home-menu--crimson .home-menu__detail { position: absolute; left: 3%; bottom: 5%; width: min(420px, 60%); padding: 12px 20px 16px; background: var(--st-paper); border: 4px solid #3a140a; box-shadow: 0 0 0 3px #b8862f; color: #3a140a; }
 html[data-ui-style] .home-menu--crimson h2 { margin: 0; font: 800 34px/1.1 var(--st-display); color: #7a0f14; text-shadow: none; }
 .home-menu--crimson p { margin: 4px 0 0; font: 400 15px/1.45 var(--st-story); }
-html[data-ui-motion] .home-menu--crimson .home-menu__detail { animation: cr-grow 0.28s ease-out; }
-html[data-ui-motion] .home-menu--crimson .home-menu__detail > * { animation: st-words 0.42s ease-out backwards; }
+html[data-ui-motion] .home-menu--crimson .home-menu__detail { animation: cr-grow calc(0.28s * var(--st-pace)) ease-out; }
+html[data-ui-motion] .home-menu--crimson .home-menu__detail > * { animation: st-words calc(0.42s * var(--st-pace)) ease-out backwards; }
 @keyframes cr-grow { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(-8px); } }
 @media (max-width: 760px) {
   .home-menu--crimson { aspect-ratio: auto; height: 460px; }
@@ -138,7 +138,7 @@ html[data-ui-style="crimson"] .rt b { font-weight: 800; color: #ffd24a; text-sha
 
 /* Press: a quick slash. */
 html[data-ui-style="crimson"] .fx-select i:nth-child(n + 3) { display: none; }
-html[data-ui-style="crimson"] .fx-select i { left: -60px; top: -4px; width: 120px; height: 8px; rotate: calc(-35deg + var(--i) * 70deg); background: #ffd24a; clip-path: polygon(0 50%, 50% 0, 100% 50%, 50% 100%); animation: cr-slash 0.26s ease-out calc(var(--i) * 50ms) both; }
+html[data-ui-style="crimson"] .fx-select i { left: -60px; top: -4px; width: 120px; height: 8px; rotate: calc(-35deg + var(--i) * 70deg); background: #ffd24a; clip-path: polygon(0 50%, 50% 0, 100% 50%, 50% 100%); animation: cr-slash calc(0.26s * var(--st-pace)) ease-out calc(var(--i) * 50ms * var(--st-pace)) both; }
 @keyframes cr-slash { from { transform: scaleX(0); } 45% { transform: none; opacity: 1; } to { transform: scaleY(0); opacity: 0.6; } }
 
 /* Match */
@@ -156,19 +156,21 @@ html[data-ui-style="crimson"] .fx-combo b { left: 3%; top: 34%; font: 800 128px/
 html[data-ui-style="crimson"] .fx-hurt { box-shadow: inset 0 0 150px #b01a1e; animation: st-fade calc(0.66s * var(--fx-pace)) both; }
 html[data-ui-style="crimson"] .fx-hurt i { left: calc(24% + var(--i) * 14%); top: 12%; width: 60px; height: 76%; rotate: 14deg; background: linear-gradient(#7a0f14, #ff4b3a); clip-path: polygon(50% 0, 100% 46%, 60% 100%, 20% 50%); animation: cr-claw calc(0.6s * var(--fx-pace)) ease-out calc(var(--i) * 36ms * var(--fx-pace)) both; }
 @keyframes cr-claw { from { transform: scaleY(0); transform-origin: top; } 28%, 55% { transform: none; transform-origin: top; opacity: 0.85; } to { opacity: 0; } }
-html[data-ui-style="crimson"] .fx-attack i { left: 0; top: calc(20% + var(--i) * 7%); width: 100%; height: 10px; background: linear-gradient(90deg, transparent, #ffd24a 60%, #fff); animation: cr-rush calc(0.44s * var(--fx-pace)) ease-in calc(var(--i) * 26ms) both; }
+html[data-ui-style="crimson"] .fx-attack i { left: 0; top: calc(20% + var(--i) * 7%); width: 100%; height: 10px; background: linear-gradient(90deg, transparent, #ffd24a 60%, #fff); animation: cr-rush calc(0.44s * var(--fx-pace)) ease-in calc(var(--i) * 26ms * var(--fx-pace)) both; }
 @keyframes cr-rush { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
-html[data-ui-style="crimson"] .fx-heal i { left: calc((var(--i) - 3) * 20px); width: 18px; height: 18px; background: url("../assets/orbgreen.png") center / contain; animation: st-rise calc(0.6s * var(--fx-pace)) ease-out calc(var(--i) * 30ms) both; }
+html[data-ui-style="crimson"] .fx-heal i { left: calc((var(--i) - 3) * 20px); width: 18px; height: 18px; background: url("../assets/orbgreen.png") center / contain; animation: st-rise calc(0.6s * var(--fx-pace)) ease-out calc(var(--i) * 30ms * var(--fx-pace)) both; }
 
 /* Encounter: two halves slam together. */
 html[data-ui-style="crimson"] .enc__bg { background: linear-gradient(100deg, #0c5560 49.6%, #ffd24a 49.7% 50.3%, #7a0f14 50.4%); }
-html[data-ui-style="crimson"] .enc { animation: cr-gone 1.9s both; }
+html[data-ui-style="crimson"] .enc { animation: cr-gone calc(1.9s * var(--st-pace)) both; }
 @keyframes cr-gone { from { opacity: 0; } 6%, 88% { opacity: 1; transform: none; } to { opacity: 0; transform: scale(1.5); } }
-html[data-ui-style="crimson"] .enc__side li { font-weight: 800; text-shadow: 0 5px 0 #16080e; animation: cr-side 1.9s cubic-bezier(0.2, 1, 0.3, 1) both; }
-html[data-ui-style="crimson"] .enc__side--theirs li { color: #ffd976; --from: 100%; }
-html[data-ui-style="crimson"] .enc__side em { background: var(--st-paper); color: #7a0f14; border: 5px solid #3a140a; text-shadow: none; }
+html[data-ui-style="crimson"] .enc__seats li { font-weight: 800; text-shadow: 0 5px 0 #16080e; animation: cr-side calc(1.9s * var(--st-pace)) cubic-bezier(0.2, 1, 0.3, 1) both; }
+html[data-ui-style="crimson"] :is(.enc[data-layout="duel"] li[data-near="false"], .enc[data-layout="roster"] li:nth-child(even)) { --from: 100%; }
+html[data-ui-style="crimson"] .enc[data-layout="duel"] li[data-near="false"] { color: #ffd976; }
+html[data-ui-style="crimson"] .enc[data-layout="roster"] .enc__bg { background: linear-gradient(#7a0f14, #16080e); }
+html[data-ui-style="crimson"] .enc__seats em { background: var(--st-paper); color: #7a0f14; border: 5px solid #3a140a; text-shadow: none; }
 @keyframes cr-side { from { transform: translateX(var(--from, -100%)); } 18%, 100% { transform: none; } }
-html[data-ui-style="crimson"] .enc__vs { font-weight: 800; color: #ffd24a; text-shadow: 0 9px 0 #16080e; animation: cr-num 1.9s both; }
+html[data-ui-style="crimson"] .enc__vs { font-weight: 800; color: #ffd24a; text-shadow: 0 9px 0 #16080e; animation: cr-num calc(1.9s * var(--st-pace)) both; }
 
 /* Turn banner */
 html[data-ui-style="crimson"] .turn-banner__strip { background: linear-gradient(#b01a1e, #7a0f14) !important; border-block: 6px solid #ffd24a; inset-block: -28px !important; }
@@ -190,8 +192,8 @@ html[data-ui-style="crimson"] .game-over-screen { --st-over: #ffd24a; --half: li
 html[data-ui-style="crimson"] .game-over-screen[data-outcome="defeat"] { --st-over: #b01a1e; --half: linear-gradient(#290e1a, #16080e); }
 html[data-ui-style="crimson"] .game-over-screen::before { background: var(--half); clip-path: polygon(0 0, 100% 0, 100% 34%, 0 47%); }
 html[data-ui-style="crimson"] .game-over-screen::after { background: var(--half); clip-path: polygon(0 48%, 100% 35%, 100% 100%, 0 100%); }
-html[data-ui-motion][data-ui-style="crimson"] .game-over-screen::before { animation: cr-halfl 0.5s cubic-bezier(0.2, 1, 0.3, 1) both; }
-html[data-ui-motion][data-ui-style="crimson"] .game-over-screen::after { animation: cr-halfr 0.5s cubic-bezier(0.2, 1, 0.3, 1) both; }
+html[data-ui-motion][data-ui-style="crimson"] .game-over-screen::before { animation: cr-halfl calc(0.5s * var(--st-pace)) cubic-bezier(0.2, 1, 0.3, 1) both; }
+html[data-ui-motion][data-ui-style="crimson"] .game-over-screen::after { animation: cr-halfr calc(0.5s * var(--st-pace)) cubic-bezier(0.2, 1, 0.3, 1) both; }
 @keyframes cr-halfl { from { transform: translate(-60%, 8%); } }
 @keyframes cr-halfr { from { transform: translate(60%, -8%); } }
 html[data-ui-style="crimson"] .game-over-title { font-weight: 800; color: #ffd976 !important; text-shadow: 0 8px 0 #3a140a, 0 0 30px #16080e !important; }

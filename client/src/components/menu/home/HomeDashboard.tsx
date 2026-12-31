@@ -12,6 +12,7 @@ import { ManaSymbol } from "../../mana/ManaSymbol";
 import { useCardImage } from "../../../hooks/useCardImage";
 import { useResumables } from "../../../hooks/useResumables";
 import { useCardDataStore } from "../../../stores/cardDataStore";
+import { loadOptional } from "../../../pwa/chunkReloadHandler";
 import { useActiveUiStyle } from "../../../uiStyle/applyUiStyle";
 import { StyleBoundary } from "../../../uiStyle/StyleBoundary";
 import { isArcadeStyle } from "../../../uiStyle/uiStyle";
@@ -25,7 +26,7 @@ import {
 } from "../deckHelpers";
 
 /** Loaded only when an interface style other than the default is chosen. */
-const ArcadeHomeMenu = lazy(() => import("../../../uiStyle/ArcadeHomeMenu"));
+const ArcadeHomeMenu = lazy(() => loadOptional(() => import("../../../uiStyle/ArcadeHomeMenu")));
 
 interface ActionDef {
   key: string;

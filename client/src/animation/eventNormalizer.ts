@@ -499,6 +499,7 @@ function buildGroupedStep(
   sourceIds: number[],
   totalDamage: number,
   hitCount: number,
+  damagingHitCount: number,
   lifeChanges: LifeChangeBuckets,
   duration: number,
 ): AnimationStep {
@@ -506,7 +507,13 @@ function buildGroupedStep(
     {
       event: {
         type: "GroupedDamageFlurry",
-        data: { player_id: playerId, source_ids: sourceIds, total_damage: totalDamage, hit_count: hitCount },
+        data: {
+          player_id: playerId,
+          source_ids: sourceIds,
+          total_damage: totalDamage,
+          hit_count: hitCount,
+          damaging_hit_count: damagingHitCount,
+        },
       },
       duration,
     },
@@ -717,6 +724,7 @@ function findAggregateReplacements(
           sourceIds,
           event.data.total_damage,
           sourceAmounts.length + stopped.length,
+          sourceAmounts.length,
           consumedLifeChanges,
           duration,
         ),
@@ -1034,6 +1042,7 @@ function findFallbackRun(
       sourceIds,
       totalDamage,
       hitCount,
+      landedSourceIds.length,
       lifeChanges,
       groupedCombatDamageDuration(pacingMultipliers),
     ),

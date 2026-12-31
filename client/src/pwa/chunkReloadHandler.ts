@@ -7,6 +7,7 @@ import {
   setUpdateStatus,
 } from "./updateStatus";
 import { flushNow, trackEvent } from "../services/telemetry";
+import { OPTIONAL_ASSETS_DIR } from "./optionalAssets";
 
 /**
  * Vite fires `vite:preloadError` when a lazy-imported chunk fails to load —
@@ -40,6 +41,10 @@ import { flushNow, trackEvent } from "../services/telemetry";
  * and reports what the failing URL actually returns (status +
  * `cf-cache-status` + `cf-ray` + SW-controlled bit) so a stuck client
  * diagnoses itself in telemetry.
+ *
+ * Optional parts: the interface styles only decorate, and the app keeps the look
+ * it has without them. A failure of theirs never reloads, now or later: see
+ * {@link loadOptional}.
  */
 let isInstalled = false;
 let deferredReload: (() => void) | null = null;
@@ -124,6 +129,34 @@ async function probeFailedChunk(message: string): Promise<Record<string, unknown
   }
 }
 
+/** Imports under way through {@link loadOptional}. */
+let optionalLoads = 0;
+/** Recoveries owed to failures that name no file, held for a moment while an
+ *  optional import is under way: one of them may be its own. */
+const unattributed: Array<() => void> = [];
+
+/**
+ * Imports a part the app can do without. Rejects when it can't load, and that
+ * failure does not reload the app: the caller keeps what is on screen.
+ *
+ * A failure is normally known by the file it names. Safari names none for a
+ * script, but the import that failed settles right after the event, with nothing
+ * where its module should be. That claims the failure as an optional one.
+ */
+export async function loadOptional<T>(load: () => Promise<T>): Promise<T> {
+  optionalLoads += 1;
+  try {
+    const module = await load();
+    if (module === undefined) {
+      unattributed.shift();
+      throw new Error("An optional part of the app could not be loaded.");
+    }
+    return module;
+  } finally {
+    optionalLoads -= 1;
+  }
+}
+
 export function installChunkReloadHandler(): void {
   if (isInstalled) return;
   isInstalled = true;
@@ -133,75 +166,23 @@ export function installChunkReloadHandler(): void {
     // the console — we're handling it by reloading (or deferring).
     event.preventDefault();
 
-    // The failed chunk identifier lives in the event's `.payload` Error
-    // (its message carries the failing URL). Best-effort; truncated at enqueue.
-    // Payload-less events share the "unknown" key deliberately: distinct
-    // identity-less failures cross-count toward one breach, which fails
-    // conservative (stops reloading) rather than risking a loop.
-    const chunk = (event as { payload?: Error }).payload?.message;
-    const guardKey = `chunk-reload:${chunk ?? "unknown"}`;
-
-    if ((readReloadGuard(guardKey)?.count ?? 0) >= RELOAD_GUARD_MAX) {
-      // Loop breaker: two reloads inside the window didn't fix this chunk, so
-      // a third won't either. Stop reloading and don't queue a new deferred
-      // reload — an already-queued one from an earlier failure is left intact
-      // (it's a single reload and may succeed after the game ends).
-      if (abortReported.has(guardKey)) return;
-      abortReported.add(guardKey);
-      setUpdateError("App update failed to load. Please refresh the page.");
-      // Emit the abort marker synchronously — the user was just told to
-      // refresh, and a refresh (or tab close) during the async probe below
-      // must not lose the one event this breaker exists to capture. The
-      // probe result follows as its own event when (if) it resolves.
-      trackEvent("chunk_reload", { reason: "loop-abort", deferred: false, chunk });
-      flushNow();
-      void probeFailedChunk(chunk ?? "").then((probe) => {
-        trackEvent("chunk_reload", {
-          reason: "loop-abort-probe",
-          deferred: false,
-          chunk,
-          ...probe,
-        });
-        flushNow();
+    const failure = (event as { payload?: Error }).payload?.message;
+    if (failure?.includes(`${OPTIONAL_ASSETS_DIR}/`)) {
+      pushUpdateDebug("An optional interface style failed to load; keeping the current look.", "warn");
+      return;
+    }
+    if (optionalLoads > 0 && !/\.(?:js|css)\b/.test(failure ?? "")) {
+      const recover = () => recoverFromChunkFailure(failure);
+      unattributed.push(recover);
+      setTimeout(() => {
+        const at = unattributed.indexOf(recover);
+        if (at === -1) return;
+        unattributed.splice(at, 1);
+        recover();
       });
       return;
     }
-
-    const deferred = isMultiplayerGameLive();
-    trackEvent("chunk_reload", { reason: "preload-error", deferred, chunk });
-
-    const doReload = () => {
-      pushUpdateDebug("Chunk preload failed; reloading to pick up new bundle.", "warn");
-      // Drain the telemetry queue before navigating away.
-      flushNow();
-      recordReload(guardKey);
-      window.location.reload();
-    };
-
-    if (deferred) {
-      pushUpdateDebug(
-        "Chunk preload failed during multiplayer game; deferring reload until game ends.",
-        "warn",
-      );
-      if (claimUpdateStatus("chunk")) {
-        setUpdateStatus("deferred");
-      }
-      // First-failure-wins: if a second chunk fails before the game ends,
-      // we already have a reload queued — replacing it changes nothing.
-      if (deferredReload) return;
-      deferredReload = doReload;
-      const scheduledReload = deferUntilMultiplayerSessionEnds(() => {
-        const fn = deferredReload;
-        deferredReload = null;
-        deferredReloadCancel = null;
-        fn?.();
-      }, "reload");
-      if (!scheduledReload.deferred || deferredReload === null) return;
-      deferredReloadCancel = scheduledReload.cancel;
-      return;
-    }
-
-    doReload();
+    recoverFromChunkFailure(failure);
   });
 
   window.addEventListener(
@@ -214,4 +195,76 @@ export function installChunkReloadHandler(): void {
     },
     { once: true },
   );
+}
+
+/** Reload to pick up the new bundle: now, or once a live multiplayer game ends. */
+function recoverFromChunkFailure(chunk: string | undefined): void {
+  // The failed chunk identifier lives in the event's `.payload` Error
+  // (its message carries the failing URL). Best-effort; truncated at enqueue.
+  // Payload-less events share the "unknown" key deliberately: distinct
+  // identity-less failures cross-count toward one breach, which fails
+  // conservative (stops reloading) rather than risking a loop.
+  const guardKey = `chunk-reload:${chunk ?? "unknown"}`;
+
+  if ((readReloadGuard(guardKey)?.count ?? 0) >= RELOAD_GUARD_MAX) {
+    // Loop breaker: two reloads inside the window didn't fix this chunk, so
+    // a third won't either. Stop reloading and don't queue a new deferred
+    // reload — an already-queued one from an earlier failure is left intact
+    // (it's a single reload and may succeed after the game ends).
+    if (abortReported.has(guardKey)) return;
+    abortReported.add(guardKey);
+    setUpdateError("App update failed to load. Please refresh the page.");
+    // Emit the abort marker synchronously — the user was just told to
+    // refresh, and a refresh (or tab close) during the async probe below
+    // must not lose the one event this breaker exists to capture. The
+    // probe result follows as its own event when (if) it resolves.
+    trackEvent("chunk_reload", { reason: "loop-abort", deferred: false, chunk });
+    flushNow();
+    void probeFailedChunk(chunk ?? "").then((probe) => {
+      trackEvent("chunk_reload", {
+        reason: "loop-abort-probe",
+        deferred: false,
+        chunk,
+        ...probe,
+      });
+      flushNow();
+    });
+    return;
+  }
+
+  const deferred = isMultiplayerGameLive();
+  trackEvent("chunk_reload", { reason: "preload-error", deferred, chunk });
+
+  const doReload = () => {
+    pushUpdateDebug("Chunk preload failed; reloading to pick up new bundle.", "warn");
+    // Drain the telemetry queue before navigating away.
+    flushNow();
+    recordReload(guardKey);
+    window.location.reload();
+  };
+
+  if (deferred) {
+    pushUpdateDebug(
+      "Chunk preload failed during multiplayer game; deferring reload until game ends.",
+      "warn",
+    );
+    if (claimUpdateStatus("chunk")) {
+      setUpdateStatus("deferred");
+    }
+    // First-failure-wins: if a second chunk fails before the game ends,
+    // we already have a reload queued — replacing it changes nothing.
+    if (deferredReload) return;
+    deferredReload = doReload;
+    const scheduledReload = deferUntilMultiplayerSessionEnds(() => {
+      const fn = deferredReload;
+      deferredReload = null;
+      deferredReloadCancel = null;
+      fn?.();
+    }, "reload");
+    if (!scheduledReload.deferred || deferredReload === null) return;
+    deferredReloadCancel = scheduledReload.cancel;
+    return;
+  }
+
+  doReload();
 }

@@ -664,7 +664,7 @@ describe("ArrowLayer", () => {
     twoAttackers();
     show(game({ [HILL_GIANT]: ON_SEAT_1 }));
     settle();
-    const event = { type: "GroupedDamageFlurry" as const, data: { player_id: 1, source_ids: [HILL_GIANT], total_damage: 12, hit_count: 12 } };
+    const event = { type: "GroupedDamageFlurry" as const, data: { player_id: 1, source_ids: [HILL_GIANT], total_damage: 12, hit_count: 12, damaging_hit_count: 12 } };
     act(() => { useAnimationStore.setState({ activeStep: { ...strike, effects: [{ duration: 900, event }] }, isPlaying: true }); });
     for (let count = 0; count < 20; count++) frame();
     expect(strength("100->p1")).toBe(0);

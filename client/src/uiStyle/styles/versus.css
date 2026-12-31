@@ -72,7 +72,7 @@ html[data-ui-style="versus"] {
 }
 html[data-ui-style="versus"] .menu-scene:not(.shell-content *)::before { background: radial-gradient(#1a34bd 30%, transparent 32%) 0 0 / 14px 14px; }
 html[data-ui-style="versus"] .menu-scene:not(.shell-content *)::after { background: linear-gradient(105deg, transparent 62%, #07091c 62.1%, #07091c 70%, #ff2d8a 70.1%, #ff2d8a 73%, transparent 73.1%); opacity: 0.32; }
-html[data-ui-motion][data-ui-style="versus"] .menu-scene:not(.shell-content *)::before { animation: vs-dots 2.4s linear infinite; }
+html[data-ui-motion][data-ui-style="versus"] .menu-scene:not(.shell-content *)::before { animation: vs-dots calc(2.4s * var(--st-pace)) linear infinite; }
 @keyframes vs-dots { to { background-position: 28px 28px; } }
 
 html[data-ui-style="versus"] :is(.menu-display, .font-display, h1, h2) { text-transform: uppercase; font-style: italic; color: #ffe100; text-shadow: 3px 3px 0 #07091c; line-height: 1.1; }
@@ -102,8 +102,8 @@ html[data-ui-style="versus"] :is(.ui-tone-neutral, .ui-tone-slate) { --b-bg: #17
 .home-menu--versus li button { display: flex; align-items: center; gap: 16px; width: 88%; min-height: 66px; padding: 0 26px; border: 0; background: #07091c; color: #fff; border-left: 10px solid #6fe6ff; font: 400 32px/1 var(--st-display); text-transform: uppercase; text-align: left; }
 .home-menu--versus li button span { transform: skewX(4deg); }
 .home-menu--versus li[data-selected="true"] button { background: #ffe100; color: #07091c; border-left-color: #ff2d8a; translate: 9% 0; }
-html[data-ui-motion] .home-menu--versus li { animation: vs-in 0.4s cubic-bezier(0.2, 1.4, 0.4, 1) calc(var(--i) * 45ms) backwards; }
-html[data-ui-motion] .home-menu--versus li button { transition: translate 0.18s cubic-bezier(0.2, 1.7, 0.4, 1), background-color 0.07s, color 0.07s; }
+html[data-ui-motion] .home-menu--versus li { animation: vs-in calc(0.4s * var(--st-pace)) cubic-bezier(0.2, 1.4, 0.4, 1) calc(var(--i) * 45ms * var(--st-pace)) backwards; }
+html[data-ui-motion] .home-menu--versus li button { transition: translate calc(0.18s * var(--st-pace)) cubic-bezier(0.2, 1.7, 0.4, 1), background-color calc(0.07s * var(--st-pace)), color calc(0.07s * var(--st-pace)); }
 @keyframes vs-in { from { transform: translateX(-120%) skewX(-10deg); } }
 .home-menu--versus .home-menu__detail { position: relative; display: flex; flex-direction: column; justify-content: flex-end; min-height: 430px; padding: 28px 19% 30px 12%; overflow: hidden; clip-path: polygon(14% 0, 100% 0, 86% 100%, 0 100%); background: #07091c center / cover; }
 .home-menu--versus .home-menu__detail::before { content: ""; position: absolute; inset: 0; background: linear-gradient(transparent 30%, #07091ce6 78%); }
@@ -116,9 +116,9 @@ html[data-ui-style] .home-menu--versus h2 { margin: 0; font: italic 400 clamp(40
 .home-menu--versus [data-entry="decks"] { background-image: url("/battlefield/shadow_ruined_archway.webp"); }
 .home-menu--versus [data-entry="settings"] { background-image: url("/battlefield/shadow_moon_coven_sanctum.webp"); }
 .home-menu--versus li button[data-entry] { background-image: none; }
-html[data-ui-motion] .home-menu--versus .home-menu__detail { animation: vs-slash 0.3s cubic-bezier(0.2, 1, 0.3, 1); }
-html[data-ui-motion] .home-menu--versus h2 { animation: vs-word 0.34s cubic-bezier(0.2, 1, 0.3, 1) 0.1s backwards; }
-html[data-ui-motion] .home-menu--versus p { animation: st-words 0.44s ease-out backwards; }
+html[data-ui-motion] .home-menu--versus .home-menu__detail { animation: vs-slash calc(0.3s * var(--st-pace)) cubic-bezier(0.2, 1, 0.3, 1); }
+html[data-ui-motion] .home-menu--versus h2 { animation: vs-word calc(0.34s * var(--st-pace)) cubic-bezier(0.2, 1, 0.3, 1) calc(0.1s * var(--st-pace)) backwards; }
+html[data-ui-motion] .home-menu--versus p { animation: st-words calc(0.44s * var(--st-pace)) ease-out backwards; }
 @keyframes vs-slash { from { clip-path: polygon(100% 0, 100% 0, 86% 100%, 86% 100%); } }
 @keyframes vs-word { from { transform: translateX(80px); opacity: 0; } 60% { transform: translateX(-6px); opacity: 1; } }
 @media (max-width: 760px) {
@@ -134,7 +134,7 @@ html[data-ui-style="versus"] .rt i:nth-of-type(3n + 2) { background: #ff2d8a; }
 html[data-ui-style="versus"] .rt b { color: #fff; font-style: italic; text-transform: uppercase; text-shadow: 8px 8px 0 #07091c; }
 
 /* Press: a small starburst. */
-html[data-ui-style="versus"] .fx-select i { left: -3px; top: -3px; width: 26px; height: 6px; transform-origin: 3px 3px; rotate: calc(var(--i) * 45deg); background: #ffe100; animation: vs-ray 0.3s ease-out both; }
+html[data-ui-style="versus"] .fx-select i { left: -3px; top: -3px; width: 26px; height: 6px; transform-origin: 3px 3px; rotate: calc(var(--i) * 45deg); background: #ffe100; animation: vs-ray calc(0.3s * var(--st-pace)) ease-out both; }
 html[data-ui-style="versus"] .fx-select i:nth-child(even) { background: #ff2d8a; }
 @keyframes vs-ray { from { transform: translateX(6px) scaleX(0.3); } to { transform: translateX(44px) scaleX(0); } }
 
@@ -153,26 +153,29 @@ html[data-ui-style="versus"] .fx-ko i { left: -6px; top: -4px; width: 90px; heig
 html[data-ui-style="versus"] .fx-combo b { left: 3%; top: 38%; font: italic 400 92px/1 var(--st-display); color: #ffe100; text-shadow: 6px 6px 0 #ff2d8a, 10px 10px 0 #07091c; animation: vs-combo calc(1.05s * var(--fx-pace)) both; }
 @keyframes vs-combo { from { transform: translateX(-300px); } 14%, 80% { transform: none; opacity: 1; } to { opacity: 0; } }
 html[data-ui-style="versus"] .fx-hurt { box-shadow: inset 0 0 0 14px #ff2d8a, inset 0 0 120px #ff2d8a; animation: st-fade calc(0.6s * var(--fx-pace)) ease-out both; }
-html[data-ui-style="versus"] .fx-attack i { left: 0; width: 60%; height: 6px; top: calc(12% + var(--i) * 10%); background: #ffe100; animation: vs-streak calc(0.4s * var(--fx-pace)) linear calc(var(--i) * 26ms) both; }
-html[data-ui-style="versus"] .fx-heal i { left: calc((var(--i) - 3) * 16px); width: 8px; height: 26px; background: #7dff9a; transform: skewX(-10deg); animation: st-rise calc(0.6s * var(--fx-pace)) ease-out calc(var(--i) * 30ms) both; }
+html[data-ui-style="versus"] .fx-attack i { left: 0; width: 60%; height: 6px; top: calc(12% + var(--i) * 10%); background: #ffe100; animation: vs-streak calc(0.4s * var(--fx-pace)) linear calc(var(--i) * 26ms * var(--fx-pace)) both; }
+html[data-ui-style="versus"] .fx-heal i { left: calc((var(--i) - 3) * 16px); width: 8px; height: 26px; background: #7dff9a; transform: skewX(-10deg); animation: st-rise calc(0.6s * var(--fx-pace)) ease-out calc(var(--i) * 30ms * var(--fx-pace)) both; }
 
 /* Match-up */
 html[data-ui-style="versus"] .enc__bg { background: linear-gradient(105deg, #ff2d8a 49.6%, #fff 49.7% 50.3%, #0b2ad4 50.4%); }
-html[data-ui-style="versus"] .enc__bg::after { content: ""; position: absolute; inset: 0; background: radial-gradient(#0000001f 30%, transparent 32%) 0 0 / 16px 16px; animation: vs-dots 1.6s linear infinite; }
-html[data-ui-style="versus"] .enc__side li { font-style: italic; text-transform: uppercase; text-shadow: 4px 4px 0 #07091c; animation: vs-left 1.9s cubic-bezier(0.2, 1, 0.3, 1) both; }
-html[data-ui-style="versus"] .enc__side--theirs li { --from: 110%; }
-html[data-ui-style="versus"] .enc__side em { background: #07091c; color: #ffe100; transform: skewX(-10deg); text-shadow: none; }
+html[data-ui-style="versus"] .enc__bg::after { content: ""; position: absolute; inset: 0; background: radial-gradient(#0000001f 30%, transparent 32%) 0 0 / 16px 16px; animation: vs-dots calc(1.6s * var(--st-pace)) linear infinite; }
+html[data-ui-style="versus"] .enc__seats li { font-style: italic; text-transform: uppercase; text-shadow: 4px 4px 0 #07091c; animation: vs-left calc(1.9s * var(--st-pace)) cubic-bezier(0.2, 1, 0.3, 1) both; }
+html[data-ui-style="versus"] :is(.enc[data-layout="duel"] li[data-near="false"], .enc[data-layout="roster"] li:nth-child(even)) { --from: 110%; }
+html[data-ui-style="versus"] .enc[data-layout="roster"] .enc__bg { background: #0b2ad4; }
+html[data-ui-style="versus"] .enc__seats em { background: #07091c; color: #ffe100; transform: skewX(-10deg); text-shadow: none; }
 @keyframes vs-left { from { transform: translateX(var(--from, -110%)); } 16%, 100% { transform: none; } }
-html[data-ui-style="versus"] .enc__vs { color: #ffe100; font-style: italic; text-shadow: 8px 8px 0 #07091c; animation: vs-stamp 1.9s cubic-bezier(0.2, 1, 0.3, 1) both; }
+html[data-ui-style="versus"] .enc__vs { color: #ffe100; font-style: italic; text-shadow: 8px 8px 0 #07091c; animation: vs-stamp calc(1.9s * var(--st-pace)) cubic-bezier(0.2, 1, 0.3, 1) both; }
 @keyframes vs-stamp { from, 14% { transform: scale(4); opacity: 0; } 26% { transform: scale(0.9); opacity: 1; } 32%, 100% { transform: none; opacity: 1; } }
-html[data-ui-style="versus"] .enc { animation: vs-leave 1.9s both; }
+html[data-ui-style="versus"] .enc { animation: vs-leave calc(1.9s * var(--st-pace)) both; }
 @keyframes vs-leave { from, 84% { clip-path: polygon(-30% 0, 130% 0, 130% 100%, -30% 100%); } to { clip-path: polygon(130% 0, 130% 0, 100% 100%, 100% 100%); } }
 
 /* Turn banner */
 html[data-ui-style="versus"] .turn-banner__strip { background: #ffe100 !important; clip-path: polygon(0 12%, 100% 0, 100% 88%, 0 100%); inset-block: -34px !important; }
 html[data-ui-style="versus"] .turn-banner[data-yours="false"] .turn-banner__strip { background: #ff2d8a !important; }
 html[data-ui-style="versus"] .turn-banner__line { background: #07091c !important; height: 6px !important; }
-html[data-ui-style="versus"] .turn-banner__title { color: #07091c !important; font-style: italic; text-shadow: none !important; }
+html[data-ui-style="versus"] .turn-banner__title { color: #ffe100 !important; font-style: italic; text-shadow: 3px 3px 0 #07091c !important; }
+/* Dark letters only on the light strip: with reduced motion the title stands on the dimmed board. */
+html[data-ui-style="versus"] .turn-banner__band .turn-banner__title { color: #07091c !important; text-shadow: none !important; }
 html[data-ui-style="versus"] .turn-banner[data-yours="false"] .turn-banner__title { color: #fff !important; text-shadow: 3px 3px 0 #07091c !important; }
 html[data-ui-style="versus"] .turn-banner__number { color: #fff !important; text-shadow: 3px 3px 0 #07091c !important; }
 
@@ -185,7 +188,7 @@ html[data-ui-style="versus"] .game-over-screen[data-outcome="defeat"]::before { 
 html[data-ui-style="versus"] .game-over-screen[data-outcome="defeat"]::after { background: #07091c; }
 html[data-ui-style="versus"] .game-over-title { color: #ffe100 !important; font-style: italic; text-shadow: 8px 8px 0 #07091c !important; }
 html[data-ui-style="versus"] .game-over-screen[data-outcome="defeat"] .game-over-title { color: #ff6aad !important; }
-html[data-ui-motion][data-ui-style="versus"] .game-over-screen::after { animation: vs-wipe 0.4s cubic-bezier(0.2, 1, 0.3, 1) both; }
+html[data-ui-motion][data-ui-style="versus"] .game-over-screen::after { animation: vs-wipe calc(0.4s * var(--st-pace)) cubic-bezier(0.2, 1, 0.3, 1) both; }
 @keyframes vs-wipe { from { transform: translateX(-110%); } }
 
 /* A blow on a player: a comic-book impact, with speed lines and flying slabs. */

@@ -84,7 +84,7 @@ html[data-ui-style="dungeon"] {
 }
 html[data-ui-style="dungeon"] .menu-scene:not(.shell-content *)::before { background: linear-gradient(#15100a99, #15100ae6), url("../assets/stone.png") 0 0 / 288px 96px; image-rendering: pixelated; }
 html[data-ui-style="dungeon"] .menu-scene:not(.shell-content *)::after { background: radial-gradient(circle at 20% 0, #ff9a3c40, transparent 40%), radial-gradient(circle at 88% 0, #ff9a3c40, transparent 40%); }
-html[data-ui-motion][data-ui-style="dungeon"] .menu-scene:not(.shell-content *)::after { animation: dg-torch 1.1s steps(3) infinite; }
+html[data-ui-motion][data-ui-style="dungeon"] .menu-scene:not(.shell-content *)::after { animation: dg-torch calc(1.1s * var(--st-pace)) steps(3) infinite; }
 @keyframes dg-torch { 50% { opacity: 0.7; } }
 
 html[data-ui-style="dungeon"] :is(.menu-display, .font-display, h1, h2) { color: #ffd65c; text-shadow: 0 3px 0 #6b1420; }
@@ -108,11 +108,11 @@ html[data-ui-style="dungeon"] :is(.ui-tone-neutral, .ui-tone-slate) { --b-bg: #3
 .home-menu--dungeon .home-menu__stage::before, .home-menu--dungeon .home-menu__stage::after { content: ""; position: absolute; bottom: 150px; width: 288px; height: 192px; background: url("../assets/flame.png") 0 0 / 2304px 192px; image-rendering: pixelated; }
 .home-menu--dungeon .home-menu__stage::before { left: -40px; }
 .home-menu--dungeon .home-menu__stage::after { right: -40px; }
-html[data-ui-motion] .home-menu--dungeon .home-menu__stage::before, html[data-ui-motion] .home-menu--dungeon .home-menu__stage::after { animation: dg-burn 0.56s steps(8) infinite; }
+html[data-ui-motion] .home-menu--dungeon .home-menu__stage::before, html[data-ui-motion] .home-menu--dungeon .home-menu__stage::after { animation: dg-burn calc(0.56s * var(--st-pace)) steps(8) infinite; }
 @keyframes dg-burn { to { background-position: -2304px 0; } }
 .home-menu--dungeon .home-menu__list { position: relative; width: 100%; height: 330px; }
 .home-menu--dungeon li { position: absolute; left: 50%; top: 44%; translate: calc(-50% + var(--rx) * min(30vw, 330px)) calc(-50% + var(--ry) * 84px); scale: calc(0.62 + 0.38 * var(--depth)); filter: brightness(calc(0.72 + 0.28 * var(--depth))); }
-html[data-ui-motion] .home-menu--dungeon li { transition: translate 0.3s steps(9), scale 0.3s steps(9), filter 0.3s steps(4); }
+html[data-ui-motion] .home-menu--dungeon li { transition: translate calc(0.3s * var(--st-pace)) steps(9), scale calc(0.3s * var(--st-pace)) steps(9), filter calc(0.3s * var(--st-pace)) steps(4); }
 .home-menu--dungeon li button { display: grid; justify-items: center; gap: 4px; padding: 6px; border: 0; background: none; color: #ffd65c; font: 400 26px/1 var(--st-display); text-shadow: 0 3px 0 #000; }
 .home-menu--dungeon li button i { width: 132px; height: 132px; background: center / contain no-repeat; image-rendering: pixelated; }
 .home-menu--dungeon button[data-entry="setup"] i { background-image: url("../assets/i_sword.png"); }
@@ -122,12 +122,12 @@ html[data-ui-motion] .home-menu--dungeon li { transition: translate 0.3s steps(9
 .home-menu--dungeon button[data-entry="settings"] i { background-image: url("../assets/i_gear.png"); }
 .home-menu--dungeon li[data-selected="true"] { filter: none; }
 .home-menu--dungeon li[data-selected="true"] span { color: #fff; }
-html[data-ui-motion] .home-menu--dungeon li[data-selected="true"] i { animation: dg-bob 0.9s steps(4) infinite; }
+html[data-ui-motion] .home-menu--dungeon li[data-selected="true"] i { animation: dg-bob calc(0.9s * var(--st-pace)) steps(4) infinite; }
 @keyframes dg-bob { 50% { transform: translateY(-9px); } }
 .home-menu--dungeon .home-menu__detail { position: relative; box-sizing: border-box; width: min(760px, 100%); min-height: 176px; padding: 4px 14px; border: 48px solid transparent; border-image: url("../assets/filigree.png") 48 fill / 48px round; image-rendering: pixelated; text-align: center; margin-top: auto; }
 html[data-ui-style] .home-menu--dungeon h2 { margin: 0; font: 400 40px/1 var(--st-display); color: #ffd65c; }
 .home-menu--dungeon p { margin: 6px 0 0; font: 400 21px/1.2 var(--st-body); color: #fff; }
-html[data-ui-motion] .home-menu--dungeon .home-menu__detail p { animation: st-words 0.36s steps(5) backwards; }
+html[data-ui-motion] .home-menu--dungeon .home-menu__detail p { animation: st-words calc(0.36s * var(--st-pace)) steps(5) backwards; }
 @media (max-width: 760px) {
   .home-menu--dungeon .home-menu__stage { display: none; }
   .home-menu--dungeon li button i { width: 88px; height: 88px; }
@@ -140,7 +140,7 @@ html[data-ui-style="dungeon"] .rt i:nth-of-type(odd) { filter: brightness(0.55);
 html[data-ui-style="dungeon"] .rt b { color: #ffd65c; font-size: clamp(52px, 10vw, 120px); text-shadow: 0 6px 0 #6b1420; }
 
 /* Press: square sparks. */
-html[data-ui-style="dungeon"] .fx-select i { left: -4px; top: -4px; width: 8px; height: 8px; rotate: calc(var(--i) * 45deg); background: #ffd65c; animation: dg-spark 0.3s steps(6) both; }
+html[data-ui-style="dungeon"] .fx-select i { left: -4px; top: -4px; width: 8px; height: 8px; rotate: calc(var(--i) * 45deg); background: #ffd65c; animation: dg-spark calc(0.3s * var(--st-pace)) steps(6) both; }
 html[data-ui-style="dungeon"] .fx-select i:nth-child(even) { background: #fff; }
 @keyframes dg-spark { from { transform: translateX(8px); } to { transform: translateX(46px); opacity: 0; } }
 
@@ -157,26 +157,27 @@ html[data-ui-style="dungeon"] .fx-hit i:nth-child(even) { background: #ff7a2c; }
 html[data-ui-style="dungeon"] .fx-hit::before { content: ""; position: absolute; inset: calc(-56px * var(--power)); background: #fff; clip-path: polygon(50% 0, 60% 38%, 100% 50%, 60% 62%, 50% 100%, 40% 62%, 0 50%, 40% 38%); animation: dg-star calc(0.36s * var(--fx-pace)) steps(5) both; }
 @keyframes dg-chip { from { transform: translateX(10px); } to { transform: translateX(96px) scale(0.3); } }
 @keyframes dg-star { from { transform: scale(0.2); } 50% { transform: scale(1.1) rotate(22deg); opacity: 1; } to { transform: scale(1.3) rotate(45deg); opacity: 0; } }
-html[data-ui-style="dungeon"] .fx-ko i { left: calc((var(--i) - 4) * 14px); width: 14px; height: 14px; background: #a85c12; animation: dg-fall calc(0.55s * var(--fx-pace)) steps(9) calc(var(--i) * 16ms) both; }
+html[data-ui-style="dungeon"] .fx-ko i { left: calc((var(--i) - 4) * 14px); width: 14px; height: 14px; background: #a85c12; animation: dg-fall calc(0.55s * var(--fx-pace)) steps(9) calc(var(--i) * 16ms * var(--fx-pace)) both; }
 @keyframes dg-fall { from { transform: translateY(-20px); } to { transform: translateY(90px); opacity: 0; } }
 html[data-ui-style="dungeon"] .fx-combo b { left: 3%; top: 36%; font: 400 104px/1 var(--st-display); color: #ffd65c; text-shadow: 0 6px 0 #6b1420; animation: dg-bounce calc(1.05s * var(--fx-pace)) steps(22) both; }
 @keyframes dg-bounce { from { transform: translateY(60px) scale(0.4); } 18% { transform: translateY(-46px) scale(1.15); } 36% { transform: none; } 46% { transform: translateY(-16px); } 56%, 82% { transform: none; opacity: 1; } to { opacity: 0; } }
 html[data-ui-style="dungeon"] .fx-hurt { box-shadow: inset 0 0 0 18px #8a1b28, inset 0 0 0 30px #8a1b2888; animation: st-fade calc(0.6s * var(--fx-pace)) steps(5) both; }
-html[data-ui-style="dungeon"] .fx-attack i { left: calc(6% + var(--i) * 12%); bottom: 24%; width: 16px; height: 80px; background: linear-gradient(#fff, #ffd65c); clip-path: polygon(50% 0, 100% 24%, 100% 100%, 0 100%, 0 24%); animation: dg-spear calc(0.5s * var(--fx-pace)) steps(9) calc(var(--i) * 26ms) both; }
+html[data-ui-style="dungeon"] .fx-attack i { left: calc(6% + var(--i) * 12%); bottom: 24%; width: 16px; height: 80px; background: linear-gradient(#fff, #ffd65c); clip-path: polygon(50% 0, 100% 24%, 100% 100%, 0 100%, 0 24%); animation: dg-spear calc(0.5s * var(--fx-pace)) steps(9) calc(var(--i) * 26ms * var(--fx-pace)) both; }
 @keyframes dg-spear { from { transform: translateY(120px); } to { transform: translateY(-46vh); opacity: 0.4; } }
-html[data-ui-style="dungeon"] .fx-heal i { left: calc((var(--i) - 3) * 18px); width: 10px; height: 10px; background: #83d097; animation: st-rise calc(0.6s * var(--fx-pace)) steps(9) calc(var(--i) * 30ms) both; }
+html[data-ui-style="dungeon"] .fx-heal i { left: calc((var(--i) - 3) * 18px); width: 10px; height: 10px; background: #83d097; animation: st-rise calc(0.6s * var(--fx-pace)) steps(9) calc(var(--i) * 30ms * var(--fx-pace)) both; }
 
 /* Encounter */
-html[data-ui-style="dungeon"] .enc { animation: dg-gone 1.9s steps(20) both; }
+html[data-ui-style="dungeon"] .enc { animation: dg-gone calc(1.9s * var(--st-pace)) steps(20) both; }
 @keyframes dg-gone { from, 86% { clip-path: inset(0); } to { clip-path: inset(0 50%); } }
-html[data-ui-style="dungeon"] .enc__bg { background: url("../assets/flame.png") 0 100% / 2304px 192px repeat-x, linear-gradient(#15100a99, #15100ad9), url("../assets/stone.png") 0 0 / 288px 96px #15100a; image-rendering: pixelated; animation: dg-floor 0.56s steps(8) infinite; }
+html[data-ui-style="dungeon"] .enc__bg { background: url("../assets/flame.png") 0 100% / 2304px 192px repeat-x, linear-gradient(#15100a99, #15100ad9), url("../assets/stone.png") 0 0 / 288px 96px #15100a; image-rendering: pixelated; animation: dg-floor calc(0.56s * var(--st-pace)) steps(8) infinite; }
 @keyframes dg-floor { to { background-position: -2304px 100%, 0 0, 0 0; } }
-html[data-ui-style="dungeon"] .enc__side li { color: #f3e2c0; text-shadow: 0 4px 0 #000; animation: dg-walk 1.9s steps(30) both; }
-html[data-ui-style="dungeon"] .enc__side--theirs li { color: #ff9d8a; --from: 60vw; }
-html[data-ui-style="dungeon"] .enc__side em { background: #14532d; border: 4px solid #ffd65c; color: #fff; }
-html[data-ui-style="dungeon"] .enc__side--theirs em { background: #7a1420; }
+html[data-ui-style="dungeon"] .enc__seats li { color: #f3e2c0; text-shadow: 0 4px 0 #000, 0 0 10px #000, 0 0 10px #000, 0 0 20px #000; animation: dg-walk calc(1.9s * var(--st-pace)) steps(30) both; }
+html[data-ui-style="dungeon"] :is(.enc[data-layout="duel"] li[data-near="false"], .enc[data-layout="roster"] li:nth-child(even)) { --from: 60vw; }
+html[data-ui-style="dungeon"] .enc[data-layout="duel"] li[data-near="false"] { color: #ff9d8a; }
+html[data-ui-style="dungeon"] .enc__seats em { background: #14532d; border: 4px solid #ffd65c; color: #fff; }
+html[data-ui-style="dungeon"] .enc[data-layout="duel"] li[data-near="false"] em { background: #7a1420; }
 @keyframes dg-walk { from { transform: translateX(var(--from, -60vw)); } 26%, 100% { transform: none; } }
-html[data-ui-style="dungeon"] .enc__vs { color: #ffd65c; font-size: clamp(70px, 13vw, 170px); text-shadow: 0 8px 0 #6b1420; animation: dg-bounce 1.9s steps(36) both; }
+html[data-ui-style="dungeon"] .enc__vs { color: #ffd65c; font-size: clamp(70px, 13vw, 170px); text-shadow: 0 8px 0 #6b1420; animation: dg-bounce calc(1.9s * var(--st-pace)) steps(36) both; }
 
 /* Turn banner */
 html[data-ui-style="dungeon"] .turn-banner__strip { background: #14532d !important; border-block: 6px solid #ffd65c; box-shadow: inset 0 6px 0 #0004, inset 0 -6px 0 #0004; inset-block: -28px !important; }
@@ -194,9 +195,9 @@ html[data-ui-style="dungeon"]:is(:lang(ja), :lang(zh)) .two-mains-step-slot { fo
 /* Results: a treasure chest opens on a win. */
 html[data-ui-style="dungeon"] .game-over-screen { --st-over: linear-gradient(#15100ab3, #15100af2), url("../assets/stone.png") 0 0 / 288px 96px #15100a; }
 html[data-ui-style="dungeon"] .game-over-screen::before { top: auto; height: 192px; background: url("../assets/flame.png") 0 0 / 2304px 192px; image-rendering: pixelated; }
-html[data-ui-motion][data-ui-style="dungeon"] .game-over-screen::before { animation: dg-burn 0.56s steps(8) infinite; }
+html[data-ui-motion][data-ui-style="dungeon"] .game-over-screen::before { animation: dg-burn calc(0.56s * var(--st-pace)) steps(8) infinite; }
 html[data-ui-style="dungeon"] .game-over-screen[data-outcome="victory"]::after { inset: auto auto 4% 50%; translate: -50% 0; width: 240px; height: 204px; background: url("../assets/chest.png") -240px 0 / 480px 204px; image-rendering: pixelated; }
-html[data-ui-motion][data-ui-style="dungeon"] .game-over-screen[data-outcome="victory"]::after { animation: dg-chest 1.2s steps(1) both, dg-drop 0.5s steps(9) both; }
+html[data-ui-motion][data-ui-style="dungeon"] .game-over-screen[data-outcome="victory"]::after { animation: dg-chest calc(1.2s * var(--st-pace)) steps(1) both, dg-drop calc(0.5s * var(--st-pace)) steps(9) both; }
 @keyframes dg-chest { from, 70% { background-position: 0 0; } 71%, to { background-position: -240px 0; } }
 @keyframes dg-drop { from { transform: translateY(-420px); } 60% { transform: none; } 78% { transform: translateY(-28px); } }
 html[data-ui-style="dungeon"] .game-over-title { font-family: var(--st-flourish); color: #ffd65c !important; text-shadow: 0 7px 0 #6b1420 !important; }

@@ -1,5 +1,6 @@
 import { create } from "zustand";
 
+import { loadOptional } from "../pwa/chunkReloadHandler";
 import { usePreferencesStore } from "../stores/preferencesStore";
 import { DEFAULT_UI_STYLE, isArcadeStyle, type ArcadeStyle, type UiStyle } from "./uiStyle";
 
@@ -7,6 +8,8 @@ import { DEFAULT_UI_STYLE, isArcadeStyle, type ArcadeStyle, type UiStyle } from 
 export const UI_STYLE_ATTRIBUTE = "data-ui-style";
 /** On `<html>` while an active style may move: every style keyframe is keyed off it. */
 export const UI_MOTION_ATTRIBUTE = "data-ui-motion";
+/** The animation speed preference, which every length in the stylesheets is multiplied by. */
+export const UI_PACE_PROPERTY = "--st-pace";
 
 /** Each style is its own chunk, so the default look never downloads one. */
 const STYLESHEETS: Record<ArcadeStyle, () => Promise<unknown>> = {
@@ -23,7 +26,7 @@ const STYLESHEETS: Record<ArcadeStyle, () => Promise<unknown>> = {
  * link first, and both still load at the same time.
  */
 function afterShared(load: () => Promise<unknown>): Promise<unknown> {
-  return Promise.all([import("./styles/base.css"), load()]);
+  return Promise.all([loadOptional(() => import("./styles/base.css")), loadOptional(load)]);
 }
 
 /** Longest the app's first paint waits for a chosen style. */
@@ -78,6 +81,8 @@ export async function installUiStyle(
     const allowed = root.hasAttribute(UI_STYLE_ATTRIBUTE)
       && styleMotionAllowed(usePreferencesStore.getState(), query?.matches ?? false);
     root.toggleAttribute(UI_MOTION_ATTRIBUTE, allowed);
+    if (allowed) root.style.setProperty(UI_PACE_PROPERTY, String(usePreferencesStore.getState().animationSpeedMultiplier));
+    else root.style.removeProperty(UI_PACE_PROPERTY);
     if (useActiveUiStyle.getState().moves !== allowed) useActiveUiStyle.setState({ moves: allowed });
   };
 

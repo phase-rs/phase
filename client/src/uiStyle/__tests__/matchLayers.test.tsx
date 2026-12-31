@@ -4,14 +4,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { GameEvent, GameState } from "../../adapter/types";
 import { normalizeEvents } from "../../animation/eventNormalizer";
+import { stepLandings } from "../../animation/stepLandings";
 import type { AnimationStep } from "../../animation/types";
 import { useAnimationStore } from "../../stores/animationStore";
 import { useGameStore } from "../../stores/gameStore";
 import { useMultiplayerStore } from "../../stores/multiplayerStore";
 import { usePreferencesStore } from "../../stores/preferencesStore";
-import { EncounterSplash } from "../EncounterSplash";
+import { useActiveUiStyle } from "../applyUiStyle";
 import { MatchFx } from "../MatchFx";
 import { StyleBoundary } from "../StyleBoundary";
+import UiStyleLayer from "../UiStyleLayer";
 
 const initialGame = useGameStore.getState();
 const initialAnimation = useAnimationStore.getState();
@@ -37,42 +39,127 @@ afterEach(() => {
 });
 
 describe("EncounterSplash", () => {
-  const show = () => render(<MemoryRouter initialEntries={["/game/abc"]}><EncounterSplash /></MemoryRouter>);
+  const show = (path = "/game/abc") => render(
+    <MemoryRouter initialEntries={[path]}><UiStyleLayer style="versus" /></MemoryRouter>);
+  const splash = () => screen.queryByTestId("encounter-splash");
+  /** A match's first board arrives. */
+  const open = (gameId: string, players: object[] = [{ id: 0 }, { id: 1 }], rest: object = {}) =>
+    act(() => useGameStore.setState({ gameId, gameState: { players, objects: {}, ...rest } as unknown as GameState }));
+  const moves = (value: boolean) => act(() => useActiveUiStyle.setState({ moves: value }));
+  let match = 0;
+  const newMatch = () => `match-${++match}`;
+
+  beforeEach(() => {
+    useGameStore.setState({ gameId: null, gameState: null });
+    useActiveUiStyle.setState({ style: "versus", moves: true });
+  });
 
   it("names you as you and the opponent by name, then leaves", () => {
     show();
-    const names = [...screen.getByTestId("encounter-splash").querySelectorAll("li span")].map((node) => node.textContent);
-    expect(names).toEqual(["You", "Rival"]);
+    open(newMatch());
+    expect([...splash()!.querySelectorAll("li span")].map((node) => node.textContent)).toEqual(["You", "Rival"]);
+    expect(splash()!.querySelector(".enc__vs")).not.toBeNull();
     act(() => { vi.advanceTimersByTime(2000); });
-    expect(screen.queryByTestId("encounter-splash")).toBeNull();
+    expect(splash()).toBeNull();
+  });
+
+  it.each([0.5, 1.5])("lasts as long as the animation speed says (%s)", (animationSpeedMultiplier) => {
+    usePreferencesStore.setState({ animationSpeedMultiplier });
+    show();
+    open(newMatch());
+    expect(splash()!.style.getPropertyValue("--st-pace")).toBe(String(animationSpeedMultiplier));
+    act(() => { vi.advanceTimersByTime(1900 * animationSpeedMultiplier - 100); });
+    expect(splash()).not.toBeNull();
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(splash()).toBeNull();
   });
 
   it("does not run out while the board holds up the first paint", () => {
     const paint: FrameRequestCallback[] = [];
     const raf = vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) => paint.push(callback));
     show();
+    open(newMatch());
     act(() => { vi.advanceTimersByTime(3000); });
-    expect(screen.queryByTestId("encounter-splash")).not.toBeNull();
+    expect(splash()).not.toBeNull();
     act(() => { paint.shift()?.(0); paint.shift()?.(16); vi.advanceTimersByTime(2000); });
-    expect(screen.queryByTestId("encounter-splash")).toBeNull();
+    expect(splash()).toBeNull();
     raf.mockRestore();
   });
 
-  it("is skipped by a press or a key, and does not come back in the same match", () => {
-    const { rerender } = show();
-    fireEvent.click(screen.getByTestId("encounter-splash"));
-    expect(screen.queryByTestId("encounter-splash")).toBeNull();
-    rerender(<MemoryRouter initialEntries={["/game/abc"]}><EncounterSplash /></MemoryRouter>);
-    expect(screen.queryByTestId("encounter-splash")).toBeNull();
-    cleanup();
+  it("is skipped by a press, or by a key that then does nothing else", () => {
     show();
+    open(newMatch());
+    fireEvent.click(splash()!);
+    expect(splash()).toBeNull();
+    open(newMatch());
     const underneath = vi.fn();
     window.addEventListener("keydown", underneath);
     fireEvent.keyDown(document.body, { key: " " });
     window.removeEventListener("keydown", underneath);
-    expect(screen.queryByTestId("encounter-splash")).toBeNull();
+    expect(splash()).toBeNull();
     // Spent on the splash: the key must not also pass priority.
     expect(underneath).not.toHaveBeenCalled();
+  });
+
+  it("does not come back when motion or the style changes in the same match, and does for the next one", () => {
+    const first = show();
+    const playing = newMatch();
+    open(playing);
+    fireEvent.click(splash()!);
+    moves(false);
+    moves(true);
+    expect(splash()).toBeNull();
+    // Another style, by way of the default look, which has no layer.
+    first.unmount();
+    show();
+    expect(splash()).toBeNull();
+    // The engine recovers, or the match is resumed.
+    act(() => useGameStore.setState({ gameId: null, gameState: null }));
+    open(playing);
+    expect(splash()).toBeNull();
+    open(newMatch());
+    expect(splash()).not.toBeNull();
+  });
+
+  it("is over for good when motion is turned off during it or before it", () => {
+    show();
+    open(newMatch());
+    moves(false);
+    moves(true);
+    expect(splash()).toBeNull();
+    moves(false);
+    open(newMatch());
+    moves(true);
+    expect(splash()).toBeNull();
+  });
+
+  it("does not open a match that was already under way", () => {
+    open(newMatch());
+    show();
+    expect(splash()).toBeNull();
+  });
+
+  const four = [{ id: 0 }, { id: 1 }, { id: 2 }, { id: 3 }];
+
+  it("lists opponents who are each on their own as seats, not as a side", () => {
+    show();
+    open(newMatch(), four);
+    expect(splash()!.dataset.layout).toBe("roster");
+    expect(splash()!.querySelectorAll("ul")).toHaveLength(1);
+    expect(splash()!.querySelectorAll("li")).toHaveLength(4);
+    expect(splash()!.querySelector(".enc__vs")).toBeNull();
+    expect(splash()!.querySelector("small")).toBeNull();
+  });
+
+  it("marks the teammate the engine names in a team game", () => {
+    show();
+    open(newMatch(), four, {
+      format_config: { team_based: true },
+      derived: { teammates: { 0: [1], 1: [0], 2: [3], 3: [2] } },
+    });
+    expect([...splash()!.querySelectorAll("li")].map((seat) => seat.querySelector("small")?.textContent ?? null))
+      .toEqual([null, "Ally", null, null]);
+    expect(splash()!.querySelector(".enc__vs")).toBeNull();
   });
 });
 
@@ -109,7 +196,10 @@ describe("MatchFx", () => {
         activeStep: { ...state.activeStep, ...step } as typeof state.activeStep,
         activeGeneration: state.activeGeneration + 1,
       })));
-      act(() => { vi.advanceTimersByTime(600); });
+      act(() => {
+        const landings = stepLandings(step.effects);
+        for (const effect of step.effects) if (landings.isPending(effect)) landings.registerHit(effect, () => {})();
+      });
     }
   };
   const strike = (source_id: number): GameEvent =>

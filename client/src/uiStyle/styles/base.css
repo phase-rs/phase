@@ -10,6 +10,8 @@
 html[data-ui-style] {
   /* Tells applyUiStyle.ts that this file loaded; `--st-accent` does for each style. */
   --st-shared: 1;
+  /* The animation speed preference, set on the page by applyUiStyle.ts while a style may move. */
+  --st-pace: 1;
   --font-sans: var(--st-body);
   --default-font-family: var(--st-body);
   --font-display: var(--st-display);
@@ -97,7 +99,7 @@ html[data-ui-style] .ui-btn.ui-toned:hover { filter: brightness(1.18); }
 html[data-ui-style] .ui-btn:active { filter: brightness(1.4); }
 /* A seat's colour is fixed and can sit close to a tone's paint: ground it in the dark. */
 html[data-ui-style] .ui-toned .ui-seat-name { padding: 0.1em 0.4em; background: var(--color-slate-950); }
-html[data-ui-motion] .ui-btn { transition: translate 0.14s, filter 0.08s; }
+html[data-ui-motion] .ui-btn { transition: translate calc(0.14s * var(--st-pace)), filter calc(0.08s * var(--st-pace)); }
 html[data-ui-motion] .ui-btn:active { translate: 0 2px; }
 
 /* ---- Home menu skeleton */
@@ -123,13 +125,19 @@ html[data-ui-motion] .ui-btn:active { translate: 0 2px; }
 .rt b { position: absolute; inset: 0; display: grid; place-content: center; font: 400 clamp(56px, 13vw, 170px) / 1 var(--st-display); }
 .enc { position: fixed; inset: 0; z-index: 68; overflow: clip; cursor: pointer; color: #fff; }
 .enc__bg { position: absolute; inset: 0; }
-.enc__side { position: absolute; top: 0; bottom: 0; width: 50%; margin: 0; padding: 0 5vw; list-style: none; display: flex; flex-direction: column; justify-content: center; gap: 18px; }
-.enc__side--mine { left: 0; align-items: flex-start; }
-.enc__side--theirs { right: 0; align-items: flex-end; }
-.enc__side li { display: flex; align-items: center; gap: 16px; max-width: 100%; font: 400 clamp(28px, 5vw, 68px) / 1.1 var(--st-display); }
-.enc__side--theirs li { flex-direction: row-reverse; }
-.enc__side span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0.1em 0.3em 0.15em 0.12em; }
-.enc__side em { flex: none; display: grid; place-content: center; width: 1.7em; height: 1.7em; font-style: normal; }
+.enc__seats { position: absolute; inset: 0; margin: 0; padding: 0 5vw; list-style: none; display: grid; align-items: center; }
+.enc__seats li { display: flex; align-items: center; gap: 16px; min-width: 0; font: 400 clamp(28px, 5vw, 68px) / 1.1 var(--st-display); }
+.enc__seats span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0.1em 0.3em 0.15em 0.12em; }
+.enc__seats em { flex: none; display: grid; place-content: center; width: 1.7em; height: 1.7em; font-style: normal; }
+.enc__seats small { flex: none; padding: 0.2em 0.5em; border: 2px solid; font: 700 max(12px, 0.36em)/1.2 var(--st-body); text-shadow: none; }
+/* Two players face off, the viewer above on the left, clear of the "VS" between them. */
+.enc[data-layout="duel"] .enc__seats { padding-block: 14vh; align-content: space-between; }
+.enc[data-layout="duel"] li { max-width: 100%; justify-self: start; }
+.enc[data-layout="duel"] li[data-near="true"] { order: -1; }
+.enc[data-layout="duel"] li[data-near="false"] { justify-self: end; flex-direction: row-reverse; }
+/* More are a list of seats in turn order. Nothing groups them: each may be on its own. */
+.enc[data-layout="roster"] .enc__seats { align-content: center; justify-content: center; grid-template-columns: fit-content(100%); gap: clamp(8px, 2vh, 20px); }
+.enc[data-layout="roster"] li { font-size: clamp(20px, min(5vw, 8vh), 60px); }
 .enc__vs { position: absolute; inset: 0; display: grid; place-content: center; font: 400 clamp(90px, 20vw, 260px) / 1 var(--st-display); }
 
 /* ---- Results and turn banner: the title's face; each style adds its own ground. */
@@ -170,6 +178,6 @@ html[data-ui-style] :is(.life-bar-now, .life-bar-under, .life-bar-over) { backgr
 @keyframes st-drop { to { translate: 0 190px; } }
 /* The amount lost punches in beside the life total, clear of the burst. */
 html[data-ui-style] .life-pop { z-index: 5; right: auto; left: calc(100% + 10px); top: 50%; translate: 0 -50%; white-space: nowrap; font: 400 40px/1 var(--st-display); }
-html[data-ui-motion] .life-pop { animation: st-amount 0.95s both; }
+html[data-ui-motion] .life-pop { animation: st-amount calc(0.95s * var(--st-pace)) both; }
 @keyframes st-amount { from { transform: scale(2.6); opacity: 0; } 12% { transform: scale(0.86); opacity: 1; } 20%, 76% { transform: none; opacity: 1; } to { transform: translateY(8px); opacity: 0; } }
 @keyframes st-rise { from { translate: 0 30px; opacity: 1; } to { translate: 0 -60px; opacity: 0; } }

@@ -466,7 +466,7 @@ describe("AudioManager", () => {
       {
         event: {
           type: "GroupedDamageFlurry",
-          data: { player_id: 0, source_ids: [1, 2], total_damage: 2, hit_count: 2 },
+          data: { player_id: 0, source_ids: [1, 2], total_damage: 2, hit_count: 2, damaging_hit_count: 2 },
         },
         duration: 900,
       },

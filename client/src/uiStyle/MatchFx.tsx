@@ -1,17 +1,19 @@
 import { useEffect, useRef } from "react";
 
+import { stepLandings } from "../animation/stepLandings";
+import type { AnimationStep } from "../animation/types";
 import { playerStruckRect } from "../components/animation/cardVfx/cardAnchors";
 import { getPlayerId } from "../hooks/usePlayerId";
 import { useAnimationStore } from "../stores/animationStore";
 import { useGameStore } from "../stores/gameStore";
 import { usePreferencesStore } from "../stores/preferencesStore";
-import { hitsShown, planAttackFx, planMatchFx, type FxAnchor, type PlannedFx } from "./matchFxPlan";
+import { hitsLanded, planAttackFx, planFx, wholeBoard, type FxAnchor, type PlannedFx } from "./matchFxPlan";
 import { spawnFx } from "./spawnFx";
 
-/** Most effects one step may draw: a board-wide sweep stays readable and cheap. */
+/** Most events of one step that may draw: a board-wide sweep stays readable and cheap. */
 const MAX_PER_STEP = { full: 16, reduced: 5, minimal: 0 } as const;
 
-/** Hits further apart than this are separate blows, not one combo. */
+/** Hits further apart than this are separate blows, not one combo. Longer when the match plays slower. */
 const COMBO_GAP_MS = 2500;
 
 const LIFE_MS: Record<PlannedFx["kind"], number> = {
@@ -60,15 +62,14 @@ function castName(objectId: number): string | undefined {
 
 /**
  * Style effects drawn over the match, beside the presentation the animation
- * Director already runs. It only listens to the step being shown and to the
- * attacks an update declares: it never delays, reorders or completes one.
+ * Director already runs. It only listens: to the step being shown, to that step's
+ * own landings, and to the attacks an update declares. It never delays, reorders
+ * or completes one, and what it drew goes when the presentation is cancelled.
  */
 export function MatchFx() {
   const layerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const timers = new Set<ReturnType<typeof setTimeout>>();
-
     const draw = (fx: PlannedFx, pace: number, plain: boolean) => {
       const layer = layerRef.current;
       const box = fx.anchor ? anchorBox(fx.anchor) : { left: 0, top: 0, width: 0, height: 0 };
@@ -95,43 +96,87 @@ export function MatchFx() {
       });
     };
 
-    const play = (planned: PlannedFx[]) => {
+    const settings = () => {
       const { vfxQuality, animationSpeedMultiplier } = usePreferencesStore.getState();
-      const pace = useAnimationStore.getState().pace ?? animationSpeedMultiplier;
-      const limit = MAX_PER_STEP[vfxQuality];
+      return {
+        pace: useAnimationStore.getState().pace ?? animationSpeedMultiplier,
+        limit: MAX_PER_STEP[vfxQuality],
+        full: vfxQuality === "full",
+      };
+    };
+
+    let waiting: Array<() => void> = [];
+    let combo = 0;
+    let lastHitAt = 0;
+    const stopWaiting = () => {
+      for (const stop of waiting) stop();
+      waiting = [];
+    };
+    const clear = () => {
+      stopWaiting();
+      combo = 0;
+      layerRef.current?.replaceChildren();
+    };
+
+    const present = (step: AnimationStep) => {
+      stopWaiting();
+      const { pace, limit, full } = settings();
       if (pace <= 0 || limit === 0) return;
-      const plain = vfxQuality !== "full" || planned.filter((fx) => fx.kind === "strike").length > MAX_FULL_STRIKES;
-      for (const fx of planned.slice(-limit)) {
-        if (fx.delayMs <= 0) {
-          draw(fx, pace, plain);
-          continue;
+      const planned = step.effects.flatMap((effect) => {
+        const fx = planFx(effect.event);
+        return fx ? [{ effect, fx }] : [];
+      });
+      const drawn = new Set(planned.slice(-limit));
+      const plain = !full || planned.filter(({ fx }) => fx.kind === "strike").length > MAX_FULL_STRIKES;
+      // Attackers usually strike in a step each, and count as one combo.
+      if (!step.effects.some(({ event }) => hitsLanded(event) > 0)) combo = 0;
+
+      const landings = stepLandings(step.effects);
+      let hurt = 0;
+      for (const item of planned) {
+        const { effect, fx } = item;
+        const show = () => { if (drawn.has(item)) draw(fx, pace, plain); };
+        if (fx.kind === "heal") {
+          waiting.push(landings.whenLife(effect, show));
+        } else if (fx.kind === "hit" || fx.kind === "strike") {
+          waiting.push(landings.whenHit(effect, () => {
+            show();
+            const now = performance.now();
+            if (now - lastHitAt > COMBO_GAP_MS * Math.max(1, pace)) combo = 0;
+            lastHitAt = now;
+            combo += hitsLanded(effect.event);
+            if (combo > 1) draw(wholeBoard("combo", combo), pace, plain);
+            // The screen flashes as hard as the heaviest blow so far, never their sum.
+            if (fx.anchor && "player" in fx.anchor && fx.anchor.player === getPlayerId() && fx.value > hurt) {
+              hurt = fx.value;
+              draw(wholeBoard("hurt", hurt), pace, plain);
+            }
+          }));
+        } else {
+          show();
         }
-        const timer = setTimeout(() => {
-          timers.delete(timer);
-          draw(fx, pace, plain);
-        }, fx.delayMs * pace);
-        timers.add(timer);
       }
     };
 
-    let chained = 0;
-    let lastHitAt = 0;
     const unsubscribeSteps = useAnimationStore.subscribe((state, previous) => {
-      if (state.activeGeneration === previous.activeGeneration || !state.activeStep) return;
-      const now = performance.now();
-      if (now - lastHitAt > COMBO_GAP_MS) chained = 0;
-      play(planMatchFx(state.activeStep, getPlayerId(), chained));
-      const hits = hitsShown(state.activeStep);
-      chained = hits > 0 ? chained + hits : 0;
-      if (hits > 0) lastHitAt = now;
+      if (state.presentationCancellationGeneration !== previous.presentationCancellationGeneration
+        || state.abandonedSnapshotSeq !== previous.abandonedSnapshotSeq) clear();
+      if (state.activeGeneration !== previous.activeGeneration && state.activeStep) present(state.activeStep);
     });
     const unsubscribeEvents = useGameStore.subscribe((state, previous) => {
-      if (state.events !== previous.events) play(planAttackFx(state.events));
+      // What the presentation itself is cancelled by (AnimationOverlay).
+      if (state.pendingUndoId !== previous.pendingUndoId
+        || state.rewindCount !== previous.rewindCount
+        || state.gameSessionGeneration !== previous.gameSessionGeneration) clear();
+      if (state.events === previous.events) return;
+      const attack = planAttackFx(state.events);
+      const { pace, limit, full } = settings();
+      if (attack && pace > 0 && limit > 0) draw(attack, pace, !full);
     });
     return () => {
       unsubscribeSteps();
       unsubscribeEvents();
-      timers.forEach(clearTimeout);
+      stopWaiting();
     };
   }, []);
 

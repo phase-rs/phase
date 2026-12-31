@@ -1664,7 +1664,7 @@ describe("AnimationOverlay combat blows", () => {
     layer.present.mockImplementation((_spec, classic) => classic());
     const flurry: AnimationEvent = {
       type: "GroupedDamageFlurry",
-      data: { player_id: 1, source_ids: [X], total_damage: 9, hit_count: 3 },
+      data: { player_id: 1, source_ids: [X], total_damage: 9, hit_count: 3, damaging_hit_count: 3 },
     };
     act(() => {
       useGameStore.setState({ gameState: buildGameState({ objects: buildObjectMap(elves.onBattlefield().build()) }) });

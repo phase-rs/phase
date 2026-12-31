@@ -4,9 +4,11 @@ import { useTranslation } from "react-i18next";
 import { useLocation } from "react-router";
 
 import { activeNavKey, navItemsFor } from "../components/chrome/navItems";
+import { usePresentationPace } from "../hooks/usePresentationPace";
 import type { ArcadeStyle } from "./uiStyle";
 import { stepped } from "./usePanelEntrance";
 
+/** Lengths are at normal animation speed; `paced` applies the player's. */
 interface Cover {
   /** How many pieces it is cut into; the style's stylesheet lays them out. */
   pieces: number;
@@ -69,6 +71,12 @@ const COVERS: Record<ArcadeStyle, Cover> = {
 
 const NAV = navItemsFor(true);
 
+/** The same motion at the player's animation speed. */
+function paced({ transition, ...target }: TargetAndTransition, pace: number): TargetAndTransition {
+  const { duration = 0, delay = 0 } = transition as { duration?: number; delay?: number };
+  return { ...target, transition: { ...transition, duration: duration * pace, delay: delay * pace } };
+}
+
 /**
  * Covers the screen change. The new screen is already mounted when the path
  * changes, so the cover starts closed, and opening onto it is its exit.
@@ -76,6 +84,7 @@ const NAV = navItemsFor(true);
 export function RouteTransition({ style }: { style: ArcadeStyle }) {
   const { t } = useTranslation("menu");
   const { pathname, key } = useLocation();
+  const pace = usePresentationPace();
   const previous = useRef(pathname);
   const [shut, setShut] = useState<{ key: string; path: string } | null>(null);
 
@@ -99,9 +108,9 @@ export function RouteTransition({ style }: { style: ArcadeStyle }) {
       {shut && (
         <motion.div key={shut.key} className="rt" aria-hidden="true" data-testid="route-transition">
           {Array.from({ length: pieces }, (_, i) => (
-            <motion.i key={i} initial={closed} exit={open(i)} style={{ "--i": i, "--col": column(i), "--row": row(i) } as CSSProperties} />
+            <motion.i key={i} initial={closed} exit={paced(open(i), pace)} style={{ "--i": i, "--col": column(i), "--row": row(i) } as CSSProperties} />
           ))}
-          <motion.b initial={{ opacity: 0 }} exit={word}>{item ? t(item.labelKey) : "phase.rs"}</motion.b>
+          <motion.b initial={{ opacity: 0 }} exit={paced(word, pace)}>{item ? t(item.labelKey) : "phase.rs"}</motion.b>
         </motion.div>
       )}
     </AnimatePresence>
