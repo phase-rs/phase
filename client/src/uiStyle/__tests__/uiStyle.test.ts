@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { usePreferencesStore } from "../../stores/preferencesStore";
-import { installUiStyle, styleMotionAllowed, UI_MOTION_ATTRIBUTE, UI_PACE_PROPERTY, UI_STYLE_ATTRIBUTE, useActiveUiStyle } from "../applyUiStyle";
+import { installUiStyle, styleMotionAllowed, stylesheetLoads, UI_MOTION_ATTRIBUTE, UI_PACE_PROPERTY, UI_STYLE_ATTRIBUTE, useActiveUiStyle } from "../applyUiStyle";
 import { normalizeUiStyle, UI_STYLES } from "../uiStyle";
 
 const initial = usePreferencesStore.getState();
@@ -102,6 +102,82 @@ describe("installUiStyle", () => {
     finishVersus();
     await Promise.resolve();
     expect(root.getAttribute(UI_STYLE_ATTRIBUTE)).toBe("empress");
+  });
+
+  describe("when a choice is made while stylesheets are still loading", () => {
+    /**
+     * Imports as Vite's build runs them: only the first request for a sheet waits
+     * for it, and any after that settles at once. `arrive` ends a sheet's download.
+     */
+    function slowBuild() {
+      const requested = new Set<string>();
+      const arrivals = new Map<string, () => void>();
+      const load = (sheet: string, add: () => void) => async () => {
+        if (!requested.has(sheet)) {
+          requested.add(sheet);
+          await new Promise<void>((resolve) => arrivals.set(sheet, () => { add(); resolve(); }));
+        }
+        return {};
+      };
+      const style = (name: string) => load(name, () => addStyle(name));
+      return {
+        sheets: stylesheetLoads(load("shared", addShared), {
+          versus: style("versus"), empress: style("empress"), dungeon: style("dungeon"), crimson: style("crimson"),
+        }),
+        arrive: async (sheet: string) => {
+          arrivals.get(sheet)!();
+          await new Promise((resolve) => setTimeout(resolve));
+        },
+      };
+    }
+    const choose = (style: "classic" | "versus" | "empress") => usePreferencesStore.getState().setUiStyle(style);
+
+    it.each([
+      [["empress", "shared", "versus"]],
+      [["empress", "versus", "shared"]],
+      [["shared", "versus", "empress"]],
+      [["versus", "shared", "empress"]],
+    ])("applies the newest style once both its sheets are in (%s)", async (order) => {
+      const { sheets, arrive } = slowBuild();
+      dispose = await installUiStyle(root, sheets);
+      choose("versus");
+      choose("empress");
+      const arrived: string[] = [];
+      for (const sheet of order) {
+        await arrive(sheet);
+        arrived.push(sheet);
+        const ready = arrived.includes("shared") && arrived.includes("empress");
+        expect(root.getAttribute(UI_STYLE_ATTRIBUTE)).toBe(ready ? "empress" : null);
+      }
+      expect(useActiveUiStyle.getState().style).toBe("empress");
+    });
+
+    it("applies a style chosen again before its first request finished", async () => {
+      const { sheets, arrive } = slowBuild();
+      dispose = await installUiStyle(root, sheets);
+      choose("versus");
+      choose("classic");
+      choose("versus");
+      await arrive("shared");
+      expect(marks()).toEqual([]);
+      await arrive("versus");
+      expect(root.getAttribute(UI_STYLE_ATTRIBUTE)).toBe("versus");
+    });
+
+    it("asks again for a style whose load was rejected", async () => {
+      const error = vi.spyOn(console, "error").mockImplementation(() => {});
+      const versus = vi.fn(async () => { addStyle("versus"); return {}; }).mockRejectedValueOnce(new Error("offline"));
+      const other = async () => ({});
+      dispose = await installUiStyle(root, stylesheetLoads(async () => { addShared(); return {}; },
+        { versus, empress: other, dungeon: other, crimson: other }));
+      choose("versus");
+      await vi.waitFor(() => expect(error).toHaveBeenCalled());
+      expect(marks()).toEqual([]);
+      choose("classic");
+      choose("versus");
+      await vi.waitFor(() => expect(root.getAttribute(UI_STYLE_ATTRIBUTE)).toBe("versus"));
+      error.mockRestore();
+    });
   });
 
   it("stays on the default look when a stylesheet can't load", async () => {

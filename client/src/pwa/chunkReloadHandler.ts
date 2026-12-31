@@ -131,27 +131,29 @@ async function probeFailedChunk(message: string): Promise<Record<string, unknown
 
 /** Imports under way through {@link loadOptional}. */
 let optionalLoads = 0;
-/** Recoveries owed to failures that name no file, held for a moment while an
- *  optional import is under way: one of them may be its own. */
-const unattributed: Array<() => void> = [];
+/** Failures that name no file, held for a moment while an optional import is under
+ *  way: one of them may be its own. */
+const unattributed: Array<{ error: unknown }> = [];
 
 /**
  * Imports a part the app can do without. Rejects when it can't load, and that
  * failure does not reload the app: the caller keeps what is on screen.
  *
- * A failure is normally known by the file it names. Safari names none for a
- * script, but the import that failed settles right after the event, with nothing
- * where its module should be. That claims the failure as an optional one.
+ * A failure is normally known by the file it names, and Vite then settles the
+ * import with nothing where its module should be. Safari names none for a script,
+ * so the handler lets Vite reject that import with the very error it reported:
+ * only the import a failure belongs to can claim it as optional.
  */
 export async function loadOptional<T>(load: () => Promise<T>): Promise<T> {
   optionalLoads += 1;
   try {
     const module = await load();
-    if (module === undefined) {
-      unattributed.shift();
-      throw new Error("An optional part of the app could not be loaded.");
-    }
+    if (module === undefined) throw new Error("An optional part of the app could not be loaded.");
     return module;
+  } catch (error) {
+    const own = unattributed.findIndex((failure) => failure.error === error);
+    if (own !== -1) unattributed.splice(own, 1);
+    throw error;
   } finally {
     optionalLoads -= 1;
   }
@@ -162,24 +164,28 @@ export function installChunkReloadHandler(): void {
   isInstalled = true;
 
   window.addEventListener("vite:preloadError", (event) => {
+    const error = (event as { payload?: Error }).payload;
+    const failure = error?.message;
+    if (optionalLoads > 0 && !/\.(?:js|css)\b/.test(failure ?? "")) {
+      // Not suppressed: the import that failed rejects with this same error, which
+      // is how `loadOptional` knows its own. It does so before the timer runs.
+      const unclaimed = { error };
+      unattributed.push(unclaimed);
+      setTimeout(() => {
+        const at = unattributed.indexOf(unclaimed);
+        if (at === -1) return;
+        unattributed.splice(at, 1);
+        recoverFromChunkFailure(failure);
+      });
+      return;
+    }
+
     // Suppressing the default error keeps the unhandled-rejection out of
     // the console — we're handling it by reloading (or deferring).
     event.preventDefault();
 
-    const failure = (event as { payload?: Error }).payload?.message;
     if (failure?.includes(`${OPTIONAL_ASSETS_DIR}/`)) {
       pushUpdateDebug("An optional interface style failed to load; keeping the current look.", "warn");
-      return;
-    }
-    if (optionalLoads > 0 && !/\.(?:js|css)\b/.test(failure ?? "")) {
-      const recover = () => recoverFromChunkFailure(failure);
-      unattributed.push(recover);
-      setTimeout(() => {
-        const at = unattributed.indexOf(recover);
-        if (at === -1) return;
-        unattributed.splice(at, 1);
-        recover();
-      });
       return;
     }
     recoverFromChunkFailure(failure);

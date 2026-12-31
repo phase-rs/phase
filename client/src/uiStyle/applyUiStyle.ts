@@ -11,13 +11,20 @@ export const UI_MOTION_ATTRIBUTE = "data-ui-motion";
 /** The animation speed preference, which every length in the stylesheets is multiplied by. */
 export const UI_PACE_PROPERTY = "--st-pace";
 
-/** Each style is its own chunk, so the default look never downloads one. */
-const STYLESHEETS: Record<ArcadeStyle, () => Promise<unknown>> = {
-  versus: () => afterShared(() => import("./styles/versus")),
-  empress: () => afterShared(() => import("./styles/empress")),
-  dungeon: () => afterShared(() => import("./styles/dungeon")),
-  crimson: () => afterShared(() => import("./styles/crimson")),
-};
+type Load = () => Promise<unknown>;
+
+/**
+ * Every caller waits for the same load. Vite waits for a stylesheet only the first
+ * time it is asked for: asked again while that one is on its way, its import settles
+ * at once, without the sheet. A load that rejects may be tried again.
+ */
+function shareLoad(load: Load): Load {
+  let shared: Promise<unknown> | undefined;
+  return () => shared ??= loadOptional(load).catch((error: unknown) => {
+    shared = undefined;
+    throw error;
+  });
+}
 
 /**
  * A style overrides shared rules of equal weight, so the shared sheet has to come
@@ -25,9 +32,27 @@ const STYLESHEETS: Record<ArcadeStyle, () => Promise<unknown>> = {
  * stylesheet ahead of the ones it shares: asking for the shared one first puts its
  * link first, and both still load at the same time.
  */
-function afterShared(load: () => Promise<unknown>): Promise<unknown> {
-  return Promise.all([loadOptional(() => import("./styles/base.css")), loadOptional(load)]);
+export function stylesheetLoads(base: Load, styles: Record<ArcadeStyle, Load>): Record<ArcadeStyle, Load> {
+  const loadBase = shareLoad(base);
+  const afterBase = (style: Load): Load => {
+    const loadStyle = shareLoad(style);
+    return () => Promise.all([loadBase(), loadStyle()]);
+  };
+  return {
+    versus: afterBase(styles.versus),
+    empress: afterBase(styles.empress),
+    dungeon: afterBase(styles.dungeon),
+    crimson: afterBase(styles.crimson),
+  };
 }
+
+/** Each style is its own chunk, so the default look never downloads one. */
+const STYLESHEETS = stylesheetLoads(() => import("./styles/base.css"), {
+  versus: () => import("./styles/versus"),
+  empress: () => import("./styles/empress"),
+  dungeon: () => import("./styles/dungeon"),
+  crimson: () => import("./styles/crimson"),
+});
 
 /** Longest the app's first paint waits for a chosen style. */
 const FIRST_PAINT_WAIT_MS = 1500;
@@ -72,7 +97,7 @@ function stylesheetsInPlace(root: HTMLElement): boolean {
  */
 export async function installUiStyle(
   root: HTMLElement = document.documentElement,
-  stylesheets: Record<ArcadeStyle, () => Promise<unknown>> = STYLESHEETS,
+  stylesheets: Record<ArcadeStyle, Load> = STYLESHEETS,
 ): Promise<() => void> {
   const query = window.matchMedia?.("(prefers-reduced-motion: reduce)");
   let request = 0;

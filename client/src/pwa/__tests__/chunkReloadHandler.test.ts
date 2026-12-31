@@ -36,12 +36,15 @@ vi.mock("../../services/telemetry", () => ({
 const CHUNK_URL = "https://phase-rs.dev/assets/GamePage-abc.js";
 const RELOAD_GUARD_WINDOW_MS = 10 * 60 * 1000;
 
-function firePreloadError(message: string): void {
+/** Reports a failure as Vite does. Returns the error Vite then rejects the import
+ *  with, or `undefined` when the handler suppressed the event. */
+function firePreloadError(message: string): Error | undefined {
   const event = new Event("vite:preloadError", { cancelable: true }) as Event & {
     payload?: Error;
   };
   event.payload = new Error(message);
   window.dispatchEvent(event);
+  return event.defaultPrevented ? undefined : event.payload;
 }
 
 function firePayloadlessError(): void {
@@ -317,9 +320,14 @@ describe("chunkReloadHandler loop breaker", () => {
     const optionalFile = (name: string) => `https://phase-rs.dev/${OPTIONAL_ASSETS_DIR}/${name}`;
     /** What Safari reports: no file. */
     const NAMELESS = "Importing a module script failed.";
-    /** What Vite's import does when its script fails and the event was handled. */
-    const failedImport = (message: string) => async () => {
-      firePreloadError(message);
+    const OPTIONAL_SCRIPT = `Failed to fetch dynamically imported module: ${optionalFile("UiStyleLayer-abc.js")}`;
+    /** What Vite's import does when its script fails: it settles a few microtasks
+     *  after the event, with the error unless the event was suppressed. */
+    const failedImport = (message: string, before = Promise.resolve()) => async () => {
+      await before;
+      const error = firePreloadError(message);
+      await Promise.resolve();
+      if (error) throw error;
       return undefined;
     };
     const settle = () => new Promise((resolve) => setTimeout(resolve));
@@ -332,7 +340,7 @@ describe("chunkReloadHandler loop breaker", () => {
     };
 
     it.each([
-      ["a script", `Failed to fetch dynamically imported module: ${optionalFile("UiStyleLayer-abc.js")}`],
+      ["a script", OPTIONAL_SCRIPT],
       ["a script, naming no file", NAMELESS],
     ])("rejects and never reloads for %s, alone or in a multiplayer game", async (_, message) => {
       for (const live of [false, true]) {
@@ -366,12 +374,48 @@ describe("chunkReloadHandler loop breaker", () => {
       await optional;
     });
 
-    it("claims only its own when two failures name no file", async () => {
-      const optional = loadOptional(failedImport(NAMELESS));
-      firePreloadError(NAMELESS);
+    // The required failure's message tells whose recovery ran.
+    const REQUIRED = "A required part failed to start.";
+    it.each([
+      ["names its file", OPTIONAL_SCRIPT],
+      ["names no file", NAMELESS],
+    ])("leaves a required failure that names no file its recovery when an optional one %s, in either order", async (_, message) => {
+      for (const requiredFirst of [true, false]) {
+        reloadSpy.mockClear();
+        window.sessionStorage.clear();
+        let fail: () => void = () => {};
+        const optional = loadOptional(failedImport(message, new Promise((resolve) => { fail = resolve; })));
+        const rejected = expect(optional).rejects.toThrow();
+        // The other's event lands between the first's and the end of its import.
+        if (requiredFirst) firePreloadError(REQUIRED);
+        fail();
+        await Promise.resolve();
+        if (!requiredFirst) firePreloadError(REQUIRED);
+        await rejected;
+        await settle();
+        expect(reloadSpy).toHaveBeenCalledTimes(1);
+        expect(guardEntry(REQUIRED)?.count).toBe(1);
+        expect(window.sessionStorage.length).toBe(1);
+      }
+    });
+
+    it("queues a required failure's reload in a multiplayer game when an optional one overlaps it", async () => {
+      mocks.isMultiplayerGameLive.mockReturnValue(true);
+      const optional = loadOptional(failedImport(OPTIONAL_SCRIPT));
+      firePreloadError(REQUIRED);
       await expect(optional).rejects.toThrow();
       await settle();
+      expect(reloadSpy).not.toHaveBeenCalled();
+      expect(gameEndCallbacks).toHaveLength(1);
+      gameEndCallbacks[0]();
       expect(reloadSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps two optional failures apart when only one names its file", async () => {
+      const loads = [loadOptional(failedImport(NAMELESS)), loadOptional(failedImport(OPTIONAL_SCRIPT))];
+      for (const { status } of await Promise.allSettled(loads)) expect(status).toBe("rejected");
+      await settle();
+      expectNoReload();
     });
   });
 });
