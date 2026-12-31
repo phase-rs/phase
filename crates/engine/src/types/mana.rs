@@ -1255,7 +1255,7 @@ impl ManaPool {
 /// Walks `units` in descending `pool_index` order so removals do not
 /// invalidate later indices. Disposition resolution:
 /// - `Drop`: remove the unit; emit `GameEvent::ManaPoolEmptied`.
-/// - `Keep`: leave the unit in place (a `Retain` handler matched per CR 614.6).
+/// - `Keep`: leave the unit in place (it can't be lost, CR 614.17).
 /// - `Recolor(t)`: mutate `unit.color = t`; emit `GameEvent::ManaRecolored`
 ///   (a `Transform(_)` handler matched per CR 614.1a).
 ///

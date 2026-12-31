@@ -1780,7 +1780,7 @@ impl UnspentManaEffects {
     }
 }
 
-/// CR 703.4q + CR 611.2b: scan the static effects on `player_id`'s loss of unspent mana.
+/// CR 703.4q + CR 611.2a: scan the static effects on `player_id`'s loss of unspent mana.
 /// Combines printed statics on battlefield permanents and spell-installed riders via
 /// `transient_continuous_effects` keyed on `SpecificPlayer`. Inlined here (rather than a
 /// separate `static_abilities` helper) because the only consumers are
@@ -1840,7 +1840,7 @@ fn scan_unspent_mana_effects(
         });
     }
 
-    // CR 611.2b: Spell-installed handlers live in `transient_continuous_effects`
+    // CR 611.2a: Spell-installed effects live in `transient_continuous_effects`
     // with `affected: SpecificPlayer { id }` and an explicit `Duration`.
     for tce in &state.transient_continuous_effects {
         let TargetFilter::SpecificPlayer { id: affected_id } = tce.affected else {

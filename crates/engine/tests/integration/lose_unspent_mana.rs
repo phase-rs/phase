@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use engine::analysis::resource::ResourceAxis;
+use engine::game::replacement::replacement_choice_waiting_for;
 use engine::game::scenario::{CastOutcome, GameRunner, GameScenario, P0, P1};
 use engine::types::ability::{
     EffectKind, QuantityModification, ReplacementDefinition, ReplacementPlayerScope,
@@ -14,13 +15,15 @@ use engine::types::actions::GameAction;
 use engine::types::custom_format::old_school_93_94;
 use engine::types::events::GameEvent;
 use engine::types::format::FormatConfig;
-use engine::types::game_state::{CastPaymentMode, WaitingFor};
+use engine::types::game_state::{CastPaymentMode, StepEndManaScanEntry, WaitingFor};
 use engine::types::identifiers::ObjectId;
 use engine::types::mana::{
     ManaColor, ManaCost, ManaCostShard, ManaExpiry, ManaRestriction, ManaType, ManaUnit,
+    StepEndManaAction, UnitDisposition,
 };
 use engine::types::phase::Phase;
 use engine::types::player::PlayerId;
+use engine::types::proposed_event::{ProposedEvent, ReplacementId};
 use engine::types::replacements::ReplacementEvent;
 use engine::types::zones::Zone;
 
@@ -504,6 +507,63 @@ fn mana_whose_protection_departs_is_lost_with_the_rest() {
         .expect("choose the replacement for both mana");
     assert_combat_begins(&runner);
     assert_eq!(pool(&runner, P1), vec![ManaType::Colorless; 2]);
+}
+
+/// CR 614.17c: a game saved while this choice was open, before "you don't lose unspent mana"
+/// left the menu, still lists it as a third entry over mana about to be lost. The state here
+/// is built in that shape. Whichever entry is answered first, and also when a player leaves
+/// after it, the green mana is kept and only the red mana changes.
+#[test]
+fn a_choice_saved_with_a_retention_entry_still_keeps_that_mana() {
+    let saved = || {
+        let mut runner = retained_green_board("Horizon Stone");
+        let state = runner.state_mut();
+        let source = *state
+            .battlefield
+            .iter()
+            .find(|id| state.objects[*id].name == "Omnath, Locus of Mana")
+            .expect("Omnath, Locus of Mana is on the battlefield");
+        state
+            .pending_step_end_mana_handlers
+            .push(StepEndManaScanEntry {
+                source,
+                controller: P1,
+                filter: Some(ManaColor::Green),
+                action: StepEndManaAction::Retain,
+                description: "You don't lose unspent green mana".to_string(),
+            });
+        let pending = state.pending_replacement.as_mut().expect("the open choice");
+        pending.candidates.push(ReplacementId {
+            source: ObjectId(0),
+            index: 2,
+        });
+        let ProposedEvent::EmptyManaPool { units, .. } = &mut pending.proposed else {
+            panic!("the open choice is about unspent mana");
+        };
+        for unit in units {
+            unit.disposition = UnitDisposition::Drop;
+        }
+        state.waiting_for = replacement_choice_waiting_for(P1, state);
+        runner
+    };
+
+    let mut runner = saved();
+    let index = replacement_index_of(&runner, P1, 3, "colorless");
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("answer with Horizon Stone");
+    assert_combat_begins(&runner);
+    assert_eq!(pool(&runner, P1), [ManaType::Green, ManaType::Colorless]);
+
+    let mut runner = saved();
+    let index = replacement_index_of(&runner, P1, 3, "green");
+    runner
+        .act(GameAction::ChooseReplacement { index })
+        .expect("answer with the retention entry");
+    replacement_index(&runner, P1, "colorless");
+    concede(&mut runner, P2);
+    assert_combat_begins(&runner);
+    assert_eq!(pool(&runner, P1), [ManaType::Green, ManaType::Black]);
 }
 
 fn pass_priority_to(runner: &mut GameRunner, player: PlayerId) {

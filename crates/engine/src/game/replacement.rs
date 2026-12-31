@@ -10978,17 +10978,23 @@ fn apply_empty_mana_pool_replacement(
         if !matches!(unit.disposition, UnitDisposition::Drop) {
             continue;
         }
-        if let Some(filter_color) = entry.filter {
-            if crate::types::mana::ManaType::from(filter_color) != unit.color {
-                continue;
+        let matches_unit = |filter: Option<ManaColor>| {
+            filter.is_none_or(|color| ManaType::from(color) == unit.color)
+        };
+        // CR 614.17c: mana that can't be lost can't be replaced either. That is settled
+        // when the event is built (`turns::UnspentManaEffects`), so only a choice saved
+        // before it was still holds a `Retain` entry. Whichever entry answers that
+        // choice, the mana it covers is kept.
+        let retained = state
+            .pending_step_end_mana_handlers
+            .iter()
+            .any(|other| other.action == StepEndManaAction::Retain && matches_unit(other.filter));
+        if retained {
+            unit.disposition = UnitDisposition::Keep;
+        } else if let StepEndManaAction::Transform(color) = entry.action {
+            if matches_unit(entry.filter) {
+                unit.disposition = UnitDisposition::Recolor(color);
             }
-        }
-        match entry.action {
-            // CR 614.17: retention is no replacement and is settled when the event is
-            // built (`turns::UnspentManaEffects`). Only a choice saved before that was
-            // so can still hold such an entry; answering it keeps the mana.
-            StepEndManaAction::Retain => unit.disposition = UnitDisposition::Keep,
-            StepEndManaAction::Transform(t) => unit.disposition = UnitDisposition::Recolor(t),
         }
     }
 
@@ -11902,8 +11908,8 @@ pub fn build_replacement_registry() -> IndexMap<ReplacementEvent, ReplacementHan
 
     // CR 703.4q + CR 614.1a + CR 614.6: LoseMana routes unspent-mana
     // losses through the replacement pipeline so CR 616.1 player-choice
-    // ordering applies when ≥2 handlers (Upwelling, Horizon Stone, Kruphix,
-    // Omnath, …) match the same emptying event. The applier registered here
+    // ordering applies when ≥2 handlers (Horizon Stone, Kruphix, Omnath, Locus
+    // of All, …) match the same emptying event. The applier registered here
     // is a debug-assert stub because the path A carve-out
     // (`apply_empty_mana_pool_replacement` at the top of
     // `apply_single_replacement`) handles disposition mutation directly,

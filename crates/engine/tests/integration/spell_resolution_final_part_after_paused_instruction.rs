@@ -3303,8 +3303,8 @@ fn a_clone_copying_a_vanilla_creature_leaves_reanimate_in_the_graveyard() {
     assert_settled(state);
 }
 
-/// Omnath, Locus of Mana ("You don't lose unspent green mana as steps and phases
-/// end.") and Horizon Stone ("If you would lose unspent mana, that mana becomes
+/// Omnath, Locus of All ("If you would lose unspent mana, that mana becomes black
+/// instead.") and Horizon Stone ("If you would lose unspent mana, that mana becomes
 /// colorless instead.") both apply to the mana emptying of the cleanup step, so
 /// CR 616.1 has P0 order them. Casts the spell `add_spell` puts in P0's hand
 /// and passes until that ordering is asked.
@@ -3315,7 +3315,7 @@ fn cast_into_the_cleanup_mana_order(
     let mut scenario = GameScenario::new();
     scenario.at_phase(Phase::PreCombatMain);
     let spell = add_spell(&mut scenario);
-    let omnath = scenario.add_real_card(P0, "Omnath, Locus of Mana", Zone::Battlefield, db());
+    let omnath = scenario.add_real_card(P0, "Omnath, Locus of All", Zone::Battlefield, db());
     let stone = scenario
         .add_artifact_from_oracle(
             P0,
@@ -3345,6 +3345,13 @@ fn cast_into_the_cleanup_mana_order(
     (runner, spell)
 }
 
+/// Both replacements change the mana instead of losing it, so P0 orders them again as each
+/// later step ends.
+fn order_the_mana(state: &GameState) -> Option<GameAction> {
+    matches!(state.waiting_for, WaitingFor::ReplacementChoice { .. })
+        .then_some(GameAction::ChooseReplacement { index: 0 })
+}
+
 /// CR 725.1b + CR 725.1d: Time Stop ("End the turn.") exiles every object on
 /// the stack, including the resolving Time Stop, before the turn skips to the
 /// cleanup step; the ordering prompt belongs to that transition, so Time Stop
@@ -3368,7 +3375,7 @@ fn time_stop_is_exiled_before_the_cleanup_mana_order_prompt() {
     runner
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("P0 orders the replacements");
-    run_until_settled(&mut runner, |_| None);
+    run_until_settled(&mut runner, order_the_mana);
     let state = runner.state();
     assert_eq!(state.objects[&stop].zone, Zone::Exile);
     assert_settled(state);
@@ -3403,7 +3410,7 @@ fn glorious_end_is_exiled_before_the_cleanup_mana_order_prompt() {
     runner
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("P0 orders the replacements");
-    run_until_settled(&mut runner, |_| None);
+    run_until_settled(&mut runner, order_the_mana);
     let state = runner.state();
     assert_eq!(state.objects[&glorious].zone, Zone::Exile);
     assert_eq!(
@@ -3463,7 +3470,7 @@ fn days_undoing_on_its_controllers_turn_is_exiled_by_its_own_end_procedure() {
         .act(GameAction::ChooseReplacement { index: 0 })
         .expect("P0 orders the replacements")
         .events;
-    events.extend(run_until_settled(&mut runner, |_| None));
+    events.extend(run_until_settled(&mut runner, order_the_mana));
     let state = runner.state();
     assert_eq!(state.objects[&undoing].zone, Zone::Exile);
     assert!(!graveyard(state, P0).contains(&undoing));
