@@ -20,6 +20,7 @@ use engine::types::zones::Zone;
 
 use crate::support::shared_card_db;
 
+const ROBBER: &str = "Reach, haste\nWhenever this creature attacks, if defending player has more cards in hand than you, exile the top card of their library. During any turn you attacked with a Rogue, you may cast that card and you may spend mana as though it were mana of any color to cast that spell.";
 const REAPER: &str = "Whenever this creature attacks, if defending player has two or fewer cards in hand, it gains flying until end of turn.";
 const LAVA_SPIKE: &str = "Lava Spike deals 3 damage to target player or planeswalker.";
 const SHOCK: &str = "Shock deals 2 damage to any target.";
@@ -366,6 +367,31 @@ fn robber_attacking_a_planeswalker_exiles_its_controllers_card() {
     resolve_stack(&mut runner);
     assert_eq!(zone(&runner, mine), Zone::Library);
     assert_granted(&runner, theirs);
+}
+
+/// Robber built by the Oracle parser, not the pre-lowered fixture: attack,
+/// exile from the defender's library, then cast.
+#[test]
+fn parsed_robber_exiles_and_casts_the_defending_players_card() {
+    let mut scenario = two_players();
+    let mine = library_spike(&mut scenario, P0);
+    let theirs = library_spike(&mut scenario, P1);
+    let robber = scenario
+        .add_creature_from_oracle(P0, "Robber of the Rich", 2, 2, ROBBER)
+        .with_subtypes(vec!["Human", "Archer", "Rogue"])
+        .id();
+    hand_of(&mut scenario, P1, 1);
+    mountains(&mut scenario, P0, 1);
+    let mut runner = scenario.build();
+    let turn = runner.state().turn_number;
+
+    attack(&mut runner, robber);
+    assert_eq!(zone(&runner, mine), Zone::Library);
+    assert_granted(&runner, theirs);
+    drive_until(&mut runner, priority_in(turn, Phase::PostCombatMain, P0));
+    assert!(can_cast(&runner, theirs));
+    runner.cast(theirs).target_player(P1).resolve();
+    assert_eq!(zone(&runner, theirs), Zone::Graveyard);
 }
 
 #[test]
