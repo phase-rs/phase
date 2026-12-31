@@ -541,6 +541,7 @@ pub(crate) fn room_ability_source(
     let id = card.id;
     let mut with_card = state.clone();
     with_card.objects.insert(id, card);
+    // allow-raw-zone: a copy made to read the dungeon card; nothing moves in the game.
     with_card.command_zone.push_back(id);
     // The copy needs no records of its own.
     with_card.stack.retain(|entry| room_of(entry).is_none());
